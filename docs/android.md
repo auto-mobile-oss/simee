@@ -379,8 +379,26 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
 type for ColorBuffers" (6 of 6 boots on API 30 and 36, M3 Max, 2026-11-27, #397). So `emu -gpu
 swiftshader` (or `swiftshader_indirect`) is refused up front with "use -gpu lavapipe", and an AVD
-whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice. Linux hosts are
-unchanged.
+whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice.
+
+On Linux hosts the flag and `hw.gpu.mode` resolve through the same table (`emu_avd::gpu::resolve`),
+but only the modes that name a software driver mean it:
+
+| Mode (flag or `hw.gpu.mode`) | Runs on, Linux | Notice |
+|---|---|---|
+| `lavapipe` | the SDK's lavapipe | none (it can crash `emu` late in boot, #4033) |
+| `swiftshader`, `swiftshader_indirect`, `auto`, unset | SwiftShader | none |
+| `host` | SwiftShader: there is no host GPU backend on Linux yet | yes |
+| `software`, `swangle`, `angle_indirect`, `guest`, `off`, `none` | SwiftShader, not lavapipe, until #4033 is fixed | yes |
+
+`emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
+`/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
+`VK_ICD_FILENAMES`, and `ANDROID_EMU_VK_ICD` is unset so gfxstream uses the manifest it is given.
+A manifest named `lvp_icd*.json` keeps `ANDROID_EMU_VK_ICD=lavapipe`, because gfxstream special-cases
+lavapipe (and then loads the renderer's own `lib64/vulkan/lvp_icd.json`, not the named file).
+`ANDROID_EMU_VK_SELECT_GPU` passes through to gfxstream, which picks a device by index or name.
+Not done yet (#4031): the one-line "rendering on ..." report, and boots on a KVM runner that
+check each driver.
 
 ### Which images get the Vulkan-only renderer
 
@@ -795,7 +813,8 @@ without a VM: `cargo run -p simee-emu-gfxstream --example renderer_caps -- [-vul
 ### The fork's renderer release (#3098)
 
 simee releases `libgfxstream_backend` from its own fork, [auto-mobile-oss/gfxstream](https://github.com/auto-mobile-oss/gfxstream)
-(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64).
+(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64;
+since `simee-2026.12.14` also macOS x86_64, Windows x86_64 and Windows arm64, #4248).
 `crates/emu-sdk/renderer-pin.txt` pins the tag and, per host, the archive's size and SHA-256
 (the values are the release's `SHA256SUMS`, checked against `sha256sum` of the downloaded
 assets); `emu_sdk::fork` installs it with the verified download (a differing archive is deleted,
@@ -807,9 +826,15 @@ directory's names are SDK revisions, and a fork tag would be ignored or win by n
 newest two tags are kept; `Sdk::prune` removes older ones.
 
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
-Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
+Linux and arm64 Windows (Google ships none for either; the overlay holds the backend alone), which
+default to the fork. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
+The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
+exports without a leading underscore, `uint64_t` as `unsigned long long`), the name
+`emu-gfxstream` opens on Windows; `emu_sdk::renderer::file_arch` reads the PE machine of x86_64
+and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
+macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
 
 #### lavapipe in the overlay (#4158)
 

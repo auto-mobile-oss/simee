@@ -284,9 +284,47 @@ enum BootStep {
     Settle,
 }
 
+/// How long a boot waits when the caller gives no timeout: [`SOFTWARE_BOOT_TIMEOUT`] in software
+/// mode, [`BOOT_TIMEOUT`] otherwise.
+pub fn default_boot_timeout(software: bool) -> Duration {
+    if software { SOFTWARE_BOOT_TIMEOUT } else { BOOT_TIMEOUT }
+}
+
+/// The default boot wait (API, MCP and CLI).
+pub const BOOT_TIMEOUT: Duration = Duration::from_secs(300);
+/// The default boot wait in software mode: a first boot on 4 vCPUs took 454 s (docs/benchmarks.md).
+pub const SOFTWARE_BOOT_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Whether a guest on this host runs in software mode: an x86_64 Linux host where emu finds no
+/// usable `/dev/kvm` (`emu`'s first test), so QEMU emulates the CPU.
+pub fn software_mode() -> bool {
+    software_mode_on(std::env::consts::OS, std::env::consts::ARCH, kvm_usable)
+}
+
+/// Whether `/dev/kvm` opens for read and write. `emu` goes on to make a VM (it can still fall back to software
+/// mode when that fails); this client never links the VMM, so it only probes the device node.
+fn kvm_usable() -> bool {
+    std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok()
+}
+
+/// [`software_mode`] for host `os`/`arch`, with `kvm` asked only where software mode exists.
+fn software_mode_on(os: &str, arch: &str, kvm: impl FnOnce() -> bool) -> bool {
+    os == "linux" && arch == "x86_64" && !kvm()
+}
+
 /// The error for a boot that reached its deadline: what it was still waiting for, the log's path
 /// and last lines, any renderer notice or `emu: error:` line the log holds, and how to raise the timeout.
-fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Path, log: &str, pending: BootStep) -> String {
+/// The error for a boot that reached its deadline, knowing whether the host runs software mode: its hint then names
+/// [`SOFTWARE_BOOT_TIMEOUT`] (twice a short wait is still short), else twice the failed wait.
+fn boot_timeout_message(
+    name: &str,
+    timeout: Duration,
+    note: &str,
+    log_path: &Path,
+    log: &str,
+    pending: BootStep,
+    software: bool,
+) -> String {
     let waiting = match pending {
         BootStep::NoConsole => "emu to advertise a console (it had not come up)",
         BootStep::Adb => "adb `sys.boot_completed`",
@@ -306,7 +344,7 @@ fn boot_timeout_message(name: &str, timeout: Duration, note: &str, log_path: &Pa
     if notice.is_none() && !lines.is_empty() {
         msg.push_str(&format!(
             "\na slow first boot can need more time: try `--timeout {0}` (CLI) or `timeout_s: {0}` (API, MCP)",
-            timeout.as_secs() * 2
+            if software { (timeout.as_secs() * 2).max(SOFTWARE_BOOT_TIMEOUT.as_secs()) } else { timeout.as_secs() * 2 }
         ));
     }
     msg
@@ -2034,7 +2072,7 @@ impl Device {
                     _ => String::new(),
                 };
                 let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending);
+                let msg = boot_timeout_message(&self.info.name, timeout, note, &log_path, &text, pending, software_mode());
                 // adb's cause belongs on the first line, before the log's tail.
                 return Err(match msg.split_once('\n') {
                     Some((head, rest)) => format!("{head}{adb_note}\n{rest}"),
@@ -2223,6 +2261,12 @@ impl Device {
     /// with the device), with the codes stock's gRPC `PenEvent` sends, spread over `duration` in
     /// one console session (simee's `pen` command).
     pub fn stylus(&self, samples: &[sim_core::stylus::PenSample], duration: Duration) -> Result<(), String> {
+        if samples.iter().any(|s| s.eraser || s.button) && !self.touch_screen()?.stylus() {
+            return Err(format!(
+                "{} has no stylus device, which the pen's eraser and barrel button need (set hw.stylus=yes in its config.ini and reboot)",
+                self.info.name
+            ));
+        }
         let (w, h) = self.rotation()?.turned(self.screen_size()?);
         if let Some(s) = samples.iter().find(|s| s.x as u32 >= w || s.y as u32 >= h) {
             return Err(format!("({}, {}) is off the {w}x{h} screen", s.x, s.y));
@@ -2654,6 +2698,7 @@ impl Device {
 
     /// Simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<(), String> {
+        sim_core::input_check::location(latitude, longitude)?;
         // The console takes longitude first.
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }
@@ -4714,6 +4759,24 @@ esac
     }
 
     #[test]
+    fn the_eraser_and_barrel_button_need_the_stylus_device() {
+        use sim_core::stylus::{PenPhase, PenSample};
+        let f = fixture("stylus");
+        f.android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
+        let d = f.android.device("watch").expect("watch");
+        for s in [
+            PenSample { button: true, ..PenSample::new(1, 1, PenPhase::Down) },
+            PenSample { eraser: true, ..PenSample::new(1, 1, PenPhase::Down) },
+        ] {
+            let e = d.stylus(&[s], Duration::ZERO).expect_err("no stylus device");
+            assert!(e.starts_with("watch has no stylus device") && e.contains("hw.stylus=yes"), "{e}");
+        }
+        // A plain pen needs none: it gets as far as asking the device.
+        let e = d.stylus(&[PenSample::new(1, 1, PenPhase::Down)], Duration::ZERO).expect_err("not running");
+        assert!(!e.contains("hw.stylus"), "{e}");
+    }
+
+    #[test]
     fn only_devices_with_a_touchpad_take_touchpad_input() {
         let f = fixture("pad");
         add_image(&f, "android-36/ai-glasses/arm64-v8a", "ai-glasses");
@@ -4985,14 +5048,51 @@ esac
     #[test]
     fn a_timeout_message_carries_the_log_the_notice_and_the_pending_step() {
         let log = "emu: no gfxstream renderer in the SDK; run emu -provision-renderer\nemu: starting vcpus\n\nline3\nline4\nline5\n";
-        let m = boot_timeout_message("slow", Duration::from_secs(120), "; stopped it", Path::new("/a/simee/emu.log"), log, BootStep::Adb);
+        let m = boot_timeout_message(
+            "slow",
+            Duration::from_secs(120),
+            "; stopped it",
+            Path::new("/a/simee/emu.log"),
+            log,
+            BootStep::Adb,
+            false,
+        );
         assert!(m.contains("did not finish booting within 120s; stopped it"), "{m}");
         assert!(m.contains("/a/simee/emu.log"), "{m}");
         assert!(m.contains("emu: no gfxstream renderer"), "{m}");
         assert!(m.contains("adb `sys.boot_completed`") && m.contains("line5"), "{m}");
         assert!(!m.contains("--timeout"), "a renderer failure is not a slow boot: {m}");
-        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole);
+        let slow = boot_timeout_message("s", Duration::from_secs(60), "", Path::new("l"), "emu: booting\n", BootStep::NoConsole, false);
         assert!(slow.contains("advertise a console") && slow.contains("--timeout 120") && slow.contains("timeout_s: 120"), "{slow}");
+    }
+
+    #[test]
+    fn software_mode_is_an_x86_64_linux_host_without_usable_kvm() {
+        assert!(software_mode_on("linux", "x86_64", || false));
+        assert!(!software_mode_on("linux", "x86_64", || true), "KVM runs the guest");
+        // Elsewhere the hypervisor is never asked.
+        for (os, arch) in [("macos", "aarch64"), ("linux", "aarch64"), ("windows", "x86_64"), ("macos", "x86_64")] {
+            assert!(!software_mode_on(os, arch, || panic!("asked KVM on {os} {arch}")), "{os} {arch}");
+        }
+    }
+
+    #[test]
+    fn the_default_boot_wait_is_900_s_in_software_mode_only() {
+        assert_eq!(default_boot_timeout(true), Duration::from_secs(900));
+        assert_eq!(default_boot_timeout(false), BOOT_TIMEOUT);
+        assert!(default_boot_timeout(false) < default_boot_timeout(true));
+    }
+
+    #[test]
+    fn a_software_mode_timeout_hint_names_900() {
+        let log = "emu: booting\n";
+        let hint =
+            |t: u64, software: bool| boot_timeout_message("s", Duration::from_secs(t), "", Path::new("l"), log, BootStep::Adb, software);
+        // 120 s doubled is 240, still short of the 454 s a first boot took.
+        assert!(hint(120, true).contains("--timeout 900") && hint(120, true).contains("timeout_s: 900"), "{}", hint(120, true));
+        assert!(hint(120, false).contains("--timeout 240"), "{}", hint(120, false));
+        // A wait past 450 s doubles to more than 900.
+        assert!(hint(600, true).contains("--timeout 1200"), "{}", hint(600, true));
     }
 
     #[test]

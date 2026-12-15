@@ -749,3 +749,80 @@ fn the_edit_field_fills_the_value_column() {
     let save = info(&rt, "pref-edit-save").expect("Save").rect;
     assert!(save[1] >= field[1] + field[3] - 0.5, "Save {save:?} sits under the field {field:?}");
 }
+
+// ----- order and fade (#4178) -------------------------------------------------------------------
+
+/// A `prefs_read` answer: `b` with keys, `a` empty, `c` unreadable, `d` with keys.
+fn mixed_read() -> Value {
+    json!([
+        {"store": {"id": "b", "kind": "datastore", "name": "b"}, "values": {"k": {"type": "string", "value": "v"}}},
+        {"store": {"id": "a", "kind": "datastore", "name": "a"}, "values": {}},
+        {"store": {"id": "c", "kind": "app_group", "name": "c"}, "error": "permission denied: group container"},
+        {"store": {"id": "d", "kind": "datastore", "name": "d"}, "values": {"k": {"type": "bool", "value": true}}},
+    ])
+}
+
+#[test]
+fn stores_rank_by_what_can_be_used_and_the_reason_stays_out_of_the_label() {
+    let mut p = Prefs {
+        known: store_list(&json!([{"id": "a", "name": "a"}, {"id": "b", "name": "b"}, {"id": "c", "name": "c"}, {"id": "d", "name": "d"}])),
+        ..Prefs::default()
+    };
+    p.stores = stores(&mixed_read());
+    let all = p.all_stores();
+    assert_eq!(
+        all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["b", "d", "a", "c"],
+        "keys, then empty, then unreadable; the order within a group kept"
+    );
+    assert_eq!(
+        all.iter().map(|s| (s.rank(), s.rank().faded())).collect::<Vec<_>>(),
+        [(Rank::Usable, false), (Rank::Usable, false), (Rank::Empty, true), (Rank::Unreadable, true)]
+    );
+    let labels = chip_labels(&all);
+    assert_eq!(labels, ["b", "d", "a", "c"]);
+    assert!(labels.iter().all(|l| !l.contains("permission")), "the reason isn't the label");
+}
+
+#[test]
+fn a_store_not_read_yet_keeps_its_place_and_a_changed_rank_moves_it() {
+    let mut p = Prefs {
+        known: store_list(&json!([{"id": "a", "name": "a"}, {"id": "b", "name": "b"}, {"id": "c", "name": "c"}])),
+        ..Prefs::default()
+    };
+    assert_eq!(p.all_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    p.stores = stores(&json!([{"store": {"id": "b", "name": "b"}, "values": {}}]));
+    p.store = Some("b".into());
+    assert_eq!(p.all_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "c", "b"], "unread ones stay with the usable");
+    p.stores = stores(&json!([{"store": {"id": "b", "name": "b"}, "values": {"k": {"type": "bool", "value": true}}}]));
+    assert_eq!(p.all_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"], "back among the usable");
+    assert_eq!(p.store.as_deref(), Some("b"), "the selection is by id and stays");
+}
+
+#[test]
+fn the_pane_fades_the_unusable_and_shows_a_reason_only_for_the_chosen_store() {
+    let mut p = Prefs {
+        known: store_list(&json!([{"id": "a", "name": "a"}, {"id": "b", "name": "b"}, {"id": "c", "name": "c"}])),
+        ..Prefs::default()
+    };
+    p.stores = stores(&json!([
+        {"store": {"id": "a", "name": "a"}, "values": {}},
+        {"store": {"id": "b", "name": "b"}, "values": {"k": {"type": "bool", "value": true}}},
+        {"store": {"id": "c", "name": "c"}, "error": "locked"},
+    ]));
+    let ids = |p: &Prefs| p.all_stores().iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&p), ["b", "a", "c"]);
+    assert_eq!(p.shown_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
+    p.store = Some("c".into());
+    assert_eq!(p.shown_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["c"]);
+}
+
+/// Pin: without any empty or unreadable store the order is the one `prefs_stores` gave.
+#[test]
+fn the_listed_order_is_kept_when_every_store_is_usable() {
+    let p = Prefs {
+        known: store_list(&json!([{"id": "z", "name": "z"}, {"id": "m", "name": "m"}, {"id": "a", "name": "a"}])),
+        ..Prefs::default()
+    };
+    assert_eq!(p.all_stores().iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["z", "m", "a"]);
+}

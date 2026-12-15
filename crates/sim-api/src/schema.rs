@@ -69,6 +69,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "fingers" | "release_hold_ms" => Int,
         // perf_* (#664): times are Unix ms.
         "from" | "to" if method.starts_with("perf_") => Int,
+        // perf_record_query, perf_record_compare (#4120): a window in ms from the trace's start.
+        "from_ms" | "to_ms" if method.starts_with("perf_record_") => Num,
+        "depth" | "hang_ms" if method == "perf_record_query" => Int,
+        "query" | "other" if method.starts_with("perf_record_") => Str,
         "metrics" => Strings,
         "last_s" | "step_s" | "raw_h" | "mid_d" | "long_d" => Int,
         "records_gb" => Num,
@@ -112,7 +116,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "save" | "content" => Bool,
         "limit" => Int,
         // launch's SwiftUI tracer, for ui_updates
-        "ui_trace" | "settle_trace" => Bool,
+        "ui_trace" | "settle_trace" | "nav_reader" => Bool,
         // type (#1120): put the guest clipboard back after a paste; empty the field first.
         "restore_clipboard" | "clear" => Bool,
         // iOS input (#1177): repair a dtuhidd input switch before sending.
@@ -527,6 +531,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "when" => Str,
         // tooling_images (#3673): short image names (`36`, `36/play`)
         "images" => Strings,
+        // tooling_stage on iOS (#3663): a shared runtime cache, a directory or an https mirror
+        "cache" => Str,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" | "abi" => Str,
         "wait_secs" => Int,
@@ -1199,8 +1205,8 @@ mod tests {
             Some(r.map(|v| format!("{v:?}")))
         }
         match (platform, method) {
-            (Platform::Android, "boot") => text(crate::android::boot_options(p)),
-            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS)),
+            (Platform::Android, "boot") => text(crate::android::boot_options(p, false)),
+            (Platform::Android, "boot_many") => text(crate::android::boot_many_options_in(p, &emu_avd::STOCK_PORTS, false)),
             (Platform::Android, "import") => text(crate::android::import_allows_mismatch(p)),
             (Platform::Android, "logs") => text(crate::android_logs::options(p)),
             (Platform::Android, "car_start") => text(crate::android_car::start_options(p)),

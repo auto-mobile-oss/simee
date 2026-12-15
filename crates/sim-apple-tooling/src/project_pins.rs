@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
 
@@ -201,6 +201,71 @@ impl ProjectPins {
     }
 }
 
+impl ProjectPins {
+    /// Where the host stands against the pins, from `tooling_inventory`'s items (`xcode` items'
+    /// `revision`, `sim_runtime` items' `platform`, `version` and `revision`): per pinned runtime
+    /// `installed` or `missing` (with the `simee tooling stage` that fetches it), the pinned Xcode
+    /// `match` or `missing`, and `drift`, how many pins are unmet. Android pins are listed as
+    /// `unchecked`: their images are the Android inventory's, not read here.
+    pub fn drift(&self, items: &[Value]) -> Value {
+        let mut unmet = 0usize;
+        let runtimes: Vec<Value> = self
+            .runtimes
+            .iter()
+            .map(|p| {
+                let have: Vec<String> = items
+                    .iter()
+                    .filter(|i| i["kind"] == "sim_runtime")
+                    .filter(|i| {
+                        OSES.into_iter().find(|o| i["platform"].as_str() == Some(o.as_str())).is_some_and(|os| {
+                            p.matches(os, i["version"].as_str().unwrap_or_default(), i["revision"].as_str().unwrap_or_default())
+                        })
+                    })
+                    .map(|i| format!("{} ({})", i["version"].as_str().unwrap_or("?"), i["revision"].as_str().unwrap_or("?")))
+                    .collect();
+                if have.is_empty() {
+                    unmet += 1;
+                    let target = match &p.target {
+                        RuntimeTarget::Release(v, 1) => v.major.to_string(),
+                        RuntimeTarget::Release(v, 2) => format!("{}.{}", v.major, v.minor),
+                        RuntimeTarget::Release(v, _) => format!("{}.{}.{}", v.major, v.minor, v.patch),
+                        RuntimeTarget::Build(b) => b.clone(),
+                    };
+                    json!({"pin": p.raw, "status": "missing", "fix": format!("simee tooling stage --platform ios {}:{target}", p.os.as_str())})
+                } else {
+                    json!({"pin": p.raw, "status": "installed", "installed": have})
+                }
+            })
+            .collect();
+        let xcode = self.xcode.as_ref().map(|pin| {
+            let have: Vec<String> = items
+                .iter()
+                .filter(|i| i["kind"] == "xcode")
+                .filter_map(|i| i["revision"].as_str())
+                .filter(|r| {
+                    Version::parse(r).is_some_and(|v| {
+                        (v.major, v.minor) == (pin.version.major, pin.version.minor)
+                            && (pin.version.patch == 0 || v.patch == pin.version.patch)
+                    })
+                })
+                .map(str::to_owned)
+                .collect();
+            if have.is_empty() {
+                unmet += 1;
+                json!({"pin": pin.raw, "status": "missing", "fix": format!("xcodes install {}", pin.raw)})
+            } else {
+                json!({"pin": pin.raw, "status": "match", "installed": have})
+            }
+        });
+        json!({
+            "xcode": xcode,
+            "runtimes": runtimes,
+            "unchecked": (!self.android.is_empty()).then(|| self.android.iter().map(|a| a.raw.clone()).collect::<Vec<_>>()),
+            "drift": unmet,
+        })
+    }
+}
+
 impl FoundPins {
     /// One sentence saying where the pins came from.
     pub fn explain(&self) -> String {
@@ -307,5 +372,33 @@ mod tests {
         assert_eq!(p.keeps(&runtime("tvos", "26.0", "22J6")), None);
         assert_eq!(p.keeps(&json!({"kind": "sim_runtime"})), None);
         assert_eq!(ProjectPins::default().keeps(&runtime("ios", "18.6", "22G86")), None);
+    }
+
+    #[test]
+    fn drift_names_the_pins_the_host_does_not_meet() {
+        let items = [
+            json!({"kind": "xcode", "revision": "27.2.0"}),
+            json!({"kind": "sim_runtime", "platform": "ios", "version": "27.2", "revision": "24C100"}),
+            json!({"kind": "sim_runtime", "platform": "tvos", "version": "18.6", "revision": "22J5"}),
+        ];
+        let p =
+            parse("xcode = \"27.2\"\nruntimes = [\"ios 27.2\", \"iOS:18.6\", \"tvos 22J5\", \"ios 22G86\"]\nandroid = [\"36\"]\n").unwrap();
+        let d = p.drift(&items);
+        assert_eq!(d["xcode"]["status"], "match");
+        let statuses: Vec<&str> = d["runtimes"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect();
+        assert_eq!(statuses, ["installed", "missing", "installed", "missing"], "an iOS pin isn't met by a tvOS runtime");
+        assert_eq!(d["runtimes"][1]["fix"], "simee tooling stage --platform ios ios:18.6");
+        assert_eq!(d["runtimes"][3]["fix"], "simee tooling stage --platform ios ios:22G86");
+        assert_eq!(d["drift"], 2);
+        assert_eq!(d["unchecked"], json!(["36"]));
+    }
+
+    #[test]
+    fn a_missing_xcode_is_drift_and_no_pins_is_none() {
+        let p = parse("xcode = \"26.6\"\n").unwrap();
+        let d = p.drift(&[json!({"kind": "xcode", "revision": "27.2.0"})]);
+        assert_eq!((d["xcode"]["status"].as_str(), d["drift"].as_u64()), (Some("missing"), Some(1)));
+        assert_eq!(p.drift(&[json!({"kind": "xcode", "revision": "26.6.1"})])["xcode"]["status"], "match");
+        assert_eq!(ProjectPins::default().drift(&[])["drift"], 0);
     }
 }

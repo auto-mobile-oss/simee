@@ -231,6 +231,14 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
+/// `--cache`: a directory made absolute here, an https URL as given.
+fn absolute_cache(cache: &str) -> anyhow::Result<String> {
+    if cache.starts_with("http://") || cache.starts_with("https://") {
+        return Ok(cache.to_owned());
+    }
+    std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
+}
+
 /// `simee tooling stage`'s arguments.
 #[derive(clap::Args)]
 pub struct StageArgs {
@@ -248,6 +256,14 @@ pub struct StageArgs {
     /// Android: accept the license of what is downloaded (see `tooling install`).
     #[arg(long)]
     pub accept_android_sdk_license: bool,
+    /// iOS: where a runtime comes from. `auto` (default): the cache, then Apple's public catalog (once the
+    /// Xcode license is accepted), then `xcodebuild`.
+    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
+    pub source: Option<String>,
+    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
+    /// default `SIMEE_RUNTIME_CACHE`.
+    #[arg(long)]
+    pub cache: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -505,10 +521,15 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, json }) => {
+        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, source, cache, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
+                params["source"] = json!(source);
+                // A path is the caller's: the server it is forwarded to runs elsewhere.
+                params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
+            } else if source.is_some() || cache.is_some() {
+                return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -1668,6 +1689,13 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
+        let c = absolute_cache("rtcache").expect("path");
+        assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
+        assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
+    }
+
+    #[test]
     fn a_relative_lock_path_is_made_absolute_here() {
         let (r, _, calls) = try_policy(PolicyArgs { lock: Some("farm.lock".into()), yes: true, ..policy_args() }, None);
         r.expect("run");
@@ -1991,6 +2019,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |m, p| {
@@ -2025,6 +2055,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |_, _| {

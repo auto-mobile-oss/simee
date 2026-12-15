@@ -419,21 +419,43 @@ fn inspect_state(d: &Device, udid: &str) -> Value {
 /// Whether the device was booted with the current shaper build in its environment: its
 /// SpringBoard (Apple TV: PineBoard) was started with that exact dylib in
 /// `DYLD_INSERT_LIBRARIES` (dyld stops a process whose inserted library doesn't load, so a running
-/// SpringBoard has it mapped). An older build counts as not injected (so it gets rebooted).
+/// SpringBoard has it mapped) and `SIMEE_NETSHAPE` naming the device's current profile file. An
+/// older build, or one that kept its profile elsewhere, counts as not injected (so it gets rebooted).
 fn boot_injected(device: &Device) -> bool {
     let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
-    device_tree(&device.info().udid).is_ok_and(|tree| springboard_inserts(&tree, &dylib.display().to_string()))
+    device_tree(&device.info().udid).is_ok_and(|tree| {
+        springboard_boots_with(&tree, &dylib.display().to_string(), &sim_netshape::profile_path(&device.info().udid).display().to_string())
+    })
 }
 
-/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted, read
-/// from its `KERN_PROCARGS2` environment.
-fn springboard_inserts(tree: &[i32], dylib: &str) -> bool {
+/// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
+/// (~1 ms); the in-device `launchctl` (hundreds of ms) only when the host's service lacks it.
+fn launchd_injected(device: &Device) -> bool {
+    sim_core::device_getenv::injected(
+        || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+        || {
+            let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
+            crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
+                .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
+                .unwrap_or(false)
+        },
+    )
+}
+
+/// The device's injection as it is now; `removal_asked` when the call wanted it gone.
+fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv::Injection {
+    sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
+}
+
+/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted and
+/// `SIMEE_NETSHAPE` set to `profile`, read from its `KERN_PROCARGS2` environment.
+fn springboard_boots_with(tree: &[i32], dylib: &str, profile: &str) -> bool {
     let springboard =
         tree.iter().copied().find(|&pid| sim_coresim::procs::proc(pid).is_some_and(|p| matches!(p.name(), "SpringBoard" | "PineBoard")));
     springboard
         .and_then(sim_coresim::procs::procargs)
         .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-        .is_some_and(|args| args.inserts(dylib))
+        .is_some_and(|args| args.boots_with(dylib, profile))
 }
 
 /// The pid of the device's `launchd_sim` (the root of its process tree).
@@ -563,6 +585,14 @@ fn app_pid(tree: &[i32], p: &Value) -> Result<i32, String> {
 fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
     sim_netshape::c_dylib(shaper_sdk(device)?, crate::ui_trace::HELPER_NAME, crate::ui_trace::HELPER_SOURCE, &[])
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
+}
+
+/// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
+/// (`crate::nav_reader`, built on first use for the device's simulator SDK).
+fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
 }
 
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
@@ -3037,7 +3067,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // (`swipe` and `touch`; #943).
         "tap" => {
             crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
-            play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None)
+            play_checked(input, udid, p, &tap_samples(p, TAP_HOLD)?, None, true)
         }
         "swipe" => {
             crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
@@ -3139,18 +3169,53 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             )
         }
         "key" => {
-            if p.get("android_keycode").is_some_and(|v| !v.is_null()) {
-                return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`".into());
-            }
             crate::backend::refuse_on_bypass("key", p, "on iOS")?;
-            refuse_android_key_params(p)?;
-            let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
+            let usage = key_usage(p)?;
             let keys = [KeyEvent { usage, direction: Direction::Down }, KeyEvent { usage, direction: Direction::Up }];
             null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
         }
         "repair_input" => input.repair_input(udid),
         other => Err(format!("`{other}` isn't an input method")),
     }
+}
+
+/// A `display` the device lacks is refused, as Android refuses one: `outer` and `inner` are an
+/// iPhone Duo's, and CarPlay's screen is an iPhone's (#4191).
+fn refuse_absent_display(s: &mut Session, p: &Value) -> Result<(), String> {
+    let which = display(p)?;
+    if which == duo::Display::Active {
+        return Ok(());
+    }
+    let info = s.device(p)?.info();
+    duo::check_builtin(which, &info.device_type_id)?;
+    if which == duo::Display::CarPlay {
+        sim_core::carplay::device_plan(&info).map_err(|e| format!("display=carplay: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The HID usage `key` presses: `usage` (16 bits within a page), or the one key an Android
+/// keycode name (`ENTER`, `KEYCODE_A`) stands for on a keyboard, so a key name works on both
+/// platforms. A number, a combination and a key without a keyboard usage stay Android's.
+fn key_usage(p: &Value) -> Result<u32, String> {
+    let name = match p.get("android_keycode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if !name.contains('+') && !name.trim().chars().all(|c| c.is_ascii_digit()) => Some(name),
+        Some(_) => {
+            return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`, or by a key name such as ENTER".into());
+        }
+    };
+    if let Some(name) = name {
+        if p.get("usage").is_some_and(|v| !v.is_null()) {
+            return Err("give `usage` (a HID usage) or a key name, not both".into());
+        }
+        refuse_android_key_params(p)?;
+        let code = sim_core::keys::keycode(name)?;
+        return sim_core::keys::hid_usage(code)
+            .ok_or_else(|| format!("`{name}` has no key on an iOS keyboard (`button` presses the device's own buttons)"));
+    }
+    refuse_android_key_params(p)?;
+    sim_core::input_check::hid_usage(opt_u64(p, "usage").ok_or("missing number parameter `usage`")?)
 }
 
 /// `key` on iOS presses a HID `usage` once: `modifiers`, `long_press` and `hold_ms` belong to
@@ -3741,15 +3806,41 @@ fn paced(samples: &[Sample], send: impl FnMut(&Sample) -> Result<(), String>) ->
 /// Duo's inner screen when it is unfolded), an iPhone Duo's `outer` or `inner` one, or the CarPlay
 /// screen; with an `edge`, as a touch that comes in from that edge of the device's screen.
 fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<Value, String> {
+    play_checked(input, udid, p, samples, edge, false)
+}
+
+/// [`play_on`], refusing first any sample off the screen when `on_screen` (`tap`: a swipe may
+/// start or end past an edge, a tap there lands on nothing; #4191).
+fn play_checked(
+    input: &mut Input,
+    udid: &str,
+    p: &Value,
+    samples: &[Sample],
+    edge: Option<ScreenEdge>,
+    on_screen: bool,
+) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     let carplay = which == duo::Display::CarPlay;
     if carplay && edge.is_some() {
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
     let car = if carplay { input.carplay_screen(udid)? } else { Size::new(0.0, 0.0) };
+    let within = |size: Size| {
+        if !on_screen {
+            return Ok(());
+        }
+        samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, size.width, size.height))
+    };
     let played = input.run_on(udid, (!carplay).then_some(which), panel, |hid, screen| match screen {
-        Some(screen) => play(hid, screen.facing(panel), samples, edge),
-        None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
+        Some(screen) => {
+            let screen = screen.facing(panel);
+            within(screen.size())?;
+            play(hid, screen, samples, edge)
+        }
+        None => {
+            within(car)?;
+            paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err))
+        }
     });
     played.map(|()| Value::Null)
 }
@@ -4437,6 +4528,15 @@ fn launch_restart(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "restart")?.unwrap_or(true))
 }
 
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
 /// How long a launch SpringBoard refused as being updated is answered from memory before one goes
 /// to the device again.
 const BEING_UPDATED_RECHECK: Duration = Duration::from_secs(60);
@@ -4535,7 +4635,9 @@ pub(crate) fn boot_plan_text(p: &Value, many: bool) -> Result<String, String> {
 
 /// `logs`' window, predicate and whether it answers from the device's stream (`stream`, default false).
 pub(crate) fn log_options(p: &Value) -> Result<(&str, Option<&str>, bool), String> {
-    Ok((str_param(p, "last").unwrap_or("1m"), str_param(p, "predicate"), opt_bool(p, "stream")?.unwrap_or(false)))
+    let last = str_param(p, "last").unwrap_or("1m");
+    sim_core::input_check::last_window(last)?;
+    Ok((last, str_param(p, "predicate"), opt_bool(p, "stream")?.unwrap_or(false)))
 }
 
 /// How long a memory tool may run (`timeout_s`, default [`crate::memtools::DEFAULT_TIMEOUT`]).
@@ -5444,6 +5546,9 @@ fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> 
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
+    if (INPUT_METHODS.contains(&method) || matches!(method, "screen" | "screenshot")) && p.get("display").is_some_and(|v| !v.is_null()) {
+        refuse_absent_display(s, p)?;
+    }
     match method {
         "devices" => {
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
@@ -5477,7 +5582,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (runtime, picked) = match str_param(p, "runtime") {
                 Some(query) => {
                     let os = ios_family(ff);
-                    let found = sim_core::device::resolve_runtime(&runtimes, query, os, type_id)
+                    // A match that doesn't run the type is still used: the service's refusal below
+                    // names the types it does run.
+                    let found = sim_core::device::pick_runtime(&runtimes, query, os, ff, type_id)
+                        .ok()
+                        .or_else(|| sim_core::device::resolve_runtime(&runtimes, query, os, type_id))
                         .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone(), true), query))?;
                     (
                         found.identifier.clone(),
@@ -5544,6 +5653,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let udid = info.udid;
             end_hinge(&udid);
             s.ctx()?.delete(&d).map_err(err)?;
+            // The shaper's profile goes with its device.
+            let _ = sim_netshape::remove_profile(&udid);
             crate::camera::ios_stopped(&udid);
             forget_vision(&udid);
             // The service leaves launchd_sim's directory (its log, ~1-3 MB, and the disables)
@@ -5961,9 +6072,28 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            refuse_nav_reader_without_restart(nav_reader, launch_restart(p)?)?;
+            if nav_reader {
+                insert_library(&mut env, &nav_reader_lib(&d)?)?;
+            }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
-            Ok(json!({"pid": pid}))
+            if !nav_reader {
+                return Ok(json!({"pid": pid}));
+            }
+            // Where the reader writes: the app's own TMPDIR, read off the process.
+            let tmpdir = match sim_coresim::procs::procargs(pid) {
+                None => Err("the app's arguments couldn't be read (it may have exited)"),
+                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
+                    None => Err("the app's arguments couldn't be parsed"),
+                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
+                },
+            };
+            Ok(match tmpdir {
+                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
+                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
+            })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
@@ -5981,7 +6111,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
-        "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
+        "location" => {
+            let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
+            sim_core::input_check::location(latitude, longitude)?;
+            ok(s.device(p)?.set_location(latitude, longitude))
+        }
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
         "privacy" => crate::backend::run(
@@ -6011,14 +6145,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     None => Ok(None),
                 }
             };
-            let bars = |key: &str| opt_u64(p, key).unwrap_or(3);
+            let check = |key: &str, max: u64, default: u64| sim_core::input_check::bounded(p, key, max, default);
+            let (wifi_bars, cellular_bars, battery_level) =
+                (check("wifi_bars", 3, 3)?, check("cellular_bars", 4, 3)?, check("battery_level", 100, 100)?);
+            if let Some(time) = str_param(p, "time") {
+                sim_core::input_check::status_time(time)?;
+            }
             let overrides = StatusBar {
                 time: str_param(p, "time").map(str::to_owned),
                 data_network: pick("data_network", debug::DATA_NETWORKS)?,
-                wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, bars("wifi_bars"))),
-                cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, bars("cellular_bars"))),
+                wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, wifi_bars)),
+                cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, cellular_bars)),
                 operator: str_param(p, "operator").map(str::to_owned),
-                battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, opt_u64(p, "battery_level").unwrap_or(100))),
+                battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, battery_level)),
             };
             ok(s.device(p)?.override_status_bar(&overrides))
         }
@@ -6089,11 +6228,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let dir = crate::device_reset::default_dir("ios")?;
             crate::device_reset::run(&IosResetTarget(&d), "ios", &d.udid(), &dir, p)
         }
-        "memory_warning" => ok(s.device(p)?.memory_warning()),
+        "memory_warning" => {
+            let d = s.device(p)?;
+            d.memory_warning().map_err(err)?;
+            // The warning is the device's: an app can't be singled out, so say so (#4191).
+            Ok(match str_param(p, "bundle_id") {
+                Some(bundle) => {
+                    json!({"scope": "device", "note": format!("iOS posts the memory warning to the whole device; `bundle_id` {bundle} did not narrow it")})
+                }
+                None => Value::Null,
+            })
+        }
         "notify" => {
             let d = s.device(p)?;
-            let name = need_str(p, "name")?;
-            if let Some(state) = opt_u64(p, "state") {
+            let name = sim_core::input_check::notification_name(need_str(p, "name")?)?;
+            if let Some(state) = sim_core::input_check::notification_state(p)? {
                 d.set_notification_state(name, state).map_err(err)?;
             }
             ok(d.post_notification(name))
@@ -6156,7 +6305,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
             let tree = device_tree(&s.device(p)?.info().udid)?;
             let pid = app_pid(&tree, p)?;
-            let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
+            let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Darwin)?;
             kill_in(&tree, i64::from(pid), signal)
         }
         "connections" => {
@@ -6201,9 +6350,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if !rel.trim_start_matches('/').starts_with("Containers/") || !resolved.starts_with(&containers) || resolved == containers {
                 return Err("only paths under Containers/ can be cleared".into());
             }
-            for entry in sim_debug::storage::list(Path::new(&root), rel)? {
-                sim_debug::storage::remove(Path::new(&root), &format!("{}/{}", rel.trim_end_matches('/'), entry.name))?;
-            }
+            sim_debug::storage::clear_container(Path::new(&root), rel)?;
             Ok(Value::Null)
         }
         "du" => {
@@ -6217,15 +6364,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
-            let ty = match str_param(p, "type").unwrap_or("string") {
-                "string" => "-string",
-                "int" => "-int",
-                "float" => "-float",
-                "bool" => "-bool",
-                other => return Err(format!("unknown type `{other}`")),
-            };
-            let value =
-                p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
+            let value = p.get("value").ok_or("missing parameter `value`")?;
+            let (ty, value) = sim_core::defaults_value::args(str_param(p, "type"), value)?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
@@ -6254,7 +6394,6 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
-            let inject = inject_mode != "none";
             let (mut path, mut port) = (std::path::PathBuf::new(), None);
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
@@ -6282,7 +6421,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     ShapeStep::Inject => device_inject(&d, true)?,
                 }
             }
-            Ok(json!({"profile": profile, "proxy_port": port, "injected": inject, "inject_mode": inject_mode, "profile_path": path}))
+            // The answer is the device's, read after the change: `inject: false` leaves what was there.
+            let now = injection_of(&d, inject_mode == "none");
+            Ok(json!({
+                "profile": profile, "proxy_port": port, "injected": now.injected, "inject_mode": inject_mode,
+                "boot_injected": now.boot_injected, "reboot_required": now.reboot_required, "profile_path": path
+            }))
         }
         "network_state" => {
             let udid = s.device(p)?.info().udid;
@@ -6290,15 +6434,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let device = s.device(p)?;
             // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
             // host's service lacks it.
-            let inject = sim_core::device_getenv::injected(
-                || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
-                || {
-                    let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
-                    crate::launchctl_helper::run(&device, &args, &[], crate::launchd_env::TIMEOUT)
-                        .map(|(stdout, _)| sim_core::device_getenv::shaper_inserted(&stdout))
-                        .unwrap_or(false)
-                },
-            );
+            let inject = launchd_injected(&device);
             let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
@@ -6360,7 +6496,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let inject = device_inject(&d, false);
             with_proxies(|m| m.remove(&udid));
             crate::inspect::set_owned(&udid, false);
-            inspection.and(proxy).and(inject).map(|()| Value::Null)
+            // A boot injection stays until the device reboots: say so rather than answer nothing.
+            let now = injection_of(&d, true);
+            inspection.and(proxy).and(inject)?;
+            Ok(serde_json::to_value(now).map_err(err)?)
         }
         "audio_state" => {
             let d = s.device(p)?;
@@ -6698,6 +6837,32 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {
+        use serde_json::json;
+        assert_eq!(super::key_usage(&json!({"usage": 40})), Ok(0x28));
+        assert_eq!(super::key_usage(&json!({"android_keycode": "ENTER"})), Ok(0x28));
+        assert_eq!(super::key_usage(&json!({"android_keycode": "KEYCODE_A"})), Ok(0x04));
+        let e = super::key_usage(&json!({"usage": 99999})).expect_err("17 bits");
+        assert!(e.contains("16 bits"), "{e}");
+        for bad in [json!({"android_keycode": 66}), json!({"android_keycode": "CTRL+C"})] {
+            assert!(super::key_usage(&bad).expect_err("android's").contains("`android_keycode` is Android only"), "{bad}");
+        }
+        assert!(super::key_usage(&json!({"android_keycode": "HOME"})).expect_err("a button").contains("no key on an iOS keyboard"));
+        assert!(super::key_usage(&json!({"android_keycode": "ENTER", "usage": 40})).is_err());
+        assert!(super::key_usage(&json!({"android_keycode": "ENTER", "long_press": true})).is_err());
+        assert!(super::key_usage(&json!({})).is_err());
+    }
+
+    #[test]
+    fn logs_refuse_a_last_that_is_no_window() {
+        use serde_json::json;
+        assert_eq!(super::log_options(&json!({"last": "5m"})).map(|o| o.0), Ok("5m"));
+        assert_eq!(super::log_options(&json!({})).map(|o| o.0), Ok("1m"));
+        let e = super::log_options(&json!({"last": "banana"})).expect_err("banana");
+        assert!(e.contains("<n>s, <n>m, <n>h or <n>d"), "{e}");
+    }
+
     #[test]
     fn open_url_without_a_target_app_names_none_and_never_reads_or_waits() {
         // `route: auto` (or none) has no app to wait for: no app, no read, no pause (the front app
@@ -7559,7 +7724,7 @@ mod tests {
         assert_eq!(kill_in(&tree, 1, 0), Err("pid 1 is not a process of this device".into()));
         assert_eq!(kill_in(&tree, 1 << 40, 0), Err(format!("pid {} is not a process of this device", 1i64 << 40)));
         assert!(kill_in(&tree, i64::from(me), 1 << 40).expect_err("bad signal").starts_with(&format!("kill {me} failed")));
-        assert!(!springboard_inserts(&tree, "/x/netshape.dylib"));
+        assert!(!springboard_boots_with(&tree, "/x/netshape.dylib", "/x/u.conf"));
         assert!(device_tree("00000000-0000-0000-0000-000000000000").expect_err("no device").contains("is the device booted?"));
         let data = std::env::temp_dir().join(format!("simee-spawn-check-{me}"));
         let settings = sim_audio::settings_path(&data);
@@ -7874,6 +8039,14 @@ mod tests {
         assert_eq!(launch_restart(&json!({"restart": false})), Ok(false));
         assert_eq!(launch_restart(&json!({"restart": "no"})), Err("`restart` must be true or false, not \"no\"".to_owned()));
         assert!(launch_restart(&json!({"restart": 0})).is_err());
+    }
+
+    #[test]
+    fn nav_reader_is_refused_without_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
     }
 
     fn being_updated_error() -> sim_coresim::Error {

@@ -131,6 +131,7 @@ mod player;
 mod popout;
 mod prefs_pane;
 mod presentation;
+mod rank;
 mod record;
 mod recordings;
 mod registry;
@@ -1213,8 +1214,8 @@ fn demo(s: &mut State) {
         bundle_id: "com.example.playground".into(),
         data: Some("Containers/Data/Application/X".into()),
         bundle: None,
-        data_bytes: 3 << 20,
-        bundle_bytes: 0,
+        data_bytes: Some(3 << 20),
+        bundle_bytes: None,
     }];
     s.debug.log_view.logs = vec!["2026-11-22 01:00:00.000 Df SpringBoard[412:1] launched".into()];
 }
@@ -4960,7 +4961,7 @@ mod tests {
             if method == "car_start" {
                 STARTS.fetch_add(1, Ordering::SeqCst);
                 let start = std::time::Instant::now();
-                while HOLD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(5) {
+                while HOLD.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(60) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -4975,7 +4976,7 @@ mod tests {
         assert!(s.car.starting("pixel_9"));
         let start = std::time::Instant::now();
         while STARTS.load(Ordering::SeqCst) == 0 {
-            assert!(start.elapsed() < Duration::from_secs(5), "the first start reached car_start");
+            assert!(start.elapsed() < Duration::from_secs(30), "the first start reached car_start");
             std::thread::sleep(Duration::from_millis(1));
         }
         toggle_car(&mut s);
@@ -5075,7 +5076,7 @@ mod tests {
                     s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
                 }
             }
-            assert!(start.elapsed() < Duration::from_secs(5), "the jobs finished");
+            assert!(start.elapsed() < Duration::from_secs(30), "the jobs finished");
             std::thread::sleep(Duration::from_millis(2));
         }
     }

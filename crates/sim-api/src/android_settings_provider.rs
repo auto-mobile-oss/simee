@@ -91,6 +91,40 @@ impl Provider for Agent<'_> {
     }
 }
 
+/// The native path with a record of whether a write was answered: a failure before any was (an
+/// agent that never started, or whose binders stayed dead after a restart, #4183) changed nothing,
+/// so [`run_native`] marks it refused and `backend: auto` runs stock.
+struct Tracked<'a, P: Provider> {
+    inner: &'a P,
+    wrote: std::cell::Cell<bool>,
+}
+
+impl<P: Provider> Provider for Tracked<'_, P> {
+    fn get(&self, req: &Request, key: &str) -> Result<Option<String>, String> {
+        self.inner.get(req, key)
+    }
+
+    fn put(&self, req: &Request, key: &str, value: &str) -> Result<(), String> {
+        self.inner.put(req, key, value).inspect(|()| self.wrote.set(true))
+    }
+
+    fn delete(&self, req: &Request, key: &str) -> Result<Option<u64>, String> {
+        self.inner.delete(req, key).inspect(|_| self.wrote.set(true))
+    }
+
+    fn list(&self, req: &Request) -> Result<BTreeMap<String, Option<String>>, String> {
+        self.inner.list(req)
+    }
+}
+
+/// [`run`] on the native path: an error that says nothing ran ([`sim_android::settings_agent::nothing_ran`])
+/// while no write had been answered is marked refused.
+pub(crate) fn run_native(with: &impl Provider, req: &Request) -> Result<Value, String> {
+    let tracked = Tracked { inner: with, wrote: std::cell::Cell::new(false) };
+    run(&tracked, req)
+        .map_err(|e| if !tracked.wrote.get() && sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
+}
+
 /// The call's parameters, checked before anything reaches the device.
 pub(crate) fn parse(p: &Value) -> Result<Request, String> {
     let (action, namespace) = (need_str(p, "action")?, need_str(p, "namespace")?);
@@ -188,6 +222,39 @@ mod tests {
                 _ => return Err(format!("fake guest: {w:?}")),
             })
         }
+    }
+
+    /// The native path with a dead agent (#4183): a write that was never answered is a refusal
+    /// (`auto` runs stock); one whose read-back failed after the write was answered is not.
+    struct DeadAfter(std::cell::Cell<u32>);
+
+    impl Provider for DeadAfter {
+        fn get(&self, _: &Request, _: &str) -> Result<Option<String>, String> {
+            self.0.set(self.0.get() - 1);
+            if self.0.get() == 0 { Err(format!("{}x", sim_android::settings_agent::STALE)) } else { Ok(Some("1".into())) }
+        }
+        fn put(&self, _: &Request, _: &str, _: &str) -> Result<(), String> {
+            self.0.set(self.0.get() - 1);
+            if self.0.get() == 0 { Err(format!("{}x", sim_android::settings_agent::STALE)) } else { Ok(()) }
+        }
+        fn delete(&self, _: &Request, _: &str) -> Result<Option<u64>, String> {
+            Ok(None)
+        }
+        fn list(&self, _: &Request) -> Result<BTreeMap<String, Option<String>>, String> {
+            Err(format!("{}x", sim_android::settings_agent::STALE))
+        }
+    }
+
+    #[test]
+    fn a_dead_agent_is_a_refusal_unless_a_write_was_answered() {
+        let put = parse(&json!({"action": "put", "namespace": "global", "key": "k", "value": "1"})).expect("put");
+        let e = run_native(&DeadAfter(std::cell::Cell::new(1)), &put).expect_err("dead at the put");
+        assert!(e.starts_with(&sim_core::backend::refused("")), "{e:?}");
+        let e = run_native(&DeadAfter(std::cell::Cell::new(2)), &put).expect_err("dead at the read-back");
+        assert!(!e.starts_with('\u{0}'), "the put ran: {e:?}");
+        let list = parse(&json!({"action": "list", "namespace": "global"})).expect("list");
+        let e = run_native(&DeadAfter(std::cell::Cell::new(9)), &list).expect_err("dead read");
+        assert!(e.starts_with(&sim_core::backend::refused("")), "{e:?}");
     }
 
     fn go(g: &Guest, p: Value) -> Result<Value, String> {

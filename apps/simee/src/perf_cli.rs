@@ -30,6 +30,10 @@ pub enum PerfCmd {
     Open { id: String },
     /// Delete a record and its artifact.
     Delete { id: String },
+    /// Ask a stored trace a question without recording again (`perf_record_query`), as JSON.
+    Query(QueryArgs),
+    /// Compare two stored traces: the functions whose share of time moved most, as JSON.
+    Compare(CompareArgs),
     /// Show how long performance data is kept, or set it (setting prunes what is now too old).
     Retention(RetentionArgs),
     /// Hold a window of a device's metrics to a budget and/or a saved baseline. Prints each rule's
@@ -39,6 +43,52 @@ pub enum PerfCmd {
     Baseline(BaselineArgs),
     /// Saved baselines (one device's), or one baseline's statistics with --name, as JSON.
     Baselines(BaselinesArgs),
+}
+
+/// `simee perf query`'s arguments.
+#[derive(clap::Args)]
+pub struct QueryArgs {
+    /// The record's id (`simee perf records`).
+    pub id: String,
+    /// What to ask: top (the default), tree, hangs, window or frames (Android).
+    #[arg(long, value_name = "QUERY")]
+    pub query: Option<String>,
+    /// Window start, milliseconds from the trace's start.
+    #[arg(long, value_name = "MS")]
+    pub from_ms: Option<f64>,
+    /// Window end, milliseconds from the trace's start.
+    #[arg(long, value_name = "MS")]
+    pub to_ms: Option<f64>,
+    /// Most rows to list (20; at most 100).
+    #[arg(long)]
+    pub limit: Option<u32>,
+    /// Call tree depth (6; at most 24).
+    #[arg(long)]
+    pub depth: Option<u32>,
+    /// A main-thread slice this long is a hang (100).
+    #[arg(long, value_name = "MS")]
+    pub hang_ms: Option<u32>,
+    /// The display's refresh rate for the frame budget (60).
+    #[arg(long, value_name = "HZ")]
+    pub refresh_hz: Option<f64>,
+}
+
+/// `simee perf compare`'s arguments.
+#[derive(clap::Args)]
+pub struct CompareArgs {
+    /// The baseline record's id.
+    pub id: String,
+    /// The record compared against it.
+    pub other: String,
+    /// Window start, milliseconds from each trace's start.
+    #[arg(long, value_name = "MS")]
+    pub from_ms: Option<f64>,
+    /// Window end, milliseconds from each trace's start.
+    #[arg(long, value_name = "MS")]
+    pub to_ms: Option<f64>,
+    /// Most functions to list (20; at most 100).
+    #[arg(long)]
+    pub limit: Option<u32>,
 }
 
 /// `simee perf series`'s arguments.
@@ -427,6 +477,15 @@ pub fn run(command: PerfCmd, api: &mut dyn FnMut(&str, Value) -> Result<Value>, 
             if let Some(note) = r["note"].as_str() {
                 writeln!(out, "{note}")?;
             }
+        }
+        PerfCmd::Query(a) => {
+            let params = json!({"id": a.id, "query": a.query, "from_ms": a.from_ms, "to_ms": a.to_ms, "limit": a.limit, "depth": a.depth,
+                "hang_ms": a.hang_ms, "refresh_hz": a.refresh_hz});
+            print_json(out, &call("perf_record_query", params)?)?
+        }
+        PerfCmd::Compare(a) => {
+            let params = json!({"id": a.id, "other": a.other, "from_ms": a.from_ms, "to_ms": a.to_ms, "limit": a.limit});
+            print_json(out, &call("perf_record_compare", params)?)?
         }
         PerfCmd::Delete { id } => {
             let r = call("perf_record_delete", json!({"id": id}))?;

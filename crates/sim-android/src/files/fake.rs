@@ -106,6 +106,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "old-toybox",
         "upload-fails",
         "pty-stdin",
+        "late-exec-in",
         "corrupt-upload",
         "no-sha256sum",
         "chown-fails",
@@ -252,6 +253,13 @@ impl FakeFiles {
     /// last byte, so `cat` reads EIO there (exit 1) and the shell gets SIGHUP.
     pub fn pty_stdin(&self) {
         std::fs::write(self.tools.join("pty-stdin"), "").expect("pty-stdin");
+    }
+
+    /// From now on `exec-in` returns as soon as adb has its bytes and the device's shell runs the
+    /// command a second later, as a slow `run-as` start does: the temp dir isn't there yet when
+    /// the next call looks for it.
+    pub fn late_exec_in(&self) {
+        std::fs::write(self.tools.join("late-exec-in"), "").expect("late-exec-in");
     }
 
     /// From now on what `exec-in` runs turns every `\r` into `\n` as it writes, as a cooked tty's
@@ -541,6 +549,11 @@ cmd=$(printf '%s' "$cmd" | sed -e "s#'/data/#'$dev/data/#g" -e "s#'/sdcard/#'$de
 export SIMEE_FAKE_VERB="$verb" SIMEE_FAKE_UID="$uid"
 if [ "$verb" = exec-in ]; then
   # adb exec-in carries back neither the command's output nor its exit status.
+  if [ -e "$here/late-exec-in" ]; then
+    cat > "$here/late-in"
+    ( sleep 1; PATH="$here/fakebin:$PATH" sh -c "$cmd" < "$here/late-in" > /dev/null 2>&1 ) > /dev/null 2>&1 &
+    exit 0
+  fi
   PATH="$here/fakebin:$PATH" sh -c "$cmd" > /dev/null 2>&1
   if [ -e "$here/attack" ]; then
     find "$dev" -name '.simee-write-*' ! -type l ! -name '*.moved' ! -path '*/.simee-write-*/*' | while read -r t; do

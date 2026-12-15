@@ -117,6 +117,7 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "device num_args=1 action=Set index=1",
             "bundle_id num_args=1 action=Set index=2",
             "ui_trace long=ui-trace default=false num_args=0 action=SetTrue",
+            "nav_reader long=nav-reader default=false num_args=0 action=SetTrue",
             "malloc_stack_logging long=malloc-stack-logging default=false num_args=0 action=SetTrue",
             "activity long=activity num_args=1 action=Set",
             "wait_foreground long=wait-foreground default=false num_args=0 action=SetTrue",
@@ -190,6 +191,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             device: s(device),
             bundle_id: s(bundle_id),
             ui_trace: false,
+            nav_reader: false,
             malloc_stack_logging: false,
             activity: None,
             wait_foreground: false,
@@ -233,9 +235,21 @@ mod tests {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
             Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
-            Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
+            Cmd::Launch {
+                device,
+                bundle_id,
+                ui_trace,
+                nav_reader,
+                malloc_stack_logging,
+                activity,
+                wait_foreground,
+                extras,
+                flags,
+                user,
+                backend,
+            } => {
                 format!(
-                    "launch {device} {bundle_id} {ui_trace} {malloc_stack_logging} {activity:?} {wait_foreground} {extras:?} {flags:?} {user:?} {backend:?}"
+                    "launch {device} {bundle_id} {ui_trace} {nav_reader} {malloc_stack_logging} {activity:?} {wait_foreground} {extras:?} {flags:?} {user:?} {backend:?}"
                 )
             }
             Cmd::Terminate { device, bundle_id } => format!("terminate {device} {bundle_id}"),
