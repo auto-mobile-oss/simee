@@ -367,7 +367,8 @@ pub fn secret_header(name: &str) -> bool {
         "api_key",
     ];
     // Challenges carry no secret, and an agent debugging auth needs them.
-    const NEVER: &[&str] = &["www-authenticate", "proxy-authenticate"];
+    // `Access-Control-Allow-Credentials` is the CORS flag `true`, not a credential.
+    const NEVER: &[&str] = &["www-authenticate", "proxy-authenticate", "access-control-allow-credentials"];
     let n = name.trim().to_ascii_lowercase();
     if n.starts_with(':') || NEVER.contains(&n.as_str()) {
         return false;
@@ -385,6 +386,12 @@ mod challenge_tests {
         assert!(!super::secret_header("WWW-Authenticate"));
         assert!(!super::secret_header("Proxy-Authenticate"));
         assert!(super::secret_header("X-Authorization"));
+    }
+
+    #[test]
+    fn the_cors_credentials_flag_is_not_redacted() {
+        assert!(!super::secret_header("Access-Control-Allow-Credentials"));
+        assert!(super::secret_header("X-Credentials"));
     }
 }
 

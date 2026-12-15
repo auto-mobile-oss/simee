@@ -149,6 +149,12 @@ const DEFS: &[(&str, &str)] = &[
         r#"{at_ms: number, dir: "up"|"down", opcode: "text"|"binary"|"ping"|"pong"|"close"|"invalid", size: number, fragments: number,
             compressed?: boolean, close_code?: number, error?: string, payload_dropped?: boolean, body?: @body}"#,
     ),
+    ("flow", r#"{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
+            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
+            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
     (
@@ -1149,12 +1155,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_flows",
-        r#"[{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
-            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
-            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
-            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
-            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}]"#,
+        r#"[@flow] | {flows: [@flow], first_seq: number, next_seq: number, dropped: number, seq_status?: "dropped"|"not_yet", note?: string}"#,
     ),
     (
         "network_har",
