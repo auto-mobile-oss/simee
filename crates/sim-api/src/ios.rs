@@ -6201,9 +6201,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if !rel.trim_start_matches('/').starts_with("Containers/") || !resolved.starts_with(&containers) || resolved == containers {
                 return Err("only paths under Containers/ can be cleared".into());
             }
-            for entry in sim_debug::storage::list(Path::new(&root), rel)? {
-                sim_debug::storage::remove(Path::new(&root), &format!("{}/{}", rel.trim_end_matches('/'), entry.name))?;
-            }
+            sim_debug::storage::clear_container(Path::new(&root), rel)?;
             Ok(Value::Null)
         }
         "du" => {

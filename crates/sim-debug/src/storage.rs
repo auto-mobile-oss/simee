@@ -164,6 +164,58 @@ pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
     if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What clearing an iOS data container does with one entry, by its path inside the container.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Clear {
+    /// Left as is: the container manager's metadata, without which the container is lost.
+    Keep,
+    /// A directory a fresh install has: kept with its mode, its contents cleared.
+    Empty,
+    /// Removed, whatever it is.
+    Remove,
+}
+
+/// The container manager's record of whose container this is.
+const CONTAINER_METADATA: &str = ".com.apple.mobile_container_manager.metadata.plist";
+
+/// The directories a fresh data container has and the app expects: `Library` only holds the two
+/// that follow it, so it is emptied of everything else.
+const CONTAINER_SKELETON: [&str; 6] = ["Documents", "Library", "Library/Caches", "Library/Preferences", "tmp", "SystemData"];
+
+/// What to do with the entry at `rel` (`/`-separated, relative to the container) when clearing a
+/// container. `real_dir` is true for a directory that is not a symlink: a link is never kept, since
+/// emptying it would empty its target.
+pub fn clear_action(rel: &str, real_dir: bool) -> Clear {
+    if rel == CONTAINER_METADATA {
+        Clear::Keep
+    } else if real_dir && CONTAINER_SKELETON.contains(&rel) {
+        Clear::Empty
+    } else {
+        Clear::Remove
+    }
+}
+
+/// Empties the data container at `rel` under the device data directory: removes what the app wrote
+/// and keeps the metadata plist and the skeleton directories (with their modes), so the container
+/// is still the app's and the app can write to it. A symlink is removed, never followed.
+pub fn clear_container(root: &Path, rel: &str) -> Result<(), String> {
+    clear_dir(root, rel.trim_end_matches('/'), "")
+}
+
+fn clear_dir(root: &Path, dir_rel: &str, inner: &str) -> Result<(), String> {
+    let dir = resolve(root, dir_rel)?.1;
+    for entry in list(root, dir_rel)? {
+        let entry_inner = if inner.is_empty() { entry.name.clone() } else { format!("{inner}/{}", entry.name) };
+        let real_dir = fs::symlink_metadata(dir.join(&entry.name)).is_ok_and(|m| m.is_dir());
+        match clear_action(&entry_inner, real_dir) {
+            Clear::Keep => {}
+            Clear::Empty => clear_dir(root, &format!("{dir_rel}/{}", entry.name), &entry_inner)?,
+            Clear::Remove => remove(root, &format!("{dir_rel}/{}", entry.name))?,
+        }
+    }
+    Ok(())
+}
+
 fn containers(root: &Path, kind: &str, container_id: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, PathBuf)> {
     let base = root.join("Containers").join(kind).join("Application");
     fs::read_dir(base).map(|it| it.flatten().filter_map(|e| Some((container_id(&e.path())?, e.path()))).collect()).unwrap_or_default()
@@ -225,6 +277,62 @@ pub fn crash_reports(udid: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_action_keeps_metadata_and_skeleton() {
+        assert_eq!(clear_action(CONTAINER_METADATA, false), Clear::Keep);
+        for d in CONTAINER_SKELETON {
+            assert_eq!(clear_action(d, true), Clear::Empty, "{d}");
+            assert_eq!(clear_action(d, false), Clear::Remove, "{d} as a link or file");
+        }
+        assert_eq!(clear_action("Library/Application Support", true), Clear::Remove);
+        assert_eq!(clear_action("Documents/Caches", true), Clear::Remove, "only the top-level skeleton");
+        assert_eq!(clear_action("data.db", false), Clear::Remove);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_container_empties_and_keeps_the_skeleton() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("sim-debug-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("dev");
+        let c = root.join("Containers/Data/Application/U");
+        for d in ["Documents/sub", "Library/Caches", "Library/Preferences", "Library/Application Support", "tmp", "SystemData", "Other"] {
+            fs::create_dir_all(c.join(d)).expect("dir");
+        }
+        fs::set_permissions(c.join("tmp"), fs::Permissions::from_mode(0o700)).expect("mode");
+        for f in [CONTAINER_METADATA, "Documents/a.txt", "Documents/sub/b", "Library/Preferences/p.plist", "Library/Caches/c", "stray"] {
+            fs::write(c.join(f), b"x").expect("file");
+        }
+        let host = base.join("host");
+        fs::create_dir_all(&host).expect("host");
+        fs::write(host.join("secret"), b"s").expect("secret");
+        fs::remove_dir_all(c.join("SystemData")).expect("rm");
+        std::os::unix::fs::symlink(&host, c.join("SystemData")).expect("link");
+
+        clear_container(&root, "Containers/Data/Application/U").expect("clear");
+
+        assert!(c.join(CONTAINER_METADATA).is_file());
+        for d in ["Documents", "Library", "Library/Caches", "Library/Preferences", "tmp"] {
+            assert!(c.join(d).is_dir(), "{d}");
+        }
+        assert_eq!(fs::metadata(c.join("tmp")).expect("tmp").permissions().mode() & 0o777, 0o700);
+        for gone in [
+            "Documents/a.txt",
+            "Documents/sub",
+            "Library/Preferences/p.plist",
+            "Library/Caches/c",
+            "Library/Application Support",
+            "Other",
+            "stray",
+        ] {
+            assert!(fs::symlink_metadata(c.join(gone)).is_err(), "{gone}");
+        }
+        assert!(fs::symlink_metadata(c.join("SystemData")).is_err(), "a linked skeleton directory is removed");
+        assert!(host.join("secret").is_file(), "the link's target is untouched");
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn only_finished_reports_are_listed() {
