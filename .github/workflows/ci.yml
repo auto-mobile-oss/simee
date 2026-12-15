@@ -347,6 +347,24 @@ jobs:
       - run: scripts/test-coverage-report.sh
       # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      # (The pull_request clause is temporary: it measures the trim on a restored entry.)
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' || github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=$(scripts/ci/ci-setup-bin.sh "$RUNNER_TEMP/ci-setup")
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
+          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
+          cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
+          "$bin" prune --profile-dir target/ci "$m".?.json
+          du -sm target | sed 's/^/target after the trim, MB: /'
 
   # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
   # the selection so both are off: the tests of a build without them (`--no-default-features`,
@@ -535,10 +553,26 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add aarch64-unknown-linux-gnu
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           shared-key: kvm-arm64-smoke
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      # (The pull_request clause is temporary: it measures the trim on a restored entry.)
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' || github.event_name == 'pull_request'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=$(scripts/ci/ci-setup-bin.sh "$RUNNER_TEMP/ci-setup")
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci --message-format=json -- -D warnings > "$m.json"
+          "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
+          du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
       - if: always()
         run: |
@@ -580,6 +614,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add aarch64-apple-darwin
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
         with:
           workspaces: |
             . -> target
@@ -606,6 +641,27 @@ jobs:
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets --profile ci -- -D warnings
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      # (The pull_request clause is temporary: it measures the trim on a restored entry.)
+      # Needs all three commands: a command left out has its crates deleted, so a run that skipped
+      # one (a pull request) doesn't trim.
+      - name: Trim target before the cache saves it
+        if: (github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' || github.event_name == 'pull_request') && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=$(scripts/ci/ci-setup-bin.sh "$RUNNER_TEMP/ci-setup")
+          du -sm target desktop/target | sed 's/^/before the trim, MB: /'
+          flags=(--target aarch64-apple-darwin --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"')
+          cargo clippy --locked "${flags[@]}" --no-default-features --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked "${flags[@]}" --no-default-features --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
+          (cd desktop && cargo clippy --locked "${flags[@]}" --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --profile ci --message-format=json -- -D warnings) > "$m.3.json"
+          "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
+          "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
+          du -sm target desktop/target | sed 's/^/after the trim, MB: /'
 
   lint-test:
     needs: [plan, mac-route]
