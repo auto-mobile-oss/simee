@@ -187,3 +187,27 @@ fn an_exported_rows_host_home_is_masked() {
     let log = redact_log_row(&json!({"msg": format!("opened {dir}/x")}));
     assert_eq!(log["msg"], format!("opened {HOME_MARK}/x"));
 }
+
+#[test]
+fn routes_and_urls_keep_their_home_segment_and_real_home_paths_are_masked() {
+    let home = Home::new(Some("/home/dev"), Some("dev"));
+    for kept in ["https://x.com/home/feed", "myapp://home/settings", "see https://x.com/Users/list"] {
+        assert_eq!(mask_home(kept, &home), kept, "{kept}");
+    }
+    let mut v = json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "/home/alice/.android"});
+    mask_home_in(&mut v, &home);
+    assert_eq!(v, json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "~/.android"}));
+    for (text, want) in [
+        ("/home/alice/.android", "~/.android"),
+        ("/Users/bob/Library/x", "~/Library/x"),
+        ("C:\\Users\\carol\\AppData", "~\\AppData"),
+        ("open /Users/bob/x", "open ~/x"),
+        ("file:///Users/bob/x", "file://~/x"),
+    ] {
+        assert_eq!(mask_home(text, &home), want, "{text}");
+    }
+    // The host's own home goes even from a route field.
+    let mut v = json!({"url": "file:///home/dev/a"});
+    mask_home_in(&mut v, &home);
+    assert_eq!(v["url"], "file://~/a");
+}

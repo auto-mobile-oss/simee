@@ -12,7 +12,7 @@
 //! | `type` | `sendKeys` with one `type` command |
 //! | `key` | `sendKeys` with one `key` command, for the keys it names (letters, Enter, Tab, Escape, Backspace, Delete, arrows) |
 //! | `button` | `pressButton` |
-//! | `launch` (app track) | `launchApp {appId}`; with `restart`, `coldBoot: true` |
+//! | `launch` (app track) | `launchApp {appId}`; `coldBoot: true` unless the call had `restart: false` (`launch` restarts by default) |
 //! | `terminate` (app track) | `terminateApp {appId}` |
 //!
 //! - **Coordinates.** AutoMobile's `tapAt` takes native units: Android pixels as recorded, iOS
@@ -257,7 +257,7 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 return Ok(step("terminateApp", vec![("appId", quote(app))], format!("Terminate {app}"), None));
             }
             let mut fields = vec![("appId", quote(app))];
-            if a.get("restart").and_then(Value::as_bool) == Some(true) {
+            if a.get("restart").and_then(Value::as_bool) != Some(false) {
                 fields.push(("coldBoot", "true".into()));
             }
             Ok(step("launchApp", fields, format!("Launch {app}"), None))

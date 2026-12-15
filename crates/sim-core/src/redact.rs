@@ -263,9 +263,18 @@ fn is_name_byte(b: u8) -> bool {
 /// and any `/Users/<name>`, `/home/<name>` or `<drive>:\Users\<name>`, whoever's it is. What
 /// follows the home (`/Library/...`) stays, so a path still says what it was.
 pub fn mask_home(text: &str, home: &Home) -> String {
+    mask_home_as(text, home, false)
+}
+
+/// [`mask_home`], where `route` says the text is a URL or an in-app route (`/home/feed` is a
+/// screen there, not a home): only the host's own home directory is masked in it.
+fn mask_home_as(text: &str, home: &Home, route: bool) -> String {
     let mut out = text.to_owned();
     if let Some(dir) = &home.dir {
         out = replace_bounded(&out, dir, HOME_MARK);
+    }
+    if route {
+        return out;
     }
     for root in HOME_ROOTS {
         out = mask_root(&out, root);
@@ -307,8 +316,14 @@ fn mask_root(text: &str, root: &str) -> String {
             start = i - 2;
         }
         out.push_str(&rest[..start]);
-        if name == 0 {
-            out.push_str(root);
+        // Inside a URL (`https://x.com/home/feed`, `app://home/x`) or a longer segment, it is no home.
+        let before = &out[..];
+        let mid_url =
+            before.as_bytes().last().is_some_and(|b| is_name_byte(*b) || matches!(b, b'/' | b':')) && !before.ends_with("file://");
+        if name == 0 || mid_url {
+            out.push_str(&rest[start..i + root.len()]);
+            rest = after;
+            continue;
         } else {
             out.push_str(HOME_MARK);
         }
@@ -318,23 +333,36 @@ fn mask_root(text: &str, root: &str) -> String {
     out
 }
 
-/// Every string in `value` (keys too) through [`mask_home`].
+/// Every string in `value` (keys too) through [`mask_home`]; a URL or route field (`url`,
+/// `deep_link`, `route`...) keeps its `/home/feed`, and loses only the host's own home.
 pub fn mask_home_in(value: &mut Value, home: &Home) {
+    mask_home_field(value, home, false);
+}
+
+/// Whether a field's name says its value is a URL or an in-app route.
+fn is_route_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    ["url", "uri", "link", "route", "screen", "destination", "deeplink"].iter().any(|w| k.contains(w))
+}
+
+fn mask_home_field(value: &mut Value, home: &Home, route: bool) {
     match value {
         Value::String(s) => {
             if needs_home_mask(s, home) {
-                *s = mask_home(s, home);
+                *s = mask_home_as(s, home, route);
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| mask_home_in(v, home)),
+        Value::Array(items) => items.iter_mut().for_each(|v| mask_home_field(v, home, route)),
         Value::Object(map) => {
             if map.keys().any(|k| needs_home_mask(k, home)) {
                 *map = std::mem::take(map)
                     .into_iter()
-                    .map(|(k, v)| (if needs_home_mask(&k, home) { mask_home(&k, home) } else { k }, v))
+                    .map(|(k, v)| (if needs_home_mask(&k, home) { mask_home_as(&k, home, false) } else { k }, v))
                     .collect();
             }
-            map.values_mut().for_each(|v| mask_home_in(v, home));
+            for (k, v) in map.iter_mut() {
+                mask_home_field(v, home, route || is_route_key(k));
+            }
         }
         _ => {}
     }

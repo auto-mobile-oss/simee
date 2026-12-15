@@ -174,7 +174,9 @@ fn launches_and_terminations_on_the_app_track_are_steps() {
     let plan = build(&events, &opts(false)).unwrap();
     assert_eq!(plan.steps, 4);
     assert!(
-        plan.yaml.contains("  - tool: launchApp\n    appId: \"com.example\"\n    label: \"Launch com.example\"\n  - tool: tapAt"),
+        plan.yaml.contains(
+            "  - tool: launchApp\n    appId: \"com.example\"\n    coldBoot: true\n    label: \"Launch com.example\"\n  - tool: tapAt"
+        ),
         "{}",
         plan.yaml
     );
@@ -185,4 +187,13 @@ fn launches_and_terminations_on_the_app_track_are_steps() {
     assert!(!plan.skipped.contains_key("install"), "other app events aren't the plan's");
     // A launch alone is a plan.
     assert_eq!(build(&events[..1], &opts(false)).unwrap().steps, 1);
+}
+
+#[test]
+fn launch_restarts_by_default_so_the_step_cold_boots_unless_restart_is_false() {
+    let app = |t, kind: &str, args: Value| Event { track: "app".into(), ..ev(t, None, kind, args) };
+    let yaml = |args: Value| build(&[app(0, "launch", args)], &opts(false)).unwrap().yaml;
+    assert!(yaml(json!({"bundle_id": "a"})).contains("coldBoot: true"), "absent restart restarts");
+    assert!(yaml(json!({"bundle_id": "a", "restart": true})).contains("coldBoot: true"));
+    assert!(!yaml(json!({"bundle_id": "a", "restart": false})).contains("coldBoot"), "restart:false only fronts");
 }
