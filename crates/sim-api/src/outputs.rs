@@ -264,7 +264,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "devices",
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
-            boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
+            remote?: boolean, provider?: string, session?: string, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
     (

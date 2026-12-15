@@ -497,13 +497,13 @@ device can cost money: `{"providers": {"lab": {"kind": "adb", "address": "host:5
 {"kind": "command", "start": ["argv"], "stop": ["argv"]}}}`. The `adb` kind connects to a fixed address
 and disconnects at release; the `command` kind runs `start` (environment `SIMEE_SESSION`) and reads
 `{"id", "address"}` from the last JSON line of its output, and runs `stop` (environment
-`SIMEE_RESERVATION`, `SIMEE_ADDRESS`) at release. Commands are argv arrays, never a shell line, and
+`SIMEE_RESERVATION`, `SIMEE_ADDRESS`) at release. Commands are argv arrays, never a shell line (`adb` is the SDK's, as elsewhere), and
 each is stopped after 120 s. The open reserves, runs `adb connect`, then leases the address; a
 failure after the reservation releases it. The reservation is in the session's record, so a
-restart checks its health (`adb -s <address> get-state`) and a lost device fails the session and
+restart checks its health (`adb -s <address> get-state`; an `offline`, `unauthorized` or missing device gets up to two `adb connect`s first) and a lost device fails the session and
 releases the reservation (`device_lost`), as a lapsed lease does; `session_close` releases it
 and skips the `reset` (the provider's release is the disposition, `provider_release`). `devices`
-lists a hosted device an open session holds with `remote: true` and its `provider`; `sessions`
+lists a hosted device an open session holds as a full device row (the requirement's form factor, a phone when it names none; `available` from the last health check) with `remote: true` and its `provider`; `sessions`
 carries `remote`. One address is one device: a second open of it is `device_cap`. Not yet: pools of
 hosted devices, a provider that reserves several, `bind`, and Google's device streaming (not part
 of this).

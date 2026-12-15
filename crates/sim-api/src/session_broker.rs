@@ -45,7 +45,9 @@ use sim_core::broker::receipt::{
 };
 use sim_core::broker::recovery::{self, Action, DeviceRow, LeaseRow, LeaseState, Liveness, ReleaseOutcome};
 use sim_core::broker::requirement::{Hardware, Requirement, from_automobile_v1};
-use sim_core::platform::Platform;
+use sim_core::device::{DeviceInfo, DeviceState};
+use sim_core::form_factor::FormFactor;
+use sim_core::platform::{AndroidOs, Platform, SubPlatform};
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -93,6 +95,14 @@ struct Record {
 struct Remote {
     provider: String,
     reservation: Reservation,
+    /// Whether the last health check found the device (false when its provider isn't configured
+    /// and nothing could check): the `available` of its `devices` row.
+    #[serde(default = "yes")]
+    available: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The sessions file, under a lock for each change.
@@ -402,7 +412,7 @@ fn open_remote(
             }),
             release: None,
         },
-        remote: Some(Remote { provider: name.to_owned(), reservation }),
+        remote: Some(Remote { provider: name.to_owned(), reservation, available: true }),
     };
     store.update(|rs| rs.push(record.clone()))?;
     Ok(record_json(&record))
@@ -424,8 +434,9 @@ fn record_json(r: &Record) -> Value {
     out
 }
 
-/// The hosted devices open sessions hold, as `devices` rows: marked `remote`, so a client can tell
-/// them from local ones (#4122). Empty without a broker store or a hosted session.
+/// The hosted devices open sessions hold, as `devices` rows: every `DeviceInfo` field, plus `remote`
+/// and `provider`, so a client can tell them from local ones (#4122). The form factor and
+/// sub-platform are the requirement's (a phone when it names none). Empty without a hosted session.
 pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
     let Ok(records) = Store::new(state).read() else { return Vec::new() };
     records
@@ -433,8 +444,24 @@ pub(crate) fn remote_device_rows(state: &Path) -> Vec<Value> {
         .filter(|r| r.state == State::Open)
         .filter_map(|r| {
             let remote = r.remote.as_ref()?;
-            Some(json!({"udid": r.device, "name": r.device, "platform": r.platform, "state": "Booted", "remote": true,
-                "provider": remote.provider, "session": r.session}))
+            let info = DeviceInfo {
+                udid: r.device.clone(),
+                name: r.device.clone(),
+                state: DeviceState::Booted,
+                runtime_id: "remote".into(),
+                device_type_id: "remote".into(),
+                available: remote.available,
+                platform: r.platform,
+                form_factor: Some(r.requirement.form_factor.unwrap_or(FormFactor::Phone)),
+                sub_platform: Some(r.requirement.sub_platform.unwrap_or(SubPlatform::Android(AndroidOs::Mobile))),
+                runner: None,
+                physical: false,
+            };
+            let mut row = serde_json::to_value(info).ok()?;
+            row["remote"] = json!(true);
+            row["provider"] = json!(remote.provider);
+            row["session"] = json!(r.session);
+            Some(row)
         })
         .collect()
 }
@@ -553,14 +580,35 @@ fn recover(t: &mut dyn Methods, store: &Store, providers: &mut dyn Providers, no
     }
     // A hosted device is asked of its provider, not listed: a provider that is no longer
     // configured can't say, and its device counts as there (nothing here can release it either).
+    let mut unreachable: Vec<&str> = Vec::new();
     let lost: Vec<&str> = open
         .iter()
         .filter_map(|r| {
             let remote = r.remote.as_ref()?;
-            let p = providers.get(&remote.provider)?;
+            let Some(p) = providers.get(&remote.provider) else {
+                unreachable.push(r.session.as_str());
+                return None;
+            };
             matches!(p.health(&remote.reservation), Health::Lost(_)).then_some(r.session.as_str())
         })
         .collect();
+    // Each hosted device's `available` follows the last check (the open ones passed it).
+    let stale: Vec<(String, bool)> = open
+        .iter()
+        .filter_map(|r| {
+            let up = !unreachable.contains(&r.session.as_str());
+            r.remote.as_ref().filter(|m| m.available != up).map(|_| (r.session.clone(), up))
+        })
+        .collect();
+    if !stale.is_empty() {
+        store.update(|rs| {
+            for (session, up) in &stale {
+                if let Some(m) = rs.iter_mut().find(|r| &r.session == session).and_then(|r| r.remote.as_mut()) {
+                    m.available = *up;
+                }
+            }
+        })?;
+    }
     let snapshot = recovery::Snapshot {
         leases: open
             .iter()

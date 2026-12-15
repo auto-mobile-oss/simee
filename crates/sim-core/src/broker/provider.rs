@@ -125,12 +125,30 @@ fn connect(host: &mut dyn Host, r: &Reservation) -> Result<(), String> {
     if connected(&out) { Ok(()) } else { Err(format!("adb connect {}: {}", r.address, out.trim())) }
 }
 
-fn health(host: &mut dyn Host, r: &Reservation) -> Health {
+/// How many times a health check reconnects an `offline`, `unauthorized` or missing device
+/// before it counts as lost.
+const RECONNECTS: usize = 2;
+
+fn state(host: &mut dyn Host, r: &Reservation) -> Health {
     match host.run(&adb(&["-s", &r.address, "get-state"]), &[]) {
         Ok(out) if out.trim() == "device" => Health::Up,
         Ok(out) => Health::Lost(format!("adb state `{}`", out.trim())),
         Err(e) => Health::Lost(e),
     }
+}
+
+/// A transport that dropped (`offline`, `unauthorized`, not found) is often back after one more
+/// `adb connect`: try that, bounded, before saying the device is lost.
+fn health(host: &mut dyn Host, r: &Reservation) -> Health {
+    let mut seen = state(host, r);
+    for _ in 0..RECONNECTS {
+        if seen == Health::Up {
+            break;
+        }
+        let _ = connect(host, r);
+        seen = state(host, r);
+    }
+    seen
 }
 
 /// A fixed adb address.
@@ -201,13 +219,20 @@ mod tests {
         log: Rc<RefCell<Vec<Run>>>,
         state: Rc<RefCell<String>>,
         start_out: Rc<RefCell<String>>,
+        /// An `adb connect` brings a dropped device back.
+        revive: Rc<RefCell<bool>>,
     }
 
     impl Host for Fake {
         fn run(&mut self, argv: &[String], env: &[(&str, &str)]) -> Result<String, String> {
             self.log.borrow_mut().push((argv.to_vec(), env.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()));
             match argv.get(1).map(String::as_str) {
-                Some("connect") => Ok(format!("connected to {}\n", argv[2])),
+                Some("connect") => {
+                    if *self.revive.borrow() {
+                        *self.state.borrow_mut() = "device\n".into();
+                    }
+                    Ok(format!("connected to {}\n", argv[2]))
+                }
                 Some("-s") => Ok(self.state.borrow().clone()),
                 _ if argv[0] == "start" => Ok(self.start_out.borrow().clone()),
                 _ => Ok(String::new()),
@@ -253,6 +278,29 @@ mod tests {
         p.release(&r).expect("release twice");
         let log = host.log.borrow();
         assert_eq!(log.iter().filter(|(a, _)| a[1] == "disconnect").count(), 2);
+    }
+
+    #[test]
+    fn health_reconnects_a_dropped_device_before_calling_it_lost() {
+        for dropped in ["offline\n", "unauthorized\n", ""] {
+            let host = Fake::default();
+            *host.state.borrow_mut() = dropped.into();
+            *host.revive.borrow_mut() = true;
+            let mut p = AdbProvider { address: "h:5555".into(), host: host.clone() };
+            let r = p.reserve("s").expect("reserve");
+            assert_eq!(p.health(&r), Health::Up, "{dropped:?}");
+            assert_eq!(host.log.borrow().iter().filter(|(a, _)| a[1] == "connect").count(), 1);
+        }
+        // Healthy: no reconnect. Stubborn: bounded attempts, then lost.
+        let host = Fake::default();
+        *host.state.borrow_mut() = "device\n".into();
+        let mut p = AdbProvider { address: "h:5555".into(), host: host.clone() };
+        let r = p.reserve("s").expect("reserve");
+        assert_eq!(p.health(&r), Health::Up);
+        assert!(host.log.borrow().iter().all(|(a, _)| a[1] != "connect"));
+        *host.state.borrow_mut() = "offline\n".into();
+        assert!(matches!(p.health(&r), Health::Lost(_)));
+        assert_eq!(host.log.borrow().iter().filter(|(a, _)| a[1] == "connect").count(), RECONNECTS);
     }
 
     #[test]

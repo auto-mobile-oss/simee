@@ -12,11 +12,30 @@ use sim_core::broker::provider::{AdbProvider, CommandProvider, Config, Host, Pro
 /// How long one command may run before it is killed and counts as failed.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-pub(super) struct SystemHost;
+/// Runs programs; `adb` is the SDK's platform-tools one when there is one, else the PATH's.
+pub(super) struct SystemHost {
+    adb: std::cell::OnceCell<Option<std::path::PathBuf>>,
+}
+
+impl SystemHost {
+    /// The SDK's adb, resolved the first time a command needs it.
+    fn adb_path(&self) -> Option<&std::path::PathBuf> {
+        self.adb.get_or_init(|| crate::host_android().adb()).as_ref()
+    }
+
+    pub(super) fn new() -> SystemHost {
+        SystemHost { adb: std::cell::OnceCell::new() }
+    }
+}
 
 impl Host for SystemHost {
     fn run(&mut self, argv: &[String], env: &[(&str, &str)]) -> Result<String, String> {
         let (program, args) = argv.split_first().ok_or("an empty command")?;
+        let program = match program.as_str() {
+            "adb" => self.adb_path().map_or_else(|| program.clone(), |adb| adb.to_string_lossy().into_owned()),
+            _ => program.clone(),
+        };
+        let program = &program;
         let mut child = Command::new(program)
             .args(args)
             .envs(env.iter().copied())
@@ -66,8 +85,8 @@ impl Configured {
             .into_iter()
             .map(|(name, spec)| {
                 let p: Box<dyn Provider> = match spec {
-                    Spec::Adb { address } => Box::new(AdbProvider { address, host: SystemHost }),
-                    Spec::Command { start, stop } => Box::new(CommandProvider { start, stop, host: SystemHost }),
+                    Spec::Adb { address } => Box::new(AdbProvider { address, host: SystemHost::new() }),
+                    Spec::Command { start, stop } => Box::new(CommandProvider { start, stop, host: SystemHost::new() }),
                 };
                 (name, p)
             })
@@ -106,9 +125,9 @@ mod tests {
     #[test]
     fn runs_a_program_and_reports_failure_with_stderr() {
         let sh = |s: &str| vec!["/bin/sh".to_owned(), "-c".to_owned(), s.to_owned()];
-        assert_eq!(SystemHost.run(&sh("echo \"$X\""), &[("X", "hi")]).expect("runs"), "hi\n");
-        let e = SystemHost.run(&sh("echo bad >&2; exit 3"), &[]).expect_err("fails");
+        assert_eq!(SystemHost::new().run(&sh("echo \"$X\""), &[("X", "hi")]).expect("runs"), "hi\n");
+        let e = SystemHost::new().run(&sh("echo bad >&2; exit 3"), &[]).expect_err("fails");
         assert!(e.contains("bad") && e.contains('3'), "{e}");
-        assert!(SystemHost.run(&["/no/such/program".to_owned()], &[]).is_err());
+        assert!(SystemHost::new().run(&["/no/such/program".to_owned()], &[]).is_err());
     }
 }

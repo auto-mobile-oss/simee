@@ -454,3 +454,32 @@ fn without_a_provider_a_session_never_touches_one() {
     let old = r#"{"session":"s","owner":"o","device":"d","platform":"android","requirement":{"platform":"android"},"state":"open","expires_at_ms":1,"receipt":{"session":"s","profile":"p","acquisition":null,"release":null}}"#;
     assert!(serde_json::from_str::<Record>(old).expect("old record").remote.is_none());
 }
+
+#[test]
+fn a_hosted_device_row_is_a_full_device_info_marked_remote() {
+    let dir = state_dir("remote-row");
+    let (_, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    let mut p = hosted();
+    p["requirements"]["form_factor"] = json!("tablet");
+    open_with(&mut t, &dir, &mut providers, &p, 1_000).expect("opens");
+    // What `simee list` does with the `devices` rows.
+    let rows = remote_device_rows(&dir);
+    let infos: Vec<DeviceInfo> = serde_json::from_value(Value::Array(rows.clone())).expect("a remote row deserializes as DeviceInfo");
+    assert_eq!(infos.len(), 1);
+    let d = &infos[0];
+    assert_eq!((d.platform, d.available, d.state), (Platform::Android, true, DeviceState::Booted));
+    assert_eq!(d.form_factor, Some(FormFactor::Tablet));
+    assert!(d.sub_platform.is_some());
+    assert_eq!((rows[0]["remote"].as_bool(), rows[0]["provider"].as_str()), (Some(true), Some("lab")));
+    // Without a form factor: a phone. With the provider gone from the config: not available.
+    let dir = state_dir("remote-row-phone");
+    let (_, mut providers) = world();
+    let mut t = Fake::new(&[]);
+    open_with(&mut t, &dir, &mut providers, &hosted(), 1_000).expect("opens");
+    assert_eq!(remote_device_rows(&dir)[0]["form_factor"], "phone");
+    list_with(&mut t, &dir, &mut FakeProviders(None), &json!({}), 2_000).expect("lists");
+    assert_eq!(remote_device_rows(&dir)[0]["available"], false);
+    list_with(&mut t, &dir, &mut providers, &json!({}), 3_000).expect("lists");
+    assert_eq!(remote_device_rows(&dir)[0]["available"], true);
+}
