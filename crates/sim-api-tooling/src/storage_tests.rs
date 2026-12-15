@@ -727,6 +727,19 @@ fn a_pinned_runtime_is_used_and_not_reclaimable_and_a_broken_pin_file_pins_all()
     assert!(avd[0].used_by.is_empty(), "only runtimes");
 }
 
+/// #4172: the default set's devices are listed by its path; `links` is asked of it once, with no
+/// `set`, which would record it as a custom set.
+#[test]
+fn links_are_asked_of_the_default_set_once_and_never_by_its_path() {
+    let home = Path::new("/Users/me");
+    let default = "/Users/me/Library/Developer/CoreSimulator/Devices".to_owned();
+    let farm = "/farm/sims".to_owned();
+    let queries = link_queries(&[default.clone(), farm.clone()], Some(home));
+    assert_eq!(queries, [json!({}), json!({"set": farm})]);
+    assert_eq!(link_queries(&[default], Some(home)), [json!({})]);
+    assert_eq!(link_queries(&[], None), [json!({})]);
+}
+
 #[test]
 fn a_home_scanned_only_for_protection_has_no_stubs_removed() {
     let inv = json!({"avd_homes": [

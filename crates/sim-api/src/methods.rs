@@ -3376,6 +3376,9 @@ pub struct Session {
     /// no-AVD path of `resolve` never asks the host under test (`None` is no simulators there).
     #[cfg(test)]
     pub(crate) fake_simulators: Option<Vec<sim_core::device::DeviceInfo>>,
+    /// The home directory the default device set is under (#4172); `None` reads `$HOME`.
+    #[cfg(test)]
+    pub(crate) fake_home: Option<std::path::PathBuf>,
 }
 
 /// Under test every session is private: the process's own state directory (park ledgers, farm,
@@ -3402,6 +3405,7 @@ impl Default for Session {
             fake_physical: Vec::new(),
             fake_physical_ios: Vec::new(),
             fake_simulators: None,
+            fake_home: None,
         }
     }
 }
@@ -4272,6 +4276,14 @@ fn remember_home(s: &mut Session, method: &str, made: &Value, set: &Result<Optio
         && let Ok(Some(set)) = set
     {
         let set = std::path::Path::new(set);
+        #[cfg(test)]
+        let home = s.fake_home.clone().or_else(|| std::env::var_os("HOME").map(Into::into));
+        #[cfg(not(test))]
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        // The default set is never a custom one, whoever names it (`storage` lists it by path, #4172).
+        if sim_core::device::is_default_device_set(set, home.as_deref()) {
+            return;
+        }
         // One attempt a minute per set, a failed one included (an unwritable state directory).
         let due = s.sets_noted.get(set).is_none_or(|at| at.elapsed() >= SET_NOTE_EVERY);
         if due && set.is_dir() {
@@ -6566,6 +6578,24 @@ pub(crate) mod tests {
         call(&mut s, "devices", &json!({"platform": "android", "set": root.join("typo").display().to_string()})).ok();
         let paths: Vec<_> = sets(&s).into_iter().map(|e| e.path).collect();
         assert_eq!(paths, [custom.canonicalize().expect("real path")]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4172: `storage` and `reclaim` name the default set by its path when they ask `links`; no
+    /// call that does records it.
+    #[test]
+    fn a_call_naming_the_default_set_by_its_path_records_nothing() {
+        let (mut s, root) = android_session("default-set-path");
+        s.fake_state_dir = Some(root.join("state"));
+        s.fake_env_set = Some(None);
+        s.fake_simulators = Some(Vec::new());
+        let default = root.join("home/Library/Developer/CoreSimulator/Devices");
+        std::fs::create_dir_all(&default).expect("default set");
+        let set = default.canonicalize().expect("real path").display().to_string();
+        s.fake_home = Some(root.join("home").canonicalize().expect("real home"));
+        call(&mut s, "devices", &json!({"platform": "android", "set": set})).expect("devices");
+        let recorded = crate::tooling::registry::read(s.fake_state_dir.as_ref().expect("state")).expect("registry").device_sets;
+        assert!(recorded.is_empty(), "{recorded:?}");
         std::fs::remove_dir_all(root).ok();
     }
 
