@@ -823,7 +823,7 @@ impl Recorders {
                     self.media.available()?;
                     // A stock emulator's AVD has no display socket to read frames from: `auto` records by adb.
                     match &target.avd_dir {
-                        Some(dir) if dir.is_dir() && !dir.join("simee").join("display.sock").exists() => {
+                        Some(dir) if dir.is_dir() && !emu_avd::display_link::endpoint(dir).exists() => {
                             Err("this emulator has no simee display socket (it isn't simee's emu)".to_owned())
                         }
                         _ => Ok(()),

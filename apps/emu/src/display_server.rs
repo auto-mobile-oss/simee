@@ -95,6 +95,11 @@ pub fn start(
         }
     };
     remove_stale_rings(&dir);
+    // A deep AVD home is served at a short path (`display_link::endpoint`) in a directory made here.
+    if let Err(e) = display_link::prepare(avd_dir) {
+        eprintln!("emu: display: no display socket: {e}");
+        return None;
+    }
     let endpoint = display_link::endpoint(avd_dir);
     // A socket file is stale after a crash; a pipe is gone with its server.
     #[cfg(unix)]
@@ -102,7 +107,7 @@ pub fn start(
     let listener = match Listener::bind(&endpoint) {
         Ok(listener) => listener,
         Err(e) => {
-            eprintln!("emu: display: can't serve {}: {e}", endpoint.display());
+            eprintln!("emu: display: can't serve {}: {e}{}", endpoint.display(), display_link::length_note(&endpoint));
             return None;
         }
     };
