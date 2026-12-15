@@ -44,7 +44,7 @@ use sim_apple_tooling::runtime_fetch::{self as rf, Cache, Source};
 use sim_apple_tooling::tooling_apply::{self, Gate};
 use sim_core::platform::AppleOs;
 use sim_core::support::Version;
-use sim_core::tooling_policy::{Action, Class};
+use sim_core::tooling_policy::{Action, Class, Mode};
 
 use super::apple_native::{self as native, Catalogs, Miss, Native, Staged};
 use super::change::{Rules, Switch, Timing, ask_fields, clear_with, items_param, result, timing};
@@ -316,10 +316,15 @@ pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     };
     let mut results = Vec::new();
     for (os, version) in &o.releases {
-        // The policy answers before the catalog is asked about a release.
+        // `never` and `ask` answer before the catalog is asked about a release. `auto` can't: its
+        // lock check needs the build, so `stage_one` decides once the catalog names it.
         let rel_id = format!("{}:{version}", os.as_str());
         let action = Action { class: Class::Download, id: &rel_id, revision: None, in_use: None, unreferenced: false };
-        match tooling_apply::gate(rules.decide(v.minute, &action), o.confirm) {
+        let before_catalog = match tooling_apply::gate(rules.decide(v.minute, &action), o.confirm) {
+            Gate::NeedsPerson(_) if rules.policy.mode(Class::Download) == Mode::Auto => Gate::Go { by_policy: true },
+            gate => gate,
+        };
+        match before_catalog {
             Gate::Refused(why) => {
                 results.push(result(&rel_id, "refused", json!({"reason": why})));
                 continue;

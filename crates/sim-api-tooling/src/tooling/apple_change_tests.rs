@@ -686,6 +686,38 @@ mod native_sources {
     }
 
     #[test]
+    fn a_release_under_auto_is_decided_by_the_lock_once_the_catalog_names_its_build() {
+        let server = serve(&image(), false);
+        let w = catalog_world("release-auto", &server);
+        w.set_policy(&json!({"policy": {"download": "auto"}}));
+        let lock = super::super::super::policy::default_lock(&w.state);
+        fs::create_dir_all(lock.parent().expect("dir")).expect("dir");
+        let body = |rev: &str| json!({"version": 1, "packages": [{"id": format!("tvos:{BUILD}"), "revision": rev}]}).to_string();
+        let mut o = opts(json!({"source": "catalog", "items": ["tvos:27.2"]}));
+        o.confirm = false;
+        // The lock pins the build the release resolves to: no prompt.
+        fs::write(&lock, body(BUILD)).expect("lock");
+        let out = stage(&w.view(), &o).expect("stage");
+        assert_eq!(only(&out)["status"], "staged", "{out}");
+        // The lock pins another revision: the build is known by then, and `auto` asks.
+        fs::write(&lock, body("24K999")).expect("lock");
+        fs::remove_dir_all(w.state.join("apple-staged")).expect("unstage");
+        let out = stage(&w.view(), &o).expect("stage");
+        assert_eq!(only(&out)["status"], "needs_confirmation", "{out}");
+    }
+
+    #[test]
+    fn a_release_already_installed_is_skipped_under_ask_with_a_yes() {
+        let server = serve(&image(), false);
+        server.set("/index.plist", catalog(&server.base, image().len(), false).replace(BUILD, "24K150").into_bytes());
+        let w = catalog_world("release-installed", &server);
+        w.set_policy(&json!({"policy": {"download": "ask"}}));
+        let out = stage(&w.view(), &opts(json!({"source": "catalog", "items": ["tvos:27.2"]}))).expect("stage");
+        assert_eq!(only(&out)["status"], "skipped", "{out}");
+        assert!(server.requests().iter().all(|r| r != PATH));
+    }
+
+    #[test]
     fn a_relative_cache_dir_is_refused_on_the_server() {
         let err = stage_options(&json!({"platform": "ios", "cache": "rtcache"})).expect_err("relative");
         assert!(err.contains("absolute"), "{err}");
