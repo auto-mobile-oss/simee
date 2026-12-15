@@ -395,9 +395,9 @@ const WITHHELD: &[(&str, &str, &str)] = &[
         "screenshot",
         "path",
         "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
-         fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
+         fewer bytes. width and height are the full size; a \
          resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
-         take `screen`'s units (width and height; a folded foldable: the guest's layout)",
+         take `screen`'s units (a folded foldable: the guest's layout)",
     ),
     (
         "recording_frame",

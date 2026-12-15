@@ -80,6 +80,7 @@ const IOS_LAUNCH_PARAMS: &[(&str, &str)] = &[
     ("env", "an Android app starts from an intent, with the environment its zygote gives it"),
     ("shaped", "the network shaper is injected into a simulator's processes"),
     ("ui_trace", "the tracer is a library inserted into a simulator's SwiftUI process"),
+    ("wait_alive_ms", "an iOS launch watches the new process; Android's `launch` reports the pid it waits for"),
     ("nav_reader", "the navigation reader is a library inserted into a simulator's UIKit process"),
 ];
 
@@ -1672,7 +1673,9 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
                 return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
             }
-            let usage = opt_u64(p, "usage").ok_or("missing parameter `usage` (a HID usage) or `android_keycode`")? as u32;
+            let usage = opt_u64(p, "usage").ok_or(
+                "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)",
+            )? as u32;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
@@ -2358,7 +2361,7 @@ mod tests {
             let err = run(&mut s, "boot", p.clone()).expect_err("running");
             assert!(err.contains("phone is running") && err.contains("`shutdown` it first"), "{p}: {err}");
         }
-        let err = run(&mut s, "boot_many", json!({"devices": ["phone"], "cores": 2})).expect_err("boot_many");
+        let err = call(&mut s, "boot_many", &json!({"devices": ["phone"], "platform": "android", "cores": 2})).expect_err("boot_many");
         assert!(err.contains("`boot_many` doesn't take `cores`"), "{err}");
         std::fs::remove_dir_all(root).ok();
     }
@@ -3615,6 +3618,20 @@ mod tests {
             run(&mut s, "install", json!({"path": apk, "backend": "stock"})).expect("plain"),
             json!({"installed": [apk], "backend_used": "stock"})
         );
+
+        // A plain install records the build too (#4203), so the next `if_changed` skips it; the
+        // fake's dumpsys is fixed to this package, so this shares the test's record.
+        let before = installs();
+        let first = root.join("first.apk");
+        std::fs::write(&first, crate::install_check::test_apk("com.example.app", b"three")).expect("first");
+        run(&mut s, "install", json!({"path": first, "backend": "stock"})).expect("plain");
+        let again = run(&mut s, "install", json!({"path": first, "if_changed": true, "backend": "stock"})).expect("if_changed");
+        assert_eq!(again["skipped"], true, "{again}");
+        assert_eq!(installs(), before + 1, "only the plain install copied");
+        // Pin: a plain install of another build replaces the record.
+        run(&mut s, "install", json!({"path": apk, "backend": "stock"})).expect("plain other");
+        let out = run(&mut s, "install", json!({"path": first, "if_changed": true, "backend": "stock"})).expect("first again");
+        assert_eq!(out["skipped"], false, "{out}");
         std::fs::remove_dir_all(root).ok();
     }
 

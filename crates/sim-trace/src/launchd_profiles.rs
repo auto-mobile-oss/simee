@@ -397,6 +397,15 @@ pub const SLIM: &[Job] = &[
         CUT3,
         "Biome streams, which no app API reads; Siri and suggestions are off already",
     ),
+    measured(
+        "com.apple.intelligencetasksd",
+        "Apple Intelligence's background maintenance tasks (sets, stream pruning, Spotlight verification): on iOS 27.2 every \
+         task it is handed traps at launch in `XPCPeerRequirement.hasEntitlement`, and launchd respawns it 10 s apart while the \
+         task stays due, slim or not (#3195)",
+        "its crash loop: 3-6 crashes a minute for the first 2-3 minutes after a boot on a device whose daily tasks are due, then \
+         one every few minutes, each a respawn and a host crash report (iOS 27.2, #3195, docs/farm.md)",
+        "Apple Intelligence's maintenance tasks, which crash on iOS 27.2 without it; AutoMobile's catalog-cpu profile cuts it too",
+    ),
 ];
 
 /// The `automobile` profile: what AutoMobile turns off by default in every iOS simulator it creates,
@@ -506,7 +515,7 @@ mod tests {
     #[test]
     fn the_slim_table_passes_its_own_check() {
         assert_eq!(check(SLIM, KEPT), Ok(()));
-        assert_eq!(SLIM.len(), 86);
+        assert_eq!(SLIM.len(), 87);
         // Every entry says what it does and what goes without it; a measured saving is optional
         // (scripts/bench/ios-slim.sh measures one job at a time).
         assert!(SLIM.iter().all(|j| !j.why.is_empty() && !j.breaks.is_empty()));
@@ -560,8 +569,8 @@ mod tests {
         // clone, it booted, settled, passed the AutoMobile harness and read Settings and Maps.
         let tail = ["com.apple.mediaremoted", "com.apple.mobiletimerd", "com.apple.biomed"];
         let labels: [&str; SLIM.len()] = labels(SLIM);
-        assert_eq!(labels[83..], tail);
-        assert!(SLIM[83..].iter().all(|j| !j.saves.is_empty() && !j.breaks.is_empty()));
+        assert_eq!(labels[83..86], tail);
+        assert!(SLIM[83..86].iter().all(|j| !j.saves.is_empty() && !j.breaks.is_empty()));
         assert!(tail.iter().all(|t| KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != *t)));
         // The column's keeps among the untried: app flows (MapKit, background tasks,
         // ManagedConfiguration) and the home screen's icons stay on.
@@ -574,6 +583,25 @@ mod tests {
         ] {
             assert!(SLIM.iter().all(|j| j.label != kept), "{kept}");
         }
+    }
+
+    #[test]
+    fn intelligencetasksd_is_off_so_its_ios_27_2_crash_loop_never_starts() {
+        // #3195: on iOS 27.2 intelligencetasksd traps (`XPCPeerRequirement.hasEntitlement`) on
+        // every background task it is handed, on a default clone as on a slim one, and launchd
+        // respawns it 10 s apart while the task stays due. It is the table's last entry.
+        let job = SLIM.last().expect("a slim table");
+        assert_eq!(job.label, "com.apple.intelligencetasksd");
+        assert!(!job.saves.is_empty() && !job.breaks.is_empty());
+        assert!(KEPT.iter().chain(SLIM_KEPT).all(|k| k.label != job.label));
+        // The scheduler that hands it the task stays on (background tasks are an app flow), and
+        // so do the Apple Intelligence jobs `slim` already cut, beside it.
+        assert!(SLIM.iter().all(|j| j.label != "com.apple.dasd"));
+        for off in ["com.apple.generativeexperiencesd", "com.apple.modelcatalogd", "com.apple.biomed"] {
+            assert!(SLIM.iter().any(|j| j.label == off), "{off}");
+        }
+        // AutoMobile's minimal profile doesn't carry it.
+        assert!(AUTOMOBILE.iter().all(|j| j.label != job.label));
     }
 
     #[test]

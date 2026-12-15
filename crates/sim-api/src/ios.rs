@@ -2580,6 +2580,12 @@ struct TimedStart {
     settled_ms: Option<f64>,
 }
 
+/// `launch`'s parameters in a timed start: no liveness watch, which would sleep inside the timed
+/// window (#4203).
+fn startup_launch_params(restart: bool) -> Value {
+    json!({"restart": restart, "wait_alive_ms": 0})
+}
+
 /// The device's runs of `startup_time`: each prepared as its kind asks ([`sim_core::startup::Kind`]),
 /// from a screen at rest.
 fn startup_runs(
@@ -2598,7 +2604,7 @@ fn startup_runs(
         }
         call(s, method, &sub)
     };
-    let launch = |s: &mut Session, restart: bool| with(s, "launch", json!({"restart": restart})).map(|r| r["pid"].as_i64());
+    let launch = |s: &mut Session, restart: bool| with(s, "launch", startup_launch_params(restart)).map(|r| r["pid"].as_i64());
     // The screen at rest: the app's own pixels have stopped changing, so the next change is the launch's.
     let rest = |s: &mut Session| with(s, "wait_idle", json!({"quiet_ms": 500, "timeout_ms": 15_000})).map(|_| ());
     let (numer, denom) = sim_hostclock::mach_timebase();
@@ -6093,7 +6099,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 insert_library(&mut env, &nav_reader_lib(&d)?)?;
             }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
+            let wait_alive = sim_core::launch::wait_alive_ms(p)?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
+            // An app that dies at once still gets a pid from the service (#4203): watch it.
+            let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
+            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+            if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
+                return Err(sim_core::launch::exited_message(bundle, pid, after));
+            }
             if !nav_reader {
                 return Ok(json!({"pid": pid}));
             }
@@ -6868,6 +6881,17 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_timed_start_launches_without_the_liveness_watch() {
+        // The watch sleeps inside `launch`, before the first sample: it would be in every timed start.
+        for restart in [true, false] {
+            let p = super::startup_launch_params(restart);
+            assert_eq!(p["wait_alive_ms"], 0);
+            assert_eq!(p["restart"], restart);
+            assert_eq!(sim_core::launch::wait_alive_ms(&p), Ok(0));
+        }
+    }
+
+    #[test]
     fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {
         use serde_json::json;
         assert_eq!(super::key_usage(&json!({"usage": 40})), Ok(0x28));
@@ -7271,6 +7295,8 @@ mod tests {
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
                 "wait_for_app_state" => p["state"] = json!("running"),
                 "crash_app" => p["signal"] = json!("SIGABRT"),
+                // Names its app as `app` (`a11y_tree`'s `app` instead picks a window, so every_param has none).
+                "ui_updates" => p["app"] = json!("dev.simee.none"),
                 // A bundle's manifest says whose it is; with none to read, `platform` does.
                 "import" => p["platform"] = json!("ios"),
                 // The host's tools: a platform they refuse stops them before they scan this host.
@@ -7280,6 +7306,7 @@ mod tests {
                 }
                 _ => {}
             }
+            takes_only(method, &mut p);
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             opened.push((*method, seen, result.err().unwrap_or_default()));
@@ -7289,6 +7316,14 @@ mod tests {
 
     // Which methods connect to the service: lists every host checks (`ios_service.rs`, #1612).
     use crate::ios_service::{NO_SERVICE, WHEN_SIMULATORS_RUN};
+
+    /// Keeps the keys of `p` that `method` takes, by the dispatcher's own check (`check_known`, #4204):
+    /// it refuses any other before the call reaches its device, so each call carries its own keys.
+    fn takes_only(method: &str, p: &mut Value) {
+        if let Some(given) = p.as_object_mut() {
+            given.retain(|key, value| crate::schema::check_known(method, &json!({ key.as_str(): value.clone() })).is_ok());
+        }
+    }
 
     /// The parameters every method needs to get as far as its device: a UDID nothing has, so even a
     /// method that reached the real service would find no device.
@@ -7452,6 +7487,7 @@ mod tests {
             let mut s = crate::methods::Session { ios: Session::with_opener(open), fake_env_set: Some(None), ..Default::default() };
             let mut p = json!({"set": SET, "device": UDID, "bundle_id": "com.example.app", "platform": "ios"});
             p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+            takes_only(method, &mut p);
             let result = crate::methods::call(&mut s, method, &p);
             let seen = seen.lock().expect("seen").clone();
             (result, seen)
@@ -8333,7 +8369,7 @@ mod tests {
         // later boot and the device never settles (docs/farm.md).
         let slim = profile("slim").expect("slim");
         assert!(!slim.disabled.contains(&"com.apple.sleepd"));
-        assert_eq!(slim.disabled.len(), 86);
+        assert_eq!(slim.disabled.len(), 87);
         for companion in ["com.apple.companionappd", "com.apple.NPKCompanionAgent", "com.apple.brook.brookcompaniond"] {
             assert!(slim.disabled.contains(&companion), "{companion} stays in: re-applied on every boot");
         }
@@ -8597,7 +8633,7 @@ mod tests {
         com.apple.fitcore com.apple.StatusKitAgent com.apple.avatarsd com.apple.modelcatalogd com.apple.familynotification \
         com.apple.remotemanagementd com.apple.AppSSODaemon com.apple.GSSCred com.apple.finhealthd com.apple.healthcontentd \
         com.apple.ScreenTimeSettingsAgent com.apple.searchd com.apple.fileindexerd com.apple.accessibility.axassetsd \
-        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed";
+        com.apple.amsaccountsd com.apple.mediaremoted com.apple.mobiletimerd com.apple.biomed com.apple.intelligencetasksd";
 
     #[test]
     fn boot_with_the_slim_profile_is_unchanged() {
@@ -8609,7 +8645,7 @@ mod tests {
         let dir = sim_core::scratch::Scratch::new("simee-no-such");
         let missing = dir.join("no-such/disabled.plist");
         let jobs = boot_jobs_from(&missing, slim.disabled);
-        assert_eq!(jobs.len(), 86);
+        assert_eq!(jobs.len(), 87);
         assert!(jobs.iter().zip(SLIM_AT_199.split(' ')).all(|((label, off), want)| label == want && *off));
         assert!(boot_plan(&json!({}), 1, false, none).expect("boot").profile.is_none(), "no profile unless named");
         assert_eq!(
@@ -8710,29 +8746,29 @@ mod tests {
         loaded.push("com.apple.SpringBoard");
         let mut lc = FakeLaunchctl::new(&loaded);
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!(r, Applied { changed: 86, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
-        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (86, 86, 0));
-        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 86);
+        assert_eq!(r, Applied { changed: 87, failed: vec![], not_loaded: vec![], already: 0, kept: vec![] });
+        assert_eq!((lc.count("disable"), lc.count("bootout"), lc.count("enable")), (87, 87, 0));
+        assert!(lc.disabled.values().all(|off| *off) && lc.disabled.len() == 87);
         assert_eq!(lc.loaded.keys().collect::<Vec<_>>(), ["com.apple.SpringBoard"], "only the table's jobs were stopped");
 
         // Applied again on a later boot where nothing came back: two reads, no spawn per job.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("again").0;
-        assert_eq!((r.changed, r.already, r.failed.len()), (86, 86, 0));
+        assert_eq!((r.changed, r.already, r.failed.len()), (87, 87, 0));
         assert_eq!(lc.calls, ["list", "print-disabled system"]);
 
         // Undo enables each of the table's jobs (they run from the next boot) and stops none.
         lc.calls.clear();
         let r = apply_jobs(slim.disabled, true, &mut lc).expect("undone").0;
-        assert_eq!(r.to_json(true), json!({"enabled": 86, "failed": [], "kept": []}));
-        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (86, 0, 0));
+        assert_eq!(r.to_json(true), json!({"enabled": 87, "failed": [], "kept": []}));
+        assert_eq!((lc.count("enable"), lc.count("disable"), lc.count("bootout")), (87, 0, 0));
         assert!(lc.disabled.values().all(|off| !*off));
 
         // A job launchctl refuses is reported, the rest still applied.
         let mut lc = FakeLaunchctl::new(&loaded);
         lc.refuse.push("com.apple.linkd".to_owned());
         let r = apply_jobs(slim.disabled, false, &mut lc).expect("applied").0;
-        assert_eq!((r.changed, r.failed), (85, vec!["com.apple.linkd".to_owned()]));
+        assert_eq!((r.changed, r.failed), (86, vec!["com.apple.linkd".to_owned()]));
     }
 
     #[test]
@@ -8741,7 +8777,7 @@ mod tests {
         let n = slim.disabled.len();
         let mut lc = FakeLaunchctl::new(slim.disabled);
         apply_jobs(slim.disabled, false, &mut lc).expect("applied");
-        // 86 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
+        // 87 labels: 11 batches of disables and 11 of bootouts, never more than 8 at once.
         assert_eq!(lc.batches.iter().sum::<usize>(), 2 * n);
         assert!(lc.batches.iter().all(|b| (1..=LAUNCHCTL_POOL).contains(b)), "{:?}", lc.batches);
         assert_eq!(lc.batches.len(), 2 * n.div_ceil(LAUNCHCTL_POOL));

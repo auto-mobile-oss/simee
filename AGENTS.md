@@ -202,6 +202,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-mcp`: the MCP server behind `simee mcp` (stdio and Streamable HTTP); modules in [crates/sim-mcp/MAP.md](crates/sim-mcp/MAP.md).
 - `apps/simee`: the CLI, a thin front over `sim-api`'s method table; modules in [apps/simee/MAP.md](apps/simee/MAP.md).
 - `apps/emu`: the Android emulator binary, a drop-in for the SDK's `emulator`; modules in [apps/emu/MAP.md](apps/emu/MAP.md).
+- `clients`: official API clients; `methods.json` and each client's wrappers are generated from the method table by `cargo xtask docs`, the connection and errors are written by hand; [docs/clients.md](docs/clients.md).
 - `ondevice`: what runs inside a device: the Android Gradle build (CtrlProxy and the modules imported with it from AutoMobile) and the iOS xcodegen project; Apache-2.0 like the rest of simee (`ondevice/android` imported from AutoMobile, `ondevice/NOTICE`); modules in [ondevice/MAP.md](ondevice/MAP.md).
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `tear`: Tear model tests (seeded action sequences, shrunk counterexamples, replay tokens) against real simee code: locks, queues, the mutation journal, protocol state machines and decoders (separate workspace; run with `scripts/tear.sh test`, never a bare `tear test`, which can run a stale binary; nightly in CI, not on pull requests; [docs/tear.md](docs/tear.md)); modules in [tear/MAP.md](tear/MAP.md).

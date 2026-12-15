@@ -74,10 +74,102 @@ pub fn intent_params(component: &str, p: &Value) -> Value {
     v
 }
 
+/// How long an iOS `launch` watches the new process by default (#4203): an app that dies in its
+/// first moments (a missing scene configuration) is reported, not given a pid.
+pub const DEFAULT_WAIT_ALIVE_MS: u64 = 100;
+
+/// The longest `wait_alive_ms`.
+pub const MAX_WAIT_ALIVE_MS: u64 = 30_000;
+
+/// How often the process is probed during the window.
+pub const ALIVE_STEP_MS: u64 = 25;
+
+/// `wait_alive_ms`: how long to watch a launched process (0 turns the check off).
+pub fn wait_alive_ms(p: &Value) -> Result<u64, String> {
+    match p.get("wait_alive_ms") {
+        None | Some(Value::Null) => Ok(DEFAULT_WAIT_ALIVE_MS),
+        Some(v) => match v.as_u64() {
+            Some(ms) if ms <= MAX_WAIT_ALIVE_MS => Ok(ms),
+            _ => Err(format!("`wait_alive_ms` must be a whole number of milliseconds, 0 to {MAX_WAIT_ALIVE_MS}, not {v}")),
+        },
+    }
+}
+
+/// Watches a launched process for `window_ms`: `alive` is asked about it at once and then every
+/// [`ALIVE_STEP_MS`] (`pause` waits that long). `Some(ms)` is how long after the launch it was
+/// first found gone, `None` that it lived through the window.
+pub fn watch_alive(window_ms: u64, mut alive: impl FnMut() -> bool, mut pause: impl FnMut(u64)) -> Option<u64> {
+    let mut waited = 0;
+    loop {
+        if !alive() {
+            return Some(waited);
+        }
+        if waited >= window_ms {
+            return None;
+        }
+        let step = ALIVE_STEP_MS.min(window_ms - waited);
+        pause(step);
+        waited += step;
+    }
+}
+
+/// The error for an app that exited `after_ms` after launch.
+pub fn exited_message(bundle_id: &str, pid: i32, after_ms: u64) -> String {
+    format!(
+        "`{bundle_id}` (pid {pid}) exited {after_ms} ms after it launched: it died at startup (a crash, or a missing scene \
+         configuration); read `logs` and `crash_reports` for why, or pass `wait_alive_ms: 0` to skip this check"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::intent::Intent;
+
+    #[test]
+    fn wait_alive_reads_milliseconds() {
+        assert_eq!(wait_alive_ms(&json!({})), Ok(DEFAULT_WAIT_ALIVE_MS));
+        assert_eq!(wait_alive_ms(&json!({"wait_alive_ms": null})), Ok(DEFAULT_WAIT_ALIVE_MS));
+        assert_eq!(wait_alive_ms(&json!({"wait_alive_ms": 0})), Ok(0));
+        assert_eq!(wait_alive_ms(&json!({"wait_alive_ms": 30000})), Ok(30_000));
+        for bad in [json!(-1), json!(30001), json!("x"), json!(1.5)] {
+            assert!(wait_alive_ms(&json!({"wait_alive_ms": bad})).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_dies_is_reported_with_when() {
+        let mut probes = 0;
+        let mut slept = 0;
+        let died = watch_alive(
+            500,
+            || {
+                probes += 1;
+                probes <= 3
+            },
+            |ms| slept += ms,
+        );
+        assert_eq!(died, Some(75));
+        assert_eq!(slept, 75);
+        // Dead at the first look: no wait.
+        assert_eq!(watch_alive(500, || false, |_| panic!("no pause")), Some(0));
+    }
+
+    #[test]
+    fn a_process_that_lives_through_the_window_is_alive() {
+        let mut slept = 0;
+        assert_eq!(watch_alive(110, || true, |ms| slept += ms), None);
+        assert_eq!(slept, 110, "the last step is cut to the window");
+        // No window: one look.
+        assert_eq!(watch_alive(0, || true, |_| panic!("no pause")), None);
+    }
+
+    #[test]
+    fn the_exit_message_names_the_app_pid_and_time() {
+        let m = exited_message("com.example.app", 42, 75);
+        assert!(m.contains("`com.example.app` (pid 42) exited 75 ms"), "{m}");
+        assert!(m.contains("wait_alive_ms: 0"), "{m}");
+    }
 
     #[test]
     fn components_resolve_against_the_package() {

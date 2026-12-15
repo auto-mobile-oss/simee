@@ -363,6 +363,16 @@ simee call fold '{"device":"Fold","posture":"half-opened"}'
 simee call ca_debug '{"device":"booted","option":"blended-layers","on":true}'
 ```
 
+`simee call` asks a server; `simee call --in-process` (or `SIMEE_IN_PROCESS=1`) runs the method in the
+command's own process and needs none. A call that names a parameter the method doesn't take is refused with
+the nearest one it does (`"devicee"`: did you mean `device`?) and nothing runs; a key given as `null` counts as
+not given.
+
+A method with no subcommand of its own runs by its hyphenated name, its parameters as flags typed by the
+schema: `simee status-bar --device booted --time 9:41` is `status_bar`. A first bare word is the `device`,
+and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--verbose`, `--set`, `--owner`) go before the method name; after it they are refused, with that said. A command that has nothing to print says what it did
+(`booted <device>`, `erased <device>`, `wrote <path>`, `no devices`).
+
 A command forwards to a matching `simee serve` on that socket when one listens. With
 `SIMEE_AUTOSTART=1` (or `--autostart`), the first command that finds none starts one (detached,
 its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it), so a script of
