@@ -4446,6 +4446,20 @@ mod tests {
     }
 
     #[test]
+    fn kill_sends_the_signal_a_name_means_and_refuses_what_it_cannot_read() {
+        let (mut s, root, adb, _emulator) = session("kill-names");
+        for signal in ["SIGSTOP", "stop", "19"] {
+            assert_eq!(run(&mut s, "kill", json!({"pid": 4321, "signal": signal})), Ok(Value::Null), "{signal}");
+        }
+        assert_eq!(run(&mut s, "kill", json!({"pid": 4321, "signal": "KILL"})), Ok(Value::Null));
+        let err = run(&mut s, "kill", json!({"pid": 4321, "signal": "SIGNOPE"})).expect_err("unknown name");
+        assert!(err.starts_with("unknown signal `SIGNOPE`"), "{err}");
+        let signals: Vec<String> = adb.calls().into_iter().filter(|c| !c.starts_with("shell ps ")).collect();
+        assert_eq!(signals, ["shell kill -19 4321", "shell kill -19 4321", "shell kill -19 4321", "shell kill -9 4321"]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn package_is_bundle_ids_android_alias() {
         let (mut s, root, adb, _emulator) = session("package");
         // `package`, as adb and the `mem_*` replies name it, reaches the app as `bundle_id` does.

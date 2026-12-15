@@ -11,6 +11,7 @@ pub mod a11y_contrast;
 pub mod accessibility;
 pub mod adb_devices;
 pub mod adb_server;
+pub mod device_proc;
 pub use sim_trace::agtrace;
 pub mod android_hw;
 pub mod android_image;
@@ -259,6 +260,7 @@ pub mod share_sheet;
 pub mod shell;
 pub mod shell_error;
 pub mod shot;
+pub mod signal;
 pub mod signpost;
 #[cfg(not(target_family = "wasm"))]
 pub mod signposts;
