@@ -1099,7 +1099,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
+    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null, readable: boolean|null, empty: boolean|null}]"),
     (
         "db_tables",
         "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",

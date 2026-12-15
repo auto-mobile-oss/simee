@@ -131,6 +131,7 @@ mod player;
 mod popout;
 mod prefs_pane;
 mod presentation;
+mod rank;
 mod record;
 mod recordings;
 mod registry;
