@@ -5477,7 +5477,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let (runtime, picked) = match str_param(p, "runtime") {
                 Some(query) => {
                     let os = ios_family(ff);
-                    let found = sim_core::device::resolve_runtime(&runtimes, query, os, type_id)
+                    // A match that doesn't run the type is still used: the service's refusal below
+                    // names the types it does run.
+                    let found = sim_core::device::pick_runtime(&runtimes, query, os, ff, type_id)
+                        .ok()
+                        .or_else(|| sim_core::device::resolve_runtime(&runtimes, query, os, type_id))
                         .ok_or_else(|| sim_core::device::runtime_not_installed(&explained(runtimes.clone(), true), query))?;
                     (
                         found.identifier.clone(),
