@@ -265,10 +265,19 @@ jobs:
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
+      # (#4251). The release is pinned by tag and by commit, and the action checks its binary against
+      # the SHA-256 the commit pins. It only restores: `ci-setup-save` saves, on main, as the last step.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
       - run: scripts/ci/apt-install.sh nasm mold
@@ -285,26 +294,17 @@ jobs:
             scripts/ci/apt-install.sh ffmpeg
           fi
       - uses: ./.github/actions/mold
-      # Every rust-cache entry is saved by main, and only by a job that finished: no
-      # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
-      # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
-      # stays half built until the key next changes, and every run until then compiles the rest.
-      # The workspace crates too (`cache-workspace-crates`), with the commit they were built from in
-      # `cache-directories`: every job restoring the `linux` entry names that same path, since the
-      # paths are part of an entry's version.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          shared-key: linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-workspace-crates: true
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
+      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
+      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
+      # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -353,11 +353,11 @@ jobs:
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       # (The pull_request clause is temporary: it measures the trim on a restored entry.)
       - name: Trim target before the cache saves it
-        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' || github.event_name == 'pull_request'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.deps != 'hit' || github.event_name == 'pull_request'
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
-          bin=$(scripts/ci/ci-setup-bin.sh "$RUNNER_TEMP/ci-setup")
+          bin=ci-setup
           du -sm target | sed 's/^/target before the trim, MB: /'
           cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
           RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
@@ -365,6 +365,15 @@ jobs:
           cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/ci-setup-save
+        with:
+          toolchain: ${{ steps.setup.outputs.toolchain }}
+          toolchain-key: ${{ steps.setup.outputs.toolchain-key }}
+          toolchain-path: ${{ steps.setup.outputs.toolchain-path }}
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
 
   # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
   # the selection so both are off: the tests of a build without them (`--no-default-features`,
@@ -379,11 +388,18 @@ jobs:
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # `linux`'s entry (same prefix and paths), restored and never saved.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # `linux`'s linker, so the key below is its entry's.
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+      # `linux`'s linker.
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
       - uses: ./.github/actions/mold
@@ -398,11 +414,6 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
@@ -435,12 +446,15 @@ jobs:
       # report step's drop loses the counters of every process that wrote or tried to write there.
       LLVM_PROFILE_FILE_NAME: "simee-%8m.profraw"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Checkout and toolchain only: its dependency cache stays rust-cache's. `ci-setup prune` needs
+      # the job's cargo commands run again as JSON, and `cargo llvm-cov` has no such mode here, so an
+      # entry saved after a partial restore would keep the crates it no longer uses; rust-cache
+      # cleans them.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          components: llvm-tools-preview
+          skip: deps
+      # Added to the restored toolchain on every run; `linux` is the job that saves the toolchain.
+      - run: rustup component add llvm-tools-preview
       # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
@@ -545,18 +559,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-kvm-arm64-smoke-
       - run: scripts/ci/apt-install.sh qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
         timeout-minutes: 10
-      - uses: ./.github/actions/rust-toolchain
       - run: rustup target add aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          shared-key: kvm-arm64-smoke
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
@@ -564,16 +574,22 @@ jobs:
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       # (The pull_request clause is temporary: it measures the trim on a restored entry.)
       - name: Trim target before the cache saves it
-        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' || github.event_name == 'pull_request'
+        if: github.ref == 'refs/heads/main' && steps.setup.outputs.deps != 'hit' || github.event_name == 'pull_request'
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
-          bin=$(scripts/ci/ci-setup-bin.sh "$RUNNER_TEMP/ci-setup")
+          bin=ci-setup
           du -sm target | sed 's/^/target before the trim, MB: /'
           cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci --message-format=json -- -D warnings > "$m.json"
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
+      - if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/ci-setup-save
+        with:
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
       - if: always()
         run: |
           log=~/.cache/simee/kvm-smoke/last.log

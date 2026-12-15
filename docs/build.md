@@ -224,6 +224,40 @@ since. A root `Cargo.toml` change that leaves the key alone (one that week) keep
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
 HTML exists, and rust-cache deletes it.
 
+## ci-setup in the Linux jobs (#4251)
+
+`linux`, `linux-tls-off`, `kvm-arm64-smoke` and `mac-cross-lint` start with
+[tinkworks/ci-setup](https://github.com/tinkworks/ci-setup): one step that fetches the commit,
+restores the pinned toolchain and restores the dependency cache at the same time, where
+`actions/checkout`, the rustup install and rust-cache ran one after another (26 to 34 s before the
+build). `linux-coverage` uses it for the checkout and toolchain only (`skip: deps`) and keeps
+rust-cache for its dependencies: `ci-setup prune` needs each cargo command run again as JSON and
+`cargo llvm-cov` has no such mode here. The self-hosted Mac and Windows jobs and the nightly's
+Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, with no Windows).
+
+- **Pin.** `tinkworks/ci-setup@<commit> # v0.3.4`: the commit the tag names, whose `binary.json`
+  holds the SHA-256 of the binary the action runs (and of the one `scripts/ci/ci-setup-bin.sh`
+  downloads, if it is still used). A release is a change to the pin, checked by CI.
+- **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
+  and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
+  under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
+  finished, as with rust-cache.
+- **Key.** `deps-<OS>-<arch>-<name>-<hash of every Cargo.toml, Cargo.lock, .cargo/config.toml and
+  rust-toolchain.toml>`: `<name>` is `linux` for `linux` and `linux-tls-off`, which share an entry
+  (the same `deps-path`, stamp directory included), `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
+  also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
+  linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
+  new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
+- **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
+  save mode is main with `deps != 'hit'`.
+- **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
+  JSON (everything is fresh, nothing builds), no longer use: an entry saved after a partial restore
+  would keep the crates of the lockfile and features before.
+- **Toolchain with a target.** `mac-cross-lint` keeps its own toolchain entry, `toolchain-<OS>-<arch>-cross-`,
+  with `aarch64-apple-darwin` added after a miss and saved, so a hit has the target and a run does
+  not call `rustup target add`. A job that cross-checks another target (#4219) takes the same
+  steps with its own prefix.
+
 Checked locally (macOS, `--profile ci`, 2026-12-08) in a scratch clone: build `simee-api` at
 7ec2f3a, record it, check out 198001e (two `crates/sim-api` files), date every file as checkout
 does and run the script: `cargo build -p simee-api -v` reports only `simee-api` dirty
