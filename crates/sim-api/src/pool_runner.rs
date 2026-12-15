@@ -2,8 +2,8 @@
 //! method table, and `pools`, the read of each pool's members and what the policy plans next.
 //!
 //! - A pool is a file, `<state dir>/broker/pools/<name>.json` ([`PoolConfig`]); its members are
-//!   kept in `<state dir>/broker/pool-members/<name>.json` ([`Book`]). `pool_set` (#2466) will
-//!   write the first; until then it is written by hand.
+//!   kept in `<state dir>/broker/pool-members/<name>.json` ([`Book`]). `pool_set` (#2466) writes
+//!   the first, atomically, and `pool_delete` removes both once no member is assigned.
 //! - [`run_pass`] is one pass: it refreshes the members from `devices`, reads the host verdict
 //!   and the farm's ceiling from `farm_status`, asks the policy for actions and carries them
 //!   out through [`Methods`] (`boot_many` with `admission: "refuse"`, `park`, `unpark`,
@@ -28,7 +28,7 @@ use sim_core::broker::pool_state::{Book, PoolConfig, valid_name};
 use crate::methods::Session;
 use crate::params::str_param;
 
-pub(crate) const METHODS: &[&str] = &["pools", "pool_run"];
+pub(crate) const METHODS: &[&str] = &["pools", "pool_run", "pool_set", "pool_delete"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -330,14 +330,21 @@ fn load_book(state: &Path, name: &str) -> Result<Book, String> {
     }
 }
 
-fn save_book(state: &Path, name: &str, book: &Book) -> Result<(), String> {
-    let path = book_path(state, name);
-    let dir = path.parent().ok_or("no directory for the pool's members")?;
+/// Writes `text` to `path` through a temp file beside it and a rename, so a reader sees the old
+/// file or the new one, never half of it.
+fn write_atomic(path: &Path, text: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or_else(|| format!("{} has no directory", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let tmp = path.with_extension(format!("json.{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let text = serde_json::to_vec_pretty(book).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("can't write {}: {e}", path.display()))
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        std::fs::remove_file(&tmp).ok();
+        format!("can't write {}: {e}", path.display())
+    })
+}
+
+fn save_book(state: &Path, name: &str, book: &Book) -> Result<(), String> {
+    write_atomic(&book_path(state, name), &serde_json::to_vec_pretty(book).map_err(|e| e.to_string())?)
 }
 
 /// The names of the pools with a file, sorted; or just `only`.
@@ -416,6 +423,79 @@ pub(crate) fn run(t: &mut dyn Methods, state: &Path, only: Option<&str>, now: u6
     Ok(json!({"passes": out}))
 }
 
+/// `pool_set`: checks the pool's settings and writes `<state dir>/broker/pools/<name>.json`,
+/// replacing the pool's file; its members stay as the book has them.
+pub(crate) fn set(state: &Path, name: &str, settings: &Value) -> Result<Value, String> {
+    let (config, text) = PoolConfig::render(name, settings)?;
+    let path = pools_dir(state).join(format!("{name}.json"));
+    // Not while a `pool_run` or `pool_delete` works on the pool.
+    let _held = lock_pool(state, name)?;
+    let created = !path.exists();
+    write_atomic(&path, text.as_bytes())?;
+    Ok(json!({"name": name, "created": created, "path": path.display().to_string(), "pool": config.to_json()}))
+}
+
+/// `pool_delete`: shuts down the pool's idle members and removes its config and book. Refused
+/// without `confirm: true`, and while any member is assigned (nothing is shut down then). The
+/// pass lock is held throughout, so a `pool_run` can't boot into the pool being deleted; the lock
+/// file stays. A shutdown that fails stops the delete with the files kept, to try again.
+pub(crate) fn delete(t: &mut dyn Methods, state: &Path, name: &str, confirm: bool) -> Result<Value, String> {
+    if !valid_name(name) {
+        return Err(format!("`{name}` isn't a pool name"));
+    }
+    if !confirm {
+        return Err(format!("pool_delete removes pool `{name}` and shuts down its idle members: pass confirm: true"));
+    }
+    let config_path = pools_dir(state).join(format!("{name}.json"));
+    // A book alone (its config already gone) is a pool left half deleted: deleting finishes it.
+    if !config_path.exists() && !book_path(state, name).exists() {
+        return Err(format!("no pool `{name}` ({} doesn't exist)", config_path.display()));
+    }
+    let _held = lock_pool(state, name)?;
+    let mut book = load_book(state, name)?;
+    let assigned: Vec<&str> =
+        book.members.iter().filter(|r| r.member.state == MemberState::Assigned).map(|r| r.member.id.as_str()).collect();
+    if !assigned.is_empty() {
+        return Err(format!("pool `{name}` still has assigned members ({}): close their sessions first", assigned.join(", ")));
+    }
+    // A lease another owner holds (a session's) on any member refuses the delete before anything drains.
+    // A lost member's device is gone from the host, so its lease can't be read and nobody holds it.
+    for r in book.members.iter().filter(|r| !r.member.lost) {
+        if let Some(holder) = leased_by_other(t, name, &r.member.id) {
+            return Err(format!("{} is leased by {holder}: nothing shut down, pool `{name}` kept", r.member.id));
+        }
+    }
+    let owner = owner_name(name);
+    let drain: Vec<String> = book
+        .members
+        .iter()
+        .filter(|r| matches!(r.member.state, MemberState::Idle | MemberState::Warming) && !r.member.lost)
+        .map(|r| r.member.id.clone())
+        .collect();
+    let mut shut_down = Vec::new();
+    for id in drain {
+        match t.call("shutdown", &json!({"device": id, "owner": owner})) {
+            Ok(_) => {
+                book.remove(&id);
+                shut_down.push(id);
+            }
+            Err(e) => {
+                save_book(state, name, &book)?;
+                return Err(format!("shutdown {id}: {e} (pool `{name}` kept)"));
+            }
+        }
+    }
+    let mut removed = Vec::new();
+    for path in [config_path, book_path(state, name)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed.push(path.display().to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("can't remove {}: {e}", path.display())),
+        }
+    }
+    Ok(json!({"name": name, "shut_down": shut_down, "removed": removed}))
+}
+
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -426,6 +506,27 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     match method {
         "pools" => pools(s, &state, name, unix_now()),
         "pool_run" => run(s, &state, name, unix_now()),
+        "pool_set" => {
+            let name = name.ok_or("missing parameter `name`")?;
+            if p.get("platform").is_none_or(Value::is_null) {
+                return Err("missing parameter `platform`: `android` or `ios`".to_owned());
+            }
+            let mut settings = p.clone();
+            if let Some(fields) = settings.as_object_mut() {
+                // The name, and the `set` and `owner` the front ends add to every call (a device
+                // set and a lease owner, not pool settings); anything else unknown is the caller's mistake and `render` says so.
+                for injected in ["name", "set", "owner"] {
+                    fields.remove(injected);
+                }
+            }
+            set(&state, name, &settings)
+        }
+        "pool_delete" => {
+            let name = name.ok_or("missing parameter `name`")?;
+            let confirm =
+                p.get("confirm").and_then(Value::as_bool).ok_or("missing parameter `confirm`: pass `confirm: true` to delete the pool")?;
+            delete(s, &state, name, confirm)
+        }
         other => Err(format!("unknown pool method `{other}`")),
     }
 }
@@ -447,6 +548,8 @@ mod tests {
         broken: BTreeSet<String>,
         /// Device id to the owner of its lease.
         leases: BTreeMap<String, String>,
+        /// Devices whose lease status errors, as for one the host no longer has.
+        lease_errors: BTreeSet<String>,
         verdict: &'static str,
         ceiling: Option<u64>,
         calls: Vec<(String, Value)>,
@@ -458,6 +561,7 @@ mod tests {
                 devices: BTreeMap::new(),
                 broken: BTreeSet::new(),
                 leases: BTreeMap::new(),
+                lease_errors: BTreeSet::new(),
                 verdict: "admit",
                 ceiling: None,
                 calls: Vec::new(),
@@ -494,6 +598,9 @@ mod tests {
                     Ok(Value::Null)
                 }
                 "device_lease" => {
+                    if self.lease_errors.contains(params["device"].as_str().expect("device")) {
+                        return Err("no such device".to_owned());
+                    }
                     let holder = self.leases.get(params["device"].as_str().expect("device"));
                     Ok(json!({"held": holder.is_some(), "holder": holder.map(|o| json!({"owner": o}))}))
                 }
@@ -743,6 +850,184 @@ mod tests {
         assert_eq!(after["pools"][0]["next"], json!([]));
         assert!(pools(&mut t, &dir, Some("nope"), 0).is_err());
         assert!(pools(&mut t, &dir, Some("../x"), 0).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    /// `pool_set` through the method table, where the dispatcher adds its own parameters (#4185).
+    #[test]
+    fn pool_set_through_the_method_table_creates_a_pool_and_reaches_validation() {
+        let state = crate::isolate_for_tests();
+        let mut s = crate::methods::Session::default();
+        let name = format!("tbl{}", std::process::id());
+        // The CLI adds `set` (`""` by default) and `--owner` to every call (`with_set`,
+        // `with_owner`); they aren't pool settings.
+        let set = state.join("set");
+        std::fs::create_dir_all(&set).expect("a device set");
+        let base =
+            json!({"name": name, "set": set, "owner": "ci", "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
+        for injected in [json!(""), json!(set)] {
+            let mut p = base.clone();
+            p["set"] = injected;
+            crate::methods::call(&mut s, "pool_set", &p).expect("pool_set");
+        }
+        let made = crate::methods::call(&mut s, "pool_set", &base).expect("pool_set");
+        assert_eq!(made["created"], false, "{made}");
+        assert!(pools_dir(&state).join(format!("{name}.json")).is_file());
+        let listed = crate::methods::call(&mut s, "pools", &json!({"name": name})).expect("pools");
+        assert_eq!(listed["pools"][0]["name"], json!(name), "{listed}");
+
+        let mut with = |k: &str, v: Value| {
+            let mut p = base.clone();
+            p[k] = v;
+            crate::methods::call(&mut s, "pool_set", &p).expect_err(k)
+        };
+        assert!(with("max", json!(0)).contains("below warm_min"));
+        assert!(with("candidates", json!(["a", "a"])).contains("listed twice"));
+        assert!(with("bogus", json!(1)).contains("unknown setting `bogus`"));
+        let bad = json!({"name": "../x", "set": set, "platform": "android", "candidates": ["a"]});
+        crate::methods::call(&mut s, "pool_set", &bad).expect_err("bad name");
+
+        crate::methods::call(&mut s, "pool_delete", &json!({"name": name, "confirm": true})).expect("pool_delete");
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("simee-pool-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        dir
+    }
+
+    #[test]
+    fn pool_set_writes_a_file_pools_and_pool_run_read() {
+        let dir = scratch("set");
+        let set_it = |v: Value| set(&dir, "p", &v);
+        let made = set_it(json!({"platform": "android", "warm_min": 2, "max": 3, "candidates": ["a", "b", "c"]})).expect("set");
+        assert_eq!((made["created"].as_bool(), made["pool"]["warm_min"].as_u64()), (Some(true), Some(2)));
+        let again = set_it(json!({"platform": "android", "warm_min": 1, "candidates": ["a", "b"]})).expect("set again");
+        assert_eq!(again["created"], false, "a second set replaces the file");
+        let mut t = Fake::new();
+        let listed = pools(&mut t, &dir, Some("p"), 0).expect("pools");
+        assert_eq!((listed["pools"][0]["warm_min"].as_u64(), listed["pools"][0]["max"].clone()), (Some(1), Value::Null));
+        let ran = run(&mut t, &dir, Some("p"), 10).expect("run");
+        assert_eq!(ran["passes"][0]["booted"], json!(["a"]));
+        // No temp file is left beside the config.
+        let leftovers: Vec<_> = std::fs::read_dir(pools_dir(&dir)).expect("dir").filter_map(Result::ok).collect();
+        assert_eq!(leftovers.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_set_refuses_a_bad_pool_and_writes_nothing() {
+        let dir = scratch("set-bad");
+        for (name, v) in [
+            ("p", json!({"platform": "tv"})),
+            ("p", json!({"platform": "ios", "idle_ttl_s": 0})),
+            ("p", json!({"platform": "ios", "warm_min": 2, "max": 1})),
+            ("P", json!({"platform": "ios"})),
+            ("../x", json!({"platform": "ios"})),
+        ] {
+            assert!(set(&dir, name, &v).is_err(), "{name} {v}");
+        }
+        assert!(!pools_dir(&dir).exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn pool_with_members(dir: &Path, states: &[(&str, MemberState)]) -> Book {
+        set(dir, "p", &json!({"platform": "android", "candidates": ["a", "b", "c"]})).expect("set");
+        let mut book = Book::default();
+        for (id, st) in states {
+            book.add(id, Platform::Android);
+            book.get_mut(id).expect("member").member.state = *st;
+        }
+        save_book(dir, "p", &book).expect("book");
+        book
+    }
+
+    #[test]
+    fn pool_delete_refuses_while_a_member_is_assigned() {
+        let dir = scratch("del-assigned");
+        pool_with_members(&dir, &[("a", MemberState::Idle), ("b", MemberState::Assigned)]);
+        let mut t = Fake::new();
+        let err = delete(&mut t, &dir, "p", true).expect_err("refused");
+        assert!(err.contains("assigned") && err.contains('b'), "{err}");
+        assert!(t.called("shutdown").is_empty(), "nothing is drained when the delete is refused");
+        assert!(pools_dir(&dir).join("p.json").exists() && book_path(&dir, "p").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_drains_the_idle_members_and_removes_the_files() {
+        let dir = scratch("del");
+        pool_with_members(&dir, &[("a", MemberState::Idle), ("b", MemberState::Idle), ("c", MemberState::Quarantined)]);
+        let mut t = Fake::new();
+        let err = delete(&mut t, &dir, "p", false).expect_err("needs confirm");
+        assert!(err.contains("confirm"), "{err}");
+        assert!(t.calls.is_empty());
+        let out = delete(&mut t, &dir, "p", true).expect("deleted");
+        assert_eq!(out["shut_down"], json!(["a", "b"]));
+        let shut: Vec<_> =
+            t.called("shutdown").iter().map(|p| (p["device"].as_str().unwrap_or(""), p["owner"].as_str().unwrap_or(""))).collect();
+        assert_eq!(shut, [("a", "pool:p"), ("b", "pool:p")]);
+        assert!(!pools_dir(&dir).join("p.json").exists() && !book_path(&dir, "p").exists());
+        assert!(book_path(&dir, "p").with_extension("lock").exists(), "the lock file stays");
+        assert!(delete(&mut t, &dir, "p", true).is_err(), "already gone");
+        assert!(pools(&mut t, &dir, None, 0).expect("pools")["pools"].as_array().expect("list").is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_refuses_a_leased_member_before_draining_any() {
+        let dir = scratch("del-leased");
+        pool_with_members(&dir, &[("a", MemberState::Idle), ("b", MemberState::Idle)]);
+        let mut t = Fake::new();
+        t.leases.insert("b".into(), "session:s1".into());
+        let err = delete(&mut t, &dir, "p", true).expect_err("leased");
+        assert!(err.contains("b is leased by session:s1"), "{err}");
+        assert!(t.called("shutdown").is_empty(), "a is idle and free, but nothing drains");
+        assert!(pools_dir(&dir).join("p.json").exists() && load_book(&dir, "p").expect("book").members.len() == 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_finishes_a_pool_whose_config_is_gone_and_pool_set_waits_for_the_lock() {
+        let dir = scratch("del-book");
+        pool_with_members(&dir, &[("a", MemberState::Idle)]);
+        std::fs::remove_file(pools_dir(&dir).join("p.json")).expect("remove config");
+        let mut t = Fake::new();
+        assert_eq!(delete(&mut t, &dir, "p", true).expect("deleted")["shut_down"], json!(["a"]));
+        assert!(!book_path(&dir, "p").exists());
+        let held = lock_pool(&dir, "p").expect("lock");
+        assert!(set(&dir, "p", &json!({"platform": "ios"})).expect_err("busy").contains("busy"));
+        drop(held);
+        assert!(set(&dir, "p", &json!({"platform": "ios"})).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_ignores_a_lost_member_whose_lease_cant_be_read() {
+        let dir = scratch("del-lost");
+        let mut book = pool_with_members(&dir, &[("a", MemberState::Idle), ("gone", MemberState::Idle)]);
+        book.get_mut("gone").expect("gone").member.lost = true;
+        save_book(&dir, "p", &book).expect("book");
+        let mut t = Fake::new();
+        t.lease_errors.insert("gone".into());
+        let out = delete(&mut t, &dir, "p", true).expect("deleted");
+        assert_eq!(out["shut_down"], json!(["a"]), "the lost device needs no shutdown");
+        assert!(!pools_dir(&dir).join("p.json").exists() && !book_path(&dir, "p").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_delete_waits_for_a_running_pass_and_for_other_owners_leases() {
+        let dir = scratch("del-busy");
+        pool_with_members(&dir, &[("a", MemberState::Idle)]);
+        let mut t = Fake::new();
+        let held = lock_pool(&dir, "p").expect("lock");
+        let err = delete(&mut t, &dir, "p", true).expect_err("busy");
+        assert!(err.contains("busy"), "{err}");
+        drop(held);
+        t.leases.insert("a".into(), "session:x".into());
+        let err = delete(&mut t, &dir, "p", true).expect_err("leased");
+        assert!(err.contains("leased by session:x"), "{err}");
+        assert!(t.called("shutdown").is_empty() && pools_dir(&dir).join("p.json").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

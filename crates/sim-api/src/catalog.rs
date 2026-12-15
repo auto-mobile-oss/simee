@@ -98,6 +98,11 @@ pub fn effect(method: &str) -> Option<Effect> {
         // except `ui_updates {relaunch: true}`, which terminates an untraced app and launches it again
         // (`call_effect`).
         "ui_updates" | "a11y_tree" | "a11y_element" => Read,
+        // The same read, and a baseline file of simee's own that only `mode: record` writes (#672).
+        "a11y_audit" => Read,
+        // An in-device `log stream` read into the server and kept as a record of simee's own, as
+        // `frame_stats` reads: nothing on the device changes (#3305).
+        "signposts" => Read,
         // ART's method tracing of the app for the window: a profiler on the app, nothing kept on the device.
         "method_trace" => Read,
         // Samples the vCPUs from the hypervisor: nothing changes in the guest but kptr_restrict,
@@ -170,6 +175,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "tooling_sdk" => Set,
         // Downloads into the SDK's download area and unpacks beside the install: nothing in use changes (#862).
         "tooling_stage" | "tooling_install" => Act,
+        // `list` reads, `install` downloads, a `remove` run deletes (`call_effect`).
+        "tooling_images" => Destroy,
         // They replace installed packages (the old copy is kept for a week, then deleted).
         "tooling_apply" | "tooling_rollback" => Danger,
         // The plan reads; a run deletes (`call_effect`). Its candidates are idle, unreferenced and unpinned.
@@ -187,12 +194,13 @@ pub fn effect(method: &str) -> Option<Effect> {
         "golden_list" => Read,
         "reclaim" => Destroy,
         "tooling_setup" => Danger,
-        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's `DEVELOPER_DIR`.
-        "tooling_xcode" => Set,
+        // simee's own Xcode pin (#866): a read with no parameters; setting it changes only simee's and its children's
+        // `DEVELOPER_DIR` (`call_effect`: Set). `action: remove` moves an Xcode to the Trash (#3662), so the method is Destroy.
+        "tooling_xcode" => Destroy,
         "perf_baseline" => Destroy,
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "form_factors" | "devices" | "runtimes"
-        | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "apps"
-        | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "form_factors" | "devices"
+        | "runtimes" | "device_types" | "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats"
+        | "apps" | "ca_debug_state" | "logs" | "app_info" | "tasks" | "users" | "getprop" | "processes" | "connections" | "traffic"
         | "containers" | "ls" | "read" | "du" | "crash_reports" | "failures_watch" | "logs_watch" | "info" | "defaults_read"
         | "network_state" | "network_flows" | "network_env" | "audio_state" | "settle" | "admission_check" | "camera_sources"
         | "camera_links" | "links" | "link_status" => Read,
@@ -210,7 +218,14 @@ pub fn effect(method: &str) -> Option<Effect> {
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
+        // Reads the clip files and `docs/benchmarks.md`; nothing is written or rendered (#3605).
+        "demo_list" => Read,
+        // Writes the video at `out`; reads the clip and draws on the host's CPU (#3605).
+        "demo_render" => Act,
         "pool_run" => Act,
+        // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
+        "pool_set" => Set,
+        "pool_delete" => Destroy,
         // `sessions` reads the store; opening takes a lease and may boot, closing resets the device (#3434).
         "sessions" => Read,
         "session_open" | "session_close" => Act,
@@ -332,8 +347,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "location_route" | "motion_trace" => Act,
         "create" | "boot" | "boot_many" | "clone" | "rename" | "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key"
         | "open_url" | "install" | "memory_warning" | "biometric" | "rotate" | "rotary" | "watch_gesture" | "remote_swipe" | "xr"
-        | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "contrast_check" | "import"
-        | "car_start" | "car_prepare" => Act,
+        | "touchpad" | "select" | "stylus" | "pointer" | "vision" | "vehicle" | "audio_capture_stop" | "audio_synthesize"
+        | "contrast_check" | "import" | "car_start" | "car_prepare" => Act,
         // Several fingers at once, a drag along a path, and a drag and drop (#1176).
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Act,
         // Restarts backboardd and SpringBoard (#1177): the app in front goes to the background, as with home.
@@ -421,8 +436,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_sdk" && !crate::tooling::sdk::sets(params) {
         return Some(Effect::Read);
     }
-    if method == "tooling_xcode" && !crate::tooling::xcode_sets(params) {
-        return Some(Effect::Read);
+    if method == "tooling_xcode" {
+        if !crate::tooling::xcode_sets(params) {
+            return Some(Effect::Read);
+        }
+        // Pinning and unpinning (no `action`) is simee's own state; a remove keeps the method's Destroy.
+        if params.get("action").is_none_or(serde_json::Value::is_null) {
+            return Some(Effect::Set);
+        }
     }
     // `recording` reads a manifest; with `keep` it pins or unpins the recording, with `label` it names it.
     if method == "recording" && ["keep", "label"].iter().any(|k| params.get(k).is_some_and(|v| !v.is_null())) {
@@ -511,6 +532,15 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "tooling_cleanup" && !crate::tooling::cleanup::executes(params) {
         return Some(Effect::Read);
     }
+    if method == "tooling_images" {
+        let action = params.get("action").and_then(serde_json::Value::as_str);
+        if !crate::tooling::images::changes(params) {
+            return Some(Effect::Read);
+        }
+        if action == Some("install") {
+            return Some(Effect::Act);
+        }
+    }
     if method == "reclaim" && !crate::storage::executes(params) {
         return Some(Effect::Read);
     }
@@ -531,7 +561,14 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
 pub fn open_world(method: &str) -> bool {
     matches!(
         method,
-        "open_url" | "stream_start" | "tooling_check" | "tooling_stage" | "tooling_install" | "tooling_apply" | "tooling_setup"
+        "open_url"
+            | "stream_start"
+            | "tooling_check"
+            | "tooling_stage"
+            | "tooling_install"
+            | "tooling_images"
+            | "tooling_apply"
+            | "tooling_setup"
     )
 }
 
@@ -619,23 +656,23 @@ impl Group {
 pub fn group(method: &str) -> Option<Group> {
     use Group::*;
     Some(match method {
-        "help" | "identity" | "host" | "doctor" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling" | "scene_get"
-        | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
+        "help" | "identity" | "host" | "doctor" | "devtools" | "devices_usage" | "memory_sample" | "farm_status" | "farm_ceiling"
+        | "scene_get" | "scene_set" | "scene_describe" | "scene_render" | "scene_locate" | "scene_tap" | "scene_play" | "scene_record"
         | "tooling_inventory" | "tooling_check" | "tooling_policy" | "tooling_pin" | "tooling_stage" | "tooling_install"
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
-        | "tooling_sdk" | "storage" | "reclaim" | "storage_mark" => Host,
+        | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
         | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
         | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
-        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "contrast_check" | "logs"
-        | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "method_trace" | "observe" | "watch" | "observe_stop"
-        | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare" | "screen_compare" | "gym_check" => {
-            Observe
-        }
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "pool_run" | "session_open" | "session_close" | "sessions" => Host,
+        "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "signposts" | "contrast_check"
+        | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
+        | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
+        | "screen_compare" | "gym_check" => Observe,
+        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "demo_render" | "pool_run" | "pool_set" | "pool_delete"
+        | "session_open" | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"
@@ -730,6 +767,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "audio_mute"
         | "mic_source"
         | "audio_transcribe"
+        | "audio_synthesize"
         | "audio_wait" => Audio,
         "stream_start" | "stream_status" | "stream_stop" | "streams" => Stream,
         "camera_sources" | "camera_link" | "camera_unlink" | "camera_links" => Camera,
@@ -825,6 +863,20 @@ mod tests {
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": null})), Some(Effect::Read));
         assert_eq!(call_effect("ui_updates", &json!({"app": "a", "relaunch": true})), Some(Effect::Danger));
         assert_eq!(call_effect("ui_updates", &json!({"relaunch": true})), effect("launch"));
+    }
+
+    #[test]
+    fn tooling_xcode_reads_pins_and_destroys_by_call() {
+        use serde_json::json;
+        assert_eq!(effect("tooling_xcode"), Some(Effect::Destroy));
+        let e = |p| call_effect("tooling_xcode", &p);
+        assert_eq!(e(json!({})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "list"})), Some(Effect::Read));
+        assert_eq!(e(json!({"action": "remove", "version": "16.2", "dry_run": true})), Some(Effect::Read));
+        assert_eq!(e(json!({"developer_dir": "/x"})), Some(Effect::Set));
+        assert_eq!(e(json!({"unpin": true})), Some(Effect::Set));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Read));
+        assert_ne!(e(json!({"action": "remove", "version": "16.2"})), Some(Effect::Set));
     }
 
     #[test]

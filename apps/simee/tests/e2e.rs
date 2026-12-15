@@ -461,3 +461,60 @@ fn ctrlproxy_installs_starts_reads_and_stops_the_runner_by_each_backend() {
         assert_eq!((&after["running"], &after["pid"]), (&serde_json::json!(false), &serde_json::Value::Null), "{after}");
     }
 }
+
+/// `app_info` on a system app (#3188): Settings lives under the runtime root, not in a bundle
+/// container, and the native path finds it there with the same answer stock gives (the
+/// `parity_ignored` fields left out).
+#[test]
+fn app_info_reads_a_system_app_natively_as_stock_does() {
+    let Some(udid) = udid() else { return };
+    let mut session = sim_api::Session::default();
+    let read = |session: &mut sim_api::Session, backend: &str| -> serde_json::Value {
+        let p = serde_json::json!({"device": udid, "bundle_id": "com.apple.Preferences", "backend": backend});
+        let info = sim_api::call_method(session, "app_info", &p).unwrap_or_else(|e| panic!("app_info {backend}: {e}"));
+        assert_eq!(info["backend_used"], backend, "{info}");
+        info
+    };
+    let native = read(&mut session, "native");
+    let stock = read(&mut session, "stock");
+    let diffs = sim_core::backend::parity_diff(&native, &stock, sim_api::backend::parity_ignored("app_info"));
+    assert!(diffs.is_empty(), "native and stock differ: {diffs:?}\nnative {native}\nstock {stock}");
+}
+
+/// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
+/// longer fails when the front app can't be told yet. Five launches and crashes by stock, then
+/// one native; each one crashed the pid it named, and the report it names, if any, still exists.
+/// Maps' location is denied first: on a new device its first launch asks for it, and the alert
+/// outlives the crashed app and covers the screen for the tests after this one.
+#[test]
+fn crash_app_crashes_an_app_right_after_launch_by_either_backend() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let app = "com.apple.Maps";
+    // Puts Maps' location permission back to "not asked" and leaves SpringBoard in front, even
+    // when an assertion below fails.
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["privacy", self.0, "reset", "location", "com.apple.Maps"]);
+            sim(&["button", self.0, "home"]);
+        }
+    }
+    let _restore = Restore(&udid);
+    ok(&["privacy", &udid, "revoke", "location", app]);
+    for backend in ["stock", "stock", "stock", "stock", "stock", "native"] {
+        let launched = sim_api::call_method(&mut session, "launch", &serde_json::json!({"device": udid, "bundle_id": app}))
+            .unwrap_or_else(|e| panic!("launch: {e}"));
+        let p = serde_json::json!({"device": udid, "bundle_id": app, "backend": backend, "timeout_ms": 60_000});
+        let c = sim_api::call_method(&mut session, "crash_app", &p).unwrap_or_else(|e| panic!("crash_app {backend}: {e}"));
+        assert_eq!((&c["crashed"], &c["backend_used"]), (&serde_json::json!(true), &serde_json::json!(backend)), "{c}");
+        assert!(c["pid"].as_i64().is_some_and(|p| p > 0), "{c}");
+        if let Some(pid) = launched.get("pid").and_then(serde_json::Value::as_i64) {
+            assert_eq!(c["pid"].as_i64(), Some(pid), "crashed the launched process: {c}");
+        }
+        if let Some(report) = c["report"].as_str() {
+            assert!(std::path::Path::new(report).exists(), "{report} is gone: {c}");
+        }
+    }
+}

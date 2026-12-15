@@ -198,6 +198,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cfg_aliases"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
+
+[[package]]
 name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -679,9 +685,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 7.2.0",
  "rand_core 0.10.1",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -898,6 +906,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libm"
+version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
+
+[[package]]
 name = "libsqlite3-sys"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -925,6 +939,16 @@ name = "lz4_flex"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
 
 [[package]]
 name = "mach2"
@@ -997,6 +1021,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
 ]
 
 [[package]]
@@ -1664,6 +1700,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-aap"
+version = "0.5.1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "simee-android"
 version = "0.5.1"
 dependencies = [
@@ -1700,6 +1743,8 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-stream",
+ "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -1717,9 +1762,9 @@ dependencies = [
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
+ "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
- "simee-rtc",
  "simee-trace",
  "simee-winpipe",
 ]
@@ -1741,6 +1786,7 @@ name = "simee-api-core"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
+ "rustix",
  "serde_json",
  "signal-hook",
  "simee-core",
@@ -1750,13 +1796,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-stream"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-encode",
+ "simee-rtc",
+]
+
+[[package]]
+name = "simee-api-tooling"
+version = "0.5.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-api-core",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-emu-sdk",
+ "simee-emu-sparse",
+ "simee-emu-whpx",
+ "simee-prefs-links",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-apple-tooling"
 version = "0.5.1"
 dependencies = [
+ "flate2",
+ "libc",
+ "lzma-rs",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
  "simee-core",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1821,6 +1903,7 @@ dependencies = [
  "font8x8",
  "getrandom 0.4.4",
  "jpeg-encoder",
+ "libm",
  "png",
  "regex",
  "roxmltree",
@@ -1854,6 +1937,7 @@ dependencies = [
 name = "simee-debug"
 version = "0.5.1"
 dependencies = [
+ "rustix",
  "serde",
 ]
 
@@ -1937,6 +2021,7 @@ dependencies = [
  "simee-core",
  "simee-emu-sparse",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -2011,6 +2096,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-mcp"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "rustix",
+ "serde_json",
+ "simee-api",
+ "simee-core",
+ "simee-prototype",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-netshape"
 version = "0.5.1"
 dependencies = [
@@ -2033,6 +2131,19 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-prefs-links"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-netshape",
 ]
 
 [[package]]
@@ -2068,13 +2179,22 @@ dependencies = [
 name = "simee-tear"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "serde",
  "serde_json",
+ "simee-aap",
  "simee-android",
  "simee-api",
+ "simee-bundle",
  "simee-core",
  "simee-emu-avd",
+ "simee-emu-ext4",
+ "simee-emu-proto",
+ "simee-emu-sparse",
  "simee-emu-vmm",
+ "simee-encode",
+ "simee-host",
+ "simee-mcp",
  "simee-netshape",
  "simee-recording",
  "tear-host",
@@ -2413,6 +2533,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2719,6 +2845,39 @@ name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "zip"
+version = "9.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.4",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys",
+ "zeroize",
+]
 
 [[package]]
 name = "zlib-rs"

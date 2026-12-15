@@ -24,6 +24,7 @@ shares with Compose). Spike
 | Instruments' SwiftUI template (`xctrace record --template SwiftUI`) | Yes, with causes | A device in the default device set; Xcode that can save the trace | Not measurable here (see below); a host-wide 5 s recording took 55 to 65 s and 186 MB | Shipped as source `instruments`, with fakes; **not verified on a simulator** |
 | `Self._printChanges()` | Exact, with what changed | A line of code in every `body`, a debug build | 25 KB of stdout in 8 s | Reference only |
 | os_signpost (`log stream --signpost`) | None | Nothing | | Rejected: no per-view signposts |
+| UIKit's and Core Animation's signposts (`log stream --signpost`), for UIKit screens | Per kind of work, not per view: update cycles, commits, cell configuration | Nothing in the app | One in-device `log` for the window | **Shipped: `ui_updates`, source `uikit`** ([UIKit screens](#uikit-screens)) |
 | `AG_DEBUG_SERVER`, `AG_PROFILE` | | | | Rejected: nothing listens, nothing is printed |
 
 ## The sample app
@@ -277,10 +278,63 @@ pass, or without commits the passes that begin within 8 ms of each other); `exac
 | A running app | must be launched with `ui_trace` | Tracing starts from inside the process ([#738](https://github.com/auto-mobile-oss/simee/issues/738)) |
 | `instruments` | default device set only, unverified | `xctrace` doesn't see other sets ([#739](https://github.com/auto-mobile-oss/simee/issues/739)) |
 | watchOS, visionOS | refused | The library is built for iOS and tvOS ([#740](https://github.com/auto-mobile-oss/simee/issues/740)) |
-| UIKit screens | nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window | Only SwiftUI bodies are graph nodes ([#741](https://github.com/auto-mobile-oss/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Counting UIKit itself (`com.apple.UIKit` signposts through `log stream --signpost`, or layout passes per view class) is not built |
+| UIKit screens | source `trace`: nothing counted; `limits` says so in every window, with the time SwiftUI's graph took and its share of the window. Source `uikit`: the app's update cycles, their time and instructions, Core Animation commits, and a node per UIKit signpost kind | Only SwiftUI bodies are graph nodes ([#741](https://github.com/auto-mobile-oss/simee/issues/741)). The share is wall time (the trace has no thread ids) and the rest includes idle: the sample app, all SwiftUI, spends 20 ms of a 2 s window (1 %) in its graph, so a small share does not mean UIKit. Source `uikit` reads UIKit's own signposts ([UIKit screens](#uikit-screens)); it has no per-view-class counts |
 | `record` | null | The measurement is not written to the performance store yet ([#742](https://github.com/auto-mobile-oss/simee/issues/742)) |
 
 The desktop's Performance pane has no "UI updates" section yet: the pane is not on main.
+
+## UIKit screens
+
+`ui_updates {source: "uikit"}` ([#741](https://github.com/auto-mobile-oss/simee/issues/741)) counts a
+UIKit screen's updates from UIKit's and Core Animation's own signposts. It needs no library in the
+app and no relaunch, so it works on any running app, Apple's included.
+
+Measured 2026-12-13 on a new iPhone 17 Pro, iOS 27.2 (24B8117), Xcode 27.2. The host was busy (1-minute
+load 50 to 70 on 16 cores), so the counts below are one run each, and the times are not benchmarks.
+`xcrun simctl spawn <udid> log stream --signpost --style ndjson --predicate 'processID == <pid>'`
+ran against Settings (`com.apple.Preferences`, a UIKit collection view hosting some SwiftUI) and
+Files (`com.apple.DocumentsApp`):
+
+| Window | `UpdateSequence` | `Commit` | Other UIKit signposts |
+| --- | --- | --- | --- |
+| Settings, 8 s idle | 3 | 3 | none |
+| Settings, 11 s, four swipes | 299 + 2 in `UpdateCycle.Stalls` | 312 + 3 in `Transaction.Stalls` | `NotifyIdleObservers` 111, `UsePrefetchedCell` 26, `PrefetchCellForItem` 13, `CellForItem` 2, `Scroll_*` 4 each |
+| Files, 8 s idle | 1 | 1 | none |
+
+What was learned:
+
+- Every update cycle with work is one UIKit `UpdateSequence` `event` (category `UpdateCycle`), its
+  message the begin in mach ticks and `instructionCountDelta=<n>`. Every commit is one
+  `com.apple.coreanimation` `Commit`. All 312 commits were on the main thread.
+- A long cycle or commit is logged under `UpdateCycle.Stalls` or `Transaction.Stalls` instead of
+  the plain category, not as well (none of the stall stamps were among the plain ones; the two
+  stall cycles lasted 22 and 14 ms). Both are counted; the stall ones also as `stalls`.
+- An idle screen emits almost nothing: a window with no UI work counts zero.
+- There is no signpost per view class, `layoutSubviews` or `drawRect`. The finest UIKit gives is
+  per kind of work: `CollectionView` and `TableView` cell configuration and prefetch, scroll
+  phases, batch updates. Counting layout per view class would need swizzling in an inserted
+  library, a new private-API surface. That is not built.
+- xctrace's Core Animation instruments were not needed: the same signposts arrive with no
+  recording, export or default-set limit.
+
+How it is built: `sim_core::uikit_updates` sums one process's signposts that ended inside the
+window, and `ui_uikit.rs` attaches the stream before the window and reads it until 250 ms after.
+Both backends run the same `log` with the same predicate. Native spawns it through CoreSimulator.
+Stock runs `xcrun simctl spawn <udid> log stream` and stops it with SIGINT, which `simctl` passes
+on. In the result, `updates` and `passes` are cycles, `update_ms` their summed time,
+`instructions` their summed `instructionCountDelta`, `frames` the commits, and `per_frame` has one
+entry per commit with the cycles before it. Each node is one signpost kind (`category.name`).
+
+Device check, same device, `simee ui-updates <udid> <app> --source uikit`:
+
+| Run | updates | frames | update_ms |
+| --- | --- | --- | --- |
+| Settings, 5 s idle, native | 0 | 0 | 0 |
+| Settings, 8 s, four swipes, native | 300 | 308 | 378 |
+| Settings, 8 s, four swipes, stock | 298 | 316 | 380 |
+| Settings, 4 s idle, native | 0 | 0 | 0 |
+| Files, 4 s idle | 0 | 0 | 0 |
+| Files, 5 s, a tab tap and a swipe | 159 (3 stalls) | 138 | 297 |
 
 ## Source locations
 

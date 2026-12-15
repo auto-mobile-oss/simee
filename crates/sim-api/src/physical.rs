@@ -5,10 +5,10 @@
 //! `unsupported: <reason>`; `help` and docs/api.md show the support.
 //!
 //! "Supported" means the method has a path that needs only the device and adb (or runs on the host
-//! alone), not the emulator's console, guest agent or display socket. No backend lists a physical
-//! device yet (the kind is #2502's), so [`DeviceInfo::physical`](sim_core::device::DeviceInfo) is
-//! never set and nothing here changes a call on an emulator. iOS physical support (#2426) will use
-//! the same field.
+//! alone), not the emulator's console, guest agent or display socket. A physical Android device is
+//! named by its adb serial (`resolve`, #2116; `devices` doesn't list it yet, #2502); its
+//! [`DeviceInfo::physical`](sim_core::device::DeviceInfo) is set, and nothing here changes a call on
+//! an emulator. iOS physical support (#2426) will use the same field.
 //!
 //! iOS has its own tables (`IOS_UNSUPPORTED`, `IOS_SUPPORTED`, [`physical_ios`]) because a method
 //! on both platforms (`boot`) can differ: on an iPhone, `devicectl` or the runner covers the app,
@@ -111,12 +111,14 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
     "tooling_inventory",
     "tooling_check",
     "tooling_install",
+    "tooling_images",
     "tooling_sdk",
     "tooling_stage",
     "tooling_apply",
@@ -197,11 +199,17 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Pools hold simulators and emulators only; the pool runner names no physical device (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
+    // Reads clip files on the host; no device (#3605).
+    "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
     "a11y_tree",
     "a11y_element",
+    "a11y_audit",
     "tap",
     "swipe",
     "scroll",
@@ -275,6 +283,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "mem_vmmap",
     "mem_meminfo",
     "mem_alloc_sites",
+    "hang_watch",
     "ui_updates",
     "method_trace",
     "containers",
@@ -336,6 +345,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "audio_state",
     "audio_volume",
     "audio_transcribe",
+    "audio_synthesize",
     "environment",
     "device_finish",
     "rotate",
@@ -376,6 +386,7 @@ pub(crate) const IOS_UNSUPPORTED: &[(&str, &str)] = &[
     ("app_import", NEEDS_CORESIMULATOR),
     ("frames", NEEDS_SIM_DISPLAY),
     ("frame_stats", NEEDS_SIM_DISPLAY),
+    ("signposts", NEEDS_SIM_PROCESS),
     ("stream_start", NEEDS_SIM_DISPLAY),
     ("stream_status", NEEDS_SIM_DISPLAY),
     ("stream_stop", NEEDS_SIM_DISPLAY),
@@ -485,6 +496,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "identity",
     "host",
     "doctor",
+    "devtools",
     "devices_usage",
     "form_factors",
     "devices",
@@ -551,11 +563,17 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "sdk_request",
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
+    // Reads clip files on the host; no device (#3605).
+    "demo_list",
+    "demo_render",
     "session_open",
     "session_close",
     "sessions",
     "a11y_tree",
     "a11y_element",
+    "a11y_audit",
     "tap",
     "swipe",
     "scroll",
@@ -609,6 +627,7 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "crash_reports",
     "info",
     "audio_transcribe",
+    "audio_synthesize",
     "environment",
     "device_finish",
     "select",
@@ -837,6 +856,7 @@ mod tests {
     const EMU_MENTIONED_ONLY_AS_OPTIONAL: &[&str] = &[
         // Host-side: report on this machine and its devices.
         "doctor",
+        "devtools",
         "devices",
         "devices_usage",
         "link",

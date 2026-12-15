@@ -17,12 +17,13 @@ doctest = false
 
 [features]
 # The seams the Tear models (`tear/`) drive: the signpost stream's idle limit and watchdog tick, the
-# transcode queue with its job replaced by a function. Nothing else turns it on.
+# transcode queue with its job replaced by a function, and `tear_seams` (the Android park functions
+# at a records directory, the lease table's actions). Nothing else turns it on.
 tear = []
 # The Linux H.264 encoder for `stream_start` (`simee-encode`'s `openh264`: OpenH264 built from its
 # C++ source, which needs a C++ compiler) and decoder for `video:` camera sources (`simee-camera`'s).
 # Off by default; macOS has VideoToolbox and AVFoundation without it.
-openh264 = ["sim-encode/openh264", "sim-camera/openh264"]
+openh264 = ["sim-encode/openh264", "sim-camera/openh264", "sim-api-stream/openh264"]
 # HEVC, VP9 and AV1 decoders for `video:` camera sources on Linux (`simee-camera`'s, pure Rust).
 # Off by default.
 hevc = ["sim-camera/hevc"]
@@ -49,8 +50,14 @@ sim-core.workspace = true
 # Below this crate: argument parsing, call progress, the transport and the signal shutdown, and the
 # seam a method reaches the table through (`simee-api-core`, #3380).
 sim-api-core.workspace = true
+# `prefs_*` and the link methods: app preferences and device links, below the table (#3424).
+sim-prefs-links.workspace = true
 # `camera_sources`, `camera_link`, `camera_unlink` and `camera_links` (`simee-api-camera`, #3423).
 sim-api-camera.workspace = true
+# `tooling_*`, `storage`, `reclaim` and `storage_mark`: host tooling and storage, below the table (#3425).
+sim-api-tooling.workspace = true
+# `stream_*`: a device's screen as H.264 over WHIP, below the table (#1656).
+sim-api-stream.workspace = true
 sim-plan.workspace = true
 sim-trace.workspace = true
 sim-recording.workspace = true
@@ -74,9 +81,8 @@ sim-debug.workspace = true
 sim-netshape.workspace = true
 sim-audio.workspace = true
 sim-host.workspace = true
-# Streams (`stream_*`): the encoder and the WHIP publisher.
+# Streams (`stream_*`) and recordings: the H.264 encoder.
 sim-encode.workspace = true
-sim-rtc.workspace = true
 # Recordings (`record_*`): the host's monotonic clock, the recording clock's source.
 sim-hostclock.workspace = true
 # `serve`'s accept loop waits on its listener and its shutdown's own fd at once (`poll`).
@@ -89,16 +95,18 @@ rusqlite.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The API's transport on Windows: a named pipe only its owner can open (`src/transport.rs`).
 sim-winpipe = { workspace = true, features = ["pipe"] }
-# `doctor` and Android setup's probe of the Windows Hypervisor Platform (#3671): the platform's
-# DLLs are looked up at runtime, so linking it never stops simee starting on a host without them.
-emu-whpx.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
 sim-api-core = { workspace = true, features = ["testing"] }
+sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
+sim-api-tooling = { workspace = true, features = ["testing"] }
+sim-api-stream = { workspace = true, features = ["testing"] }
+# `record_*` tests: the WHIP publisher types of a stream.
+sim-rtc.workspace = true
 sim-android = { workspace = true, features = ["testing"] }
 # `prototype`'s tests: a fake CtrlProxy on a loopback socket.
 tungstenite.workspace = true

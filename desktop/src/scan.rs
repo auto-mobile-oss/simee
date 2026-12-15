@@ -31,9 +31,11 @@ pub struct Scan {
     /// by UDID; an AVD that can boot isn't here.
     pub blockers: std::collections::BTreeMap<String, String>,
     /// Why there's nothing to list.
-    pub error: Option<String>,
+    pub error: Option<ScanError>,
     /// No Android SDK root resolved, so no image or AVD could be found.
     pub sdk_missing: bool,
+    /// The SDK this scan used, for Settings to show.
+    pub sdk_root: Option<std::path::PathBuf>,
     /// When the scan began (`None` for one not taken): a finished stop yields to a scan that
     /// began after it.
     pub began: Option<std::time::Instant>,
@@ -47,23 +49,74 @@ impl Scan {
             && self.selected == other.selected
             && self.error == other.error
             && self.sdk_missing == other.sdk_missing
+            && self.sdk_root == other.sdk_root
             && self.running == other.running
             && self.blockers == other.blockers
             && running(self) == running(other)
     }
 }
 
+/// Why a scan found nothing to list, so the empty list picks its button from the cause and never
+/// from the words in the message (#3864).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanCause {
+    /// Xcode is missing, not selected, or too old for the simulator service.
+    Xcode,
+    /// The simulator service answered that an API it needs is unavailable.
+    Service,
+    /// This host has no iOS simulators at all (not a Mac): a platform it lacks, not a failure.
+    NoIos,
+    /// Anything else.
+    Other,
+}
+
+/// A scan's error: its cause and the text the list shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScanError {
+    pub cause: ScanCause,
+    pub message: String,
+}
+
+impl ScanError {
+    pub fn new(cause: ScanCause, message: impl Into<String>) -> Self {
+        ScanError { cause, message: message.into() }
+    }
+
+    /// An error with no known cause.
+    pub fn other(message: impl Into<String>) -> Self {
+        ScanError::new(ScanCause::Other, message)
+    }
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// With no SDK found yet, or after a pick replaced the one in use (`stale`), resolves again
+/// through `resolve`: a folder chosen on the empty state or in Settings (`tooling_sdk`) takes
+/// effect without a restart (#2385). Returns whether it looked.
+fn refresh_sdk(android: &mut sim_android::Android, stale: bool, resolve: impl FnOnce() -> sim_android::Android) -> bool {
+    let missing = stale || android.env.sdk_root.is_none();
+    if missing {
+        *android = resolve();
+    }
+    missing
+}
+
 /// Scans every iOS device and AVD; resolves `selected` when it's an AVD.
-fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
+fn scan(ctx: Result<&Context, &ScanError>, android: &sim_android::Android, scope: &mut scope::Scope, selected: Option<&str>) -> Scan {
     let mut out = Scan { selected: selected.map(str::to_owned), began: Some(std::time::Instant::now()), ..Scan::default() };
     match ctx {
         Ok(ctx) => match device::list(ctx) {
             Ok(l) => out.devices.extend(l),
             Err(e) => out.error = Some(e),
         },
-        Err(e) => out.error = Some(e.to_owned()),
+        Err(e) => out.error = Some(e.clone()),
     }
     out.sdk_missing = android.env.sdk_root.is_none();
+    out.sdk_root = android.env.sdk_root.clone();
     let listed = android.listed_devices();
     out.blockers = listed.iter().filter_map(|d| Some((d.info.udid.clone(), d.boot_blocker()?))).collect();
     let mut avds: Vec<DeviceInfo> = listed.into_iter().map(|d| d.info).collect();
@@ -88,7 +141,7 @@ fn scan(ctx: Result<&Context, &str>, android: &sim_android::Android, scope: &mut
 /// One scan with no scope and nothing selected, for tests elsewhere. Its one caller is compiled
 /// off macOS only, so on macOS this would be dead code (`-D warnings` in clippy).
 #[cfg(all(test, not(target_os = "macos")))]
-pub fn scan_for_test(ctx: Result<&Context, &str>, android: &sim_android::Android) -> Scan {
+pub fn scan_for_test(ctx: Result<&Context, &ScanError>, android: &sim_android::Android) -> Scan {
     scan(ctx, android, &mut scope::Scope::default(), None)
 }
 
@@ -120,8 +173,9 @@ pub struct Main {
     /// Why each AVD the last scan listed can't boot on this host, by UDID (#2615).
     pub blockers: std::collections::BTreeMap<String, String>,
     /// The last scan's error, and whether it found no Android SDK: what the empty list says (#2385).
-    pub error: Option<String>,
+    pub error: Option<ScanError>,
     pub sdk_missing: bool,
+    pub sdk_root: Option<std::path::PathBuf>,
     /// A refresh asked to resolve `selected` (`booted`, a name) against the next scan.
     pub resolve_pending: bool,
     /// A `SIMEE_DEVICE` name no scan has listed yet (a lane emulator still booting), selected
@@ -135,22 +189,33 @@ pub struct Main {
 pub struct Scanner {
     shared: Arc<Shared>,
     thread: Thread,
+    /// Set when a pick saved a new SDK folder: the next scan resolves the SDK again.
+    sdk_stale: Arc<AtomicBool>,
 }
 
 impl Scanner {
     /// Scans every `every` and on [`Scanner::ask`]; `waker` wakes the window for each posted scan.
     pub fn start(every: Duration, waker: rune::Waker) -> Result<Scanner, String> {
-        Scanner::start_with(every, waker, || {
+        let stale = Arc::new(AtomicBool::new(false));
+        let flag = stale.clone();
+        let mut scanner = Scanner::start_with(every, waker, move || {
             let ctx = device::open_context();
-            let android = sim_android::Android::from_env();
+            let mut android = sim_android::Android::from_env();
             // A scope that can't be read lists nothing: never the owner's devices instead. It
             // remembers the AVDs it saw on its serials from one scan to the next (#659).
             let mut scope = scope::Scope::from_env();
-            move |selected: Option<&str>| match &mut scope {
-                Ok(scope) => scan(ctx.as_ref().map_err(String::as_str), &android, scope, selected),
-                Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(e.clone()), ..Scan::default() },
+            move |selected: Option<&str>| {
+                // No SDK yet, or a pick replaced it: look again, so a folder chosen on the empty
+                // state or in Settings (`tooling_sdk`) takes effect without a restart (#2385).
+                refresh_sdk(&mut android, flag.swap(false, Ordering::AcqRel), sim_android::Android::from_env);
+                match &mut scope {
+                    Ok(scope) => scan(ctx.as_ref(), &android, scope, selected),
+                    Err(e) => Scan { selected: selected.map(str::to_owned), error: Some(ScanError::other(e.clone())), ..Scan::default() },
+                }
             }
-        })
+        })?;
+        scanner.sdk_stale = stale;
+        Ok(scanner)
     }
 
     /// [`Scanner::start`] with the scan made by `make`, on the scanner thread.
@@ -187,7 +252,7 @@ impl Scanner {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Scanner { shared, thread: handle.thread().clone() })
+        Ok(Scanner { shared, thread: handle.thread().clone(), sdk_stale: Arc::default() })
     }
 
     /// Follows `selected` from the next scan on, without asking for one.
@@ -204,6 +269,12 @@ impl Scanner {
             w.asked = true;
         }
         self.thread.unpark();
+    }
+
+    /// Asks for a scan that resolves the SDK again, even if one is in use: a pick replaced it.
+    pub fn resolve_sdk_again(&self, selected: Option<&str>) {
+        self.sdk_stale.store(true, Ordering::Release);
+        self.ask(selected);
     }
 
     /// The newest posted scan not taken yet.
@@ -245,19 +316,40 @@ mod tests {
         let mut times: Vec<Duration> = (0..9)
             .map(|_| {
                 let start = Instant::now();
-                let found = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None);
+                let found = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None);
                 assert!(found.devices.len() < 100_000);
                 start.elapsed()
             })
             .collect();
         times.sort();
-        let n = scan(ctx.as_ref().map_err(String::as_str), &android, &mut scope::Scope::default(), None).devices.len();
+        let n = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None).devices.len();
         println!("scan of {n} devices: median {:?} (min {:?}, max {:?})", times[4], times[0], times[8]);
     }
 
     /// `SIMEE_ANDROID_SERIALS` lists only the AVDs running on those serials, `SIMEE_ANDROID_AVDS`
     /// the AVDs it names, and a custom AVD home lists only its AVDs; iOS comes from the set the
     /// service opened.
+    /// A scan with no SDK says so; after the SDK appears the next scan uses it, and one that has
+    /// an SDK never resolves again.
+    #[test]
+    fn a_scan_after_an_sdk_is_chosen_uses_it() {
+        let root = std::env::temp_dir().join(format!("scan-refresh-{}", std::process::id()));
+        let with =
+            |sdk: Option<std::path::PathBuf>| sim_android::Android::new(sim_android::Env { sdk_root: sdk, avd_home: root.join("avds") });
+        let mut android = with(None);
+        let ctx = Err(ScanError::other("no simulator service"));
+        let first = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None);
+        assert!(first.sdk_missing);
+        assert!(refresh_sdk(&mut android, false, || with(Some(root.join("sdk")))));
+        let after = scan(ctx.as_ref(), &android, &mut scope::Scope::default(), None);
+        assert!(!after.sdk_missing, "the picked SDK is in use");
+        assert_eq!(after.sdk_root, Some(root.join("sdk")), "and the scan says which");
+        assert!(!refresh_sdk(&mut android, false, || panic!("an SDK is known: no second lookup")));
+        // A pick replaced the SDK in use: the next scan looks again and lists the new one's AVDs.
+        assert!(refresh_sdk(&mut android, true, || with(Some(root.join("sdk2")))));
+        assert_eq!(android.env.sdk_root, Some(root.join("sdk2")), "the replaced SDK is the one in use");
+    }
+
     #[test]
     fn the_scope_limits_the_android_list() {
         let root = std::env::temp_dir().join(format!("desktop-scan-scope-{}", std::process::id()));
@@ -276,7 +368,7 @@ mod tests {
         let ad = "port.serial=5700\navd.name=lane\nemulator=simee\n";
         std::fs::write(root.join(format!("running/pid_{}.ini", std::process::id())), ad).expect("advertisement");
         let names = |mut scope: scope::Scope| -> Vec<String> {
-            scan(Err("no simulator service"), &android, &mut scope, None).devices.into_iter().map(|d| d.udid).collect()
+            scan(Err(&ScanError::other("no simulator service")), &android, &mut scope, None).devices.into_iter().map(|d| d.udid).collect()
         };
         assert_eq!(names(scope::Scope::default()), ["lane", "idle"], "no serials: the AVD home's AVDs, the running one first");
         let only = |serials: &str| scope::Scope::parse(None, None, Some(serials)).expect("parses");
@@ -316,7 +408,11 @@ mod tests {
         };
         let mut scope = scope::Scope::parse(None, None, Some("emulator-5700,emulator-5702")).expect("parses");
         let rows = |scope: &mut scope::Scope| -> Vec<(String, DeviceState)> {
-            scan(Err("no simulator service"), &android, scope, None).devices.into_iter().map(|d| (d.udid, d.state)).collect()
+            scan(Err(&ScanError::other("no simulator service")), &android, scope, None)
+                .devices
+                .into_iter()
+                .map(|d| (d.udid, d.state))
+                .collect()
         };
         run(&owners, "owners", 5554);
         assert!(rows(&mut scope).is_empty(), "nothing on a listed serial yet: the owner's AVD isn't listed");

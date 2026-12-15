@@ -128,6 +128,18 @@ scoop bucket add simee https://github.com/kaeawc/scoop-simee
 scoop install simee                           # Windows: Android devices only; the desktop too, as "simee" in the Start menu
 ```
 
+From the release after v0.5.1 there is also one install line per host, for your user, with no sudo
+or administrator; each checks the download's SHA-256, then runs `simee setup`
+([docs/install.md](docs/install.md#the-install-line)):
+
+```bash
+curl -fsSL https://github.com/auto-mobile-oss/simee/releases/latest/download/install.sh | sh   # macOS (Apple silicon), Linux
+```
+
+```powershell
+irm https://github.com/auto-mobile-oss/simee/releases/latest/download/install.ps1 | iex          # Windows: Android devices only
+```
+
 `simee ui` opens the desktop window; if the install didn't include it, `simee ui` offers to
 download it. Then `simee list` shows your devices (`simee devices` is the same command).
 
@@ -194,8 +206,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 - No Android snapshots, so every boot is a full boot.
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
   `-timezone`, `-ports`, `-feature`, `-selinux`, `-wifi-*`, and the ones that change what boots
-  (`-kernel`, `-ramdisk`, `-system`, `-vendor`, `-data`, `-initdata`, `-sdcard`, `-partition-size`,
-  `-cache`, `-datadir`, `-encryption-key`, `-writable-system`). It refuses the ones that change
+  (`-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`). It refuses the ones that change
   what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
   the rest with a warning on stderr; `-strict-flags` refuses all of them
   ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio

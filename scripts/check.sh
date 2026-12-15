@@ -10,10 +10,10 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's checks job requires every
-# one); the scripts' stub tests when a script, a workflow or a hook changed (CI runs all but two
-# on every pull request: docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
+# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job names its script tests one by one until #4027's workflow half lands:
+# docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
-# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied; clippy for the other platform's target when its std is
+# website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
 # installed (macOS code from Linux: `rustup target add aarch64-apple-darwin`, and the reverse),
 # and for x86_64-pc-windows-msvc when its std and cargo-xwin are (CI's windows job; a skip line otherwise),
 # which type-checks code this host never compiles; the tests (nextest if installed) of the crates the
@@ -58,6 +58,9 @@ fix_hint() {
     "sim-core, sim-body (wasm32-unknown-unknown)") echo 'the website builds sim-core and sim-body for wasm (the 3D device view, #3655): gate a module that needs threads, files, processes or OS entropy with cfg(not(target_family = "wasm")) on its mod line in the lib.rs of crates/sim-core, crates/sim-body), as recording is, and so the modules that use it' ;;
     "desktop lockfile") echo 'a root crate'"'"'s dependencies changed and desktop/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path desktop/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
     "website lockfile") echo 'a root crate'"'"'s dependencies changed and website/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path website/Cargo.toml'"'"' (or any cargo build there) and commit the lock; CI'"'"'s --locked jobs fail on it' ;;
+    "tear lockfile") echo 'a root crate'"'"'s dependencies changed and tear/Cargo.lock didn'"'"'t follow: run '"'"'cargo update --workspace --manifest-path tear/Cargo.toml'"'"' (or any cargo build there) and commit the lock; the Tear nightly'"'"'s --locked build fails on it' ;;
+    "fmt (tear)") echo 'a file under tear/src isn'"'"'t rustfmt-clean: run '"'"'rustfmt --edition 2024 tear/src/main.rs'"'"' (it follows every model'"'"'s mod) and commit' ;;
+    "tear clippy") echo 'tear/ didn'"'"'t lint or build: fix the warning above, or if it says the lock needs updating run '"'"'cargo metadata --format-version 1 --manifest-path tear/Cargo.toml >/dev/null'"'"' and commit tear/Cargo.lock (reproduce with '"'"'cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets -- -D warnings'"'"')' ;;
     *) ;;
   esac
 }
@@ -210,72 +213,21 @@ lint_lane() {
   done
 }
 lane lint lint_lane
-# The scripts' stub tests (about 45 s together) only when a script, a workflow or a hook changed,
-# or git can't say what did: CI runs all but two of them on every pull request
-# (docs/development.md "What a pull request runs").
+# Every scripts/**/test-*.sh (scripts/script-tests.sh: several at once, a few seconds to about a
+# minute) only when a script, a workflow or a hook changed, or git can't say what did. CI's checks job
+# names its script tests one by one until #4027's workflow half lands (docs/development.md "What a
+# pull request runs").
 stub_tests() {
   [[ $mode != changed || -z $changed ]] || touches '^(scripts/|\.github/|\.githooks/)'
 }
 # shellcheck disable=SC2329 # run by `lane`, by name
 stub_lane() {
-  # The Xcode fallback's shell helper, against fake Xcode trees (it runs on any host).
-  step "xcode-env test" bash scripts/test-xcode-env.sh
-  # The self-hosted Mac routing and queue watchdog, against a stub gh (needs jq).
-  if command -v jq >/dev/null 2>&1; then
-    step "mac pool test" bash scripts/ci/test-mac-pool.sh
-    step "nightly red issue test" bash scripts/ci/test-nightly-red-issue.sh
-  else
-    printf 'check: %-40sskipped: %s not installed\n' "mac pool test" jq
-  fi
-  # The desktop bundle's layout (the iOS camera shim beside the executable), with stub tools.
-  step "desktop-app test" bash scripts/test-desktop-app.sh
-  # The bench summary that flags starved runs, on synthetic result lines.
-  step "bench-summary test" bash scripts/test-android-bench-summary.sh
-  # The environment effects bench and its frame-log reader, against a fake desktop.
-  step "environment bench test" bash scripts/bench/test-environment.sh
-  # The bench partial results and round budget (lib.sh), on a run killed between rounds.
-  step "bench checkpoint test" bash scripts/bench/test-checkpoint.sh
-  step "release-changelog test" bash scripts/test-release-changelog.sh
-  # The no-adb/no-simctl gate (#3346): shims that record and fail, and its escape report.
-  step "automobile-gate test" bash scripts/test-automobile-gate.sh
-  # The harness's method steps (#3466): each passes only on simee's call trace, never on adb.
-  step "automobile-method-steps test" bash scripts/test-automobile-method-steps.sh
-  step "check-new-crates test" bash scripts/test-check-new-crates.sh
-  # The crate maps checker, on a fixture tree (needs python3 like the step below).
-  step "crate maps test" bash scripts/test-check-map.sh
-  # The end-to-end harness's pure logic (no device): params, substitution, result paths, compare.
-  step "e2e harness test" bash scripts/test-e2e-harness.sh
-  # The sim-core module coupling scan (#2634), on a fixture tree.
-  step "sim-core modules test" bash scripts/test-sim-core-modules.sh
-  # The patched-QEMU build script: its pin agrees with the workflow, a bad tarball is refused (no build).
-  step "qemu-build test" bash scripts/test-qemu-build.sh
-  # The iOS safe-area probe's runner fails when an orientation has no reading, with stub tools.
-  step "ios-safe-areas test" bash scripts/test-ios-safe-areas.sh
-  step "farm-bench-ios test" bash scripts/test-farm-bench-ios.sh
-  # The Android farm bench's settle rule (#2718), on synthetic CPU traces.
-  step "farm-bench-android test" bash scripts/test-farm-bench-android.sh
-  # The Windows matrix's summary and timed-out rows, on fixture cell files (windows-matrix.yml).
-  step "windows-matrix test" bash scripts/test-windows-matrix-summary.sh
-  # The winget manifests a release renders (#2013), from a fixture version and sha256.
-  step "winget-manifest test" bash scripts/test-winget-manifest.sh
-  step "golden-cache test" bash scripts/ci/test-golden-complete.sh
-  # CI's bounded apt installs (#1716), with a stub apt-get.
-  step "apt-install test" bash scripts/ci/test-apt-install.sh
-  # The Actions cache usage check (#1768), against saved API answers.
-  step "cache-usage test" bash scripts/ci/test-cache-usage.sh
-  # The pull-request wall time report (#3428), against saved Actions responses.
-  step "pr-wall-time test" bash scripts/test-pr-wall-time.sh
-  # The Tear models' wrapper (docs/tear.md), with a stub cargo and tear.
-  step "tear script test" bash scripts/test-tear.sh
-  # ci.yml's path scoping (scripts/ci-scope.py `changes`) on this tree's paths.
-  step "ci-scope test" bash scripts/test-ci-scope.sh
-  # The linters against seeded defects, in a fixture repository (each one not installed is a skip line).
-  step "lint test" bash scripts/test-lint.sh
+  step "script tests" bash scripts/script-tests.sh
 }
 if stub_tests; then
   lane stub stub_lane
 else
-  printf 'check: %-40sskipped: no script, workflow or hook changed (CI runs them)\n' "script stub tests"
+  printf 'check: %-40sskipped: no script, workflow or hook changed\n' "script tests"
 fi
 missing_linters() {
   [[ ${#skipped[@]} -gt 0 ]] || return 0
@@ -307,6 +259,8 @@ py_lane() {
   step "macOS test list" python3 scripts/ci-scope.py check
   # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
   step "crate maps" python3 scripts/check-map.py
+  # Every fixture directory has a provenance.jsonc, bar the baseline's (#4111).
+  step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
 }
 lane py py_lane
 
@@ -321,10 +275,13 @@ no_bundled_sqlite='env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
 
 step fmt cargo fmt --all --check
 step "fmt (desktop)" rustfmt --check --edition 2024 desktop/src/main.rs
+# tear/ is a third workspace; its models are mods of main.rs, which rustfmt follows (#3778).
+step "fmt (tear)" rustfmt --check --edition 2024 tear/src/main.rs
 # desktop/ and website/ are their own workspaces linking root crates: a dependency change there
 # leaves their Cargo.lock stale though neither directory changed (#1636). Builds nothing.
 step "desktop lockfile" cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml
 step "website lockfile" cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml
+step "tear lockfile" cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml
 # The website builds sim-core for wasm (#1604): a module not gated off it breaks only that build.
 # One crate, seconds warm, so before the workspace's clippy.
 if [[ $mode != quick ]]; then
@@ -338,7 +295,9 @@ if scope_open "$host_scope" clippy; then
   step clippy cargo clippy --all-targets --quiet -- -D warnings
 fi
 if scope_open "$host_scope" rustdoc; then
-  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
+  # CI's command first: it warns of a public item's link to a private one, which the second hides.
+  step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --quiet
+  step "rustdoc (private items)" env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items --quiet
 fi
 # `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
 # feature, so the clippy above never compiles it (#2952). A heavy first build: run with --all, or
@@ -434,10 +393,16 @@ if [[ $mode != quick ]] && touches '^desktop/'; then
         --config 'env.CC_aarch64_apple_darwin="clang"' --config "$no_bundled_sqlite" --all-targets --quiet -- -D warnings
     fi
   fi
-  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
+  step "desktop rustdoc" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --quiet'
+  step "desktop rustdoc (private items)" bash -c 'cd desktop && RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --quiet'
   step "desktop tests" bash -c 'cd desktop && cargo test --quiet'
   if [[ $(uname -s) != Darwin ]]; then
     printf 'check: %-40snote: its macOS-only tests (the window'"'"'s own drag) did not run here: CI'"'"'s lint-test runs them\n' "desktop tests"
   fi
+fi
+# tear/ is a workspace of its own no other clippy covers: lint it, `--locked` (which also fails on a
+# stale lock), without running a model (#3778). Its own files, a crate, or the root manifests changed.
+if [[ $mode != quick ]] && touches '^(tear/|crates/|\.cargo/|rust-toolchain(\.toml)?$|Cargo\.(toml|lock)$)'; then
+  step "tear clippy" cargo clippy --locked --manifest-path tear/Cargo.toml --all-targets --quiet -- -D warnings
 fi
 finish

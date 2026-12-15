@@ -6,6 +6,7 @@ pub mod frame_trace;
 pub mod grpc;
 pub mod guest_time;
 pub mod memory;
+pub mod report_console;
 #[cfg(all(unix, any(test, feature = "testing")))]
 pub mod script;
 pub mod segment;

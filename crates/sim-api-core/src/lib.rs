@@ -3,13 +3,15 @@
 //! `simee-api` is one crate of over a hundred modules, and nearly every one reaches back into the
 //! same few: argument parsing ([`params`]), call progress and cancelation ([`progress`]), the
 //! transport ([`transport`]), the signal shutdown ([`shutdown`]), a simulator launchd's inserted
-//! libraries ([`launchd_env`]) and the method table's own `call`
+//! libraries ([`launchd_env`]), child processes with a time limit ([`bounded`]), whether a process exists ([`process`]) and the method table's own `call`
 //! and `resolve` ([`Methods`]). They live here so that a cluster of methods can leave `simee-api`
 //! without a cycle through the table: it names this crate, and the table implements the seam.
 //! `simee-api` re-exports all of it, so its own paths and its callers' are unchanged.
 
+pub mod bounded;
 pub mod launchd_env;
 pub mod params;
+pub mod process;
 pub mod progress;
 pub mod shutdown;
 pub mod transport;

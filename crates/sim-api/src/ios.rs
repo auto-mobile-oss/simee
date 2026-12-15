@@ -41,6 +41,7 @@ use crate::settle::{Settled, not_settled, put_load, round, rule as settle_rule};
 
 mod act;
 mod app_state;
+mod clone_isolation;
 mod ctrlproxy;
 mod golden;
 mod park;
@@ -693,22 +694,75 @@ fn relaunch_launch(running: &sim_debug::process::ProcArgs, tracer: &std::path::P
 
 /// `ui_updates`: SwiftUI view body evaluations of one running app over a window. Source `trace`
 /// (the default) has the app's AttributeGraph trace itself (`ui_trace.rs`); `instruments` records
-/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`).
+/// Instruments' SwiftUI template with `xctrace` (`xctrace.rs`); `uikit` counts UIKit's update
+/// cycles from the device's signposts (`ui_uikit.rs`, #741), the one source with two backends.
 fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
     use crate::ui_trace;
     use sim_core::perf::store::wall_ms;
     let app = need_str(p, "app").or_else(|_| need_str(p, "bundle_id"))?.to_owned();
     let window = ui_trace::window(p)?;
     let top = ui_trace::top(p)?;
-    let source = str_param(p, "source").unwrap_or("trace");
     let keep_trace = crate::perf::keep_trace(p)?;
     let level = ui_trace::level(p)?;
     let relaunch = ui_trace::relaunch(p)?;
     let default_set = s.set()?.is_none();
     let device = s.device(p)?;
     let info = device.info();
+    let source = crate::ui_uikit::ios_source(p)?;
     let pid = app_pid(&device_tree(&info.udid)?, &json!({"bundle_id": app}))?;
     match source {
+        "uikit" => {
+            // UIKit's update cycles (#741): one `log stream --signpost` of the app around the
+            // window, through CoreSimulator (native) or `simctl spawn` (stock): the same `log`.
+            crate::ui_uikit::refuse_trace_options(p)?;
+            let log_pid = u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?;
+            let args = sim_core::uikit_updates::log_args(log_pid);
+            let (numer, denom) = sim_hostclock::mach_timebase();
+            let clock = sim_core::signpost::StreamClock {
+                timebase: sim_core::signpost::Timebase { numer, denom },
+                slept_ns: sim_hostclock::continuous_offset_ns(),
+            };
+            let now_s = || sim_hostclock::mono_ns() as f64 / 1e9;
+            let window_of = |open: &mut dyn FnMut() -> Result<ui_trace::LogStream, String>| {
+                let called = wall_ms();
+                let (summary, ms, dropped) =
+                    crate::ui_uikit::measure(log_pid, window, clock, ui_trace::StreamTimes::default(), now_s, std::thread::sleep, open)?;
+                let mut result = crate::ui_uikit::result(&app, &summary, ms, dropped, top);
+                ui_trace::keep(crate::perf::host_store(), &info.udid, "simee", (called, wall_ms()), None, &mut result);
+                Ok::<Value, String>(result)
+            };
+            crate::backend::run(
+                "ui_updates",
+                sim_core::platform::Platform::Ios,
+                p,
+                &mut (),
+                |_| None,
+                (
+                    |_: &mut ()| Ok(()),
+                    |_: &mut (), ()| {
+                        window_of(&mut || {
+                            let (stream_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+                            let stop = move || {
+                                let _ = sim_coresim::procs::terminate(stream_pid);
+                            };
+                            Ok(ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+                        })
+                    },
+                ),
+                (
+                    |_: &mut ()| simctl_found(),
+                    |_: &mut (), ()| {
+                        window_of(&mut || {
+                            let mut cmd = simctl_for(&device);
+                            cmd.args(["spawn", &info.udid, "log"]).args(&args);
+                            // Reaped whether the stop runs (SIGINT, bounded by the drain, then a
+                            // kill) or is dropped unrun because the stream ended on its own.
+                            crate::stock_stream::spawn(cmd, "simctl spawn log stream", ui_trace::StreamTimes::default().drain)
+                        })
+                    },
+                ),
+            )
+        }
         "trace" => {
             let running = sim_coresim::procs::procargs(pid)
                 .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
@@ -786,7 +840,7 @@ fn ui_updates(s: &mut Session, p: &Value) -> Result<Value, String> {
             Ok(result)
         }
         other => Err(format!(
-            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) or `instruments` (xctrace's SwiftUI template; a device in the default set)"
+            "source `{other}` isn't one iOS has: `trace` (SwiftUI's own graph trace; the app is launched with ui_trace) `instruments` (xctrace's SwiftUI template; a device in the default set) or `uikit` (UIKit's update cycles from the device's signposts; any running app)"
         )),
     }
 }
@@ -980,46 +1034,6 @@ fn with_captures<T>(f: impl FnOnce(&mut std::collections::HashMap<String, sim_au
     f(guard.get_or_insert_with(Default::default))
 }
 
-/// How many device sets a session keeps a connection (or a preferences backend) for (#409): the
-/// ones used last. A farm works in a few; a long-lived server asked about many more reconnects to
-/// one it let go of.
-pub(crate) const MAX_SETS: usize = 8;
-
-/// Something kept per device set (`None`: the default set) for the [`MAX_SETS`] sets used last.
-pub(crate) struct PerSet<T>(Vec<(Option<String>, T)>);
-
-impl<T> Default for PerSet<T> {
-    fn default() -> PerSet<T> {
-        PerSet(Vec::new())
-    }
-}
-
-impl<T> PerSet<T> {
-    /// `set`'s, made by `make` when it isn't kept; the set used longest ago is let go of first.
-    pub(crate) fn get_or_try(&mut self, set: &Option<String>, make: impl FnOnce() -> Result<T, String>) -> Result<&mut T, String> {
-        match self.0.iter().position(|(s, _)| s == set) {
-            // The most recently used set is last.
-            Some(i) => {
-                let entry = self.0.remove(i);
-                self.0.push(entry);
-            }
-            None => {
-                let made = make()?;
-                if self.0.len() >= MAX_SETS {
-                    self.0.remove(0);
-                }
-                self.0.push((set.clone(), made));
-            }
-        }
-        Ok(&mut self.0.last_mut().expect("just pushed").1)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
 /// One simulator service connection, created on first use.
 pub struct Session {
     /// A connection per device set used (`None`: the default set), each made on first use.
@@ -1029,9 +1043,7 @@ pub struct Session {
     open: Opener,
 }
 
-/// Connects to the simulator service on a device set (`None`: the default set): [`service`], or a
-/// test's fake. Input workers and boot threads connect with their session's.
-pub(crate) type Opener = Arc<dyn Fn(Option<&str>) -> Result<Context, String> + Send + Sync>;
+pub(crate) use sim_prefs_links::{Opener, PerSet};
 
 /// The simulator service on `set`.
 fn service(set: Option<&str>) -> Result<Context, String> {
@@ -1928,22 +1940,24 @@ fn foreground(s: &Session, device: &Device) -> Result<Value, String> {
     let interface =
         sim_core::rotation::ios_fallback_interface(info.form_factor, read, known_interface(&info.udid), known_orientation(&info.udid));
     let o = s.set().and_then(|set| crate::observe_ios::on_screen(set, &info.udid));
-    foreground_native_answer(lockstate, blanked, interface.as_str(), o)
+    foreground_native_answer(lockstate, blanked, interface.as_str(), info.form_factor, o)
 }
 
-/// `foreground`'s native answer from its reads: a failed one nulls its own fields (the lock state:
+/// `foreground`'s native answer from its reads on a device of `form_factor` (an iPad's live
+/// windows aren't the App Switcher, #3747): a failed read nulls its own fields (the lock state:
 /// `locked` and `keyguard_showing`; the apps: `bundle_id`, `pid` and `app_switcher`), and only both
 /// failing fails the call.
 fn foreground_native_answer(
     lockstate: Result<u64, String>,
     blanked: Option<u64>,
     interface: &str,
+    form_factor: Option<FormFactor>,
     o: Result<sim_a11y::ios_ax::Observation, String>,
 ) -> Result<Value, String> {
     if let (Err(lock), Err(apps)) = (&lockstate, &o) {
         return Err(format!("SpringBoard's lock state: {lock}; the apps on screen: {apps}"));
     }
-    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), o.ok().as_ref()).to_json())
+    Ok(sim_core::foreground::ios(lockstate.ok(), blanked, Some(interface), form_factor, o.ok().as_ref()).to_json())
 }
 
 /// `wake_and_unlock`'s native path on iOS (#2450): `sim_core::wake_unlock`'s plan with Home to
@@ -1976,7 +1990,7 @@ impl sim_core::wake_unlock::Unlock for IosUnlock<'_> {
         use sim_core::foreground::{IOS_BLANKED, IOS_LOCKSTATE};
         let lockstate = self.device.notification_state(IOS_LOCKSTATE).map_err(|e| format!("SpringBoard's lock state: {e}"))?;
         let blanked = self.device.notification_state(IOS_BLANKED).ok();
-        Ok(sim_core::foreground::ios(Some(lockstate), blanked, None, None))
+        Ok(sim_core::foreground::ios(Some(lockstate), blanked, None, None, None))
     }
 
     fn wake(&mut self) -> Result<(), String> {
@@ -2761,6 +2775,30 @@ impl crate::a11y::Target for A11yTarget<'_> {
     }
 }
 
+/// `a11y_audit` on a simulator: `a11y_tree`'s reader and `contrast_check`'s screenshot.
+struct AuditTarget<'a>(A11yTarget<'a>);
+
+impl crate::a11y_audit::Target for AuditTarget<'_> {
+    fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
+        crate::a11y::Target::read(&mut self.0, app)
+    }
+
+    fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
+        capture(self.0.s, self.0.p)
+    }
+
+    fn scale(&mut self) -> Option<f64> {
+        self.0.s.device(self.0.p).ok()?.device_type().ok().map(|t| t.screen_scale).filter(|s| *s > 0.0)
+    }
+}
+
+/// `a11y_audit` through `reader`. The device is resolved first, on the call's set, so a bad
+/// parameter is refused after the service answers, as for every iOS method (#409).
+fn audit(s: &mut Session, p: &Value, reader: A11yReader) -> Result<Value, String> {
+    s.device(p)?;
+    crate::a11y_audit::run_stored(&mut AuditTarget(A11yTarget { s, p, reader }), p)
+}
+
 /// One series pass over the booted simulators (#664, `crate::frames::record_series`): each one's
 /// frame monitor started if it isn't running (on a thread of its own, with a backoff after a
 /// failure, so the pass never waits on one), and the last `window_s` seconds of the running ones
@@ -3281,8 +3319,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
-/// `InvertColorsEnabled` in the device's `com.apple.Accessibility` domain, through its own
-/// `defaults`; every other field answers unavailable with its reason.
+/// `InvertColorsEnabled` and `ReduceMotionEnabled` in the device's `com.apple.Accessibility` domain,
+/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473);
+/// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
     struct Defaults<'a>(Option<&'a str>, &'a Device);
@@ -5620,8 +5659,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if template.state() != DeviceState::Shutdown {
                 return Err(format!("{} must be shut down to clone it", template.info().name));
             }
-            let d = s.ctx()?.clone_device(&template, need_str(p, "name")?).map_err(err)?;
-            serde_json::to_value(d.info()).map_err(err)
+            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, need_str(p, "name")?)?;
+            let mut out = serde_json::to_value(d.info()).map_err(err)?;
+            out["relocated"] = relocated;
+            Ok(out)
         }
         "rename" => {
             // One rename at a time in this process, so two to one name can't both pass the check.
@@ -5774,6 +5815,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(crate::frames::rollup_json(&udid, sim_core::platform::Platform::Ios, crate::frames::IOS_SOURCE, &r))
         }
         "frame_stats" => frame_stats(s, p),
+        "signposts" => signposts(s, p),
         "contrast_check" => crate::contrast::run(&mut ContrastTarget { s, p }, p),
         // Native: observe's in-device helper; stock: the host's accessibility translator (#2746).
         "a11y_tree" | "a11y_element" => crate::backend::run(
@@ -5784,6 +5826,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             |_| None,
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Helper }, method, p)),
             (|_| Ok(()), |s, ()| crate::a11y::run(&mut A11yTarget { s, p, reader: A11yReader::Translator }, method, p)),
+        ),
+        // The same two readers as `a11y_tree`, then a screenshot.
+        "a11y_audit" => crate::backend::run(
+            method,
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Helper)),
+            (|_| Ok(()), |s, ()| audit(s, p, A11yReader::Translator)),
         ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
@@ -6143,7 +6195,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "clear_container" => {
             let root = s.device(p)?.data_path();
             let rel = need_str(p, "path")?;
-            if !rel.trim_start_matches('/').starts_with("Containers/") {
+            // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
+            let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
+            let resolved = sim_debug::storage::confine(Path::new(&root), rel)?;
+            if !rel.trim_start_matches('/').starts_with("Containers/") || !resolved.starts_with(&containers) || resolved == containers {
                 return Err("only paths under Containers/ can be cleared".into());
             }
             for entry in sim_debug::storage::list(Path::new(&root), rel)? {
@@ -6470,6 +6525,77 @@ fn frame_stats(s: &mut Session, p: &Value) -> Result<Value, String> {
     })
 }
 
+/// `signposts` (#3305): the device's `os_signpost` intervals on and off (`crate::signposts`).
+/// `start` opens one in-device `log stream --signpost` with the filters as its predicate, through
+/// CoreSimulator's spawn (native) or `xcrun simctl spawn` (stock): the same `log`, the same lines.
+fn signposts(s: &mut Session, p: &Value) -> Result<Value, String> {
+    // The device first, on the call's set (#409), then the parameters.
+    let device = s.device(p)?;
+    let o = crate::signposts::options(p)?;
+    let udid = device.info().udid;
+    match o.action {
+        crate::signposts::Action::Status => {
+            crate::backend::refuse_on_bypass("signposts", p, "status")?;
+            Ok(crate::signposts::status(&udid))
+        }
+        crate::signposts::Action::Stop => {
+            crate::backend::refuse_on_bypass("signposts", p, "stop")?;
+            crate::signposts::stop(&udid, o.limit, crate::signposts::DRAIN, crate::signposts::Clocks::host(), crate::perf::host_store())
+        }
+        crate::signposts::Action::Start => {
+            if device.state() != DeviceState::Booted {
+                return Err(format!("{} isn't booted", device.info().name));
+            }
+            let mut filters = o.filters;
+            if p.get("pid").is_some_and(|v| !v.is_null()) || p.get("bundle_id").is_some_and(|v| !v.is_null()) {
+                let pid = app_pid(&device_tree(&udid)?, p)?;
+                filters.pid = Some(u32::try_from(pid).map_err(|_| format!("pid {pid} isn't a process id"))?);
+            }
+            let args = filters.log_args();
+            let begin = |via: &str, open: &mut dyn FnMut() -> Result<crate::ui_trace::LogStream, String>| {
+                crate::signposts::start(
+                    &udid,
+                    filters.clone(),
+                    via,
+                    crate::signposts::Clocks::host(),
+                    crate::signposts::store_sink(&udid),
+                    open,
+                )
+            };
+            crate::backend::run(
+                "signposts",
+                sim_core::platform::Platform::Ios,
+                p,
+                &mut (),
+                |_| None,
+                (
+                    |_: &mut ()| Ok(()),
+                    |_: &mut (), ()| {
+                        begin("native", &mut || {
+                            let (log_pid, reader) = device.exec_stream("log", &args, &[]).map_err(err)?;
+                            // As frame_stats stops its stream: a signal, while the output is open (#139).
+                            let stop = move || {
+                                let _ = sim_coresim::procs::terminate(log_pid);
+                            };
+                            Ok(crate::ui_trace::LogStream { reader: Box::new(reader), stop: Box::new(stop) })
+                        })
+                    },
+                ),
+                (
+                    |_: &mut ()| simctl_found(),
+                    |_: &mut (), ()| {
+                        begin("stock", &mut || {
+                            let mut cmd = simctl_for(&device);
+                            cmd.args(["spawn", &udid, "log"]).args(&args);
+                            crate::stock_stream::spawn(cmd, "simctl spawn log stream", crate::signposts::DRAIN)
+                        })
+                    },
+                ),
+            )
+        }
+    }
+}
+
 /// The bytes of log lines a device's stream keeps (each line's overhead counted,
 /// `sim_core::log_stream::entry_cost`): about half a minute of a device that has just booted
 /// (~3,000 lines/s), an hour or more of a settled one.
@@ -6486,6 +6612,7 @@ static LOG_STREAMS: std::sync::LazyLock<LogStreams> =
 pub(crate) fn stop_log_streams() {
     LOG_STREAMS.stop_all();
     crate::frames::signposts::stop_all();
+    crate::signposts::stop_all();
 }
 
 /// The log of a device of this host.
@@ -6655,24 +6782,26 @@ mod tests {
             helper_ms: 0.0,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
-        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Ok(o())).expect("both read");
+        let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");
         assert_eq!(
             (f["bundle_id"].as_str(), f["pid"].as_i64(), f["locked"].as_bool()),
             (Some("com.apple.Preferences"), Some(812), Some(false))
         );
         // The apps failed: their fields are null, the lock state stands.
-        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", failed()).expect("lock state read");
+        let f = super::foreground_native_answer(Ok(1), Some(0), "portrait", Some(FormFactor::Phone), failed()).expect("lock state read");
         assert!(f["bundle_id"].is_null() && f["pid"].is_null() && f["app_switcher"].is_null(), "{f}");
         assert_eq!(
             (f["keyguard_showing"].as_bool(), f["locked"].as_bool(), f["screen_on"].as_bool()),
             (Some(true), Some(true), Some(true))
         );
         // The lock state failed: locked and keyguard_showing are null, the front app stands.
-        let f = super::foreground_native_answer(Err("notify".into()), None, "portrait", Ok(o())).expect("apps read");
+        let f =
+            super::foreground_native_answer(Err("notify".into()), None, "portrait", Some(FormFactor::Phone), Ok(o())).expect("apps read");
         assert!(f["locked"].is_null() && f["keyguard_showing"].is_null() && f["screen_on"].is_null(), "{f}");
         assert_eq!((f["bundle_id"].as_str(), f["orientation"].as_str()), (Some("com.apple.Preferences"), Some("portrait")));
         // Both failed: the call fails, naming both.
-        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", failed()).expect_err("both failed");
+        let e = super::foreground_native_answer(Err("notify".into()), None, "portrait", Some(FormFactor::Phone), failed())
+            .expect_err("both failed");
         assert!(e.contains("lock state: notify") && e.contains("didn't start"), "{e}");
     }
 
@@ -7183,6 +7312,7 @@ mod tests {
     /// `Context::new()`'s set, `~/Library/Developer/CoreSimulator/Devices`, and a set's path is
     /// the one asked for. Opening a set starts nothing (it reads or makes the set's plist).
     #[test]
+    #[ignore = "asks the host simulator service (an e2e; unit tests never reach it, #4171)"]
     fn the_default_set_is_unchanged_and_a_custom_set_is_the_path_asked_for() {
         let Ok(default) = Context::new() else {
             eprintln!("skipped: no simulator service on this host");
@@ -7231,29 +7361,6 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
-    }
-
-    /// #409: what a session keeps per device set is bounded: the sets used last stay, the one used
-    /// longest ago goes first and is made again when asked for; a failed make keeps nothing.
-    #[test]
-    fn per_set_keeps_the_sets_used_last() {
-        let mut kept = PerSet::default();
-        let made = std::cell::Cell::new(0);
-        let get = |kept: &mut PerSet<usize>, n: usize| {
-            let set = Some(format!("/s/{n}"));
-            *kept.get_or_try(&set, || Ok(made.replace(made.get() + 1))).expect("made")
-        };
-        for n in 0..MAX_SETS {
-            get(&mut kept, n);
-        }
-        // `/s/0` used again: `/s/1` is now the one used longest ago.
-        assert_eq!(get(&mut kept, 0), 0, "kept, not made again");
-        get(&mut kept, MAX_SETS);
-        assert_eq!(kept.len(), MAX_SETS);
-        assert_eq!(get(&mut kept, 0), 0, "still kept");
-        assert_eq!(get(&mut kept, 1), MAX_SETS + 1, "let go of, so made again");
-        assert!(kept.get_or_try(&None, || Err("refused".into())).is_err());
-        assert_eq!(kept.len(), MAX_SETS);
     }
 
     #[test]

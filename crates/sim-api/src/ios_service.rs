@@ -11,6 +11,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "help",
     "identity",
     "host",
+    "devtools",
     "doctor",
     // The host's process table (#3085).
     "memory_sample",
@@ -37,7 +38,6 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "admission_check",
     // The 3D view's scene: state of this process (#156).
     "scene_get",
-    "scene_set",
     // A scripted run of that scene: its steps are `scene_set` calls, and a run that touches a device goes through `fold` (#254).
     "scene_play",
     "scene_record",
@@ -78,9 +78,14 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
     "sdk_request",
+    // Reads clip files and the benchmarks file (#3605).
+    "demo_list",
+    "demo_render",
     // Pool files in the state directory and calls through the table (#3435).
     "pools",
     "pool_run",
+    "pool_set",
+    "pool_delete",
     "session_open",
     "session_close",
     "sessions",
@@ -89,15 +94,20 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "audio_capture_stop",
     // A WAV file on the host (#2952).
     "audio_transcribe",
+    // Text to a WAV file on the host (#2950).
+    "audio_synthesize",
     "camera_sources",
     // The 3D view's environment: a file on the host, keyed by device id (#1378).
     "environment",
 ];
 
 /// Methods that connect only when the host runs a simulator (`devices_usage` names the running
-/// ones) or when a source is a device (`screenshot_compare` and `screen_compare` read files, or
-/// capture `device`; `gym_check` reads a device only for a check that needs one): either way is right, as long as a connection is on the call's set.
-pub(crate) const WHEN_SIMULATORS_RUN: &[&str] = &["devices_usage", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
+/// ones), when a source is a device (`screenshot_compare` and `screen_compare` read files, or
+/// capture `device`; `gym_check` reads a device only for a check that needs one), or when the call
+/// names a device (`scene_set` resolves its `device` and `devices`): either way is right, as long as
+/// a connection is on the call's set.
+pub(crate) const WHEN_SIMULATORS_RUN: &[&str] =
+    &["devices_usage", "scene_set", "farm_status", "screenshot_compare", "screen_compare", "gym_check"];
 
 /// The iOS methods in `METHODS`' order: the order `ios.rs`'s tests meet them in.
 fn ios_methods() -> Vec<&'static str> {

@@ -30,6 +30,9 @@ sim-apple-tooling = { package = "simee-apple-tooling", path = "crates/sim-apple-
 sim-coresim = { package = "simee-coresim", path = "crates/sim-coresim", version = "=0.5.1" }
 sim-debug = { package = "simee-debug", path = "crates/sim-debug", version = "=0.5.1" }
 sim-api-core = { package = "simee-api-core", path = "crates/sim-api-core", version = "=0.5.1" }
+sim-prefs-links = { package = "simee-prefs-links", path = "crates/sim-prefs-links", version = "=0.5.1" }
+sim-api-tooling = { package = "simee-api-tooling", path = "crates/sim-api-tooling", version = "=0.5.1" }
+sim-api-stream = { package = "simee-api-stream", path = "crates/sim-api-stream", version = "=0.5.1" }
 sim-api-camera = { package = "simee-api-camera", path = "crates/sim-api-camera", version = "=0.5.1" }
 sim-api = { package = "simee-api", path = "crates/sim-api", version = "=0.5.1" }
 sim-mcp = { package = "simee-mcp", path = "crates/sim-mcp", version = "=0.5.1" }
@@ -93,11 +96,14 @@ crc32fast = { version = "1", default-features = false, features = ["std"] }
 # zlib-rs: ~2x miniz_oxide's inflate on a gzip kernel; runtime_detection lets it use the CPU's
 # crc32 instructions.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+# xz decoding for the in-process xip reader (sim-apple-tooling's `xip`, #3662): pure Rust, no C.
+lzma-rs = { version = "0.3", default-features = false }
 # Reading the SDK's zip archives (emu-sdk's `archive`, #3671): one code path on every host, so
 # Windows (no `unzip`) and minimal Linux images provision too. Inflate through flate2 above.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # Host entropy (sim-core's `entropy`): one call on unix and Windows, which has no /dev/urandom.
 getrandom = { version = "0.4", default-features = false }
+libm = { version = "0.2", default-features = false }
 libc = { version = "0.2", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
@@ -286,6 +292,15 @@ opt-level = 1
 # crate optimized costs little to build and takes those sweeps to a second or two.
 [profile.dev.package.simee-body]
 opt-level = 2
+
+# simee-prototype's tests sweep every corpus spec and every hostile tree the contract allows. At
+# opt-level 0 the widget check's 10 s budget failed when the runner shared its CPUs, and the corpus
+# embed tests ran to nextest's 30 s kill. The sweeps parse and print specs with serde_json, so it is
+# optimized too. The assertions keep their budgets. `test` and `ci` inherit these.
+[profile.dev.package.simee-prototype]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 3
 
 # Tests don't run guests: build the VMM crates unoptimized there, which takes the incremental
 # test build after a sim-core change from ~17 s to ~10 s (opt-level 1 is for running `emu`).

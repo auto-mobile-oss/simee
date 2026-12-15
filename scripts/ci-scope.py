@@ -26,6 +26,9 @@ then the module trees) and fails when its push paths skip a file that build read
 name a crate it doesn't build. And it checks that desktop/Cargo.toml's `ci` profile builds every
 workspace crate the desktop depends on at opt-level 0 (its registry dependencies stay at 2).
 
+A changed `desktop/src/**/*.rs` whose text contains `` `simee `` also reaches `linux`: the CLI test
+`every_simee_command_in_an_error_parses` reads it at run time (#3951).
+
 `changes` reads changed paths (one per line; renames as both paths) and prints `lint`, `mac`,
 `desktop`, `emu`, `streaming`, `kvm`, `arm64`, `ondevice` and `macos` (desktop or emu) as true/false: whether
 the change can affect the macOS lint-test job, the desktop workspace (macOS and Linux), the macOS
@@ -1293,6 +1296,40 @@ def script_scopes(rust_refs, linux_refs=None):
 
 # Set by scopes(): the scopes a ci.yml edit needs, or None for all of them (ci_yml_scopes).
 CI_SCOPES = None
+# What the CLI's command-parsing test looks for in the files it reads outside its own crate.
+DESKTOP_SIMEE_CMD = "`simee "
+
+# A string literal naming a file from a crate's manifest directory: `"{}/../../docs/x.md"`,
+# `concat!(env!(..), "/../../docs/x.md")`, `.join("../../docs/x.md")`. Not `include_str!("../../../x")`,
+# whose path starts at the source file and is resolved with the includes.
+MANIFEST_READ = re.compile(r'"(?:\{\})?/?\.\./\.\./([^"\n.][^"\n]*)"')
+
+
+def manifest_reads(text):
+    """The workspace paths a file with `CARGO_MANIFEST_DIR` in it reads at run time (#3951, #4008).
+
+    A literal ending in a placeholder (`fixtures/{name}`) counts its directory; one whose placeholder
+    comes first (`../../{x}`) names no path and is skipped, as is the root itself.
+    """
+    if "CARGO_MANIFEST_DIR" not in text:
+        return set()
+    out = set()
+    for m in MANIFEST_READ.finditer(text):
+        rel = m.group(1).split("{")[0]
+        if "{" in m.group(1):
+            rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        rel = rel.rstrip("/")
+        if rel:
+            out.add(rel)
+    return out
+
+
+def names_simee_command(text):
+    """The test's own filter: a non-comment line with a string literal, before `#[cfg(test)]`."""
+    shipped = text.split("#[cfg(test)]")[0]
+    return any(DESKTOP_SIMEE_CMD in l and '"' in l and not l.lstrip().startswith("//") for l in shipped.splitlines())
+
+
 JOBS = ("lint", "mac", "desktop", "desktop_mac", "emu", "streaming", "streaming_mac", "kvm", "arm64", "ondevice", "linux")
 # The crates whose tests a change reaches go under this key, ALL for every crate.
 TESTS, ALL = "tests", "all"
@@ -1414,6 +1451,10 @@ def tree_scopes(paths):
             for m in REFERENCED.finditer(scan(f)[2]):
                 linux_refs.setdefault(m.group(1), set()).add(f)
     used_scripts, unresolved = script_scopes(refs, linux_refs)
+    runtime_reads = set()
+    for f, on in on_linux.items():
+        if on and f.endswith(".rs"):
+            runtime_reads |= manifest_reads(read(f))
     # What the code a job builds include_str!s or include_bytes!s counts for that job, whatever
     # the file is (a .md included is read like a source); an include it can't resolve, all jobs.
     included, includers = {}, {}
@@ -1464,6 +1505,8 @@ def tree_scopes(paths):
             hit |= {"streaming", "streaming_mac"}
         if ONDEVICE.match(p):
             hit.add("ondevice")
+        if any(p == r or p.startswith(r + "/") for r in runtime_reads):
+            hit.add("linux")
         if p == CI_YML and CI_SCOPES is not None:
             hit |= CI_SCOPES
         elif EVERYTHING.match(p):
@@ -1483,6 +1526,10 @@ def tree_scopes(paths):
         elif p.startswith("desktop/"):
             if not p.endswith(".md"):
                 hit |= {"desktop", "desktop_mac"}
+                # `every_simee_command_in_an_error_parses` (apps/simee) walks desktop/src at run
+                # time, which no module tree shows: a file that names a `simee command runs `linux`.
+                if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
+                    hit.add("linux")
         elif owner:
             if not p.endswith(".md"):
                 if p.endswith(".rs") and p in on_mac:

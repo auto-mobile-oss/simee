@@ -52,6 +52,29 @@ method table (#2121).
   acts through `input` ([The stock path](#the-stock-path-android)). iOS's `act` and `global_action`
   are in [Actions on iOS](#actions-on-ios); `hit_test` also works on iOS.
 
+### Which devices
+
+Android's reader needs only adb and the shell user, so it runs on any device adb reaches (#2116):
+
+| Device | How `device` names it |
+| --- | --- |
+| An AVD simee's `emu` runs | the AVD's name, `booted`, or its `emulator-<port>` serial |
+| An AVD the stock SDK emulator runs | the same: the AVD's name, `booted`, or its `emulator-<port>` serial |
+| A physical phone or tablet (USB, or `adb connect` over Wi-Fi) | its adb serial, exactly as `adb devices` prints it (case doesn't matter) |
+
+- A physical device is named by serial only, never by its model; `adb devices` lists the serials
+  (`devices` doesn't list phones yet, #2502). simee asks only an adb server that is already
+  running (a serial lookup never starts one), so run `adb devices` once first (with `ADB_SERVER_SOCKET` or `ANDROID_ADB_SERVER_ADDRESS` set, the server is remote and adb is asked as before). One adb lists but can't use (`unauthorized`,
+  `offline`, `no permissions`) answers `not_booted`, saying to run `adb devices` and accept the
+  debugging prompt on the device.
+- Nothing is installed: the reader's dex goes to `/data/local/tmp` and runs as shell through
+  `app_process`, on an emulator and a phone alike. A phone runs it through the host's `adb`
+  binary; simee's own adb client is for `emu`'s devices.
+- Physical devices are unverified past stock Android: an OEM build whose SELinux policy stops
+  shell from running `app_process` out of `/data/local/tmp`, or that changed the hidden
+  `UiAutomationConnection`, fails with the reader's own reason ([Errors](#errors)).
+- iOS: simulators simee's backend runs, by UDID, name or `booted`.
+
 ### Errors
 
 `observe` and `watch` fail the way every sim-api method does, with an error whose message starts with
@@ -681,9 +704,9 @@ one CLI command), one per device, shared by every caller:
   with the ended feed's cursor reads `ended: true` too (the process remembers its last 1024 ended
   feeds), not a reset. A call without a cursor starts a new one.
 - `stop: true` with the feed's cursor ends the feed at once and lets go of its reader connection,
-  and answers `stopped: true` and `ended: true`. A cursor whose feed had already ended, or that
-  names no feed this process runs (another process's, or garbage), stops nothing: `stopped: false`
-  and a `note` saying which.
+  and answers `stopped: true`, `ended: true` and `events: []`. A cursor whose feed had already
+  ended, or that names no feed this process runs (another process's, or garbage), stops nothing:
+  `stopped: false` and a `note` saying which.
   The feed keeps at most 16 MiB of diffs for callers that are behind; one behind what it dropped is
   reset.
 
@@ -727,8 +750,9 @@ caller that polls after the toast went still reads it.
 - Every answer carries `events: [...]`, the events after the cursor, oldest first. A call without a
   cursor (a start or a join) answers none: what came before it isn't its. `kinds?` names the kinds
   to answer (all when left out); it filters events, not frames.
-- An event takes a cursor position as a diff does, so it wakes a caller waiting with `wait_ms`, but it
-  changes no frame and isn't a diff: diffs keep following each other across it. Events outlive a
+- An event takes a cursor position as a diff does, so it wakes a caller waiting with `wait_ms`
+  (unless it is of a kind the caller's `kinds` leaves out: that caller waits on), but it changes no
+  frame and isn't a diff: diffs keep following each other across it. Events outlive a
   `reset: true`: a caller reset to a whole frame still gets the events it hadn't read.
 - The feed keeps the last 256 events; a caller behind the ones it dropped gets the rest and
   `events_dropped: true`. Its repeats are dropped first: an event with the kind, text and package of

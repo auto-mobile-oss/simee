@@ -49,20 +49,10 @@ fn xcode(dir: &str) -> Option<(Version, Option<String>)> {
     support::xcode_version(&std::fs::read_to_string(Path::new(app).join("Contents/version.plist")).ok()?)
 }
 
-/// The CoreSimulator version the Xcode at `dir` needs: its framework's version plist, found at
-/// the first of the layouts Xcodes have used.
+/// The CoreSimulator version the Xcode at `dir` installs, from its `XcodeSystemResources.pkg`
+/// (#3169: no Xcode since at least 26 ships the framework inside the app).
 fn xcode_core_simulator(dir: &str) -> Option<String> {
-    core_simulator_in(Path::new(support::xcode_app(dir)?))
-}
-
-/// The version of the first CoreSimulator framework under `app` that has a readable plist.
-fn core_simulator_in(app: &Path) -> Option<String> {
-    core::XCODE_CORE_SIMULATOR_DIRS.iter().flat_map(|d| core::FRAMEWORK_VERSION_PLISTS.iter().map(move |p| app.join(d).join(p))).find_map(
-        |path| {
-            let v = sim_apple_tooling::xcode::bundle_version(&std::fs::read_to_string(path).ok()?)?;
-            Some(v)
-        },
-    )
+    sim_apple_tooling::xcode_pkg::core_simulator(Path::new(support::xcode_app(dir)?)).ok()
 }
 
 /// Whether `emu` carries the hypervisor entitlement (`codesign -d --entitlements`); `None` when
@@ -92,23 +82,9 @@ fn kvm() -> Option<Kvm> {
     Some(Kvm { present: node.exists(), accessible })
 }
 
-/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671): its answer, a
-/// partition created and deleted, firmware virtualization and a pending restart, all read without
-/// elevation. `None` off Windows.
+/// Windows: the Hypervisor Platform's state from `emu-whpx`'s probe (#3671); `None` off Windows.
 pub(crate) fn whpx_report() -> Option<sim_core::whpx::Report> {
-    #[cfg(windows)]
-    {
-        let p = emu_whpx::probe();
-        Some(sim_core::whpx::classify(&sim_core::whpx::Facts {
-            platform_loads: p.platform_loads,
-            hypervisor_present: p.hypervisor_present,
-            partition: p.partition,
-            firmware_virtualization: p.firmware_virtualization,
-            restart_pending: p.restart_pending,
-        }))
-    }
-    #[cfg(not(windows))]
-    None
+    crate::tooling::whpx_report()
 }
 
 /// The first line `adb version` prints, as its version (`1.0.41`).
@@ -299,6 +275,7 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
             "verdict": h["verdict"]["verdict"],
             "reason": h["verdict"]["reason"],
         })),
+        "encoder": core::encoder_report(os, sim_encode::available()),
         "features": support::evaluate(&host),
         "floors": support::FLOORS,
         "findings": findings,
@@ -309,24 +286,6 @@ pub(crate) fn call(_: &mut crate::methods::Session, _: &Value) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn xcodes_core_simulator_is_read_from_the_first_layout_that_has_one() {
-        let app = std::env::temp_dir().join(format!("simee-doctor-xcode-{}", std::process::id()));
-        let plist =
-            |v: &str| format!("<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>");
-        let put = |dir: &str, file: &str, v: &str| {
-            let p = app.join(dir).join(file);
-            std::fs::create_dir_all(p.parent().expect("a parent")).expect("mkdir");
-            std::fs::write(p, plist(v)).expect("write");
-        };
-        assert_eq!(core_simulator_in(&app), None, "no framework, no version");
-        put("Contents/SharedFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1100.2");
-        assert_eq!(core_simulator_in(&app).as_deref(), Some("1100.2"));
-        put("Contents/Developer/Library/PrivateFrameworks/CoreSimulator.framework", "Versions/A/Resources/Info.plist", "1200.10");
-        assert_eq!(core_simulator_in(&app).as_deref(), Some("1200.10"), "the first layout wins");
-        let _ = std::fs::remove_dir_all(&app);
-    }
 
     #[test]
     fn the_entitlement_must_be_true() {
@@ -376,6 +335,7 @@ mod tests {
                 + r["summary"]["fail"].as_u64().unwrap_or(0),
             findings.len() as u64
         );
+        assert_eq!(r["encoder"]["h264"], sim_encode::available(), "{r:#}");
         if cfg!(target_os = "linux") {
             assert!(r["hypervisor"]["kvm"].is_object(), "{r:#}");
             assert!(findings.iter().all(|f| !f["finding"].as_str().unwrap_or("").contains("needs macOS") || f["id"] != "android"), "{r:#}");

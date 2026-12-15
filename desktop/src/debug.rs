@@ -27,6 +27,13 @@ use crate::{Action, State};
 /// The lines of an Android device's guest log a window asks for: what it keeps on screen.
 const TAIL_LINES: usize = 200;
 
+/// How far back each follow read of an iOS device's log reaches: the lines since the last read
+/// (an interval ago), with margin for a slow read; [`crate::data::follow_log`] drops the shared ones.
+const IOS_LOG_FOLLOW: &str = "15s";
+
+/// Seconds between an iOS device's process list reads while its pane shows.
+const PROC_POLL: f64 = 2.5;
+
 /// How often the safe-area overlay asks an Android guest for its insets again while it shows,
 /// seconds: a bar that grows (the status bar taking a cutout's height) shows within this.
 pub const SAFE_AREA_REFRESH: f64 = 10.0;
@@ -38,6 +45,9 @@ pub enum Tag {
     /// `audio_state`: Android's mute is read from the device.
     Audio,
     Processes,
+    /// The process list read again every few seconds while a pane shows it (iOS): not counted as
+    /// busy, and a failure marks the list stale instead of reaching the status line.
+    ProcPoll,
     Connections,
     Traffic,
     Containers,
@@ -66,10 +76,25 @@ pub enum Tag {
     PrefsChange(bool),
     /// A memory tool's answer.
     Mem,
+    /// `mem_artifacts`: the dumps and reports kept for the device.
+    MemArtifacts,
     /// `certs`: the device's trusted CAs.
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
     Failures,
+    /// A follow read of the Failures page (`failures_watch` from the cursor, or iOS's
+    /// `crash_reports` again): quiet like the log tail, never in `busy`. Applied as
+    /// [`Tag::Failures`].
+    FailuresPoll,
+    /// `watch`: the device's accessibility tree and its feed, for the Accessibility pane (#671,
+    /// #4019).
+    Observe,
+    /// `watch` from the feed's cursor: a follow poll of the Accessibility pane, quiet like the
+    /// log tail (never in `busy`, so the header doesn't blink at every poll). Applied as
+    /// [`Tag::Observe`].
+    ObservePoll,
+    /// `watch {stop: true}`: a feed the pane is done with, released; its answer is ignored.
+    ObserveStop,
     /// `cert_install` or `cert_remove`: the Certificates pane reports it.
     CertChange,
     RecordStarted,
@@ -127,6 +152,12 @@ pub enum DebugAction {
     Reveal(String),
     /// The Preferences pane's app.
     PrefsApp(String),
+    /// Pins an app for the Preferences, Database and Memory panes (the picker's row).
+    PickApp(String),
+    /// Back to following the app in front.
+    Follow,
+    /// Opens or closes the app picker.
+    TogglePicker,
     /// Writes one key, then reads the app's stores again.
     PrefsWrite {
         store: String,
@@ -180,6 +211,14 @@ pub struct Debug {
     pub requests: crate::requests::Stream,
     /// When the Network pane next lists, in the window's clock.
     next_stream: f64,
+    /// When an iOS device's Logs pane next follows its log, and when its Processes or Memory pane
+    /// next reads the process list (the window's clock); `None` until the pane's first check.
+    ios_log_next: Option<f64>,
+    proc_next: Option<f64>,
+    /// Process reads submitted and not yet back: no more are asked for meanwhile.
+    proc_pending: usize,
+    /// The last timed process read failed: the list shown is older than it looks.
+    pub proc_stale: bool,
     /// A pane's read found an Android device adb doesn't have online yet (it is booting or
     /// restarting, #821): the pane on screen reloads at the time this holds, set by the next
     /// [`Debug::due`], with nothing on the status line meanwhile.
@@ -188,6 +227,12 @@ pub struct Debug {
     /// at [`MAX_RETRIES`] the next such error is shown, so an adb that stays offline isn't
     /// retried forever. A reload by hand or a new device starts again at 0.
     retries: u32,
+    /// Each device's choice of app for the Preferences, Database and Memory panes
+    /// ([`crate::app_follow`]): the app in front, or the one the person pinned.
+    pub follows: std::collections::HashMap<String, crate::app_follow::Follow>,
+    /// The panes' app picker: the search box while it is open.
+    pub app_search: rune::TextEdit,
+    pub app_picker: bool,
     /// The Preferences pane ([`crate::prefs_pane`]).
     pub prefs: crate::prefs_pane::Prefs,
     /// The Database pane ([`crate::database`]).
@@ -200,8 +245,12 @@ pub struct Debug {
     pub certs: crate::data::Certs,
     /// The Failures pane ([`crate::failures_pane`]): every watched device's failures, grouped.
     pub failures: crate::failures_pane::FailuresPane,
-    /// Each device's `failures_watch` cursor, so a reload reads only what came after.
-    failures_cursors: std::collections::HashMap<String, String>,
+    /// The Accessibility pane ([`crate::a11y_pane`]): the stage device's tree, search and Pick.
+    pub a11y: crate::a11y_pane::Inspector,
+    /// The Navigation page ([`crate::nav_pane`]): the app's screens and transitions.
+    pub nav: crate::nav_pane::NavPane,
+    /// The Failures page's feed: the device it follows and its cursor ([`crate::failures_pane::Follow`]).
+    failures_follow: crate::failures_pane::Follow,
     /// The Recordings pane ([`crate::recordings`]).
     pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
@@ -306,16 +355,17 @@ impl Tag {
         match self {
             Tag::Done(label) => label,
             Tag::CaState | Tag::Audio => "Tools",
-            Tag::Processes => "Processes",
+            Tag::Processes | Tag::ProcPoll => "Processes",
             Tag::Connections | Tag::Traffic | Tag::NetState | Tag::Flows | Tag::Bodies(_) => "Network",
             Tag::Har => "HAR export",
             Tag::Containers => "Storage",
             Tag::Logs | Tag::Tail => "Logs",
             Tag::SafeArea => "Safe area",
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
-            Tag::Mem => "Memory",
+            Tag::Mem | Tag::MemArtifacts => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
-            Tag::Failures => "Failures",
+            Tag::Failures | Tag::FailuresPoll => "Failures",
+            Tag::Observe | Tag::ObservePoll | Tag::ObserveStop => "Accessibility",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
             Tag::RecordStarted => "recording",
@@ -345,15 +395,18 @@ impl Tag {
             | Tag::Done(_)
             | Tag::PrefsWatch
             | Tag::PrefsStop
+            | Tag::ObserveStop
             | Tag::PrefsChange(_)
             | Tag::Bodies(_)
             | Tag::CameraLinks
             | Tag::CameraAllLinks
             | Tag::CameraDone
+            | Tag::MemArtifacts
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
             Tag::Mem | Tag::Replay(_) => Lane::Tools,
             Tag::Processes
+            | Tag::ProcPoll
             | Tag::Connections
             | Tag::Traffic
             | Tag::Containers
@@ -369,11 +422,21 @@ impl Tag {
             | Tag::CameraSources
             | Tag::Certs
             | Tag::Failures
+            | Tag::FailuresPoll
+            // An Android read is a UiAutomation round trip; iOS's first read loads a framework.
+            | Tag::Observe
+            | Tag::ObservePoll
             // Every `db_*` call, a write included: Android's are adb round trips, and one lane
             // keeps a write ahead of the reads that follow it.
             | Tag::Db(_) => Lane::Slow,
         }
     }
+}
+
+/// [`call_method`], with an iOS `crash_reports` answer's files read here, on the worker.
+fn call_reading(session: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+    let answer = call_method(session, method, params)?;
+    Ok(if method == "crash_reports" { crate::failures_pane::read_reports(answer) } else { answer })
 }
 
 pub(crate) type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
@@ -398,7 +461,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
 impl Debug {
     /// Starts the worker threads (not in headless scenes).
     pub fn start(&mut self, waker: rune::Waker) {
-        self.start_with(waker, call_method);
+        self.start_with(waker, call_reading);
     }
 
     pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
@@ -477,6 +540,10 @@ impl Debug {
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             if tag == Tag::Tail {
                 self.log_view.tail_pending += 1;
+            } else if tag == Tag::ProcPoll {
+                self.proc_pending += 1;
+            } else if tag == Tag::ObservePoll || tag == Tag::FailuresPoll {
+                // Counted by `a11y.out` and the Failures feed's `out`, not `busy`.
             } else if tag == Tag::SafeArea {
                 self.safe_area_pending = true;
             } else {
@@ -515,6 +582,7 @@ impl Debug {
         if self.for_udid.as_deref() != Some(udid) {
             // The old device's live feed is let go now, not after its 5 idle minutes.
             self.release_prefs();
+            self.release_a11y();
             if let Some(old) = self.for_udid.replace(udid.to_owned()) {
                 let now = [self.contrast, self.hardware_keyboard, self.muted];
                 match self.toggles.iter_mut().find(|(u, _)| *u == old) {
@@ -530,6 +598,9 @@ impl Debug {
             self.containers.clear();
             self.log_view.logs.clear();
             self.log_view.log_on = false;
+            self.ios_log_next = None;
+            self.proc_next = None;
+            self.proc_stale = false;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
@@ -537,6 +608,7 @@ impl Debug {
             self.camera.aim();
             self.mem = crate::data::Memory::default();
             self.certs.clear();
+            self.a11y.clear();
             self.net_state = Value::Null;
             self.inspect_refusal = None;
             self.retry = None;
@@ -563,49 +635,105 @@ impl Debug {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
             PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
             PaneId::Logs if self.android => self.read_log(udid),
-            PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            PaneId::Logs => {
+                // The read that starts the kept stream; the pane follows it ([`Debug::due`]).
+                self.ios_log_next = None;
+                self.submit(udid, Tag::Logs, "logs", json!({"last": "30s", "stream": true}));
+            }
             PaneId::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
                 self.submit(udid, Tag::Traffic, "traffic", json!({}));
                 self.list_requests(udid);
             }
             PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
-            PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            PaneId::Memory if !self.android => self.submit(udid, Tag::Processes, "processes", json!({})),
+            PaneId::Processes => {
+                self.proc_next = None;
+                self.submit(udid, Tag::Processes, "processes", json!({}));
+            }
+            PaneId::Memory => {
+                self.proc_next = None;
+                self.submit(udid, Tag::Processes, "processes", json!({}));
+                self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
+                // The app in front, measured at once; Leaks and Heap wait for a press. Android's
+                // `mem_vmmap` reads /proc/<pid>/smaps, which needs root, so there it waits for a press too.
+                if !self.android && !self.sync_app(udid, false) {
+                    self.read_footprint(udid);
+                }
+            }
             PaneId::Preferences => {
                 // A reload is the user's retry: the feed tries again at once.
                 self.prefs.failures = 0;
                 self.prefs.last_watch = None;
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                self.list_prefs(udid);
-                self.read_prefs(udid);
+                if !self.sync_app(udid, false) {
+                    self.list_prefs(udid);
+                    self.read_prefs(udid);
+                }
             }
             PaneId::Database => {
                 self.submit(udid, Tag::Apps, "apps", json!({}));
-                self.db.reload();
-                self.flush_db(udid);
+                if !self.sync_app(udid, false) {
+                    self.db.reload();
+                    self.flush_db(udid);
+                }
             }
             PaneId::Camera => self.reload_camera(udid),
             PaneId::Certificates => self.submit(udid, Tag::Certs, "certs", json!({})),
             PaneId::Recordings => self.list_recordings(),
             PaneId::CameraSources => self.reload_camera_host(),
+            PaneId::Accessibility => {
+                // A reload starts the feed over: the old one is let go, and the read joins again.
+                self.release_a11y();
+                // Reading only while a read is out: one that never reached a lane says so.
+                self.a11y.reading = self.try_submit(udid, Tag::Observe, "watch", crate::a11y_pane::read_params());
+                if self.a11y.reading {
+                    self.a11y.following = true;
+                    self.a11y.out = Some(self.seq);
+                } else {
+                    self.a11y.failed(udid, "the debug worker isn't running".into());
+                }
+            }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory
-            | PaneId::Tooling
+            PaneId::Tooling
             | PaneId::Performance
             | PaneId::Events
             | PaneId::Storyboard
             | PaneId::Health
-            | PaneId::Failures => {}
+            | PaneId::Failures
+            | PaneId::Navigation => {}
         }
     }
 
     /// Reads the Failures page's feed for `udid`: the failures after that device's cursor, all of them
     /// the first time.
     fn load_failures(&mut self, udid: &str) {
-        let params = self.failures_cursors.get(udid).map_or_else(|| json!({}), |c| json!({"cursor": c}));
-        self.submit(udid, Tag::Failures, "failures_watch", params);
+        // The cursor first (Android), then the list, on one lane in order: a crash filed between
+        // the two is in the list or after the cursor, and the feed counts it once.
+        self.failures_follow.open(udid, self.android, self.seq);
+        self.failures.loading();
+        if self.android {
+            self.submit(udid, Tag::Failures, "failures_watch", json!({}));
+        }
+        self.submit(udid, Tag::Failures, "crash_reports", json!({}));
+    }
+
+    /// The Failures page's feed while it shows ([`Debug::due_host`]): it follows the device on the
+    /// stage, so another device (or a read that failed) starts it over, and a poll goes out every
+    /// few seconds, one at a time and quiet. Seconds until the next look.
+    fn due_failures(&mut self, now: f64) -> Option<f64> {
+        let udid = self.for_udid.clone()?;
+        self.failures_follow.touch(now);
+        if self.failures_follow.device() != Some(udid.as_str()) || self.failures_follow.restart_due(now) {
+            self.load_failures(&udid);
+            self.failures_follow.touch(now);
+        }
+        let (call, wait) = self.failures_follow.due(now);
+        if let Some((method, params)) = call {
+            self.submit(&udid, Tag::FailuresPoll, method, params);
+            self.failures_follow.sent(self.seq);
+        }
+        Some(wait)
     }
 
     /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
@@ -647,6 +775,10 @@ impl Debug {
         {
             self.load_failures(&udid);
         }
+        // Hiding the page ends the feed: no poll, and an answer still out is dropped.
+        if page != Some(PaneId::Failures) {
+            self.failures_follow.close();
+        }
         if page != Some(PaneId::CameraSources) {
             self.camera.show(self.camera.showing(), false);
         }
@@ -668,11 +800,14 @@ impl Debug {
         let shown = |p: PaneId| self.pane == Some(p) || self.page == Some(p);
         let (recordings, sources) = (shown(PaneId::Recordings), shown(PaneId::CameraSources));
         let mut wake: Option<f64> = None;
+        if self.page == Some(PaneId::Failures) {
+            wake = self.due_failures(now);
+        }
         if recordings && let Some((now_due, secs)) = self.recordings.due(now, self.busy == 0) {
             if now_due {
                 self.list_recordings();
             }
-            wake = Some(secs);
+            wake = Some(wake.map_or(secs, |w| w.min(secs)));
         }
         // The Camera sources page lists on opening, then every few seconds, with or without a
         // device; a prompt just answered lists again at once.
@@ -742,6 +877,10 @@ impl Debug {
     /// The Camera sources page (or its tab) captures the catalog's thumbnails while it shows in a
     /// visible window, device or not.
     pub fn camera_tick(&mut self, udid: Option<&str>, visible: bool) {
+        // The Accessibility pane's feed (#4019) goes with the window's sight too.
+        if !visible {
+            self.release_a11y();
+        }
         let page = visible && (self.page == Some(PaneId::CameraSources) || self.pane == Some(PaneId::CameraSources));
         self.camera.show(visible && udid.is_some() && self.pane == Some(PaneId::Camera), page);
     }
@@ -771,6 +910,118 @@ impl Debug {
         if let Some(app) = self.prefs.app.clone() {
             self.submit(udid, Tag::PrefsStores, "prefs_stores", json!({"bundle_id": app}));
         }
+    }
+
+    /// The device's choice of app for the app panes.
+    pub fn follow(&self) -> Option<&crate::app_follow::Follow> {
+        self.follows.get(self.for_udid.as_deref()?)
+    }
+
+    fn follow_mut(&mut self) -> Option<&mut crate::app_follow::Follow> {
+        Some(self.follows.entry(self.for_udid.clone()?).or_default())
+    }
+
+    /// The app in front on the device the panes show changed (`None`: none is known). Returns
+    /// whether a pane's app changed with it.
+    pub fn front_changed(&mut self, front: Option<&str>) -> bool {
+        let Some(udid) = self.for_udid.clone() else { return false };
+        let Some(f) = self.follow_mut() else { return false };
+        f.note_front(front);
+        self.sync_app(&udid, true)
+    }
+
+    /// Whether work in the pane on screen holds it on its app: an edit or an add form in
+    /// Preferences, a typed query, its result or a cell edit in Database. The app in front moves
+    /// the pane only once it is done ([`Debug::front_changed`] runs on every foreground read).
+    fn holds_app(&self) -> bool {
+        match self.pane {
+            Some(PaneId::Preferences) => self.prefs.editing.is_some() || self.prefs.adding.is_some(),
+            Some(PaneId::Database) => {
+                !self.db.query.text.trim().is_empty()
+                    || matches!(self.db.view, Some(crate::database::View::Query { .. }))
+                    || self.db.editing.is_some()
+                    || self.db.reading()
+            }
+            _ => false,
+        }
+    }
+
+    /// The pane on screen, as the one that follows an app.
+    fn follow_pane(&self) -> Option<crate::app_follow::Pane> {
+        use crate::app_follow::Pane;
+        match self.pane? {
+            PaneId::Preferences => Some(Pane::Prefs),
+            PaneId::Database => Some(Pane::Db),
+            PaneId::Memory => Some(Pane::Mem),
+            _ => None,
+        }
+    }
+
+    /// Points the pane on screen at the followed app, reading it afresh when that moved the pane.
+    /// `auto`: the app in front moved it, not a press, so work in progress holds it.
+    /// Returns whether it did.
+    fn sync_app(&mut self, udid: &str, auto: bool) -> bool {
+        let Some(pane) = self.follow_pane() else { return false };
+        let Some(target) = self.follow().and_then(|f| f.target(pane).map(str::to_owned)) else { return false };
+        if auto && self.holds_app() {
+            return false;
+        }
+        match self.pane {
+            Some(PaneId::Preferences) if self.prefs.app.as_deref() != Some(target.as_str()) => {
+                self.release_prefs();
+                self.prefs.pick(target);
+                self.list_prefs(udid);
+                self.read_prefs(udid);
+            }
+            Some(PaneId::Database) if self.db.app.as_deref() != Some(target.as_str()) => {
+                self.db.perform(crate::database::Op::App(target));
+                self.flush_db(udid);
+            }
+            // A Leaks or Heap run is minutes long and the person's: the footprint waits for it.
+            Some(PaneId::Memory) if !self.android && self.mem.app.as_deref() != Some(target.as_str()) && !self.tool_running() => {
+                self.mem.app = Some(target);
+                self.mem.result = None;
+                self.read_footprint(udid);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a memory tool the person pressed (not the footprint read) is out.
+    fn tool_running(&self) -> bool {
+        self.mem.running.is_some_and(|(_, pid)| pid != 0)
+    }
+
+    /// Measures the Memory pane's app: `mem_vmmap` reads its footprint without pausing it.
+    fn read_footprint(&mut self, udid: &str) {
+        if self.tool_running() {
+            return;
+        }
+        let target = self.follow().and_then(|f| f.target(crate::app_follow::Pane::Mem).map(str::to_owned));
+        let Some(app) = self.mem.app.clone().or(target) else { return };
+        self.mem.app = Some(app.clone());
+        self.mem.running = Some((crate::data::Tool::Regions, 0));
+        self.mem.error = None;
+        self.submit(udid, Tag::Mem, "mem_vmmap", json!({"bundle_id": app}));
+    }
+
+    /// Whether a Memory answer applies: a footprint read's only while it is the one wanted (the
+    /// app is still the pane's), a tool's only while that tool run is the one out.
+    fn mem_answer_applies(&self, app: Option<&str>) -> bool {
+        match (self.mem.running, app) {
+            (Some((_, 0)), Some(a)) => self.mem.app.as_deref() == Some(a),
+            (Some((_, pid)), None) => pid != 0,
+            _ => false,
+        }
+    }
+
+    /// What a pane found for `app`: the followed app gives way to the last with data when it has none.
+    fn found_data(&mut self, udid: &str, pane: crate::app_follow::Pane, app: &str, data: bool) {
+        if let Some(f) = self.follow_mut() {
+            f.found(pane, app, data);
+        }
+        self.sync_app(udid, true);
     }
 
     /// Reads the chosen app's preference stores, if one is chosen.
@@ -812,6 +1063,15 @@ impl Debug {
         self.stop_feed(&udid, &app, &cursor);
     }
 
+    /// Lets the Accessibility pane's feed go (`watch {stop: true}`) and forgets it: the pane hid,
+    /// its window did, the device changed or a reload starts over. The next read joins again.
+    fn release_a11y(&mut self) {
+        let Some(udid) = self.for_udid.clone() else { return };
+        if let Some(cursor) = self.a11y.unfollow() {
+            self.submit(&udid, Tag::ObserveStop, "watch", json!({"cursor": cursor, "stop": true}));
+        }
+    }
+
     fn stop_feed(&mut self, udid: &str, app: &str, cursor: &str) {
         self.submit(udid, Tag::PrefsStop, "prefs_watch", json!({"bundle_id": app, "cursor": cursor, "stop": true}));
     }
@@ -821,6 +1081,9 @@ impl Debug {
     pub fn set_pane(&mut self, pane: Option<PaneId>) {
         if self.pane == Some(PaneId::Preferences) && pane != self.pane {
             self.release_prefs();
+        }
+        if self.pane == Some(PaneId::Accessibility) && pane != self.pane {
+            self.release_a11y();
         }
         if pane != Some(PaneId::Camera) {
             self.camera.set_visible(false);
@@ -864,7 +1127,41 @@ impl Debug {
         if !log {
             self.log_view.log_on = false;
         }
+        // A pane that isn't on screen reads nothing, and starts over when it shows again.
+        let ios_log = !self.android && self.pane == Some(PaneId::Logs);
+        let procs = !self.android && matches!(self.pane, Some(PaneId::Processes | PaneId::Memory));
+        if !ios_log {
+            self.ios_log_next = None;
+        }
+        if !procs {
+            self.proc_next = None;
+        }
         match self.pane {
+            // The unified log follows the device's kept stream: the pane's own read has started it,
+            // and a short window every interval adds what came since ([`crate::data::follow_log`]).
+            Some(PaneId::Logs) if ios_log => {
+                let at = *self.ios_log_next.get_or_insert(now + crate::requests::INTERVAL);
+                if now < at {
+                    return Some(at - now);
+                }
+                if self.log_view.tail_pending == 0 {
+                    self.submit(udid, Tag::Tail, "logs", json!({"last": IOS_LOG_FOLLOW, "stream": true}));
+                }
+                self.ios_log_next = Some(now + crate::requests::INTERVAL);
+                Some(crate::requests::INTERVAL)
+            }
+            // The process list, read again every [`PROC_POLL`] seconds, one read at a time.
+            Some(PaneId::Processes | PaneId::Memory) if procs => {
+                let at = *self.proc_next.get_or_insert(now + PROC_POLL);
+                if now < at {
+                    return Some(at - now);
+                }
+                if self.proc_pending == 0 {
+                    self.submit(udid, Tag::ProcPoll, "processes", json!({}));
+                }
+                self.proc_next = Some(now + PROC_POLL);
+                Some(PROC_POLL)
+            }
             Some(PaneId::Logs | PaneId::Tools) if log => {
                 if now >= self.next_stream || !self.log_view.log_on {
                     if self.log_view.tail_pending == 0 {
@@ -952,6 +1249,35 @@ impl Debug {
                 self.prefs.watch = Some(self.seq);
                 Some(wait)
             }
+            // The tree follows the device's `watch` feed while the pane shows (#4019): a poll every
+            // [`crate::a11y_pane::POLL`] seconds, one at a time. A failure stops it (Reload is the
+            // retry); a feed that ended, or one let go while the window was hidden, joins again.
+            Some(PaneId::Accessibility) => {
+                if self.a11y.out.is_some() {
+                    return Some(crate::a11y_pane::POLL);
+                }
+                if !self.a11y.following {
+                    if self.a11y.error.is_none() {
+                        self.load(udid);
+                        return Some(crate::a11y_pane::POLL);
+                    }
+                    return None;
+                }
+                let at = self.a11y.last_poll.map_or(now, |t| t + crate::a11y_pane::POLL);
+                if now < at {
+                    return Some(at - now);
+                }
+                let params = match self.a11y.cursor.clone() {
+                    Some(c) => crate::a11y_pane::poll_params(&c),
+                    None => crate::a11y_pane::read_params(),
+                };
+                self.a11y.last_poll = Some(now);
+                // A join is a read (the header says so); a poll of the cursor is quiet.
+                let tag = if self.a11y.cursor.is_some() { Tag::ObservePoll } else { Tag::Observe };
+                self.submit(udid, tag, "watch", params);
+                self.a11y.out = Some(self.seq);
+                Some(crate::a11y_pane::POLL)
+            }
             // The rows shown, checked with `if_changed` at most once a second, one at a time.
             Some(PaneId::Database) => {
                 let wait = self.db.due(now);
@@ -978,6 +1304,11 @@ impl Debug {
             DebugAction::Reload => self.reload(udid),
             DebugAction::Recordings(op) => self.recordings_do(op),
             DebugAction::Db(op) => {
+                if let crate::database::Op::App(app) = &op
+                    && let Some(f) = self.follow_mut()
+                {
+                    f.pin(app);
+                }
                 self.db.perform(op);
                 self.flush_db(udid);
             }
@@ -1044,7 +1375,7 @@ impl Debug {
                 self.text_size = (self.text_size + delta).clamp(0, CONTENT_SIZES.len() as i32 - 1);
                 self.submit(udid, Tag::Done("text size"), "content_size", json!({"size": self.text_size.to_string()}));
             }
-            DebugAction::Logs(last) => self.submit(udid, Tag::Logs, "logs", json!({"last": last})),
+            DebugAction::Logs(last) => self.submit(udid, Tag::Logs, "logs", json!({"last": last, "stream": true})),
             DebugAction::Reveal(rel) => {
                 let Some(root) = &self.data_path else { return Some("device path unknown".into()) };
                 let path = format!("{root}/{rel}");
@@ -1055,12 +1386,32 @@ impl Debug {
                 });
             }
             DebugAction::PrefsApp(app) => {
+                if let Some(f) = self.follow_mut() {
+                    f.pin(&app);
+                }
                 if self.prefs.app.as_ref() != Some(&app) {
                     self.release_prefs();
                 }
                 self.prefs.pick(app);
                 self.list_prefs(udid);
                 self.read_prefs(udid);
+            }
+            DebugAction::PickApp(app) => {
+                self.app_picker = false;
+                if let Some(f) = self.follow_mut() {
+                    f.pin(&app);
+                }
+                self.sync_app(udid, false);
+            }
+            DebugAction::Follow => {
+                if let Some(f) = self.follow_mut() {
+                    f.unpin();
+                }
+                self.sync_app(udid, false);
+            }
+            DebugAction::TogglePicker => {
+                self.app_picker = !self.app_picker;
+                self.app_search = rune::TextEdit::default();
             }
             DebugAction::PrefsWrite { store, key, ty, value } => {
                 let app = self.prefs.app.clone()?;
@@ -1137,13 +1488,47 @@ impl Debug {
                     None => {}
                 }
                 continue;
-            } else {
+            } else if tag == Tag::ProcPoll {
+                self.proc_pending = self.proc_pending.saturating_sub(1);
+            } else if tag == Tag::FailuresPoll {
+                self.failures_follow.polled(seq);
+            } else if tag != Tag::ObservePoll {
                 self.busy = self.busy.saturating_sub(1);
             }
+            // A timed read of the process list shows only while a pane that lists them does.
+            let quiet_procs = tag == Tag::ProcPoll;
+            if quiet_procs && !matches!(self.pane, Some(PaneId::Processes | PaneId::Memory)) {
+                continue;
+            }
+            // A poll's answer is applied as a read's.
+            let tag = match tag {
+                Tag::ObservePoll => Tag::Observe,
+                Tag::ProcPoll => Tag::Processes,
+                Tag::FailuresPoll => Tag::Failures,
+                tag => tag,
+            };
             if tag == Tag::Connections {
                 self.sockets_pending = self.sockets_pending.saturating_sub(1);
             }
-            if tag == Tag::PrefsStop {
+            if matches!(tag, Tag::PrefsStop | Tag::ObserveStop) {
+                continue;
+            }
+            // An answer of a feed the pane let go (it hid, reloaded or changed device while the
+            // call ran) is dropped; a feed it started is released, unless the pane shows this
+            // device (the next call shares that feed).
+            if tag == Tag::Observe
+                && (self.pane != Some(PaneId::Accessibility)
+                    || self.for_udid.as_deref() != Some(device.as_str())
+                    || self.a11y.out != Some(seq))
+            {
+                if let Ok(v) = &result
+                    && let Some(cursor) = v["cursor"].as_str()
+                    && v["ended"] != true
+                    && self.a11y.cursor.as_deref() != Some(cursor)
+                    && !(self.pane == Some(PaneId::Accessibility) && self.for_udid.as_deref() == Some(device.as_str()))
+                {
+                    self.submit(&device, Tag::ObserveStop, "watch", json!({"cursor": cursor, "stop": true}));
+                }
                 continue;
             }
             // A watch for a feed the pane has let go while it ran (it hid, the window did, or its
@@ -1189,6 +1574,12 @@ impl Debug {
                 if !shown {
                     unchanged += 1;
                 }
+                if kind == crate::database::Kind::List
+                    && let Some(app) = app.filter(|a| self.db.app.as_deref() == Some(a.as_str()))
+                {
+                    let data = self.db.listed && !self.db.files.is_empty();
+                    self.found_data(&device, crate::app_follow::Pane::Db, &app, data);
+                }
                 continue;
             }
             // A write's answer for another app (the pick moved while adb stopped the app) would
@@ -1208,6 +1599,11 @@ impl Debug {
                 }
                 // The next read tries again.
                 Err(_) if tag == Tag::Tail => continue,
+                // The list stays, marked: the next read tries again.
+                Err(_) if quiet_procs => {
+                    self.proc_stale = true;
+                    continue;
+                }
                 Err(e) if matches!(tag, Tag::Bodies(_)) => {
                     if let Tag::Bodies(seq) = tag {
                         self.requests.attach_bodies(seq, Err(e));
@@ -1250,9 +1646,31 @@ impl Debug {
                     self.certs.error = Some(e);
                     continue;
                 }
+                // The Accessibility pane says so itself; only the stage device's, like an answer.
+                Err(e) if tag == Tag::Observe => {
+                    if self.for_udid.as_deref().is_none_or(|u| u == device) {
+                        self.a11y.failed(&device, e);
+                    }
+                    continue;
+                }
+                Err(e) if tag == Tag::MemArtifacts => {
+                    self.mem.artifacts_error = Some(e);
+                    continue;
+                }
+                // The Failures page says what the device couldn't answer; a feed it let go of or a
+                // device it left is dropped.
+                Err(e) if tag == Tag::Failures => {
+                    if self.failures_follow.accepts(&device, seq) {
+                        self.failures_follow.failed();
+                        self.failures.failed(e);
+                    }
+                    continue;
+                }
                 Err(e) if tag == Tag::Mem => {
-                    self.mem.running = None;
-                    self.mem.error = Some(e);
+                    if self.mem_answer_applies(app.as_deref()) {
+                        self.mem.running = None;
+                        self.mem.error = Some(e);
+                    }
                     continue;
                 }
                 Err(e) if matches!(tag, Tag::Replay(_)) => {
@@ -1326,7 +1744,11 @@ impl Debug {
                         self.muted = m;
                     }
                 }
-                Tag::Processes => self.processes = parse(value),
+                Tag::Processes => {
+                    let fresh: Vec<Process> = parse(value);
+                    self.processes = if quiet_procs { crate::data::follow_processes(&self.processes, fresh) } else { fresh };
+                    self.proc_stale = false;
+                }
                 Tag::Connections => {
                     let lookups = crate::requests::dns_rows(&value);
                     self.connections = crate::requests::lenient_rows(value);
@@ -1338,8 +1760,13 @@ impl Debug {
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs | Tag::Tail => {
                     let lines: Vec<String> = parse(value);
-                    let skip = lines.len().saturating_sub(300);
-                    let lines: Vec<String> = lines.into_iter().skip(skip).collect();
+                    // A follow read of an iOS device's log adds to the lines shown.
+                    let lines = if tag == Tag::Tail && !self.android {
+                        crate::data::follow_log(&self.log_view.logs, lines, 300)
+                    } else {
+                        let skip = lines.len().saturating_sub(300);
+                        lines.into_iter().skip(skip).collect()
+                    };
                     // The same lines again (a quiet device): no new rows and no redraw.
                     if lines == self.log_view.logs {
                         unchanged += 1;
@@ -1369,6 +1796,10 @@ impl Debug {
                 Tag::Prefs => {
                     self.prefs.stores = crate::prefs_pane::stores(&value);
                     self.prefs.error = None;
+                    if let Some(app) = app.filter(|a| self.prefs.app.as_deref() == Some(a.as_str())) {
+                        let data = self.prefs.stores.iter().any(|s| !s.entries.is_empty());
+                        self.found_data(&device, crate::app_follow::Pane::Prefs, &app, data);
+                    }
                 }
                 Tag::PrefsStores => self.prefs.known = crate::prefs_pane::store_list(&value),
                 Tag::PrefsChange(deleted) => {
@@ -1382,11 +1813,20 @@ impl Debug {
                     }
                 }
                 // Applied above, with the counters.
-                Tag::PrefsStop | Tag::SafeArea | Tag::Db(_) => {}
+                Tag::PrefsStop | Tag::ObserveStop | Tag::ObservePoll | Tag::ProcPoll | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
-                    if let Some((tool, pid)) = self.mem.running.take() {
+                    if self.mem_answer_applies(app.as_deref())
+                        && let Some((tool, pid)) = self.mem.running.take()
+                    {
+                        let pid = value["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).unwrap_or(pid);
                         self.mem.result = Some((tool, pid, value));
+                        // A heap dump the tool kept is listed now.
+                        self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
                     }
+                }
+                Tag::MemArtifacts => {
+                    self.mem.artifacts = crate::data::artifact_rows(&value);
+                    self.mem.artifacts_error = None;
                 }
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
@@ -1408,12 +1848,22 @@ impl Debug {
                 Tag::BreakpointSet => self.requests.breakpoint_rules.applied(&value),
                 Tag::Release => self.requests.paused.released(&value),
                 Tag::Certs => self.certs.listed(&value),
-                Tag::Failures => {
-                    if let Some(cursor) = value["cursor"].as_str() {
-                        self.failures_cursors.insert(device.clone(), cursor.to_owned());
+                // Only the stage device's: a read that comes back after a switch is dropped.
+                Tag::Observe if self.for_udid.as_deref().is_none_or(|u| u == device) => {
+                    // A poll that found the screen as it was redraws nothing.
+                    if value["frames"].as_array().is_some_and(Vec::is_empty) && value["ended"] != true {
+                        unchanged += 1;
                     }
-                    self.failures.push_watch(&device, &value);
+                    self.a11y.took(&device, &value);
                 }
+                Tag::Observe => {}
+                Tag::Failures if self.failures_follow.accepts(&device, seq) => {
+                    self.failures_follow.answered(value["cursor"].as_str(), value.is_array());
+                    if self.failures.took(&device, &value) == 0 {
+                        unchanged += 1;
+                    }
+                }
+                Tag::Failures | Tag::FailuresPoll => {}
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
                         "removed"
@@ -1885,7 +2335,8 @@ pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
 
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
 pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
+    let stale = if d.proc_stale { ", last read failed" } else { "" };
+    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({}{stale})", d.processes.len()), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
@@ -2482,7 +2933,7 @@ mod tests {
         assert_eq!(d.due("A1", 100.0 + refresh), Some(refresh));
         settle(&mut d);
         assert_eq!(jobs(), 3, "one listing per refresh");
-        for pane in [Some(PaneId::Logs), None] {
+        for pane in [Some(PaneId::Storage), None] {
             d.perform("A1", DebugAction::Showing(pane));
             settle(&mut d);
             assert_eq!(d.due("A1", 500.0), None, "{pane:?}: no wake");
@@ -2813,7 +3264,7 @@ mod tests {
         wait_idle(&mut d);
         assert!(take().contains(&"connections".to_owned()), "a listing at its interval");
         assert_eq!(d.due("A", 0.5), Some(crate::requests::INTERVAL - 0.5), "the next one waits for its interval");
-        for pane in [Some(PaneId::Logs), Some(PaneId::Tools), None] {
+        for pane in [Some(PaneId::Storage), Some(PaneId::Tools), None] {
             d.perform("A", DebugAction::Showing(pane));
             wait_idle(&mut d);
             take();
@@ -2828,51 +3279,202 @@ mod tests {
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
-            (PaneId::Memory, &["processes"]),
+            (PaneId::Memory, &["mem_artifacts", "processes"][..]),
             (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
-            assert_eq!(take(), want, "{pane:?}");
+            // Two lanes answer at once: the order they are called in isn't fixed.
+            let mut got = take();
+            got.sort();
+            let mut want = want.to_vec();
+            want.sort_unstable();
+            assert_eq!(got, want, "{pane:?}");
         }
         // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+        // Its Memory pane loads the processes and the kept artifacts, as iOS's does (#4023).
+        d.perform("B", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        let mut got = take();
+        got.sort();
+        assert_eq!(got, ["mem_artifacts", "processes"]);
     }
 
     static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    /// What the stand-in device has filed: the crash times it knows, newest last.
+    static FILED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
-    /// A stand-in for `failures_watch`: one crash and a cursor.
-    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
-        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
-        Ok(json!({"cursor": "c1", "failures": [{"at": "2026-12-12 09:15:42", "tag": "data_app_crash", "process": "com.example.app",
-            "pid": 1, "package": "com.example.app", "summary": "boom",
-            "report": "x\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)\n"}]}))
+    fn crash_report(at: &str, pid: u32) -> String {
+        sim_core::dropbox::Entry {
+            time: at.into(),
+            tag: "data_app_crash".into(),
+            kind: sim_core::dropbox::Kind::Crash,
+            process: Some("com.example.app".into()),
+            pid: Some(pid),
+            package: Some("com.example.app".into()),
+            summary: Some("boom".into()),
+            text: "Process: com.example.app\n\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)".into(),
+        }
+        .report()
     }
 
-    /// #3495: the Failures page reads `failures_watch` for the device on the stage when it opens,
-    /// again after the cursor the first answer left, and puts the answer in its model.
-    #[test]
-    fn the_failures_page_reads_the_feed_from_its_cursor() {
+    /// A stand-in Android device: `failures_watch` answers the crashes filed after its cursor (the
+    /// number it has seen), `crash_reports` lists every one filed, newest first. A device named
+    /// `ios*` answers `failures_watch` as iOS does; `broken*` fails every read.
+    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        let device = params["device"].as_str().unwrap_or_default();
+        if device.starts_with("broken") {
+            return Err("adb: device offline".into());
+        }
+        let filed = FILED.lock().map_err(|e| e.to_string())?.clone();
+        match method {
+            "failures_watch" if device.starts_with("ios") => Err("failures_watch isn't available on iOS devices".into()),
+            "failures_watch" => {
+                let seen: usize = params["cursor"].as_str().and_then(|c| c.parse().ok()).unwrap_or(filed.len());
+                let failures: Vec<Value> = filed[seen.min(filed.len())..]
+                    .iter()
+                    .map(|(at, pid)| json!({"at": at, "tag": "data_app_crash", "process": "com.example.app", "pid": pid, "summary": "boom",
+                        "report": crash_report(at, *pid)}))
+                    .collect();
+                Ok(json!({"cursor": filed.len().to_string(), "failures": failures}))
+            }
+            "crash_reports" if device.starts_with("ios") => {
+                Ok(json!(filed.iter().rev().map(|(at, _)| json!({"path": format!("/L/Demo-{at}.ips"), "text": format!("{{\"procName\":\"Demo\",\"captureTime\":\"{at}\"}}")})).collect::<Vec<_>>()))
+            }
+            "crash_reports" => Ok(json!(filed.iter().rev().map(|(at, pid)| crash_report(at, *pid)).collect::<Vec<_>>())),
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// The failure feed's tests share the stand-in's state: one at a time.
+    static FAILURE_TESTS: Mutex<()> = Mutex::new(());
+
+    fn failure_window(filed: &[(&str, u32)]) -> (Debug, impl Fn() -> Vec<(String, Value)>) {
+        *FILED.lock().expect("filed") = filed.iter().map(|(a, p)| ((*a).to_owned(), *p)).collect();
+        FAILURE_CALLS.lock().expect("calls").clear();
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), failure_call);
+        (d, || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls")))
+    }
+
+    fn quiet(d: &mut Debug) {
+        drain_until(d, "the follow read is back", |d| !d.failures_follow.polling());
+        wait_idle(d);
+    }
+
+    /// #4018: a crash from before the page opened is listed. The cursor is taken first, then the
+    /// list, so one filed between the two is in one of them and counted once.
+    #[test]
+    fn the_failures_page_lists_a_crash_from_before_it_opened() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
         d.aim("A", true);
-        let take = || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls"));
+        d.set_page(Some(PaneId::Failures));
+        assert!(d.failures.status().is_some_and(|s| s.starts_with("Reading")), "not \"No failures yet\" while it reads");
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["failures_watch", "crash_reports"], "the cursor first");
+        assert_eq!(calls[0].1, json!({"device": "A"}));
+        assert_eq!(d.failures.rows().len(), 1);
+        assert_eq!(d.failures.rows()[0].count, 1);
+        assert!(d.failures.selected().is_some(), "the newest group is selected, its report in the page");
+        // Reload starts over and counts the same crash once.
+        d.reload("A");
+        wait_idle(&mut d);
+        assert_eq!(d.failures.rows()[0].count, 1);
+    }
+
+    /// #4018: one that arrives while the page is open appears with no press, from the cursor, on a
+    /// poll that never counts as busy; hiding the page ends the poll.
+    #[test]
+    fn a_crash_while_the_failures_page_is_open_appears_and_hiding_ends_the_poll() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("A", true);
         d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
-        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A"}))]);
-        assert_eq!(d.failures.rows().len(), 1);
-        d.reload("A");
-        wait_idle(&mut d);
-        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "c1"}))]);
-        assert_eq!(d.failures.rows()[0].count, 1, "a re-delivered failure is counted once");
+        take();
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_ANDROID), "it asks to be woken");
+        assert!(take().is_empty(), "an interval from opening");
+        FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
+        let wake = d.due_host(crate::failures_pane::POLL_ANDROID);
+        assert_eq!(wake, Some(crate::failures_pane::POLL_ANDROID));
+        assert_eq!(d.busy, 0, "a follow read is quiet");
+        quiet(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "1", "wait_ms": 0}))]);
+        assert_eq!(d.failures.rows()[0].count, 2, "the new crash is in its group");
+        // One read at a time, and the next after an interval.
+        d.due_host(crate::failures_pane::POLL_ANDROID + 1.0);
+        assert!(take().is_empty());
+        d.due_host(crate::failures_pane::POLL_ANDROID * 2.0);
+        quiet(&mut d);
+        assert_eq!(take().len(), 1);
+        // Hidden: no wake, no call, and an answer still out is dropped.
+        d.due_host(crate::failures_pane::POLL_ANDROID * 3.0);
         d.set_page(None);
-        d.reload("A");
+        assert_eq!(d.due_host(crate::failures_pane::POLL_ANDROID * 4.0), None);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        d.drain();
+        let before = d.failures.rows()[0].count;
+        FILED.lock().expect("filed").push(("2026-12-12 09:50:00".into(), 3));
+        assert_eq!(d.due_host(100.0), None);
+        d.drain();
+        assert_eq!(d.failures.rows()[0].count, before);
+        assert!(take().iter().filter(|(m, _)| m == "failures_watch").count() <= 1, "nothing polls once it's hidden");
+    }
+
+    /// #4018: an iPhone lists `crash_reports` and reads it again; it never calls `failures_watch`,
+    /// and a read that fails is said in the page.
+    #[test]
+    fn an_ios_failures_page_lists_reports_and_never_says_no_failures_for_an_unsupported_call() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("ios-1", false);
+        d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
-        assert!(take().iter().all(|(m, _)| m != "failures_watch"), "a closed page reads nothing");
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"]);
+        assert_eq!(d.failures.rows().len(), 1);
+        assert_eq!(d.failures.rows()[0].kind, "ios");
+        FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_IOS));
+        d.due_host(crate::failures_pane::POLL_IOS);
+        quiet(&mut d);
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"], "iOS reads the list again");
+        assert_eq!(d.failures.rows().iter().map(|r| r.count).sum::<usize>(), 2);
+        // A device that can't answer: the page says so.
+        d.aim("broken-1", false);
+        d.due_host(50.0);
+        wait_idle(&mut d);
+        let said = d.failures.status().expect("a status");
+        assert!(said.contains("device offline") && !said.starts_with("No failures yet"), "{said}");
+    }
+
+    /// A device switch lets go of the feed: the new device is read, and the old one's late answer is
+    /// dropped.
+    #[test]
+    fn switching_device_restarts_the_failures_feed_and_drops_a_late_answer() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("A", true);
+        d.set_page(Some(PaneId::Failures));
+        wait_idle(&mut d);
+        take();
+        d.aim("B", true);
+        d.due_host(1.0);
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(
+            calls.iter().map(|(m, p)| (m.as_str(), p["device"].as_str().unwrap_or_default())).collect::<Vec<_>>(),
+            [("failures_watch", "B"), ("crash_reports", "B")]
+        );
+        assert!(!d.failures_follow.accepts("A", u64::MAX), "A's answers are no longer the feed's");
+        assert_eq!(d.failures.rows()[0].devices, ["A", "B"]);
     }
 
     static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
@@ -2957,6 +3559,128 @@ mod tests {
         LOG_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).count()
     }
 
+    /// The Accessibility pane's read: on the slow lane; a failure for a device no longer on the
+    /// stage is dropped, the stage device's is shown, and a read with no worker says so (#671).
+    #[test]
+    fn a11y_read_errors_are_the_stage_devices_and_an_unqueued_read_fails() {
+        fn call(_: &mut Session, method: &str, _: &Value) -> Result<Value, String> {
+            match method {
+                "watch" => Err("observe: timed out".into()),
+                _ => Ok(json!({})),
+            }
+        }
+        assert_eq!(Tag::Observe.lane(), Lane::Slow);
+        // No worker: the read never goes out.
+        let mut d = Debug { pane: Some(PaneId::Accessibility), ..Debug::default() };
+        d.load("A");
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("A")), Some("the debug worker isn't running"));
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), call);
+        d.pane = Some(PaneId::Accessibility);
+        d.for_udid = Some("B".into());
+        // A's read fails after the switch to B: dropped.
+        d.load("A");
+        assert!(d.a11y.reading);
+        drain_until(&mut d, "A's read settles", |d| d.busy == 0);
+        assert_eq!(d.a11y.error, None, "another device's failure");
+        // B's own failure shows, on B only.
+        d.load("B");
+        drain_until(&mut d, "B's read settles", |d| d.busy == 0);
+        assert!(!d.a11y.reading);
+        assert_eq!(d.a11y.error_on(Some("B")), Some("observe: timed out"));
+        assert_eq!(d.a11y.error_on(Some("A")), None);
+    }
+
+    static FEED_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for `watch`: a join answers a whole frame and cursor `1:0`, a poll an empty feed.
+    fn feed_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        if method != "watch" {
+            return Ok(json!({}));
+        }
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        FEED_CALLS.lock().map_err(|e| e.to_string())?.push((device.clone(), params.clone()));
+        let frame = serde_json::to_value(crate::a11y_pane::demo_frame(false, &device, 100, 200)).map_err(|e| e.to_string())?;
+        Ok(match params.get("cursor") {
+            None => json!({"cursor": "1:0", "frames": [frame]}),
+            Some(c) => json!({"cursor": c, "frames": []}),
+        })
+    }
+
+    fn feed_calls(device: &str) -> Vec<Value> {
+        FEED_CALLS.lock().expect("calls").iter().filter(|(d, _)| d == device).map(|(_, p)| p.clone()).collect()
+    }
+
+    /// The Accessibility pane follows `watch` while it shows (#4019): a join, then polls from its
+    /// cursor, one at a time; hiding the pane lets the feed go and nothing is asked after; the
+    /// pane showing again joins again.
+    #[test]
+    fn the_accessibility_pane_follows_the_feed_only_while_it_shows() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), feed_call);
+        d.aim("feed-A", false);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-A");
+        drain_until(&mut d, "the join lands", |d| d.a11y.cursor.is_some());
+        assert!(d.a11y.model.frame().is_some());
+        // A poll goes at once, and only one at a time.
+        assert!(d.due("feed-A", 10.0).is_some());
+        assert_eq!(d.due("feed-A", 10.1).map(|s| s > 0.0), Some(true));
+        assert_eq!(d.busy, 0, "a follow poll is quiet: the header doesn't blink");
+        drain_until(&mut d, "the poll lands", |d| d.a11y.out.is_none());
+        assert_eq!(d.busy, 0);
+        let asked = feed_calls("feed-A");
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked[1]["cursor"], "1:0");
+        // Too soon for the next poll; then it goes.
+        let before = feed_calls("feed-A").len();
+        d.due("feed-A", 10.2);
+        assert_eq!(feed_calls("feed-A").len(), before);
+        // The pane hides: the feed is stopped, and nothing more is asked.
+        d.set_pane(None);
+        assert!(d.due("feed-A", 20.0).is_none());
+        drain_until(&mut d, "the stop lands", |d| d.busy == 0);
+        let asked = feed_calls("feed-A");
+        assert_eq!(asked.last().map(|p| p["stop"].clone()), Some(json!(true)), "{asked:?}");
+        assert_eq!(d.a11y.cursor, None);
+        let n = asked.len();
+        d.due("feed-A", 30.0);
+        drain_until(&mut d, "idle", |d| d.busy == 0);
+        assert_eq!(feed_calls("feed-A").len(), n, "a hidden pane has no feed");
+        // A window out of sight lets go too, and showing it again joins again.
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-A");
+        drain_until(&mut d, "joined again", |d| d.a11y.cursor.is_some());
+        d.camera_tick(Some("feed-A"), false);
+        assert_eq!(d.a11y.cursor, None);
+        assert!(d.due("feed-A", 40.0).is_some(), "visible again: it joins");
+        drain_until(&mut d, "rejoined", |d| d.a11y.cursor.is_some());
+    }
+
+    /// A device change while a poll is out (#4019): the old feed is stopped with its cursor, the
+    /// late answer isn't applied, and the new device joins its own.
+    #[test]
+    fn a_device_change_stops_the_feed_drops_the_late_answer_and_joins_the_new_one() {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), feed_call);
+        d.aim("feed-C", false);
+        d.set_pane(Some(PaneId::Accessibility));
+        d.reload("feed-C");
+        drain_until(&mut d, "C joins", |d| d.a11y.cursor.is_some());
+        d.due("feed-C", 10.0);
+        assert!(d.a11y.out.is_some(), "a poll is out");
+        d.aim("feed-D", false);
+        assert_eq!(d.a11y.cursor, None);
+        assert!(d.a11y.model.frame().is_none(), "C's tree is gone");
+        d.reload("feed-D");
+        drain_until(&mut d, "D joins", |d| d.a11y.cursor.is_some() && d.busy == 0);
+        let c = feed_calls("feed-C");
+        assert_eq!(c.last().map(|p| (p["stop"].clone(), p["cursor"].clone())), Some((json!(true), json!("1:0"))), "{c:?}");
+        assert_eq!(d.a11y.device.as_deref(), Some("feed-D"), "C's late answer wasn't applied");
+        assert_eq!(feed_calls("feed-D").len(), 1, "D joined once");
+    }
+
     /// Drains `d` until `done`, failing after 5 s.
     fn drain_until(d: &mut Debug, what: &str, done: impl Fn(&Debug) -> bool) {
         let start = std::time::Instant::now();
@@ -2965,6 +3689,106 @@ mod tests {
             d.drain();
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    /// Every call [`ios_live_call`] answered: the device, the method and its params.
+    static LIVE_CALLS: Mutex<Vec<(String, String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for an iOS device whose log gains a line per read and whose process 2 ends and a
+    /// process 9 starts after the first list: the `ios-live-*` devices.
+    fn ios_live_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        let mut calls = LIVE_CALLS.lock().map_err(|e| e.to_string())?;
+        let nth = calls.iter().filter(|(d, m, _)| *d == device && m == method).count();
+        calls.push((device.clone(), method.to_owned(), params.clone()));
+        let proc = |pid: i32, cpu: f64| json!({"pid": pid, "ppid": 1, "cpu": cpu, "rss_kb": 10, "elapsed": "00:01", "name": format!("p{pid}"), "path": ""});
+        match method {
+            // The first read is the 30 s window; each follow window overlaps what came before.
+            "logs" => Ok(json!((nth.saturating_sub(2)..=nth).map(|i| format!("line {i}")).collect::<Vec<_>>())),
+            "processes" if nth == 0 => Ok(json!([proc(1, 1.0), proc(2, 2.0), proc(3, 3.0)])),
+            "processes" => Ok(json!([proc(9, 0.5), proc(3, 4.0), proc(1, 1.5)])),
+            _ => Ok(json!([])),
+        }
+    }
+
+    fn live_calls(device: &str, method: &str) -> usize {
+        LIVE_CALLS.lock().expect("calls").iter().filter(|(d, m, _)| d == device && m == method).count()
+    }
+
+    fn live_window(device: &str, pane: PaneId) -> Debug {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), ios_live_call);
+        d.aim(device, false);
+        d.perform(device, DebugAction::Showing(Some(pane)));
+        drain_until(&mut d, "the first read", |d| d.busy == 0);
+        d
+    }
+
+    /// The iOS Logs pane follows the device's log with no press: a new line shows after a check
+    /// an interval later, once, quietly, and the first read asked for the kept stream.
+    #[test]
+    fn the_ios_log_follows_while_its_pane_shows() {
+        let dev = "ios-live-log";
+        let mut d = live_window(dev, PaneId::Logs);
+        assert_eq!(d.log_view.logs, ["line 0"]);
+        assert_eq!(LIVE_CALLS.lock().expect("calls").iter().find(|(x, ..)| x == dev).map(|c| c.2["stream"].clone()), Some(json!(true)));
+        // The first check only sets the clock: the first read is the pane's own.
+        assert_eq!(d.due(dev, 10.0), Some(crate::requests::INTERVAL));
+        assert_eq!(live_calls(dev, "logs"), 1);
+        assert!(d.due(dev, 11.0).is_some_and(|w| w > 0.0), "not due yet");
+        assert_eq!(live_calls(dev, "logs"), 1);
+        d.due(dev, 12.0);
+        assert_eq!(d.busy, 0, "a follow read isn't a busy mark");
+        drain_until(&mut d, "a new line", |d| d.log_view.logs.len() == 2);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1"]);
+        d.due(dev, 14.0);
+        drain_until(&mut d, "another", |d| d.log_view.logs.len() == 3);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1", "line 2"], "the shared lines aren't repeated");
+        // "Last 2m" is more history, then the follow goes on from there.
+        d.perform(dev, DebugAction::Logs("2m"));
+        drain_until(&mut d, "the longer window", |d| d.busy == 0 && d.log_view.logs.len() == 3 && d.log_view.logs[2] == "line 3");
+    }
+
+    /// The process list is read again while its pane shows: an ended process leaves, the rest keep
+    /// their rows, and a new one goes last; a failed read marks the list stale and says nothing.
+    #[test]
+    fn the_process_list_follows_while_its_pane_shows() {
+        let dev = "ios-live-procs";
+        let mut d = live_window(dev, PaneId::Processes);
+        assert_eq!(d.processes.iter().map(|p| p.pid).collect::<Vec<_>>(), [1, 2, 3]);
+        d.due(dev, 10.0);
+        assert_eq!(live_calls(dev, "processes"), 1);
+        d.due(dev, 12.0);
+        assert_eq!(live_calls(dev, "processes"), 1, "not before PROC_POLL");
+        d.due(dev, 12.5);
+        drain_until(&mut d, "the timed read", |_| live_calls(dev, "processes") == 2);
+        assert_eq!(d.busy, 0, "a timed read isn't a busy mark");
+        drain_until(&mut d, "the next list", |d| d.processes.len() == 3 && d.processes[1].pid == 3);
+        assert_eq!(d.processes.iter().map(|p| p.pid).collect::<Vec<_>>(), [1, 3, 9], "2 ended, 9 is last");
+        assert_eq!(d.processes[0].cpu, 1.5, "the figures are the new read's");
+        assert!(!d.proc_stale);
+    }
+
+    /// No pane on screen: no timed read of either kind; and a device's late answer isn't shown
+    /// under another.
+    #[test]
+    fn a_hidden_pane_makes_no_reads_and_a_device_switch_drops_late_ones() {
+        let dev = "ios-live-hidden";
+        let mut d = live_window(dev, PaneId::Processes);
+        d.due(dev, 10.0);
+        d.perform(dev, DebugAction::Showing(None));
+        let before = LIVE_CALLS.lock().expect("calls").len();
+        assert_eq!(d.due(dev, 100.0), None);
+        assert_eq!(d.due(dev, 200.0), None);
+        assert_eq!(LIVE_CALLS.lock().expect("calls").len(), before);
+        // A read out when the pane hides, or the device changes, isn't applied.
+        d.perform(dev, DebugAction::Showing(Some(PaneId::Processes)));
+        d.due(dev, 300.0);
+        d.due(dev, 303.0);
+        d.aim("ios-live-other", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        d.drain();
+        assert!(d.processes.is_empty(), "the old device's list isn't shown under the new one");
     }
 
     /// A window's data on `device`, showing `pane`, its `logs` answered by [`logcat_call`].
@@ -3042,12 +3866,13 @@ mod tests {
         assert!(d.due("log-c", 600.0).is_some());
         drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.log_view.tail_pending == 0);
 
-        // Neighbor: an iOS device's log is not polled (its Logs pane loads by its buttons), and
-        // nor is its Tools pane.
-        for pane in [PaneId::Logs, PaneId::Tools] {
-            let mut ios = logging("log-ios", false, Some(pane));
-            assert_eq!(ios.due("log-ios", 0.0), None, "{pane:?}");
-        }
+        // Neighbor: an iOS device's Tools pane doesn't read the log, and its Logs pane follows it
+        // by its own reads ([`the_ios_log_follows_while_its_pane_shows`]), not by this stream: the
+        // first check only starts its clock.
+        let mut ios = logging("log-ios", false, Some(PaneId::Tools));
+        assert_eq!(ios.due("log-ios", 0.0), None);
+        let mut ios = logging("log-ios", false, Some(PaneId::Logs));
+        assert_eq!(ios.due("log-ios", 0.0), Some(crate::requests::INTERVAL));
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(log_calls("log-ios"), 0);
     }
@@ -3375,5 +4200,146 @@ mod tests {
         assert!(d.prefs.error.as_deref().is_some_and(|e| e.contains("whole number")));
         wait_idle(&mut d);
         assert!(methods().is_empty());
+    }
+    // ----- the app panes follow the app in front (#4021) -----------------------------------------
+
+    static FOLLOW_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+    /// `a` has a preference, `b` has none; every other call answers an empty list.
+    fn follow_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+        FOLLOW_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), p.clone()));
+        Ok(match (method, p["bundle_id"].as_str()) {
+            ("prefs_read", Some("a")) => json!([{"store": {"id": "a.plist"}, "values": {"k": {"type": "string", "value": "v"}}}]),
+            ("mem_vmmap", _) => json!({"pid": 77, "physical_footprint_bytes": 1048576}),
+            ("apps", _) => json!(["a", "b", "c", "d"]),
+            _ => json!([]),
+        })
+    }
+
+    fn followed(pane: PaneId) -> Debug {
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), follow_call);
+        d.aim("A", false);
+        d.perform("A", DebugAction::Showing(Some(pane)));
+        wait_idle(&mut d);
+        d
+    }
+
+    #[test]
+    fn preferences_open_on_the_app_in_front_and_follow_it() {
+        let mut d = followed(PaneId::Preferences);
+        assert!(d.front_changed(Some("a")), "the front app is read with no press");
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        assert!(d.follow().is_some_and(|f| !f.pinned()));
+        assert!(d.prefs.stores.iter().any(|s| !s.entries.is_empty()));
+        // The launcher in front doesn't clear the pane.
+        assert!(!d.front_changed(Some("com.apple.springboard")));
+        assert!(!d.front_changed(None));
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        // An app with nothing to show gives way to the last that had data.
+        assert!(d.front_changed(Some("b")));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_pinned_app_stays_when_the_front_app_changes_until_follow_is_pressed() {
+        let mut d = followed(PaneId::Preferences);
+        d.front_changed(Some("a"));
+        d.perform("A", DebugAction::PickApp("c".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+        assert!(!d.front_changed(Some("d")));
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+        d.perform("A", DebugAction::Follow);
+        wait_idle(&mut d);
+        assert_eq!(d.prefs.app.as_deref(), Some("d"));
+    }
+
+    #[test]
+    fn database_and_memory_follow_the_same_choice_per_device() {
+        let mut d = followed(PaneId::Database);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        assert_eq!(d.db.app.as_deref(), Some("a"));
+        d.perform("A", DebugAction::PickApp("c".into()));
+        wait_idle(&mut d);
+        assert_eq!(d.db.app.as_deref(), Some("c"));
+        // Moving to Memory keeps the choice and measures it, with no press.
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        d.perform("A", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        let calls = FOLLOW_CALLS.lock().expect("calls").clone();
+        let vmmap = calls.iter().find(|(m, _)| m == "mem_vmmap").expect("the footprint was read");
+        assert_eq!(vmmap.1["bundle_id"], json!("c"));
+        assert!(calls.iter().all(|(m, _)| m != "mem_leaks" && m != "mem_heap"), "those wait for a press: {calls:?}");
+        assert_eq!(d.mem.result.as_ref().map(|r| r.1), Some(77));
+        // Another device has its own choice.
+        d.aim("B", false);
+        assert!(d.follow().is_none());
+    }
+    #[test]
+    fn the_stock_android_launcher_in_front_keeps_the_pane_on_its_app() {
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), follow_call);
+        d.aim("A", true);
+        d.perform("A", DebugAction::Showing(Some(PaneId::Preferences)));
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        for l in ["com.google.android.apps.nexuslauncher", "com.android.launcher3", "com.android.systemui"] {
+            assert!(!d.front_changed(Some(l)), "{l}");
+            assert_eq!(d.prefs.app.as_deref(), Some("a"), "{l}");
+        }
+    }
+
+    #[test]
+    fn an_edit_or_a_typed_query_holds_the_pane_on_its_app_until_it_is_done() {
+        let mut d = followed(PaneId::Preferences);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.prefs.adding = Some(crate::prefs_pane::Adding { store: "a.plist".into(), ty: "string".into() });
+        assert!(!d.front_changed(Some("c")), "the front app changed during the edit");
+        assert_eq!(d.prefs.app.as_deref(), Some("a"));
+        assert!(d.prefs.adding.is_some(), "the edit stays");
+        d.prefs.adding = None;
+        assert!(d.front_changed(Some("c")), "done: the next foreground read moves the pane");
+        assert_eq!(d.prefs.app.as_deref(), Some("c"));
+
+        let mut d = followed(PaneId::Database);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        d.db.query = rune::TextEdit::new("SELECT 1");
+        assert!(!d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("a"));
+        assert_eq!(d.db.query.text, "SELECT 1");
+        d.db.query = rune::TextEdit::default();
+        assert!(d.front_changed(Some("c")));
+        assert_eq!(d.db.app.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_late_memory_answer_for_another_app_or_tool_is_dropped() {
+        let mut d = followed(PaneId::Memory);
+        d.front_changed(Some("a"));
+        wait_idle(&mut d);
+        assert_eq!(d.mem.app.as_deref(), Some("a"));
+        // Two front changes with reads in flight: only the wanted app's answer applies.
+        d.mem.running = Some((crate::data::Tool::Regions, 0));
+        d.mem.app = Some("b".into());
+        assert!(!d.mem_answer_applies(Some("a")), "A's late answer");
+        assert!(d.mem_answer_applies(Some("b")));
+        assert!(!d.mem_answer_applies(None), "a footprint read is not a pressed tool's");
+        // A pressed Leaks run: its answer is its own, a footprint answer isn't.
+        d.mem.running = Some((crate::data::Tool::Leaks, 5));
+        assert!(d.mem_answer_applies(None) && !d.mem_answer_applies(Some("b")));
+        // A front change during it starts no footprint read and keeps the run.
+        FOLLOW_CALLS.lock().expect("calls").clear();
+        assert!(!d.front_changed(Some("c")));
+        wait_idle(&mut d);
+        assert_eq!((d.mem.app.as_deref(), d.mem.running), (Some("b"), Some((crate::data::Tool::Leaks, 5))));
+        assert!(FOLLOW_CALLS.lock().expect("calls").iter().all(|(m, _)| m != "mem_vmmap"));
     }
 }

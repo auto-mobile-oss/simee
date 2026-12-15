@@ -217,14 +217,34 @@ impl Ring {
 
     /// Producer: appends `frame`; false (and counted as dropped) when the ring is full.
     pub fn push(&self, frame: Frame) -> bool {
+        self.push_inner(frame, || {}, false)
+    }
+
+    /// `push` for the Tear model (`tear/src/audio_ring.rs`): `between` runs where a consumer
+    /// thread could run, after the first of the slot's store and the index's publish. With
+    /// `early`, the index is published before the slot is written, the order a torn frame needs.
+    #[cfg(feature = "tear")]
+    pub fn push_split(&self, frame: Frame, early: bool, between: impl FnOnce()) -> bool {
+        self.push_inner(frame, between, early)
+    }
+
+    fn push_inner(&self, frame: Frame, between: impl FnOnce(), early: bool) -> bool {
         let head = self.head.load(Ordering::Relaxed);
         if head.wrapping_sub(self.tail.load(Ordering::Acquire)) >= self.slots.len() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         let bits = u64::from(frame[0].to_bits()) | u64::from(frame[1].to_bits()) << 32;
-        self.slots[head & (self.slots.len() - 1)].store(bits, Ordering::Relaxed);
-        self.head.store(head.wrapping_add(1), Ordering::Release);
+        let slot = &self.slots[head & (self.slots.len() - 1)];
+        if early {
+            self.head.store(head.wrapping_add(1), Ordering::Release);
+            between();
+            slot.store(bits, Ordering::Relaxed);
+        } else {
+            slot.store(bits, Ordering::Relaxed);
+            between();
+            self.head.store(head.wrapping_add(1), Ordering::Release);
+        }
         self.pushed.fetch_add(1, Ordering::Relaxed);
         if frame[0].abs() > AUDIBLE || frame[1].abs() > AUDIBLE {
             self.audible.fetch_add(1, Ordering::Relaxed);

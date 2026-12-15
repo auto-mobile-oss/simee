@@ -51,6 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (reduced, stage) = (cx.is_reduced_motion(), on_layer(&host, t, stage(s, &tools, t, clock, leading, stage_w)));
     // The 3D view's environment holds its motion still under reduced motion (#1383).
     crate::scene::environment::note_reduced_motion(s, reduced);
+    s.ripple.note_reduced_motion(reduced);
     // A page of the left pane's bottom group takes the stage's place (#1348, #1349).
     let stage = match crate::placement::open_page(s).filter(|_| !s.presenting) {
         Some(pane) => on_layer(&host, t, crate::placement::page(s, pane, leading, t)),
@@ -101,7 +102,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         t,
     ));
     // Menus, sheets, the palette and Settings over everything ([`crate::registry::VIEWS`]).
-    root.children(views(ViewSlot::WindowOverlay, s, &cx_views))
+    let root = root.children(views(ViewSlot::WindowOverlay, s, &cx_views));
+    // The DevTools host docked beside the whole window, when it is open and the build has it (#3862).
+    crate::devtools::dock(root, s, t)
 }
 
 /// The Windows look's content layer under the stage and the inspector; the macOS look leaves a
@@ -766,6 +769,7 @@ fn stage(s: &State, tools: &Toolbar, t: Theme, clock: Option<f32>, leading: f32,
     let mut controls = row().key("controls").gap(8.0).center_y().on_layout(|s: &mut State, r: [f32; 4]| s.panes.toolbar_w = r[2].floor());
     // The device's name and the chevron of its actions menu, or the rename field (#608).
     controls = controls.child(crate::device_menu::title(s, t));
+    controls = controls.children(crate::device_header::view(s, t));
     let booted = s.selected_info().is_some_and(|d| d.state == DeviceState::Booted);
     let popped = s.selected.as_deref().filter(|u| s.popouts.is_open(u));
     // The selected device's own job only (#558): another device's boot isn't this one's.
@@ -865,6 +869,38 @@ impl Empty {
     }
 }
 
+/// What the stock emulator's device offers in place of a screen: Restart with simee, or why that
+/// is unavailable here (stopping the stock emulator would leave the device down).
+pub fn restart_offer(s: &State, t: Theme) -> Option<El> {
+    let device = s.stock_runner()?;
+    if let Some(why) = device.boot_blocker() {
+        return Some(
+            text(format!("Restart with simee is unavailable here: {why}."))
+                .key("restart-unavailable")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap()
+                .max_w(460.0),
+        );
+    }
+    let tool = crate::tools::restart_with_simee(&device.info.udid, &device.info.name);
+    Some(
+        row()
+            .key("restart-with-simee")
+            .role("button")
+            .label("Restart with simee")
+            .help("Stops the stock emulator and boots this device with simee, asking first")
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .hover(t.hover)
+            .child(text("Restart with simee").font(type_::LABEL).color(t.text))
+            .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
+    )
+}
+
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let selected = s.selected.as_deref();
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
@@ -879,34 +915,10 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(empty.message()).key("placeholder-text").font(type_::BODY).color(t.text_secondary).wrap().max_w(460.0));
-    let blocker = device.and_then(|d| d.boot_blocker());
-    if let (Empty::Stock { .. }, Some(why)) = (&empty, &blocker) {
-        // Stopping the stock emulator would leave the device down: say why simee can't take over.
-        body = body.child(
-            text(format!("Restart with simee is unavailable here: {why}."))
-                .key("restart-unavailable")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap()
-                .max_w(460.0),
-        );
-    } else if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
-        let tool = crate::tools::restart_with_simee(udid, &device.map_or_else(String::new, |d| d.info.name.clone()));
-        body = body.child(
-            row()
-                .key("restart-with-simee")
-                .role("button")
-                .label("Restart with simee")
-                .help("Stops the stock emulator and boots this device with simee, asking first")
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(t.control_off)
-                .hover(t.hover)
-                .child(text("Restart with simee").font(type_::LABEL).color(t.text))
-                .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
-        );
+    if matches!(empty, Empty::Stock { .. })
+        && let Some(offer) = restart_offer(s, t)
+    {
+        body = body.child(offer);
     }
     body
 }
@@ -1092,6 +1104,8 @@ pub fn screen(s: &State) -> El {
     let device = crate::vision_nav::layer(device, s);
     // The dev overlays (#190): inert layers over the screen, nothing when they're off.
     let device = crate::overlays::layer(device, s);
+    // The Accessibility pane's outline of the hovered or selected element (#671).
+    let device = crate::a11y_pane::layer(device, s);
     // Option held over a phone or a tablet: the two touch points (#1176).
     let device = crate::two_fingers::layer(device, s);
     // An image or a movie dropped on the screen links the selected target (`camera_tool`).

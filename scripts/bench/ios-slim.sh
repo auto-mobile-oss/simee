@@ -174,41 +174,16 @@ for c in $candidates; do
 done
 [ ${#labels[@]} -gt 0 ] || bench_die "no candidate is a job in $runtime"
 
-# The clone's launchd_sim tree in a `ps -Ao pid=,ppid=,time=,args=` snapshot, one "pid cpu-s"
-# line per process; status 1 when the clone has no launchd_sim.
-tree_cpu() {
-  awk -v udid="/$1/" '
-    function secs(t,   p, n, s, i, d) { d = 0; if (index(t, "-")) { split(t, p, "-"); d = p[1]; t = p[2] }
-      n = split(t, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; return d * 86400 + s }
-    { pid = $1; parent[pid] = $2; cpu[pid] = secs($3); pids[++np] = pid
-      if (($4 == "launchd_sim" || $4 ~ /\/launchd_sim$/) && index($0, udid)) root = pid }
-    END {
-      if (root == "") exit 1
-      member[root] = 1; grown = 1
-      while (grown) { grown = 0; for (i = 1; i <= np; i++) { p = pids[i]; if (!(p in member) && (parent[p] in member)) { member[p] = 1; grown = 1 } } }
-      for (p in member) printf "%s %.2f\n", p, cpu[p]
-    }' "$2"
-}
 # idle_window ARM: the clone's CPU over the next $idle s (% of a core), then its footprint (MB)
-# and process count, as samples of ARM.
+# and process count, as samples of ARM (lib.sh's ios_idle).
 idle_window() {
-  local a="$BENCH_WORK/ps-a" b="$BENCH_WORK/ps-b" pct fp n pids
-  ps -Ao pid=,ppid=,time=,args= >"$a"
-  sleep "$idle"
-  ps -Ao pid=,ppid=,time=,args= >"$b"
-  if ! tree_cpu "$clone" "$b" >"$BENCH_WORK/tree-b"; then
+  local pct fp n
+  if ! read -r pct fp n < <(ios_idle "$clone" "$idle"); then
     bench_sample "$1" "CPU $idle s after settling, % of a core" "no-launchd_sim"
     return
   fi
-  tree_cpu "$clone" "$a" >"$BENCH_WORK/tree-a" || : >"$BENCH_WORK/tree-a"
-  pct=$(awk -v s="$idle" 'FNR == NR { before[$1] = $2; next } { d = $2 - ((($1) in before) ? before[$1] : 0); if (d > 0) t += d }
-    END { printf "%.1f\n", 100 * t / s }' "$BENCH_WORK/tree-a" "$BENCH_WORK/tree-b")
-  n=$(wc -l <"$BENCH_WORK/tree-b" | tr -d ' ')
-  pids=$(awk '{ printf "%s ", $1 }' "$BENCH_WORK/tree-b")
-  # shellcheck disable=SC2086 # one argument per PID
-  fp=$(footprint --noCategories $pids 2>/dev/null | awk '/Summary Footprint:/ { v = $3; if ($4 == "GB") v *= 1024; if ($4 == "KB") v /= 1024; printf "%d\n", v }')
   bench_sample "$1" "CPU $idle s after settling, % of a core" "$pct"
-  bench_sample "$1" "footprint after settling, MB" "${fp:-none}"
+  bench_sample "$1" "footprint after settling, MB" "$fp"
   bench_sample "$1" "processes after settling" "$n"
 }
 field() { printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p"; }

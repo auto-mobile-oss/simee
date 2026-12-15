@@ -310,7 +310,9 @@ boot_arm() {
   port_clear
   LAUNCH_LOAD=$(load1)
   BOOT_T0=$(now)
-  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" "$@"
+  # -renderer, not SIMEE_RENDERER: android_boot runs emu under `env -i`, which drops the caller's
+  # environment, so the boots load the lib64 the cold init timed (--lib64, or emu's own choice).
+  android_boot "emu${envs:+:$envs}" "$AVD" "$port" "$log" -gpu "$(arm_gpu "$a")" -renderer "$lib64" "$@"
   local rc=$?
   gate_release
   INIT_MS=$(sed -n 's/.*renderer initialized in \([0-9]*\) ms.*/\1/p' "$log" | head -1)
@@ -595,13 +597,13 @@ warm_measure() {
   idle=$(awk -v a="$c0" -v b="$c1" -v w="$w" 'BEGIN { printf "%.1f", 100 * (b - a) / w }')
   case $idle in -* | "") return 2 ;; *) ;; esac
   bench_sample "$l" "idle host CPU, % of a core (${settle} s after boot, over ${window} s)" "$idle"
-  line=$(ANDROID_HOME=$BENCH_SDK "$BENCH_REPO/scripts/android-jank.sh" "$serial" "$BOOT_PID" 2>/dev/null | tail -1)
+  line=$(BENCH_CALL_TIMEOUT=${BENCH_JANK_TIMEOUT:-300} bench_jank "$BENCH_WORK/jank.log" "$serial" "$BOOT_PID") || bench_log "$a: android-jank.sh failed: $(tail -1 "$BENCH_WORK/jank.log" 2>/dev/null)"
   boot_alive || return 1
   bench_log "$a: $line"
-  bench_sample "$l" "swipes: janky frames, %" "$(field janky_pct "$line")"
-  bench_sample "$l" "swipes: frame time p90, ms" "$(field p90 "$line")"
-  bench_sample "$l" "swipes: frames rendered" "$(field frames "$line")"
-  bench_sample "$l" "swipes: host CPU, % of a core" "$(field host_cpu_pct "$line")"
+  bench_sample "$l" "swipes: janky frames, %" "$(jank_field janky_pct "$line")"
+  bench_sample "$l" "swipes: frame time p90, ms" "$(jank_field p90 "$line")"
+  bench_sample "$l" "swipes: frames rendered" "$(jank_field frames "$line")"
+  bench_sample "$l" "swipes: host CPU, % of a core" "$(jank_field host_cpu_pct "$line")"
   r=$(rss_mb "$BOOT_PID")
   [ "${r:-0}" -gt "$peak" ] && peak=$r
   bench_sample "$l" "peak RSS (boot, or after the swipes), MB" "$peak"

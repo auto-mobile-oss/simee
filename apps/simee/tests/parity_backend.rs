@@ -137,6 +137,43 @@ fn settle_ready_ui_native_and_stock_agree_on_ios() {
     assert_eq!(auto["backend_used"], "native", "auto prefers native: {auto}");
 }
 
+/// `ui_updates {source: "uikit"}` both ways on an idle Settings screen (#741): CoreSimulator's
+/// `log stream` and `simctl spawn`'s give the same result but for the window's length and its
+/// record: the same shape, and next to no update cycles on a still screen.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn ui_updates_uikit_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    sim_api::call_method(&mut session, "launch", &json!({"device": udid, "bundle_id": "com.apple.Preferences"})).expect("launch");
+    // Settings' launch animation, first layout and cell prefetching are over before either window
+    // opens: 3 s after `launch` it still configures cells (about 15 to 25 update cycles in 2 s).
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let run = parity("ui_updates", &json!({"device": udid, "app": "com.apple.Preferences", "source": "uikit", "duration_s": 2}));
+    eprintln!("ui_updates uikit parity on {udid}: native {} / stock {}", run.native, run.stock);
+    // A still screen may still log a stray cycle or commit in one window and not the other (a
+    // cursor, a timer): what is counted is compared as near 0, and the rest exactly.
+    const COUNTED: &[&str] =
+        &["frames", "passes", "updates", "update_ms", "instructions", "stalls", "nodes", "truncated", "per_frame", "limits"];
+    let ignored: Vec<&str> = sim_api::backend::parity_ignored("ui_updates").iter().chain(COUNTED).copied().collect();
+    let diffs = sim_core::backend::parity_diff(&run.native, &run.stock, &ignored);
+    assert!(diffs.is_empty(), "native and stock disagree: {diffs:?}");
+    let keys = |r: &Value| r.as_object().expect("an object").keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&run.native), keys(&run.stock), "one shape");
+    let shared = |r: &Value| r["limits"].as_array().expect("limits")[..4].to_vec();
+    assert_eq!(shared(&run.native), shared(&run.stock), "the source's own limits");
+    for r in [&run.native, &run.stock] {
+        assert_eq!(r["framework"], "uikit", "{r}");
+        for counted in ["updates", "frames"] {
+            assert!(r[counted].as_u64().is_some_and(|n| n <= 3), "an idle screen has next to no {counted}: {r}");
+        }
+        assert_eq!(r["stream_dropped"], 0, "{r}");
+    }
+}
+
 /// `app_info` both ways on an iOS simulator (#2443): the bundle native finds on the host and the
 /// one `simctl get_app_container` names answer alike. The app is `SIMEE_E2E_APP`, else the first
 /// installed app that isn't Apple's (system apps have no bundle container: native can't read
@@ -1176,6 +1213,91 @@ fn observe_native_and_stock_agree_on_android() {
     call("observe_stop", json!({"device": avd})).expect("stop");
 }
 
+/// The alert window in an observe frame, if one is up.
+fn alert_window(frame: &Value) -> Option<Value> {
+    frame["windows"].as_array()?.iter().find(|w| w["kind"] == "alert").cloned()
+}
+
+/// A system alert both ways (#2431, #2449): Camera's location prompt (its data cleared, so it asks
+/// again) is an `alert` window of the permission controller in simee's reader and in `uiautomator
+/// dump`, with the same box and buttons, and `system_alert` reads it alike on both paths once each
+/// path's own window ids and node keys are left out. Stock's Don't allow answers it.
+#[test]
+#[ignore = "needs a booted AVD (API 36) in SIMEE_E2E_AVD with Camera (com.android.camera2) installed"]
+fn system_alert_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p);
+    let camera = "com.android.camera2";
+    let mut cleanup = DenyCameraPrompt { avd: avd.clone(), camera, answered: false };
+    call("exec", json!({"device": avd, "program": "pm", "args": ["clear", camera]})).expect("pm clear");
+    call("exec", json!({"device": avd, "program": "am", "args": ["start", "-a", "android.media.action.STILL_IMAGE_CAMERA"]}))
+        .expect("camera");
+    // Camera asks about photo locations first; its Next raises the prompt.
+    let next = "com.android.camera2:id/confirm_button";
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let native = loop {
+        let frame = call("observe", json!({"device": avd, "backend": "native"})).expect("observe");
+        if alert_window(&frame).is_some() {
+            break frame;
+        }
+        let f = sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame");
+        let found = f.windows.iter().find_map(|w| {
+            w.root.as_ref()?.walk().into_iter().find(|n| n.identifier.as_deref() == Some(next)).map(|n| (w.id, n.key.clone()))
+        });
+        if let Some((window, key)) = found {
+            call("act", json!({"device": avd, "window": window, "key": key, "action": "click"})).expect("next");
+        }
+        assert!(std::time::Instant::now() < deadline, "no prompt came up: {frame}");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let read_native = call("system_alert", json!({"device": avd, "backend": "native"})).expect("native read");
+    call("observe_stop", json!({"device": avd})).expect("stop");
+    let stock = call("observe", json!({"device": avd, "backend": "stock"})).expect("stock");
+    let read_stock = call("system_alert", json!({"device": avd, "backend": "stock"})).expect("stock read");
+    let (n, s) = (alert_window(&native).expect("native alert"), alert_window(&stock).expect("stock alert"));
+    for field in ["app", "bounds"] {
+        assert_eq!(n[field], s[field], "{field}");
+    }
+    assert!(s["app"].as_str().is_some_and(|a| a.ends_with(".permissioncontroller")), "{}", s["app"]);
+    let diffs = sim_core::backend::parity_diff(&read_native, &read_stock, sim_api::backend::parity_ignored("system_alert"));
+    assert!(diffs.is_empty(), "system_alert disagrees: {diffs:?}\nnative {read_native}\nstock {read_stock}");
+    assert_eq!(read_native["alert"]["kind"], "location", "{read_native}");
+    eprintln!("system_alert parity on {avd}: {}", read_stock["alert"]);
+    let denied = call("system_alert", json!({"device": avd, "press": "deny", "backend": "stock"})).expect("deny");
+    assert_eq!(denied["via"], "input tap", "{denied}");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let after = call("observe", json!({"device": avd, "backend": "stock"})).expect("after");
+    assert!(alert_window(&after).is_none(), "the prompt was answered: {after}");
+    cleanup.answered = true;
+    call("terminate", json!({"device": avd, "bundle_id": camera})).ok();
+}
+
+/// Answers Camera's pending permission prompt (stock `system_alert` press deny, errors ignored) and
+/// force-stops Camera when dropped, so a failed test leaves no prompt over the guest. It does
+/// nothing once the test has answered the prompt itself.
+struct DenyCameraPrompt {
+    avd: String,
+    camera: &'static str,
+    answered: bool,
+}
+
+impl Drop for DenyCameraPrompt {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        let mut session = sim_api::Session::default();
+        let deny = json!({"device": self.avd, "press": "deny", "backend": "stock"});
+        sim_api::call_method(&mut session, "system_alert", &deny).ok();
+        let stop = json!({"device": self.avd, "program": "am", "args": ["force-stop", self.camera]});
+        sim_api::call_method(&mut session, "exec", &stop).ok();
+    }
+}
+
 /// `act` both ways (#2432): a click on Settings' search bar opens search, whether the reader
 /// performs it or `input` taps the bar's center; both answer accepted and offered, and each path's
 /// next read shows the search field.
@@ -1274,4 +1396,43 @@ fn ctrlproxy_native_and_stock_agree_on_ios() {
         assert!(diffs.is_empty(), "{what}: native and stock disagree: {diffs:?}\nnative {}\nstock {}", pair[0], pair[1]);
     }
     eprintln!("ctrlproxy parity on {udid}: start {}", started[0]);
+}
+
+/// `signposts` both ways on an iOS simulator (#3305): a collection of Settings' UIKit signposts
+/// while it scrolls, started with `backend: native` and with `backend: stock`, finds the same
+/// kinds of interval, UIKit's `UpdateSequence` among them, and each path's start says it ran.
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn signposts_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut call = |method: &str, p: Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    call("launch", json!({"device": udid, "bundle_id": "com.apple.Preferences"}));
+    let mut kinds = Vec::new();
+    for backend in ["native", "stock"] {
+        let started = call(
+            "signposts",
+            json!({"device": udid, "action": "start", "bundle_id": "com.apple.Preferences", "subsystem": "com.apple.UIKit", "backend": backend}),
+        );
+        assert_eq!(started["backend_used"], backend, "{started}");
+        for (from, to) in [(700, 250), (250, 700), (700, 250), (250, 700)] {
+            call("swipe", json!({"device": udid, "x1": 200, "y1": from, "x2": 200, "y2": to, "duration_ms": 300}));
+        }
+        let stopped = call("signposts", json!({"device": udid, "action": "stop"}));
+        let names: std::collections::BTreeSet<String> = stopped["kinds"]
+            .as_array()
+            .expect("kinds")
+            .iter()
+            .filter(|k| k["name"] == "UpdateSequence" || k["category"] == "ScrollView")
+            .map(|k| format!("{}/{}", k["category"].as_str().unwrap_or(""), k["name"].as_str().unwrap_or("")))
+            .collect();
+        assert!(names.contains("UpdateCycle/UpdateSequence"), "{backend}: {stopped}");
+        assert!(stopped["series"]["written"].as_u64() > Some(0), "{backend}: {stopped}");
+        kinds.push(names);
+    }
+    assert_eq!(kinds[0], kinds[1], "native and stock found different kinds");
+    eprintln!("signposts parity on {udid}: {:?}", kinds[0]);
 }

@@ -20,15 +20,10 @@ label='nightly-macos-red'
 run_url="$server/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
 # The first failing step: the lowest-numbered failed step of the job, else the first failed job.
+# shellcheck source=scripts/ci/first-failing-step.sh
+source "$(dirname "${BASH_SOURCE[0]}")/first-failing-step.sh"
 jobs_json="$(gh api --paginate "/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" | jq -s '[.[].jobs[]]')"
-failing="$(jq -r --arg job "$job" '
-  def failed: .conclusion == "failure";
-  ([.[] | select(.name == $job)] | first // empty) as $j
-  | ( [($j.steps // [])[] | select(failed)] | sort_by(.number) | first | .name ) as $s
-  | if $s != null then "step `\($s)` of job `\($j.name)`"
-    elif $j != null then "job `\($j.name)` (no step failed: the runner may have been lost)"
-    else ([.[] | select(failed)] | first | if . then "job `\(.name)`" else empty end) end
-' <<<"$jobs_json")"
+failing="$(first_failing_step "$jobs_json" "$job")"
 [[ -n $failing ]] || failing='unknown (no failed job in the jobs API answer)'
 
 # The last green nightly run on main, and the commits since it.

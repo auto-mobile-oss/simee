@@ -152,6 +152,48 @@ that clones each one (`clonefileat`) and copies its directory's metadata (`mkdir
 `fchmod`, `fchown`, `fsetattrlist`, xattrs) one at a time, on one serial queue per device. Each
 clone has its own queue, so the service runs clones side by side (4 at once: ~4.7 s each).
 
+The copy is verbatim, and a booted-once template's data records its own UDID in absolute paths:
+the LaunchServices store (`var/db/lsd/*.csstore`) maps Safari's and every system app's data
+container into the template's directory, and 40 to 100 other files (FrontBoard's application
+state, Spotlight's stores, MobileAsset's lockers, preferences) and 5 to 12 symlinks
+(`Library/Logs`, Photos, MobileAsset locks) carry it, more the longer the template ran (two
+templates on iOS 27.2). An unrelocated clone booted on iOS 27.2 wrote
+into its *template's* directory: a page opened in the clone's Safari landed in the template's
+WebKit cache and nowhere in the clone, and 190 of the template's files changed (#3278). So simee
+relocates each clone after copying it (`clone`, and `boot_many {clone_from}`'s clones): the
+template's UDID becomes the clone's in place, in every file (ASCII and UTF-16) and symlink target
+outside `var/db/diagnostics`, with each SQLite write-ahead log checkpointed first (WAL frames are
+checksummed). Both are UDIDs, so no byte moves, and only the changed bytes are written, so the
+clone still shares every other block with its template. A rewritten key can change its place in a
+SQLite index's order (the two UDIDs sort differently against other IDs), so each rewritten
+database is checked with `PRAGMA integrity_check` and reindexed when that fails. A read-only file
+(or a link's read-only directory) is made writable for the rewrite and its mode put back, and a
+link target is rewritten as bytes. Mixed-case and UTF-16BE spellings and the UDID in file names
+are left as they are. A clone that can't be relocated is deleted, and the error names the file,
+the step and the OS error. Defaults written with `defaults write` were never affected: cfprefsd resolves the
+device's own `Library/Preferences`. What relocation adds to a clone's time is under "Not yet
+measured".
+
+How often relocation fails (2026-12-13, #3278): 50 clones, none failed. Each template was booted
+to settled with one Safari page, shut down and cloned 5 times; three were then used more (photos
+added, Safari pages, Settings and Photos opened) and cloned 5 more times. Afterwards no file or
+symlink in any clone held the template's UDID outside `var/db/diagnostics`, every SQLite database
+that can be opened outside the device passed `integrity_check`, none needed a reindex or failed a checkpoint, and the first clone of each
+booted and still held none afterwards.
+
+| runtime | device types | clones | failed |
+|---|---|---|---|
+| iOS 18.6 | iPhone 16, iPad (A16) | 15 | 0 |
+| iOS 26.5 | iPhone 17, iPad (A16) | 15 | 0 |
+| iOS 27.1 | iPhone Duo (its only device type) | 5 | 0 |
+| iOS 27.2 | iPhone 17, iPad (A16) | 15 | 0 |
+
+One cause stays possible: Apple's databases with their own full-text tokenizers (AddressBook's
+`ab_cf_tokenizer`, Photos' `_CoreDataTokenizer`, `LEONLTokenizer`, `PSITokenizer`,
+`unicode61wrapper`) can't be opened by `integrity_check` outside the device ("unknown
+tokenizer"), so a template whose contacts or photo library recorded its UDID would fail every
+clone. None of them held it in these templates.
+
 ### Goldens
 
 `golden_ensure {device_type, runtime}` (`simee golden ensure`) keeps that template for you: the
@@ -524,8 +566,20 @@ A directory is removed only when all of these hold, checked again right before i
 - no `launchd_sim` runs for that UDID;
 - its newest file, at any depth, is older than a day.
 
-A device that is shut down and sits in a set simee doesn't know about (an unreadable home's, or a
-set no tool registered) is not seen, so its directories are treated as a gone device's once a day old.
+A device set becomes known to simee when any successful call uses it (`--set`, `SIMEE_IOS_DEVICE_SET`),
+not only `create`, `clone` and `import`: the call adds the set to the registry in the state directory
+(at most one write a minute per set), and the default set adds nothing. `storage` and `reclaim` read the
+registry and never write it. The limit: a device that is shut down and sits in a set that no simee call
+has used (made by `simctl --set`, say) or in an unreadable home's set is not seen, so its directories are
+treated as a gone device's once a day old. The plan's `notes` says how many registered sets it read, so
+that is visible before the plan token is used; name the directories in `reclaim` instead of `--orphaned`,
+or run any simee call with `--set` on that set first, to keep them.
+
+On the owner's Mac, 2026-12-13 (simee built from main after #3969): `reclaim --orphaned` took the
+temp directories in `/private/var/tmp` from 3,145 to 59 and the directories in
+`~/Library/Logs/CoreSimulator` from 3,984 to 63, deleting 7,007 items (8.7 GB by simee's count). The
+plan had also selected the directories of a live, shut-down simulator in a custom set that no simee
+call had used; the registry change above is the fix.
 A directory whose device exists, or runs, is listed as in use and never selected, however old. If a
 device set or the process list can't be read, every directory is listed as unknown and kept, and
 `notes` says why. Directories of another user's devices that you can't delete fail with the error and
@@ -863,7 +917,7 @@ One simee server is isolated per job by setting `SIMEE_SOCKET`, `SIMEE_STATE_DIR
 | `AUTOMOBILE_AUX_SOCKET_DIR`; default `~/.auto-mobile` (envDaemon.ts:271, SocketServerTypes.ts:87-97, constants.ts:48-56) | Directory of the auxiliary stream and push sockets; a non-blank value also adds the `-<hash>` suffix to the control socket, PID, lock and token names, so a private daemon never touches the resident one | No single knob. Per job set `SIMEE_SOCKET=<short path>` plus `SIMEE_STATE_DIR=<dir>` (and `SIMEE_EMU_PORTS`, `SIMEE_IOS_DEVICE_SET` for devices). The socket default is `$TMPDIR/simee.sock` whatever the state directory is, and a path over 103 bytes (macOS) / 107 (Linux) is refused. Aux sockets: none, simee has no separate stream sockets for the API (streams ride the same connection or the MCP transport); an Android AVD's own `<avd>/simee/display.sock` follows the AVD | partial | unfiled |
 | Derived isolation suffix `-<sha256(aux dir)[0:10]>` (constants.ts:37-56, 74-90) | Names a private daemon's state files with no extra setting | none: simee has no suffix; the caller picks the socket path and state directory itself (`docs/design/session-broker.md` "Migration": a per-CI-job suffix maps to `SIMEE_STATE_DIR`, one broker, queue and ceiling per state directory) | partial | unfiled |
 | `AUTOMOBILE_DAEMON_SOCKET_PATH`; default `/tmp/auto-mobile-daemon-<uid>.sock` (envDaemon.ts:277, constants.ts:208-210) | Control socket path (JSON-lines, MCP forwarding) | `SIMEE_SOCKET` for server and clients, or `simee serve --socket PATH` / `simee call --socket PATH`. Default `$TMPDIR/simee.sock`; Windows `\\.\pipe\simee-<sid>` or a pipe name. Stale socket file replaced when nothing listens (docs/api.md Transport) | covered | - |
-| `AUTOMOBILE_DAEMON_PID_FILE_PATH`; default `/tmp/auto-mobile-daemon-<uid>.pid` (envDaemon.ts:284, constants.ts:217-222) | PID record (JSON with pid, port, sockets, version, launch-log owner) that clients and the retention sweep read | `simee serve` writes no PID file. Liveness is the socket answering the `identity` handshake. Only an auto-started server is recorded, at fixed `<state dir>/serve/autostart.pid` (sim-core autostart.rs `RECORD_FILE`), not settable | partial | unfiled |
+| `AUTOMOBILE_DAEMON_PID_FILE_PATH`; default `/tmp/auto-mobile-daemon-<uid>.pid` (envDaemon.ts:284, constants.ts:217-222) | PID record (JSON with pid, port, sockets, version, launch-log owner) that clients and the retention sweep read | `simee mcp --http --pid-file PATH` writes `{pid, addr, version, token_file}` (the bound address) once listening and removes it on exit (docs/mcp.md "Private daemon"). `simee serve` writes no PID file (its socket loop is moving in #3380, so it is out of scope for #3537). Liveness is the socket answering the `identity` handshake. Only an auto-started server is recorded, at fixed `<state dir>/serve/autostart.pid` (sim-core autostart.rs `RECORD_FILE`), not settable | partial | #3537 |
 | `AUTOMOBILE_DAEMON_LOCK_FILE_PATH`; default `/tmp/auto-mobile-daemon-<uid>.lock` (envDaemon.ts:291, constants.ts:229) | Serializes concurrent daemon starts (thundering herd between proxies) | Auto-start takes `<state dir>/serve/autostart.lock` while starting, fixed name (`SIMEE_AUTOSTART=1`, docs/api.md "Auto-start"). A second `simee serve` on a live socket does not replace it | partial | unfiled |
 | `AUTOMOBILE_DAEMON_TOKEN_FILE_PATH`; default `/tmp/auto-mobile-daemon-<uid>[-hash].token` (Windows: `%LOCALAPPDATA%\auto-mobile\`) (envDaemon.ts:298, constants.ts:80-90, daemonHttpToken.ts:160-166 mode 0700 dir / 0600 file) | File holding the daemon's HTTP bearer token, written by the daemon and read by clients | `simee mcp --http --token-file PATH`; default `mcp-token` in the state directory (`SIMEE_STATE_DIR`), created with a random token on first run and reused; one token per line, so tokens rotate by rewriting the file (crates/sim-mcp/src/http.rs:61, 199). `--no-auth` for loopback only. The `simee serve` socket has no token (unix permissions; Windows pipe ACL) | covered | - |
 | `AUTOMOBILE_DAEMON_HTTP_TOKEN` (client override; envDaemon.ts:304, daemonHttpToken.ts:314-326) | Token a client sends instead of reading the token file | Client side lives in the MCP client's config: `simee mcp install <client> --http --token-env VAR` writes `Bearer ${VAR}` in each client's syntax (docs/mcp.md; the harness-neutral convention is `SIMEE_MCP_TOKEN`, which simee itself does not read) | covered | - |
@@ -882,9 +936,9 @@ One simee server is isolated per job by setting `SIMEE_SOCKET`, `SIMEE_STATE_DIR
 | `AUTOMOBILE_DAEMON_LAUNCH_CWD`, `AUTOMOBILE_DAEMON_LAUNCH_NONCE`, `AUTOMOBILE_DAEMON_LAUNCH_CHECKOUT_VERSION`, `AUTOMOBILE_DAEMON_LIVE_ACCEPTANCE_STARTUP_SECRET` (envDaemon.ts:211, 449, 456, 264; all manager-injected, internal) | Manager to child hand-off: working directory for relative paths, per-launch nonce that readiness must match, checkout version, startup secret | none: simee has no manager-spawned daemon. Auto-start launches `simee serve --socket <path>` itself with working directory `/` and the caller's environment, and accepts it only if the `identity` handshake (same build, executable, environment) matches | covered | - |
 | `AUTOMOBILE_DB_PATH`, `AUTOMOBILE_DB_DIR`; default `~/.auto-mobile/auto-mobile.db` (envDaemon.ts:97, 104, database.ts:156-185) | The daemon's SQLite database (sessions, claims, receipts, navigation graph) | none yet: simee has no SQLite store today (state is files and JSON under `SIMEE_STATE_DIR`; perf store under `SIMEE_PERF_DIR` or `<state dir>/perf`). Designed: `<state dir>/broker/broker.db` | gap | #2461 |
 | `AUTOMOBILE_MIGRATIONS_DIR`, `AUTOMOBILE_MIGRATION_RECOVERY`, `AUTOMOBILE_MIGRATION_LOCK_TIMEOUT_MS`, `AUTOMOBILE_ALLOW_IN_MEMORY_DB`, `AUTOMOBILE_UNIT_TEST_ISOLATED_DATA_DIR` (envDaemon.ts:111, 118, 125, 133, 166) | Migration source, recovery policy, lock wait, test-only in-memory DB and real-data-dir guard | none yet: the design has versioned schema (`min_reader`, `min_writer`), a bundled SQLite and a busy timeout, with no env switches (design "Storage", "Schema versions") | gap | #2461 |
-| `AUTOMOBILE_PRIVATE_DAEMON_ORPHAN_IDLE_MS`; default 900000 (envDaemon.ts:39, privateDaemonOrphanWatchdog.ts:62-65) | A private daemon whose launcher exited, with no clients or sessions for this long, shuts itself down; also shuts down when its control socket file is removed | none: `simee serve` and `simee mcp --http` run until signaled (`kill -INT <pid>`, docs/android.md process rules). Liveness of other processes is by OS file locks (farm queue head frees when its process ends), not a watchdog | gap | unfiled |
-| `AUTOMOBILE_DAEMON_LAUNCHER_PID` (envDaemon.ts:443, privateDaemonOrphanWatchdog.ts:76-80) | PID of the launching shell; the watchdog treats the daemon as orphaned when it dies | none: see the watchdog row | gap | unfiled |
-| `AUTOMOBILE_HARNESS_PRIVATE_DAEMON`; 1 arms, 0 opts out (envDaemon.ts:463, privateDaemonOrphanWatchdog.ts:84-117) | Marks a daemon as a harness-private one, or infers it from an explicit socket path plus an aux dir | none: see the watchdog row | gap | unfiled |
+| `AUTOMOBILE_PRIVATE_DAEMON_ORPHAN_IDLE_MS`; default 900000 (envDaemon.ts:39, privateDaemonOrphanWatchdog.ts:62-65) | A private daemon whose launcher exited, with no clients or sessions for this long, shuts itself down; also shuts down when its control socket file is removed | `simee mcp --http --launcher-pid PID --orphan-idle SECS` (default 900): once the launcher is gone and no MCP session has been open for the window, it drains and exits as SIGTERM does; removing the `--pid-file` ends it at once (docs/mcp.md "Private daemon", crates/sim-mcp/src/daemon.rs). `simee serve` has no watchdog (#3380 is moving its socket loop) and runs until signaled | partial | #3537 |
+| `AUTOMOBILE_DAEMON_LAUNCHER_PID` (envDaemon.ts:443, privateDaemonOrphanWatchdog.ts:76-80) | PID of the launching shell; the watchdog treats the daemon as orphaned when it dies | `--launcher-pid PID` on `simee mcp --http`, checked every second with `kill(pid, 0)`. Unix only: refused on Windows | partial | #3537 |
+| `AUTOMOBILE_HARNESS_PRIVATE_DAEMON`; 1 arms, 0 opts out (envDaemon.ts:463, privateDaemonOrphanWatchdog.ts:84-117) | Marks a daemon as a harness-private one, or infers it from an explicit socket path plus an aux dir | none needed: passing `--launcher-pid` (or `--pid-file`) is the arming; with neither flag the server runs until signaled. No inference from a socket path | covered | - |
 | `AUTOMOBILE_ALLOW_SHARED_DAEMON_NAMESPACE` and `--allow-shared-namespace` (envDaemon.ts:499, sharedNamespaceGuard.ts:1-90) | Lifecycle commands refuse to act on the resident daemon when `AUTOMOBILE_DATA_DIR`/`DB_DIR`/`DB_PATH` is set but no private socket namespace is | none: nothing stops `simee` from reaching the default `$TMPDIR/simee.sock` server while `SIMEE_STATE_DIR` points elsewhere. `SIMEE_REQUIRE_SERVER=1` and `--verbose` only report where a command ran | gap | unfiled |
 | `AUTOMOBILE_SESSION_BROKER_CONFIG`; default unset, broker disabled (envDaemon.ts:20, daemon.ts:209, hostConfig.ts:9, EmulatorPortReservations.ts:44) | Operator JSON file that enables the session broker with capacity limits and device defaults | State, not an env var: `broker_config` and `pool_set` methods, with `simee broker import-config <file>` to convert AutoMobile's JSON (docs/design/session-broker.md "Migration"). Design only: no `sim-broker` crate, no `broker_config` method in `METHODS` yet | gap | #2465 |
 | `AUTOMOBILE_SESSION_CONFIG` and `--session-config <json\|path>` (envDaemon.ts:26, parseArgs.ts:561-577) | Session configuration document read by the CLI | `session_open` (or `from_automobile_v1` to take AutoMobile's document as is). Design only | gap | #2465 |

@@ -1459,13 +1459,32 @@ struct Keeper {
 /// device.
 const ADVERTISEMENT_REFRESH: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// The ports and instance id an advertisement shows.
+#[derive(Clone, Copy)]
+pub(crate) struct Ports<'a> {
+    pub console: u16,
+    pub adb: u16,
+    pub id: Option<&'a str>,
+}
+
 impl Advertisement {
+    /// `adb_port`: where adb listens (`-ports`); `id`: `-id`, else the AVD name is the instance id.
     /// `extra`: more `key=value` lines (the gRPC service's `grpc.port` and `grpc.token`).
-    pub fn write(avd_name: &str, avd_dir: &std::path::Path, console_port: u16, extra: &str) -> Option<Advertisement> {
-        Self::write_in(&emu_avd::running_dir()?, avd_name, avd_dir, console_port, extra, ADVERTISEMENT_REFRESH)
+    pub fn write(
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        console_port: u16,
+        adb_port: u16,
+        id: Option<&str>,
+        extra: &str,
+    ) -> Option<Advertisement> {
+        let who = Ports { console: console_port, adb: adb_port, id };
+        Self::write_with(&emu_avd::running_dir()?, avd_name, avd_dir, who, extra, ADVERTISEMENT_REFRESH)
     }
 
-    /// [`Advertisement::write`] into `dir`, restored every `every` while it lives.
+    /// [`Advertisement::write`] into `dir` with adb at the console port + 1 and no `-id`, restored
+    /// every `every` while it lives.
+    #[cfg(test)]
     pub(crate) fn write_in(
         dir: &std::path::Path,
         avd_name: &str,
@@ -1474,13 +1493,27 @@ impl Advertisement {
         extra: &str,
         every: std::time::Duration,
     ) -> Option<Advertisement> {
+        let who = Ports { console: console_port, adb: console_port + 1, id: None };
+        Self::write_with(dir, avd_name, avd_dir, who, extra, every)
+    }
+
+    pub(crate) fn write_with(
+        dir: &std::path::Path,
+        avd_name: &str,
+        avd_dir: &std::path::Path,
+        who: Ports<'_>,
+        extra: &str,
+        every: std::time::Duration,
+    ) -> Option<Advertisement> {
         std::fs::create_dir_all(dir).ok()?;
         prune_stale(dir);
         let path = dir.join(format!("pid_{}.ini", std::process::id()));
         let cmdline: Vec<String> = std::env::args().collect();
         let body = format!(
-            "port.serial={console_port}\nport.adb={}\navd.name={avd_name}\navd.id={avd_name}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
-            console_port + 1,
+            "port.serial={}\nport.adb={}\navd.name={avd_name}\navd.id={}\navd.dir={}\ncmdline=\"{}\"\nemulator=simee\n{}={}\n{extra}",
+            who.console,
+            who.adb,
+            who.id.unwrap_or(avd_name),
             avd_dir.display(),
             cmdline.join("\" \""),
             sim_core::stream::ADVERTISED_INPUT_KEY,
@@ -2153,18 +2186,45 @@ mod tests {
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
     }
 
-    /// A loopback port nobody holds now.
-    fn free_port() -> u16 {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port()
+    /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
+    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
+    fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let port = tcp.local_addr().expect("addr").port();
+        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
+        if udp {
+            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
+        }
+        Ok((port, held))
     }
 
-    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. A
-    /// port `free_port` found can be taken before the add binds it (Windows hands a just-released
-    /// port out again quickly), so on the bind KO it undoes the adds so far and tries another.
+    /// A loopback port nobody holds now.
+    fn free_port() -> u16 {
+        probe_port(false).expect("a TCP probe").0
+    }
+
+    /// Adds each `(protocol, guest port)` redirection on one fresh host port and returns it. The
+    /// port is the OS's (bound on port 0, so an excluded range is never chosen) and free for every
+    /// protocol in `adds`. It can still be taken before the add binds it (Windows hands a
+    /// just-released port out again quickly), so on the bind KO the adds so far are undone and
+    /// another port is tried. A refused port stays held until the end, so the OS can't hand the
+    /// same one out again and the tries are all different ports.
     fn redir_on_free_port(info: &ConsoleInfo, adds: &[(&str, u16)]) -> u16 {
         let cant = "KO: can't setup redirection, port probably used by another program on host";
-        'ports: for _ in 0..20 {
-            let port = free_port();
+        let udp = adds.iter().any(|(proto, _)| *proto == "udp");
+        let mut refused = Vec::new();
+        // Why each port was passed over, for the panic: a flake on a host this can't be run on
+        // says what the OS answered.
+        let mut why = Vec::new();
+        'ports: for _ in 0..50 {
+            let (port, held) = match probe_port(udp) {
+                Ok(probed) => probed,
+                Err(e) => {
+                    why.push(e);
+                    continue;
+                }
+            };
+            drop(held);
             for (i, (proto, guest)) in adds.iter().enumerate() {
                 let reply = run(info, &format!("redir add {proto}:{port}:{guest}"));
                 if reply == "OK" {
@@ -2174,11 +2234,20 @@ mod tests {
                 for (proto, _) in &adds[..i] {
                     assert_eq!(run(info, &format!("redir del {proto}:{port}")), "OK");
                 }
+                // Bind the number ourselves: the OS's answer says why the add was refused, and a
+                // held socket keeps the next probe from being the same port.
+                match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                    Ok(l) => {
+                        why.push(format!("{proto}:{port} refused, yet tcp:{port} binds here"));
+                        refused.push(l);
+                    }
+                    Err(e) => why.push(format!("{proto}:{port} refused, tcp:{port} bind: {e}")),
+                }
                 continue 'ports;
             }
             return port;
         }
-        panic!("no host port could be redirected in 20 tries");
+        panic!("no host port could be redirected in 50 tries:\n{}", why.join("\n"));
     }
 
     /// A NAT serving the console's `redir` table, as eth0's does (its engine running, as the
@@ -3098,6 +3167,21 @@ mod tests {
 
     /// Where the directory can be watched (macOS, Linux), the period never runs: an hour-long
     /// one still restores the advertisement at once (#2722, no wakeups on an idle device).
+    #[test]
+    fn the_advertisement_shows_ports_and_id() {
+        let dir = std::env::temp_dir().join(format!("emu-advert-ports-{}", std::process::id())).join("running");
+        let who = Ports { console: 5600, adb: 5700, id: Some("farm-7") };
+        let ad =
+            Advertisement::write_with(&dir, "Ports_AVD", std::path::Path::new("/avds/Ports_AVD.avd"), who, "", Duration::from_secs(3600))
+                .expect("ad");
+        let text = std::fs::read_to_string(dir.join(format!("pid_{}.ini", std::process::id()))).expect("ini");
+        for line in ["port.serial=5600", "port.adb=5700", "avd.name=Ports_AVD", "avd.id=farm-7"] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+        drop(ad);
+        let _ = std::fs::remove_dir_all(dir.parent().expect("root"));
+    }
+
     #[test]
     fn the_advertisement_is_kept_while_emu_runs() {
         let dir = running_dir("keep");

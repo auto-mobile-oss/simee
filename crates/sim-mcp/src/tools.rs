@@ -22,6 +22,8 @@ pub const VIEW_TOOL: &str = "device_view";
 /// handle for these, and everything else a progress heartbeat while the call blocks. A method not
 /// listed runs inline. (`provision` and `record` aren't API methods, so they aren't tools.)
 pub const LONG_RUNNING: &[&str] = &[
+    // Draws every frame of a clip in software and encodes them (#3605).
+    "demo_render",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).
@@ -57,6 +59,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // The first call fetches the model (151 MB for tiny.en); then about a second of CPU per few seconds of audio, up
     // to 600 s of it (#2952).
     "audio_transcribe",
+    // espeak-ng may run up to 60 s on a long text (#2950).
+    "audio_synthesize",
     // Listens until the device starts or stops making sound: up to timeout_ms (10 s by default, at most 600 s) (#2951).
     "audio_wait",
     // iOS: a cold first call starts observe's helper (seconds, up to observe's ~35 s cold budget) (#2447).
@@ -64,6 +68,7 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS: by default these read through observe's helper too, so a cold first call starts it (#2746).
     "a11y_tree",
     "a11y_element",
+    "a11y_audit",
     // Wakes, dismisses and waits for the keyguard to clear: about 1 to 5 s, up to timeout_s (20) (#2450).
     "wake_and_unlock",
     // Android's `enroll` drives Settings' enroll flow: a uiautomator read (about 2 s) per step, some 20 steps, up to
@@ -156,6 +161,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "tooling_check",
     // A system image's archive is close to 2 GB; a switch can wait for a device to stop (`when: idle`).
     "tooling_install",
+    // `install` is `tooling_install` per named image.
+    "tooling_images",
     "tooling_stage",
     "tooling_apply",
     "tooling_rollback",

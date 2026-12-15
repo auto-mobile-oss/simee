@@ -16,12 +16,14 @@ use serde_json::Value;
 
 pub mod act;
 pub mod audit;
+pub mod audit_baseline;
 pub mod ax;
 pub mod ios_act;
 pub mod ios_automation;
 pub mod ios_ax;
 pub mod ios_wire;
 pub mod keyboard;
+pub mod screen;
 pub mod uiautomator;
 pub mod uiautomator_wire;
 pub mod watch;
@@ -51,6 +53,18 @@ impl Bounds {
     /// Whether the pixel is inside (the right and bottom edges aren't).
     pub fn contains(&self, x: i32, y: i32) -> bool {
         self.width > 0 && self.height > 0 && x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    /// Whether the two boxes share any area (touching edges don't count).
+    pub fn intersects(&self, other: &Bounds) -> bool {
+        self.width > 0
+            && self.height > 0
+            && other.width > 0
+            && other.height > 0
+            && i64::from(self.x) < i64::from(other.x) + i64::from(other.width)
+            && i64::from(other.x) < i64::from(self.x) + i64::from(self.width)
+            && i64::from(self.y) < i64::from(other.y) + i64::from(other.height)
+            && i64::from(other.y) < i64::from(self.y) + i64::from(self.height)
     }
 
     pub fn area(&self) -> i64 {

@@ -483,6 +483,8 @@ pub struct MachineConfig {
     pub on_input: Option<Arc<dyn Fn(Inputs) + Send + Sync>>,
     /// Where guest console (PL011) output goes.
     pub console: Box<dyn Write + Send>,
+    /// `-shell`: host input for the guest console (arm64's PL011; x86 boards don't read it).
+    pub console_in: Option<Arc<devices::pl011::ConsoleIn>>,
     /// Where the guest's `goldfish-logcat` stream (`/dev/hvc1`) goes; None discards it, as
     /// stock's null chardev does without `-logcat`. A spool, so a slow destination drops output
     /// rather than stalling the console worker (which also serves `modem`).
@@ -734,7 +736,11 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
         bus.insert(PCI_ECAM_BASE, PCI_ECAM_SIZE, devices::pci::PciHost::placed(functions));
     }
-    bus.insert(UART_BASE, PERIPH_SIZE, Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), cfg.console)));
+    let uart = Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), cfg.console));
+    if let Some(input) = &cfg.console_in {
+        input.attach(&uart);
+    }
+    bus.insert(UART_BASE, PERIPH_SIZE, uart);
     bus.insert(RTC_BASE, PERIPH_SIZE, Arc::new(devices::pl031::Pl031::with_clock(cfg.clock.clone())));
     bus.insert(
         GOLDFISH_BATTERY_BASE,
@@ -744,9 +750,13 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let mut slots: Vec<Option<Box<dyn virtio::VirtioDevice>>> = (0..VIRTIO_MMIO_SLOTS).map(|_| None).collect();
     for d in &cfg.disks {
         let disk = match d.mode {
-            DiskMode::Persistent => disk::Disk::persistent(&d.path).map(|mut disk| {
+            DiskMode::Persistent => disk::Disk::persistent(&d.path).and_then(|mut disk| {
                 disk.set_fsync(cfg.disk_fsync);
-                disk
+                // `-writable-system`'s copy (#3593): the patch reads over it, never written to it.
+                for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
+                    disk.shadow(*offset, data)?;
+                }
+                Ok(disk)
             }),
             DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
                 for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {

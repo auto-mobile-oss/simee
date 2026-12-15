@@ -50,6 +50,12 @@ pub enum ToolingCmd {
     /// is installed is left alone (`stage` and `apply` update it). Goes through the policy's
     /// download class like `stage`, and refuses when the SDK's volume lacks room.
     Install(InstallArgs),
+    /// Android system images by short name (`36`, `36/play`, `37.0/google_apis_ps16k`; the ABI is
+    /// this host's): `list` shows what the SDK has and what a project file (`simee.toml`) asks
+    /// for, `install` fetches images through the same policy, space and license checks as
+    /// `install`, and `remove` plans first (what would go, and what an AVD or a golden holds) and
+    /// deletes with `--run`.
+    Images(ImagesArgs),
     /// Download and unpack the newest revision of installed packages that have an update (see
     /// `check`), beside the SDK: the installed package isn't touched. Goes through the policy's
     /// download class: `ask` prompts (`--yes` answers it), a pin or `never` refuses, and it refuses
@@ -197,6 +203,34 @@ pub struct InstallArgs {
     pub json: bool,
 }
 
+/// `simee tooling images`'s arguments.
+#[derive(clap::Args)]
+pub struct ImagesArgs {
+    /// `list` (default), `install` or `remove`.
+    #[arg(value_parser = ["list", "install", "remove"], default_value = "list")]
+    pub action: String,
+    /// Short image names: `36`, `36/play`, `34/google_apis_playstore`. `install` with none takes
+    /// the project file's.
+    pub images: Vec<String>,
+    /// The channel to take an image from: stable (default), beta, dev or canary.
+    #[arg(long)]
+    pub channel: Option<String>,
+    /// `install`: say what would be downloaded and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// `remove`: delete what the plan says would go, after asking.
+    #[arg(long)]
+    pub run: bool,
+    /// Answer the policy's prompt: a person already agreed. It does not accept a license.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Accept the license of what is downloaded. `SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1` does the same.
+    #[arg(long)]
+    pub accept_android_sdk_license: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// `simee tooling stage`'s arguments.
 #[derive(clap::Args)]
 pub struct StageArgs {
@@ -317,7 +351,10 @@ pub struct PinArgs {
 
 /// `simee tooling xcode`'s arguments.
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct XcodeArgs {
+    #[command(subcommand)]
+    pub action: Option<XcodeAction>,
     /// The Xcode app (`/Applications/Xcode-26.6.app`) or its `Contents/Developer` to pin.
     pub path: Option<String>,
     /// Release the pin.
@@ -325,6 +362,37 @@ pub struct XcodeArgs {
     pub unpin: bool,
     #[arg(long)]
     pub json: bool,
+}
+
+/// What `simee tooling xcode` does besides read and pin (#3662).
+#[derive(clap::Subcommand)]
+pub enum XcodeAction {
+    /// The installed Xcodes (and which can be removed) and the releases Apple has published, read
+    /// from xcodereleases.com and cached for a day.
+    List {
+        /// Fetch the list again, whatever the cache holds.
+        #[arg(long)]
+        refresh: bool,
+        /// Include betas, release candidates and developer previews.
+        #[arg(long)]
+        prerelease: bool,
+        /// How many releases to show.
+        #[arg(long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move an installed Xcode to the Trash. Refuses the one in use, simee's pin, a project's
+    /// `.xcode-version` or `.simee/tooling.toml` pin, and one a booted device runs from.
+    Remove {
+        /// The release (`16.2`) or the Xcode app (`/Applications/Xcode-16.2.app`).
+        target: String,
+        /// Say what would happen and move nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `simee tooling sdk`'s arguments.
@@ -399,7 +467,23 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_pins(&r["pins"], out)?;
             }
         }
-        ToolingCmd::Xcode(XcodeArgs { path, unpin, json }) => {
+        ToolingCmd::Xcode(XcodeArgs { action: Some(action), .. }) => {
+            let (r, json) = match action {
+                XcodeAction::List { refresh, prerelease, limit, json } => {
+                    (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
+                }
+                XcodeAction::Remove { target, dry_run, json } => {
+                    let key = if target.starts_with('/') { "developer_dir" } else { "version" };
+                    (call("tooling_xcode", json!({"action": "remove", key: target, "dry_run": dry_run}))?, json)
+                }
+            };
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_xcode_action(&r, out)?;
+            }
+        }
+        ToolingCmd::Xcode(XcodeArgs { path, unpin, json, action: None }) => {
             let r = call("tooling_xcode", json!({"developer_dir": path, "unpin": unpin}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -420,6 +504,7 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             license::param(&mut params, accept_android_sdk_license);
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
+        ToolingCmd::Images(a) => images(a, call, out, ask)?,
         ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
@@ -750,6 +835,122 @@ fn change(
     Ok(())
 }
 
+/// The results of `r` with `status`, as the `image` names the call took.
+fn images_with(r: &Value, status: &str) -> Vec<Value> {
+    r["results"].as_array().into_iter().flatten().filter(|i| i["status"] == status).map(|i| i["image"].clone()).collect()
+}
+
+/// `r`'s results, the first call's that this call didn't redo first.
+fn keep_done(r: &mut Value, first: &Value, redone: &[Value]) {
+    let done: Vec<Value> = first["results"].as_array().into_iter().flatten().filter(|i| !redone.contains(&i["image"])).cloned().collect();
+    if let Some(results) = r["results"].as_array_mut() {
+        results.splice(0..0, done);
+    }
+}
+
+fn images(a: ImagesArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out: &mut dyn Write, ask: Ask) -> Result<()> {
+    let ImagesArgs { action, images, channel, dry_run, run, yes, accept_android_sdk_license, json } = a;
+    let mut params = json!({"action": action, "images": (!images.is_empty()).then_some(&images), "channel": channel});
+    let r = match action.as_str() {
+        "install" => {
+            params["dry_run"] = json!(dry_run);
+            params["confirm"] = json!(yes);
+            license::param(&mut params, accept_android_sdk_license);
+            let mut r = call("tooling_images", params.clone())?;
+            let pending = images_with(&r, "needs_confirmation");
+            if !yes && !pending.is_empty() {
+                let lines: Vec<String> = r["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|i| i["status"] == "needs_confirmation")
+                    .map(|i| format!("{}: {} ({})", text(&i["image"]), text(&i["would"]), text(&i["reason"])))
+                    .collect();
+                agree(ask, &format!("{}\nGo ahead?", lines.join("\n")), "this change")?;
+                params["confirm"] = json!(true);
+                params["images"] = json!(pending);
+                let first = r;
+                r = call("tooling_images", params.clone())?;
+                keep_done(&mut r, &first, &pending);
+            }
+            if license::ask_for(&r, yes, ask)? {
+                let waiting = images_with(&r, "needs_license");
+                params["accept_android_sdk_license"] = json!(true);
+                params["images"] = json!(waiting);
+                let first = r;
+                r = call("tooling_images", params.clone())?;
+                keep_done(&mut r, &first, &waiting);
+            }
+            r
+        }
+        "remove" => {
+            params["dry_run"] = json!(true);
+            let plan = call("tooling_images", params.clone())?;
+            if !run || images_with(&plan, "would_remove").is_empty() {
+                plan
+            } else {
+                if !yes {
+                    let names: Vec<String> = images_with(&plan, "would_remove").iter().map(text).collect();
+                    agree(ask, &format!("Remove the system images {} from the SDK?", names.join(", ")), "removing images")?;
+                }
+                params["dry_run"] = json!(false);
+                params["plan_token"] = plan["plan_token"].clone();
+                params["confirm"] = json!(true);
+                call("tooling_images", params)?
+            }
+        }
+        _ => call("tooling_images", params)?,
+    };
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+    } else {
+        print_images(&r, out)?;
+    }
+    Ok(())
+}
+
+fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if r["action"] == "list" {
+        let images = r["images"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if images.is_empty() {
+            writeln!(out, "no system images installed")?;
+        }
+        for i in images {
+            let name = i["name"].as_str().unwrap_or("?");
+            let by: Vec<String> = i["used_by"].as_array().into_iter().flatten().map(text).collect();
+            let used = if by.is_empty() { "unused".to_owned() } else { format!("used by {}", by.join(", ")) };
+            writeln!(out, "{name:<24} {:>9}  {used}  ({})", i["bytes"].as_u64().map_or_else(|| "?".to_owned(), size), text(&i["package"]))?;
+        }
+        if let Some(wanted) = r["project"]["images"].as_array() {
+            writeln!(out, "project {}:", text(&r["project"]["file"]))?;
+            for w in wanted {
+                let state = match (w["installed"].as_bool(), w["error"].as_str()) {
+                    (Some(true), _) => "installed",
+                    (Some(false), _) => "missing (`simee tooling images install`)",
+                    (None, Some(e)) => e,
+                    (None, None) => "?",
+                };
+                writeln!(out, "  {:<22} {state}", text(&w["name"]))?;
+            }
+        }
+        if let Some(e) = r["project_error"].as_str() {
+            writeln!(out, "project file: {e}")?;
+        }
+        return Ok(());
+    }
+    for i in r["results"].as_array().map(Vec::as_slice).unwrap_or_default() {
+        let detail = i["reason"].as_str().map(|d| format!(" ({d})")).unwrap_or_default();
+        writeln!(out, "{}: {}{detail}", text(&i["image"]), text(&i["status"]))?;
+    }
+    if r["action"] == "remove" && r["dry_run"] == true {
+        let any = r["results"].as_array().into_iter().flatten().any(|i| i["status"] == "would_remove");
+        writeln!(out, "{}", if any { "repeat with --run to remove what would_remove" } else { "nothing to remove" })?;
+    } else if let Some(n) = r["note"].as_str() {
+        writeln!(out, "{n}")?;
+    }
+    Ok(())
+}
+
 fn print_change(r: &Value, out: &mut dyn Write) -> Result<()> {
     let results = r["results"].as_array().map(Vec::as_slice).unwrap_or_default();
     if results.is_empty() {
@@ -989,6 +1190,46 @@ fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> 
     }
     if let Some(note) = r["note"].as_str() {
         writeln!(out, "note: {note}")?;
+    }
+    Ok(())
+}
+
+fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if r["removed"].is_boolean() {
+        let app = text(&r["app"]);
+        match (r["removed"] == true, r["dry_run"] == true) {
+            (true, _) => writeln!(out, "moved {app} to {}", text(&r["trashed_to"]))?,
+            (false, true) => writeln!(out, "{app} can be removed (dry run: nothing moved)")?,
+            (false, false) => writeln!(out, "{app} was not removed")?,
+        }
+        return Ok(());
+    }
+    writeln!(out, "installed")?;
+    for x in r["installed"].as_array().into_iter().flatten() {
+        let state = if x["removable"] == true {
+            "removable".to_owned()
+        } else {
+            x["blocked_by"].as_array().into_iter().flatten().filter_map(|b| b["why"].as_str()).collect::<Vec<_>>().join(", ")
+        };
+        writeln!(
+            out,
+            "  {:<8} {}  [{state}]",
+            x["version"].as_str().unwrap_or("?"),
+            x["app"].as_str().unwrap_or_else(|| x["dir"].as_str().unwrap_or("?"))
+        )?;
+    }
+    for f in r["unreadable_pins"].as_array().into_iter().flatten() {
+        writeln!(out, "  warning: pin file can't be read: {}", text(f))?;
+    }
+    match r["available"].as_array() {
+        Some(list) => {
+            writeln!(out, "available ({}, {})", text(&r["source"]), text(&r["origin"]))?;
+            for a in list {
+                let mark = if a["installed"] == true { "  (installed)" } else { "" };
+                writeln!(out, "  {:<26} {:<8} {}{mark}", text(&a["name"]), text(&a["build"]), a["date"].as_str().unwrap_or(""))?;
+            }
+        }
+        None => writeln!(out, "available: {}", text(&r["available_error"]))?,
     }
     Ok(())
 }
@@ -1501,7 +1742,7 @@ mod tests {
             "installed": [{"dir": "/A/Xcode-26.6.app/Contents/Developer", "version": "26.6.0", "simulator_kit": true}],
             "changed": true,
         });
-        let cmd = ToolingCmd::Xcode(XcodeArgs { path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
+        let cmd = ToolingCmd::Xcode(XcodeArgs { action: None, path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
         let (out, calls) = printed(cmd, reply);
         assert_eq!(
             out,
@@ -1510,7 +1751,7 @@ mod tests {
         );
         assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"developer_dir": "/A/Xcode-26.6.app", "unpin": false}))]);
         let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
-        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
+        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { action: None, path: None, unpin: true, json: false }), reply);
         assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
     }
 
@@ -1525,6 +1766,95 @@ mod tests {
         let reply = json!({"setting": null, "sdk_root": null, "source": "the standard location", "warnings": ["w"], "changed": false});
         let (out, _) = printed(ToolingCmd::Sdk(SdkArgs { path: None, clear: true, json: false }), reply);
         assert_eq!(out, "already cleared; nothing changed\nsetting none\nin use  none\nwarning: w\n");
+    }
+
+    fn images_cmd(action: &str, names: &[&str], yes: bool, run: bool) -> ToolingCmd {
+        ToolingCmd::Images(ImagesArgs {
+            action: action.into(),
+            images: names.iter().map(|n| (*n).to_owned()).collect(),
+            channel: None,
+            dry_run: false,
+            run,
+            yes,
+            accept_android_sdk_license: false,
+            json: false,
+        })
+    }
+
+    #[test]
+    fn images_list_prints_each_image_and_what_the_project_asks_for() {
+        let reply = json!({"action": "list", "images": [
+            {"name": "36", "package": "system-images;android-36;google_apis;arm64-v8a", "bytes": 4_000_000_000u64, "used_by": ["avd pixel"]},
+            {"name": "35/aosp", "package": "p2", "bytes": 3_000_000_000u64, "used_by": []}],
+            "project": {"file": "/p/simee.toml", "images": [{"name": "36", "installed": true}, {"name": "34", "installed": false}]}});
+        let (out, calls) = printed(images_cmd("list", &[], false, false), reply);
+        assert!(out.contains("36") && out.contains("used by avd pixel") && out.contains("35/aosp") && out.contains("unused"), "{out}");
+        assert!(out.contains("project /p/simee.toml:") && out.contains("missing"), "{out}");
+        assert_eq!(calls[0].0, "tooling_images");
+        assert_eq!(calls[0].1["action"], "list");
+    }
+
+    #[test]
+    fn images_remove_plans_and_deletes_only_with_run_after_a_yes() {
+        let plan = json!({"action": "remove", "dry_run": true, "plan_token": "abc", "results": [
+            {"image": "35", "status": "would_remove", "reason": "unused"},
+            {"image": "36", "status": "refused", "reason": "referenced by avd pixel"}]});
+        let (out, calls) = printed(images_cmd("remove", &["35", "36"], false, false), plan.clone());
+        assert!(out.contains("36: refused (referenced by avd pixel)") && out.contains("repeat with --run"), "{out}");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1["dry_run"], true);
+
+        let mut calls = Vec::new();
+        let mut asked = Vec::new();
+        let mut out = Vec::new();
+        run(
+            images_cmd("remove", &["35", "36"], false, true),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p.clone()));
+                Ok(if p["dry_run"] == true {
+                    plan.clone()
+                } else {
+                    json!({"action": "remove", "results": [{"image": "35", "status": "deleted"}]})
+                })
+            },
+            &mut out,
+            &mut |q| {
+                asked.push(q.to_owned());
+                Ok(Some(true))
+            },
+        )
+        .expect("run");
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("35"), "{asked:?}");
+        assert_eq!(calls[1].1["dry_run"], false);
+        assert_eq!(calls[1].1["plan_token"], "abc");
+        assert!(String::from_utf8(out).expect("utf8").contains("35: deleted"));
+    }
+
+    #[test]
+    fn images_install_asks_once_for_the_policy_and_repeats_for_what_waited() {
+        let mut calls = Vec::new();
+        let mut out = Vec::new();
+        run(
+            images_cmd("install", &["36", "34"], false, false),
+            &mut |m, p| {
+                calls.push((m.to_owned(), p.clone()));
+                Ok(if p["confirm"] == true {
+                    json!({"action": "install", "results": [{"image": "36", "status": "installed"}]})
+                } else {
+                    json!({"action": "install", "results": [
+                        {"image": "36", "status": "needs_confirmation", "would": "download 2 GB", "reason": "policy asks"},
+                        {"image": "34", "status": "have"}]})
+                })
+            },
+            &mut out,
+            &mut |_| Ok(Some(true)),
+        )
+        .expect("run");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].1["images"], json!(["36"]));
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("34: have") && text.contains("36: installed"), "{text}");
     }
 
     #[test]
@@ -1890,5 +2220,43 @@ mod tests {
         assert!(seen[0].1.get("platform").is_none() && seen[0].1.get("prewarm").is_none());
         assert!(run_args(&["apply", "--no-prewarm", "-y"]).expect_err("android").contains("--platform ios"));
         assert!(run_args(&["stage", "--platform", "tvos"]).is_err());
+    }
+
+    #[test]
+    fn xcode_list_prints_installed_with_blockers_and_the_available_releases() {
+        let reply = json!({"source": "https://xcodereleases.com/data.json", "origin": "cache",
+            "installed": [
+                {"app": "/A/Xcode-16.2.app", "dir": "/A/Xcode-16.2.app/Contents/Developer", "version": "16.2", "removable": false,
+                 "blocked_by": [{"why": "project_pin", "reason": "x"}, {"why": "in_use", "reason": "y"}]},
+                {"app": "/A/Xcode-27.2.app", "dir": "d", "version": "27.2", "removable": true, "blocked_by": []}],
+            "available": [{"name": "27.2", "build": "27C5", "date": "2026-11-01", "installed": true},
+                          {"name": "27.3 Beta 2", "build": "27C5a", "date": null, "installed": false}]});
+        let cmd = XcodeArgs {
+            action: Some(XcodeAction::List { refresh: true, prerelease: true, limit: 5, json: false }),
+            path: None,
+            unpin: false,
+            json: false,
+        };
+        let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply);
+        assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"action": "list", "refresh": true, "prerelease": true, "limit": 5}))]);
+        assert!(out.contains("16.2     /A/Xcode-16.2.app  [project_pin, in_use]"), "{out}");
+        assert!(out.contains("/A/Xcode-27.2.app  [removable]"), "{out}");
+        assert!(out.contains("27.2") && out.contains("(installed)") && out.contains("27.3 Beta 2"), "{out}");
+    }
+
+    #[test]
+    fn xcode_remove_names_the_xcode_by_release_or_by_path() {
+        let reply = json!({"removed": true, "app": "/A/Xcode-16.2.app", "trashed_to": "/h/.Trash/Xcode-16.2.app"});
+        for (target, key) in [("16.2", "version"), ("/A/Xcode-16.2.app", "developer_dir")] {
+            let cmd = XcodeArgs {
+                action: Some(XcodeAction::Remove { target: target.into(), dry_run: false, json: false }),
+                path: None,
+                unpin: false,
+                json: false,
+            };
+            let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply.clone());
+            assert_eq!(calls[0].1, json!({"action": "remove", key: target, "dry_run": false}));
+            assert_eq!(out, "moved /A/Xcode-16.2.app to /h/.Trash/Xcode-16.2.app\n");
+        }
     }
 }

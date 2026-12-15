@@ -45,6 +45,9 @@ enum Ty {
 fn param_type(method: &str, name: &str) -> Option<Ty> {
     use Ty::*;
     Some(match name {
+        // devtools (#3862): the panel (every other `panel` is a switch), the Console's filter.
+        "panel" | "target" | "find" if method == "devtools" => Str,
+        "regex" | "case" if method == "devtools" => Bool,
         "button" if method == "stylus" => Bool,
         // app_links (#2440): a state name or a verification code.
         "state" if method == "app_links" => Doc,
@@ -160,10 +163,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
         "hinge" => Num,
+        // scene_set's devices (`devices`, a list) and where one stands: millimeters on the floor plane (#156)
+        "x_mm" | "z_mm" if method == "scene_set" => Num,
         // scene_set's studio light (#2157): {key?, fill?, rim?, key_yaw?, key_pitch?}
         "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
         "at_ms" if method == "scene_render" => Int,
@@ -207,6 +213,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
         // profile_vm (#186): the window in seconds and the sampling rate in Hz, both whole.
         "seconds" | "rate" if method == "profile_vm" => Int,
+        // audio_synthesize (#2950): words per minute, whole.
+        "rate" if method == "audio_synthesize" => Int,
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
@@ -230,8 +238,16 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
+        "dir" | "benchmarks" if method == "demo_list" => Str,
+        // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.
+        "clip" | "out" | "quality" | "benchmarks" if method == "demo_render" => Str,
         // pools, pool_run (#3435): a pool's name.
         "name" if matches!(method, "pools" | "pool_run") => Str,
+        // pool_set, pool_delete (#2466): the settings, and the delete's confirmation.
+        "candidates" if method == "pool_set" => Strings,
+        "warm_min" | "max" | "idle_ttl_s" | "max_uses" | "quarantine_after" if method == "pool_set" => Int,
+        "park" if method == "pool_set" => Bool,
         // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
         "ttl_s" if method == "session_open" => Int,
@@ -286,6 +302,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // system and clock (#2446): do not disturb's filter, one scale for the three animations, the
         // screen-off timeout, and the clock's Unix time and signed offset in seconds.
         "dnd" => Str,
+        // a11y_audit (#672): the WCAG level (aa, aaa) and a region of the screen's pixels.
+        "level" if method == "a11y_audit" => Str,
         "animation_scale" | "time_s" | "offset_s" => Num,
         "screen_timeout_ms" => Int,
         // settings (#2444): an Android user id or `current` (a number is taken too).
@@ -400,6 +418,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "settle_ms"
         | "lines"
         | "clipboard_settle_ms" => Int,
+        // signposts (#3305): its filters.
+        "subsystem" | "category" if method == "signposts" => Str,
+        // a11y_audit (#672): rule names, a baseline's name and how it is used, what fails the run.
+        "rules" if method == "a11y_audit" => Strings,
+        "fail_on" => Str,
         // a11y_tree (#671)
         "flat" | "interactive_only" => Bool,
         "max_nodes" => Int,
@@ -492,14 +515,18 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_policy and tooling_pin (#863)
         "download" | "apply" | "lock" | "item" => Str,
         "snapshot_lock" | "unpin" => Bool,
-        // tooling_xcode (#866)
+        // tooling_xcode (#866); `action`, `limit`, `refresh` and `dry_run` are typed below (#3662)
         "developer_dir" => Str,
+        "version" if method == "tooling_xcode" => Str,
+        "prerelease" => Bool,
         // tooling_check (#860)
         "refresh" => Bool,
         "channel" => Str,
         // tooling_stage, tooling_apply and tooling_rollback (#862)
         "items" => Strings,
         "when" => Str,
+        // tooling_images (#3673): short image names (`36`, `36/play`)
+        "images" => Strings,
         // tooling_install (#2374): the system image's API level and ABI (`tag` is the logs' one)
         "api" | "abi" => Str,
         "wait_secs" => Int,
@@ -511,7 +538,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // tooling_apply {platform: ios} (#867)
         "prewarm" => Bool,
         // tooling_cleanup (#864)
-        "dry_run" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
+        "dry_run" | "overwrite" | "compact" | "include_devices" | "all_devices" | "confirm_all_devices" => Bool,
         "older_than_days" => Int,
         "plan_token" => Str,
         "only" => Strings,
@@ -799,7 +826,7 @@ fn scene_output() -> Value {
             "fps": {"type": "integer", "minimum": 1, "maximum": 60, "default": 30},
             "width": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 1280},
             "height": {"type": "integer", "minimum": 16, "maximum": 4096, "default": 800},
-            "renderer": {"type": "string", "enum": ["auto", "software", "gpu"], "default": "auto"},
+            "renderer": {"type": "string", "enum": ["auto", "gpu", "software"], "default": "auto"},
             "codec": {
                 "type": "string",
                 "enum": ["h264", "hevc_main10", "prores_4444", "prores_4444_xq"],
@@ -928,7 +955,7 @@ mod tests {
 
     #[test]
     fn android_app_methods_advertise_package_as_bundle_ids_alias() {
-        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "kill", "memory_warning", "privacy"] {
+        for method in ["launch", "terminate", "uninstall", "mem_meminfo", "hang_watch", "kill", "memory_warning", "privacy"] {
             let s = schema(method);
             assert_eq!(s["properties"]["package"]["type"], "string", "{method}");
             let bundle = s["properties"]["bundle_id"]["description"].as_str().unwrap_or_default();
@@ -1100,7 +1127,7 @@ mod tests {
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),
-            (Platform::Ios, "hang_watch") => text(crate::ios_hang::action(p)),
+            (_, "hang_watch") => text(crate::ios_hang::action(p)),
             // Android's `settle` reads what iOS's does.
             (Platform::Android, "settle") => text(crate::settle::options(p)),
             // It needs a platform to read the rest.
@@ -1111,6 +1138,8 @@ mod tests {
             })),
             (_, "a11y_tree") => text(crate::a11y::options(p)),
             (_, "a11y_element") => text(crate::a11y::check_display(p)),
+            (_, "a11y_audit") => text(crate::a11y_audit::options(p)),
+            (_, "signposts") => text(crate::signposts::options(p)),
             (_, "contrast_check") => text(crate::contrast::sweep_options(p)),
             (_, "screenshot_compare") => text(crate::compare::shot_options(p)),
             (_, "screen_compare") => text(crate::compare::screen_options(p)),

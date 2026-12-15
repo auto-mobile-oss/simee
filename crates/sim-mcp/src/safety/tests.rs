@@ -64,10 +64,12 @@ fn which_tools_name_which_devices() {
     // Every tool that confirms takes the device it confirms about, but `unlink`, which names its
     // links by id or by a device and whose members `linked_members` finds, the performance
     // store's and the tooling's, which are the host's and not a device's, and `recording_delete`,
-    // which names a recording by its id (the guard reads the device from its manifest).
+    // which names a recording by its id (the guard reads the device from its manifest), and
+    // `pool_delete`, which names a pool whose members are the runner's to shut down.
     for tool in CONFIRM.iter().filter(|t| {
         **t != "unlink"
             && **t != "recording_delete"
+            && **t != "pool_delete"
             && !t.starts_with("perf_")
             && !t.starts_with("mem_artifact")
             && !t.starts_with("tooling_")
@@ -279,6 +281,17 @@ fn a_restricted_client_cannot_turn_a_forbidden_device_in_the_scene() {
     assert!(guarded.call("scene_set", &json!({"device": "phone", "flip": true})).is_ok());
     let refused = guarded.call("scene_set", &json!({"device": "tablet", "flip": true})).expect_err("refused");
     assert!(refused.starts_with(REFUSED), "{refused}");
+}
+
+#[test]
+fn a_restricted_client_cannot_list_a_forbidden_device_in_the_scene() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    assert!(guarded.call("scene_set", &json!({"devices": ["phone"], "layout": "row"})).is_ok());
+    for args in [json!({"devices": ["phone", "tablet"]}), json!({"devices": ["tablet"], "device": "phone", "x_mm": 1})] {
+        let refused = guarded.call("scene_set", &args).expect_err("refused");
+        assert!(refused.starts_with(REFUSED), "{args}: {refused}");
+    }
 }
 
 /// `farm_status` under a policy (#207): the devices and queued boots a client may not touch are

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# needs: jq
 # Tests for scripts/ci/mac-pool-routing.sh, scripts/ci/mac-queue-watchdog.sh and
 # scripts/ci/self-hosted-mac.sh against stub gh, timeout, clock, sleep and xcrun (jq is the real
 # one), plus checks of how ci.yml and the actions wire them, so they run on any host
@@ -38,7 +39,9 @@ printf '%s token=%s\n' "$*" "${GH_TOKEN:-}" >>"$FAKE_GH_LOG"
 case "$*" in
   *"/actions/workflows/"*"/runs?"*)
     [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
-    cat "$FAKE_GH_RUNS" ;;
+    # Like GitHub: a status=<s> parameter keeps that status's runs, no parameter keeps all.
+    st=$(sed -n 's/.*[?&]status=\([a-z_]*\).*/\1/p' <<<"$*")
+    jq -c --arg st "$st" '.workflow_runs |= (map(select($st == "" or .status == $st)) | .[:30])' "$FAKE_GH_RUNS" ;;
   *"/jobs?filter=latest"*)
     [ -z "${FAKE_GH_QUEUE_FAIL:-}" ] || exit 1
     args="$*"
@@ -163,9 +166,9 @@ qjob() { # status label...
   labels=$(printf '"%s",' "$@")
   printf '{"name":"j","status":"%s","labels":[%s]}' "$status" "${labels%,}"
 }
-qruns() { # run id...
+qruns() { # run id[:status]... (in_progress unless given)
   local ids=() id
-  for id in "$@"; do ids+=("{\"id\":$id}"); done
+  for id in "$@"; do ids+=("{\"id\":${id%%:*},\"status\":\"$([[ $id == *:* ]] && echo "${id#*:}" || echo in_progress)\"}"); done
   local IFS=,
   printf '{"workflow_runs":[%s]}\n' "${ids[*]}" >"$work/queue/runs.json"
 }
@@ -184,9 +187,33 @@ qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
 qjobs 7 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
 queue
 check "both busy, 1 job waiting: lint-test waits for the Mac" "$(is routes self-hosted)"
-check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=in_progress&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
+check "the runs are listed with the run's token, not the runner secret" "$(is grep -q 'actions/workflows/ci.yml/runs?status=queued&event=pull_request&per_page=30 token=run-token' "$FAKE_GH_LOG")"
 check "this run's own jobs are not counted" "$(is test -z "$(grep 'actions/runs/7/jobs' "$FAKE_GH_LOG")")"
 check "the summary says how many wait" "$(is grep -q '1 job(s) already waiting for one (at most 9 wait' "$work/summary")"
+
+# GitHub reports a run with a queued job as `queued`, so the count reads those too, and skips
+# completed runs (#3952). Run 6 is the one in_progress run: the old status filter saw only it.
+qruns 1:queued 2:queued 3:queued 4:queued 5:queued 6 7
+for r in 1 2 3 4 5; do
+  qjobs "$r" "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"
+done
+qjobs 6 "$(qjob queued self-hosted simee-mac)"
+queue
+check "queued runs are counted: 11 waiting, hosted" "$(is routes hosted)"
+qruns 1:completed 2:completed 3:completed 4:completed 5:completed 6:queued 7
+queue
+check "completed runs are not counted: 1 waiting, the Mac" "$(is routes self-hosted)"
+check "the summary counts only the unfinished run's jobs" "$(is grep -q '1 job(s) already waiting for one' "$work/summary")"
+# The busy hour: 30 newer completed runs push the queued ones out of the newest 30 of any status.
+# The fake lists newest first and cuts a listing at per_page, like GitHub.
+completed=()
+for ((r = 101; r <= 129; r++)); do completed+=("$r:completed"); done
+qruns 6 "${completed[@]}" 1:queued 2:queued 3:queued 4:queued 5:queued 7
+queue
+check "queued runs older than 30 completed ones still count: hosted" "$(is routes hosted)"
+qruns 1 2 7
+qjobs 1 "$(qjob in_progress self-hosted simee-mac)" "$(qjob queued ubuntu-latest)"
+qjobs 2 "$(qjob queued self-hosted simee-mac)" "$(qjob queued macos-26)"
 
 # A short queue on a busy Mac is still faster than 38 minutes hosted: 4 / 2 * 7.5 + 7.5 = 22.5.
 qjobs 1 "$(qjob queued self-hosted simee-mac)" "$(qjob queued self-hosted simee-mac)"

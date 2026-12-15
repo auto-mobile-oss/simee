@@ -102,16 +102,31 @@ The device is silent on the host unless it was booted with `audio`; routing is i
 ## Host daemons that starve devices
 
 `simee call host` lists `hogs`: host processes outside simee's devices that stay at or over 30% of a
-core in each third of 30 s, or that respawn (one instance at a time, replaced by a new pid or start
-time) at least 3 times in a minute and 4 or more times a minute. Each has `process`, `pid`,
+core in each third of 30 s, or daemons (children of pid 1, launchd or systemd, which restarts a
+crashed one) that respawn (one instance at a time, replaced by a new pid or start time) at least 3
+times in a minute and 4 or more times a minute. A tool a script runs in a loop (`gh` every few
+seconds) has a shell for a parent, so it is not a respawning daemon. Each hog has `process`, `pid`,
 `cpu_pct`, `respawns_per_min` and `since` (Unix seconds). A known offender also has a `hint`, and
-holds the verdict with the reason `host_daemon:<name>`; any other hog is reported and doesn't hold,
-since the load check already weighs it. A device's own processes and simee's are never hogs.
+holds the verdict with a reason in the same shape as the others, such as
+`host_daemon: bluetoothd is respawning 12 times a minute`; any other hog is reported and doesn't
+hold, since the load check already weighs it. A device's own processes and simee's are never hogs.
 
-Hogs are read from `/proc` each second, so they are reported on Linux hosts only. On macOS `host`
-sets `hogs_unavailable`: libproc is read per pid, and simee reads it only for device processes, not
-for every process each second. A crash loop faster than one sample (a process that starts and exits
-between two seconds) reads as no respawns.
+Hogs are read each second while `host` is being read, without forking: `/proc/<pid>/stat` on Linux;
+on macOS libproc's process table and one `proc_pid_rusage` per process (`hogs_read_cost` below
+measures a pass). Windows sets `hogs_unavailable`. A crash
+loop faster than one sample (a process that starts and exits between two seconds) reads as no
+respawns.
+
+What simee can't see without root: on macOS, `proc_pid_rusage` reads only the processes of the user
+simee runs as. Other users' processes, the system daemons among them (`bluetoothd`, `mds`,
+`WirelessRadioManagerd` run as root), are in the table with no CPU time, so they are reported when
+they respawn but not when they spin, and `hogs_note` says how many there are. `ps` and `top` read
+them because they are setuid root. Run `simee serve` as root to see them spin, or read
+`launchctl print system/com.apple.bluetoothd` (its `runs` count, readable without root) and
+Activity Monitor.
+
+Measure the read cost with
+`cargo test -p simee-host --release --lib -- --ignored --nocapture hogs_read_cost`.
 
 Hints match the OS they are shown on, from one table in `crates/sim-host/src/hogs.rs`. What simee
 can't fix without root: stopping or unloading a system service. Fixes for an admin:
@@ -123,6 +138,14 @@ can't fix without root: stopping or unloading a system service. Fixes for an adm
 | `WirelessRadioManagerd` spinning | macOS | follows radio state changes | turn Wi-Fi and Bluetooth off if the host doesn't need them, or reboot |
 | `mds`, `mdworker` busy | macOS | Spotlight indexing, often a device's data directory | as admin, `sudo mdutil -i off <volume>` (per volume) |
 
-The macOS rows apply once hog detection reads macOS processes; a Linux hog with no row is reported
-with no hint and doesn't hold the verdict. simee no longer suggests a `.metadata_never_index`
-file: no current Apple documentation says Spotlight honors it, so `mdutil` is the documented method.
+A hog with no row is reported with no hint and doesn't hold the verdict.
+
+Per-user settings that avoid the trigger, checked on a farm Mac (2026-12-12):
+- Spotlight: simee doesn't create `.metadata_never_index` in device directories, and no simulator
+  or AVD directory there had one. The data volume had indexing off (`mdutil -s /System/Volumes/Data`
+  printed `Indexing disabled.`), and `mdfind -onlyin` found no indexed files under
+  `~/Library/Developer/CoreSimulator/Devices` or `~/.android/avd`. No current Apple documentation
+  says Spotlight honors `.metadata_never_index`, so `mdutil` (admin) is the documented fix.
+- Bluetooth: `launchctl print system/com.apple.bluetoothd` showed `runs = 1`, and
+  `WirelessRadioManagerd` had `runs = 1` too: no loop on that host. simee found no per-user switch
+  that keeps simulators from waking Bluetooth; the admin fixes above apply.

@@ -939,8 +939,10 @@ end, and the selected tab always stays on the bar. The selected pane fills the s
 | Preferences | ⌘⌥6 | an app's stores and keys, edited in place (strings, numbers, switches), live | user defaults and app-group suites | empty: the API's Android backend is #179 |
 | Database | ⌘⌥7 | empty: the SQLite browser is #185 | — | — |
 | Certificates | ⌘⌥8 | the device's trusted CAs (`certs`): whether it trusts this host's simee inspection CA (**CA in Settings** opens the Settings window's Network page, where the CA itself is), the CAs added to it with Remove (asks first), then the system's; Install takes a PEM or DER file's path | the trust store's added roots and the runtime's own | the store apps read and, with root, the user store; Install's System or User |
-| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; keeping their dumps is #686 | empty: #415 |
+| Memory | ⌘⌥9 | the memory tools on a process (leaks, heap, regions) | `mem_leaks`, `mem_heap`, `mem_vmmap` on an API lane of their own, so a run of up to 2 minutes never holds up the other panes' listings; `mem_artifacts` lists the dumps and reports kept for the device | the same on both platforms |
 | Camera | — (its tab, the … menu or an Android camera tool chip) | each camera's linked source, with [previews](#camera) | back and front independently | back and front independently |
+
+A device the stock emulator runs has no screen here, but its Logs, Processes, Network, Accessibility and other adb-backed panes load as for any running device. Camera, Performance and Storyboard need simee's own emulator: they say so and offer Restart with simee, as the stage does.
 
 A pane whose data a platform can't supply yet still shows, with an empty state that says what's
 coming and why, its issue in the tooltip. A pane with no running device on the stage says what
@@ -1027,7 +1029,11 @@ everything it does is the API's `camera_sources`, `camera_links`, `camera_link` 
 
 The Logs pane shows the device's log in whichever window has the device: the main window's sidebar,
 or the device's own pop-out. On iOS it is the unified log, loaded by its Last 30s and Last 2m
-buttons. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
+buttons, then followed while the pane shows (#4020): every 2 seconds a `logs` read of the device's kept
+stream (`stream` on, the last 15 s) adds the lines the pane doesn't have, and Last 2m is more history,
+not a reload. The Processes pane and iOS's Memory pane read the process list again every 2.5 seconds
+while they show, keeping the rows in place (an ended process leaves, a new one goes last); neither
+counts as busy, and a failed read marks the list as stale. A pane that isn't on screen reads nothing. On Android it is the guest's console (its critical lines) and logcat (info and up), kept
 current (`desktop/src/debug.rs`, #656): the window asks the API's `logs` method with `stream` on its
 own API lane, for its own device, and again every 2 seconds while the pane shows, so a pop-out reads
 the log of the device it shows while the main window reads another's, and two Android devices in
@@ -1768,16 +1774,19 @@ said in the window and not only in a terminal.
   `health_first_run_done` in the settings file is set, so it happens once. A read that finds
   nothing wrong, or none at all, leaves the flag alone. The read happens at startup in the real
   window, never in a headless run.
-- **Empty device list.** The empty states for a missing Android SDK and an Xcode the simulator
-  service can't use (#2385) now open this page (Open Health, Check Xcode); other scan errors still
-  open Tooling.
+- **Empty device list.** The empty state for an Xcode the simulator service can't use (#2385) opens
+  this page (Check Xcode); other scan errors open Tooling. A missing Android SDK offers "Choose
+  SDK folder…": the host's folder dialog, then `tooling_sdk {path}` saves it for every front end
+  and the next scan finds the SDK, with no restart. When `ANDROID_HOME` or `ANDROID_SDK_ROOT` is
+  set, the page says it wins over the saved folder.
 - **Other hosts.** On Linux and Windows the page is the same read-only list of what `doctor`
   reports there: the Android SDK's path, KVM or the Windows Hypervisor Platform (WHPX) with the
   PowerShell command that turns it on, disk space and ports. Apple's checks aren't reported off a
   Mac.
 - **Not yet.** ffmpeg (the `--video-encoder ffmpeg` path) isn't a `doctor` finding, so the page
-  doesn't list it; it needs a finding in `sim_core::doctor` first. There is no setting for the
-  Android SDK's location yet, so a missing SDK's fix is a guide, not a field.
+  doesn't list it; it needs a finding in `sim_core::doctor` first. Settings' Android page has
+  the same "Choose SDK folder…" button as the empty state, with the same answer and the variable
+  note under it.
 
 Scenes: `health` (a Mac with a failure, warnings and each kind of fix), `health-first-run` (the
 same with the checklist) and `health-windows` (a Windows host under the Windows look). The bottom
@@ -1789,19 +1798,46 @@ Failures is the fifth page of the left pane's bottom group, so the group now fol
 under the "Host pages" disclosure. It lists the crashes, ANRs and native crashes of every watched
 device, grouped by cause across devices (`failure_group`): a row a group with its count, kind,
 title, devices and first and last seen. Pressing a row selects the group (again to unselect) and
-shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and
-Open report, which calls `crash_reports` for the group's app on the device on the stage.
+shows its timeline (equal slices of its first-to-last span), its occurrences, newest first, and the
+newest failure's report text (both platforms' groups hold it, so there is no second call). The first
+listing selects the newest group.
 
-- **Feed.** `failures_watch` runs on the debug panel's worker for the device on the stage when the
-  page opens and on reload, from the cursor the last answer left for that device. A failure the
-  pane already has is kept once. No wait is used, so a crash that happens while the page is open
-  appears on the next reload; there is no live follow yet.
-- **Not yet.** Open report asks for the reports and says "Open report: done"; showing the entry
-  isn't built. iOS devices have no `failures_watch`, so the page lists Android failures only.
+- **Open.** On Android the page takes the `failures_watch` cursor first (no cursor: the call starts a
+  feed), then lists `crash_reports` (`Entry::from_report` reads each report's first line back), on
+  the slow lane in that order, so a crash filed between the two is counted once. An iOS device
+  lists `crash_reports` only: its answer is file paths, which the worker reads
+  (`failures_pane::read_reports`, newest 20, 2 MiB each) and `IosCrash::parse` reads.
+- **Follow.** While the page shows, `Debug::due_host` polls one read at a time, quiet (never in
+  `busy`): `failures_watch {cursor, wait_ms: 0}` every 5 s on Android, `crash_reports` every 10 s on
+  iOS (until `failures_watch` has an iOS path). A failure backs the wait off (doubling, 4 times) and
+  the page says why in place of "No failures yet"; hiding the page or switching device lets go of
+  the feed (`failures_pane::Follow`) and drops answers still out.
+- **Not yet.** iOS `crash_reports` still reads every report on the host to find the device's UDID,
+  so the 10 s poll is costly on a host with many reports (#4018 gap 3); the Host pages row has no
+  count; the forced-crash check on both platforms hasn't been run (it needs a Mac).
 
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.
 The answers are inline (`failures_pane::fixture`), so the headless tests need no device.
+
+## Navigation page (#3439, #3343)
+
+Navigation is the sixth page of the left pane's bottom group (a host page, like Failures). It
+draws the app's screen graph from `sim_core::nav_graph`: a box per screen in the graph's layered
+layout, a line per transition, the current screen outlined in the accent color and the selected
+one in the text color. Pressing a box selects the screen (again to unselect); selection is by
+screen id, so it survives updates. Zoom in, Zoom out, four Pan buttons and Reset view move the
+view, which updates never reset. Below the canvas a status line names the current screen and the
+zoom, and the transitions are listed as text (`home to list  1x`, `item/{id} back to list  1x`).
+
+- **Feed.** None yet: the page shows the demo graph in scenes and the empty text otherwise. Live
+  data from `sdk_events` and the Playground check stay in #2496. The model already saves a graph
+  per app under the state dir and reads it back (`NavPane::save`, `NavPane::load`).
+
+Scenes: `pane-navigation` (and its light, Android and Android-light variants) shows a graph of
+four screens, `pane-navigation-selected` has the list screen picked and `pane-navigation-empty`
+shows the empty text. The demo events are the golden `event-navigation.json` line with other
+destinations. The accessibility audit covers every scene.
 
 ## Events, Logs and Network while a recording plays (#1056)
 
@@ -1922,3 +1958,56 @@ unchanged. The pop-outs open at quit reopen at launch (`popout_windows`). The wi
 `open_window`, which headless runs don't do: the `popped` scene shows the main window with its
 device out, and the pop-out's own view is checked in the tests.
 
+
+## DevTools host (#3862, part of #3842)
+
+A debug-build host that inspects simee's own window, docked beside it. It holds a registry of
+panels (each a type with a view and a JSON `snapshot`): a Console over simee's own log, the State
+of the window, the Actions it dispatched and its Elements. It is behind the `devtools` Cargo feature, which release builds leave off:
+
+```bash
+cd desktop && cargo run --features devtools      # ⌘⌥J (Ctrl+Shift+J on Windows) opens it
+scripts/check-devtools-absent.sh --build         # builds the release desktop and proves it has none of the host
+```
+
+- **The log.** The window's own lines go through `dlog!` (an `eprintln!` that also records the line),
+  into a bounded ring (5,000 events) that fills from launch, so the Console shows what happened
+  before it opened. No `tracing` dependency yet: the ring is `sim_core::devtools`, and a `tracing`
+  layer can feed it later.
+- **Redaction at capture.** Credential-shaped fields are replaced, and secrets in messages and
+  field values are masked (`redact`'s rules plus `ghp_`/`sk-`/`xox`/AWS/JWT shapes and long mixed
+  runs) before the ring stores an event, so no view, snapshot or export can show one.
+- **The Console.** Level chips, a target filter, a find box (text or regex, case option), pause and
+  clear, and a command line over a closed language (`help`, `clear`, `reset`, `level`, `show`,
+  `hide`, `target`, `find`, `regex`, `case`, `pause`, `resume`, `export`). Nothing is evaluated.
+- **State (#3849).** A read-only, foldable tree of the window's state: selection, panes, the device
+  on stage, the queue and the settings, redacted by key and by shape before it shows or publishes.
+- **Actions (#3849).** A ring of the last 500 `Action`s `poll` ran, each with when it ran, how long
+  it took and whether it changed anything the State tree shows (a digest of the tree before and
+  after; measured only while the host is open, `–` otherwise). The ring keeps a name and a redacted
+  summary from launch, host open or not. **Pause** holds queued actions, **Step** runs the oldest
+  held one and no more, **Resume** runs the rest in order; closing the host resumes. At most 500 are
+  held; a queue that refills while paused drops the newest past that and counts them. The host's own buttons are not `Action`s, so they never enter the ring. Not in the panel
+  yet: the API calls each action caused (#3849's Effects), which needs the API seam to name its caller.
+- **Elements (#3850).** The presented frame's element tree (Rune's `Tx::read_elements`, the tree `--tree`
+  prints): key, role, label, text and bounds, searchable and foldable; the host's own elements and the
+  dock wrapper are left out. **Inspect** puts one transparent layer over the app: it outlines the
+  element under the pointer (named, with its size) and a press selects it and turns inspect off.
+  The selected element shows its rect, padding with border, margin, visible clip, scroll offset and
+  layer (opacity, layer opacity, scale), and its computed styles: fill, border and text colors, font
+  and radius, each with the theme token that holds it (`theme.card`, `accent.blue`, `type_::BODY`,
+  `radius::MD`; `(no token)` where the value isn't the theme's). **Key**, **Path** and **Subtree** copy
+  the element's key, its chain of keys from the root, or its subtree as nested JSON. The panel counts
+  unkeyed controls and duplicate keys. Labels and text are redacted and cut to 120 characters, a
+  frame to 1,500 elements. The tree is read only while the panel shows. Not yet: the source
+  `path:line` of an element (Rune doesn't expose a build site), and editing a style.
+- **Free while closed.** Closed, the host draws nothing, polls nothing and wakes nothing.
+- **Persistence.** Dock side, size and the selected panel are the settings' `devtools`.
+- **The API.** The `devtools` method returns a panel's snapshot (`console`: filtered with
+  `min_level`, `target`, `find`, `regex`, `case`, `limit`; `actions`: the ring and the gate, cut by
+  `find` (the action's name or summary) and `limit`; `state`: the tree; `elements`: the tree, cut by `find` and `limit`, with the lint and the
+  selected element; `styles`: the selected element's box and styles with their tokens). The window publishes its snapshots to
+  `<state dir>/devtools/host.json`; with no host running (every release build) the method says so.
+
+Not yet: a detached window, the palette's commands and a chord scoped to focus inside the host,
+and panels beyond these four (#3843, #3851).

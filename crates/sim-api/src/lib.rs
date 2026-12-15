@@ -18,6 +18,7 @@
 //! macOS hosts; elsewhere they fail with a clear reason.
 
 mod a11y;
+mod a11y_audit;
 mod add_files;
 mod android;
 mod android_app_ops;
@@ -37,6 +38,7 @@ mod android_display_profile;
 mod android_fault;
 mod android_files;
 mod android_fingerprint;
+mod android_hang;
 mod android_haptics;
 mod android_ime;
 mod android_intent;
@@ -68,11 +70,13 @@ mod audio_wait;
 mod awake;
 pub mod backend;
 pub(crate) use sim_api_camera as camera;
+// Host tooling and storage, below the table (#3425).
+pub(crate) use sim_api_tooling::{storage, tooling};
 mod camera_host;
 #[cfg(all(test, unix))]
 mod camera_tests;
 // Only the iOS backend injects it; the injection is tested on every host.
-mod bounded;
+pub(crate) use sim_api_core::bounded;
 mod call_trace;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod carplay_shim;
@@ -81,6 +85,7 @@ mod certs;
 mod compare;
 mod contrast;
 mod db;
+mod devtools;
 mod doctor;
 #[cfg(target_os = "macos")]
 mod duo;
@@ -88,6 +93,11 @@ mod environment;
 pub use environment::Store as EnvironmentStore;
 pub use finish::Store as FinishStore;
 mod device_queue;
+/// The per-device call queue's steps for the Tear models (`tear/`).
+#[cfg(feature = "tear")]
+pub use device_queue::tear as tear_device_queue;
+mod demo_list;
+mod demo_render;
 mod device_reset;
 mod farm;
 mod finish;
@@ -134,6 +144,8 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+#[cfg(test)]
+mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
@@ -146,6 +158,7 @@ pub(crate) use sim_api_core::params;
 mod android_users;
 mod android_widgets;
 mod app_series;
+mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
 mod perf;
@@ -158,8 +171,10 @@ pub(crate) use sim_api_core::progress;
 mod record;
 mod route;
 pub mod scene;
+mod scene_layout;
 mod scene_play;
 mod scene_record;
+pub mod scene_renderer;
 mod scene_view;
 mod schema;
 pub mod sdk_arm;
@@ -168,26 +183,37 @@ pub mod sdk_events;
 pub mod sdk_host;
 pub mod settle;
 mod shrink;
+// `signposts` (#3305): the iOS backend starts them; the sessions and their tests build on every host.
 pub mod shutdown;
 #[cfg(all(test, unix))]
 mod shutdown_tests;
-mod sizer;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod signposts;
 mod startup;
-mod storage;
-mod storage_dedupe;
-mod storage_leftovers;
-mod storage_runtimes;
-mod storage_trim;
-mod stream;
+// A stock tool's stream child (`simctl spawn .. log stream`), reaped: only macOS's iOS backend runs one.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod stock_stream;
+#[cfg(all(test, unix))]
+mod storage_tests;
+// Streams, below the table (#1656).
+pub(crate) use sim_api_stream as stream;
+mod stream_host;
+#[cfg(test)]
+mod stream_tests;
 mod system_alert;
 mod tasks;
+/// What the Tear models (`tear/`) reach private code by.
+#[cfg(feature = "tear")]
+pub mod tear_seams;
 mod thumbnail;
-mod tooling;
+mod tooling_host;
 mod touch_latency;
 mod transcode;
 /// The transcode queue's pieces for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use transcode::tear as tear_transcode;
+mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 mod wear;
@@ -197,6 +223,8 @@ mod ios_memory;
 mod ui_symbols;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ui_trace;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod ui_uikit;
 mod usage;
 pub mod video;
 // Only the iOS backend measures; the files and the runner are tested on every host.
@@ -216,6 +244,7 @@ use transport::{Listener, Stream};
 
 pub use android_logs::end_all as end_android_log_streams;
 pub use camera::{source_device, stop_feeds};
+pub use device_sampler::{DeviceSampler, sample_device};
 pub use forward::{DESKTOP_APP, HANDSHAKE_TIMEOUT, IN_CALLER, forwards, identity, set_app};
 pub use ios::{flush_input, track_input};
 #[cfg(target_os = "macos")]
@@ -227,6 +256,7 @@ pub use record::{
     Codec, FfmpegPipe, LogFormat, LogSource, LogSources, RecordingDecoder, VideoStream, as_source, host_codec, note_input, open_recording,
     set_log_sources,
 };
+pub use scene_renderer::{GpuTake, RenderError, SceneRenderer, TakeSpec, register_renderer};
 pub use sim_api_camera::device::source_kind;
 pub use sim_camera::device::DeviceKind;
 
@@ -405,6 +435,7 @@ pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
 pub use tooling::cleanup::{device_names as cleanup_devices, executes as cleanup_executes};
+pub use tooling::images::changes as images_change;
 pub use tooling::{download_decision, pin_loosens, policy_loosens, update_hint};
 
 /// What a `tooling_setup` call with `args` does, for the person confirming it: for Apple's, the Xcode, runtimes
@@ -810,7 +841,7 @@ pub const DRAIN: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
     // Only `simee serve` looks for tool updates: a test's server or an embedded one never does (#860).
-    tooling::check::start_daily();
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     record::startup_scan();
     serve_until_signal(path, Arc::new(methods::Session::default), DRAIN, || ())
@@ -822,7 +853,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
 /// call in flight is cut off.
 #[cfg(not(unix))]
 pub fn serve(path: &Path) -> std::io::Result<i32> {
-    tooling::check::start_daily();
+    tooling::check::start_daily(|| Box::new(crate::methods::Session::default()));
     perf::start_sampler();
     let listener = bind(path)?;
     let threads = Threads::new(Arc::new(methods::Session::default));
@@ -1166,6 +1197,23 @@ mod tests {
         assert_ne!(short, other, "another dir, another socket");
         // Neighbor: a path that fits is left alone.
         assert_eq!(fit_socket(Path::new("/tmp/t"), "simee-desktop", Path::new("/tmp")), Path::new("/tmp/t/simee-desktop.sock"));
+    }
+
+    /// RUSTSEC-2026-0650: a deeply nested `params` overflowed the stack in serde_json 1.0.154 (the
+    /// process aborted); from 1.0.157 it is a parse error, answered like any bad request (#3944).
+    #[test]
+    fn a_deeply_nested_params_payload_gets_an_error_reply() {
+        let mut s = methods::Session::default();
+        let nested = |depth: usize| format!("{}1{}", r#"{"a":["#.repeat(depth), "]}".repeat(depth));
+        let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.starts_with("bad request")), "{reply}");
+        // Neighbor: a payload within the depth limit is parsed.
+        let line = format!(r#"{{"id":10,"method":"help","params":{}}}"#, nested(20));
+        let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
+        assert_eq!(reply["id"], 10);
+        assert_eq!(reply["ok"], true, "{reply}");
     }
 
     #[test]

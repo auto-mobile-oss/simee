@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use std::time::Instant;
 
+use crate::scan::{ScanCause, ScanError};
 use rune::NativeSurface;
 use rune::native_surface::macos::PixelBuffer;
 use sim_core::device::{DeviceInfo, DeviceState};
@@ -133,7 +134,7 @@ impl Live {
         for (target, [a, b], phase) in routed {
             let Some(screen_id) = pair_digitizer(target) else { continue };
             if let Err(e) = hid.touch_pair(screen_id, a, b, phase) {
-                eprintln!("touch pair: {e}");
+                dlog!("touch pair: {e}");
             }
         }
         self.kick();
@@ -147,7 +148,7 @@ impl Live {
                 Target::Screen(id) => hid.screen_touch(id, at, phase, None),
             };
             if let Err(e) = sent {
-                eprintln!("touch: {e}");
+                dlog!("touch: {e}");
             }
         }
         self.kick();
@@ -168,7 +169,7 @@ impl Live {
         let Some(hid) = &self.hid else { return };
         crate::record::note_rotary(&self.udid, ticks);
         if let Err(e) = hid.crown(f64::from(ticks) * CROWN_UNITS_PER_TICK) {
-            eprintln!("crown: {e}");
+            dlog!("crown: {e}");
         }
         self.kick();
     }
@@ -245,7 +246,7 @@ impl Live {
                 Ok::<(), sim_coresim::Error>(())
             })();
             if let Err(e) = r {
-                eprintln!("key: {e}");
+                dlog!("key: {e}");
             }
         }
         self.kick();
@@ -323,7 +324,7 @@ fn spawn_capture(
             let opened = open().and_then(|c| c.device(&udid)).and_then(|d| d.builtin_displays().map(|(m, i)| (d, m, i)));
             let (device, main, inner) = match opened {
                 Ok(d) => d,
-                Err(e) => return eprintln!("capture: {e}"),
+                Err(e) => return dlog!("capture: {e}"),
             };
             // Only an iPhone or iPad turns; a watch, TV or headset keeps its panel's orientation.
             let turns = device.info().form_factor.is_none_or(sim_core::rotation::turns);
@@ -461,7 +462,7 @@ fn spawn_capture(
                                 }
                                 Err(e) => {
                                     turn = None;
-                                    eprintln!("capture: {e}");
+                                    dlog!("capture: {e}");
                                 }
                             }
                         }
@@ -485,7 +486,7 @@ fn spawn_capture(
                     let before = change;
                     let fresh = change.look(moved, verifying, contents);
                     if matches!((before, change), (Change::Unverified(_), Change::Contents(_))) {
-                        eprintln!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
+                        dlog!("capture: the CarPlay surface's seed doesn't follow its frames; comparing its contents");
                     }
                     // While the window asks (a foldable's posture change in 3D), each frame's verdict
                     // goes before it does, and once at the ask: blank or lit (sim_body::screen_hold).
@@ -498,7 +499,7 @@ fn spawn_capture(
                         changed = fresh;
                         frame_id += 1;
                         if let Err(e) = native.push(buffer.clone(), frame_id) {
-                            eprintln!("present: {e}");
+                            dlog!("present: {e}");
                         }
                         shared.frames.fetch_add(1, Ordering::Relaxed);
                         if let Ok(mut m) = shared.monitor.lock() {
@@ -509,7 +510,7 @@ fn spawn_capture(
                 let trusted = pacer.trusts_announcements();
                 let wait = pacer.polled(changed, announced, Instant::now());
                 if trusted && !pacer.trusts_announcements() {
-                    eprintln!("capture: frames changed without their callback; polling");
+                    dlog!("capture: frames changed without their callback; polling");
                 }
                 std::thread::park_timeout(wait);
             }
@@ -551,7 +552,7 @@ fn pacer_for(watch: &sim_coresim::Result<FrameWatch>, now: Instant) -> Pacer {
     match watch {
         Ok(_) => pacer.announcing(),
         Err(e) => {
-            eprintln!("capture: no frame callback ({e}); polling");
+            dlog!("capture: no frame callback ({e}); polling");
             pacer
         }
     }
@@ -724,13 +725,23 @@ fn open() -> sim_coresim::Result<Context> {
 }
 
 /// [`open`] with its error as the window's status text.
-pub fn open_context() -> Result<Context, String> {
-    open().map_err(|e| e.to_string())
+pub fn open_context() -> Result<Context, ScanError> {
+    open().map_err(scan_error)
+}
+
+/// A service error with its cause: the variant says it, never the text.
+fn scan_error(e: sim_coresim::Error) -> ScanError {
+    let cause = match &e {
+        sim_coresim::Error::Setup(_) => ScanCause::Xcode,
+        sim_coresim::Error::Unavailable(_) => ScanCause::Service,
+        _ => ScanCause::Other,
+    };
+    ScanError::new(cause, e.to_string())
 }
 
 /// Lists devices for the picker. Errors become an empty list plus a message.
-pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, String> {
-    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(|e| e.to_string())?.iter().map(Device::info).filter(|d| d.available).collect();
+pub fn list(ctx: &Context) -> Result<Vec<DeviceInfo>, ScanError> {
+    let mut devices: Vec<DeviceInfo> = ctx.devices().map_err(scan_error)?.iter().map(Device::info).filter(|d| d.available).collect();
     devices.sort_by_key(|d| (d.state != DeviceState::Booted, d.runtime_id.clone(), d.name.clone()));
     Ok(devices)
 }

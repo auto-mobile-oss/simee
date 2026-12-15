@@ -18,14 +18,52 @@
 
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap as StdHashMap, HashSet as StdHashSet};
 use std::fmt::Write as _;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 use serde_json::Value;
 use sim_core::a11y::wire::{Node, ObserveFrame, Window};
-use sim_core::a11y::{Bounds, act};
+use sim_core::a11y::{Bounds, Role, act};
 use sim_core::diff::tree::{self as tree_diff, TreeDiff};
 use sim_core::selector;
+
+/// A multiply-and-rotate hasher (the one rustc uses). Its inputs are strings the device's app
+/// chose (identifiers, labels, roles), so a crafted app could force collisions; that costs only
+/// slower lookups in this pane's own maps, which hold one frame's nodes, and nothing is shared
+/// across processes or users. SipHash's protection isn't worth hashing every node's key and id
+/// with it on each applied frame.
+#[derive(Default)]
+struct Fx(u64);
+
+impl Hasher for Fx {
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(*c)).wrapping_mul(K);
+        }
+        for &b in rest {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(K);
+        }
+    }
+
+    fn write_u8(&mut self, b: u8) {
+        self.write(&[b]);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.write(&n.to_le_bytes());
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type HashMap<K, V> = StdHashMap<K, V, BuildHasherDefault<Fx>>;
+type HashSet<K> = StdHashSet<K, BuildHasherDefault<Fx>>;
 
 /// A row's mark in diff mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,14 +110,38 @@ pub struct Crumb {
     pub text: String,
 }
 
+/// Where an item sits in a chain of bare wrappers: nodes that say nothing and hold one child.
+struct Chain {
+    /// The first of the chain, whose row stands for all of it (an item that is no chain's is its own).
+    head: usize,
+    /// How many wrappers the chain holds, counted on its head.
+    len: usize,
+    /// How many hidden wrappers sit above the item: the rows it moves up.
+    shift: usize,
+    wrapper: bool,
+}
+
+/// A group with no name, value, identifier or action and one child: it only nests (iOS lists
+/// runs of them above the first element with a name).
+fn is_wrapper(n: &Node) -> bool {
+    let empty = |s: &Option<String>| s.as_deref().is_none_or(str::is_empty);
+    n.role == Role::Group
+        && n.children.len() == 1
+        && empty(&n.label)
+        && empty(&n.value)
+        && empty(&n.identifier)
+        && empty(&n.hint)
+        && n.actions.is_empty()
+}
+
 /// A node placed in the flattened frame.
 struct Item {
-    key: String,
+    key: Arc<str>,
     parent: Option<usize>,
     depth: usize,
     win: usize,
-    /// Child indices from the window's root.
-    path: Vec<usize>,
+    /// Position among the parent's children.
+    child: usize,
 }
 
 #[derive(Default)]
@@ -87,13 +149,27 @@ pub struct LayoutPane {
     frame: Option<ObserveFrame>,
     prev: Option<ObserveFrame>,
     items: Vec<Item>,
-    by_key: HashMap<String, usize>,
+    by_key: HashMap<Arc<str>, usize>,
     collapsed: HashSet<String>,
     query: String,
+    /// `query` lowercased, once, for `matches`.
+    needle: String,
     selected: Option<String>,
     hover: Option<String>,
     diff_mode: bool,
     diff: Option<TreeDiff>,
+    /// Per item, the lowercase text a search reads (`hay`) and the lowercase ids (`#` searches),
+    /// built when a query is set and dropped with the index.
+    hay: Vec<Hay>,
+}
+
+/// A node's lowercase search text, so a query doesn't lowercase every node again.
+struct Hay {
+    /// Identifier and resource id, then label, value, text, desc, id, class and role, each ended
+    /// by a NUL so a query (which has none) can't match across two of them.
+    all: String,
+    /// Where the ids end in `all`: a `#` search reads only up to here.
+    ids_end: usize,
 }
 
 impl LayoutPane {
@@ -106,18 +182,19 @@ impl LayoutPane {
         self.prev = self.frame.take();
         self.frame = Some(frame);
         self.index();
+        self.hay.clear();
         self.diff = None;
         if self.diff_mode {
             self.compute_diff();
         }
-        let gone = |k: &Option<String>, by_key: &HashMap<String, usize>| k.as_ref().is_some_and(|k| !by_key.contains_key(k));
+        let gone = |k: &Option<String>, by_key: &HashMap<Arc<str>, usize>| k.as_ref().is_some_and(|k| !by_key.contains_key(k.as_str()));
         if gone(&self.selected, &self.by_key) {
             self.selected = None;
         }
         if gone(&self.hover, &self.by_key) {
             self.hover = None;
         }
-        self.collapsed.retain(|k| self.by_key.contains_key(k));
+        self.collapsed.retain(|k| self.by_key.contains_key(k.as_str()));
         if !self.query.is_empty() {
             self.select_first_match();
         }
@@ -127,9 +204,15 @@ impl LayoutPane {
         &self.query
     }
 
+    /// The frame shown, if one came.
+    pub fn frame(&self) -> Option<&ObserveFrame> {
+        self.frame.as_ref()
+    }
+
     /// Search the tree; an empty query clears the search and keeps the selection.
     pub fn set_query(&mut self, query: &str) {
         self.query = query.trim().to_string();
+        self.needle = self.query.to_lowercase();
         if !self.query.is_empty() {
             self.select_first_match();
         }
@@ -183,7 +266,7 @@ impl LayoutPane {
     /// The selected node's properties, in reading order; a field the platform didn't fill is left out.
     pub fn properties(&self) -> Vec<(String, String)> {
         let Some(n) = self.selected.as_deref().and_then(|k| self.node_of(k)) else { return Vec::new() };
-        let mut out = vec![("role".to_string(), role_name(n))];
+        let mut out = vec![("role".to_string(), role_name(n).to_string())];
         let mut put = |name: &str, v: Option<String>| {
             if let Some(v) = v {
                 out.push((name.to_string(), v));
@@ -217,11 +300,11 @@ impl LayoutPane {
     /// The path from the window's root to the selected node.
     pub fn breadcrumbs(&self) -> Vec<Crumb> {
         let mut out = Vec::new();
-        let mut at = self.selected.as_ref().and_then(|k| self.by_key.get(k)).copied();
+        let mut at = self.selected.as_ref().and_then(|k| self.by_key.get(k.as_str())).copied();
         while let Some(i) = at {
             let item = &self.items[i];
             if let Some(n) = self.node(item) {
-                out.push(Crumb { key: item.key.clone(), text: name_of(n) });
+                out.push(Crumb { key: item.key.to_string(), text: name_of(n) });
             }
             at = item.parent;
         }
@@ -267,7 +350,7 @@ impl LayoutPane {
                 continue;
             }
             if let Some(b) = n.bounds {
-                out.push((item.key.clone(), b));
+                out.push((item.key.to_string(), b));
             }
         }
         out
@@ -281,6 +364,8 @@ impl LayoutPane {
         let marks = self.marks();
         let mut out = Vec::new();
         let mut hidden_under: Vec<(usize, usize)> = Vec::new();
+        let chains = self.chains();
+        let selected_head = self.selected.as_deref().and_then(|k| self.by_key.get(k)).map(|&i| chains[i].head);
         for (i, item) in self.items.iter().enumerate() {
             while hidden_under.last().is_some_and(|&(_, depth)| item.depth <= depth) {
                 hidden_under.pop();
@@ -288,23 +373,28 @@ impl LayoutPane {
             if !hidden_under.is_empty() {
                 continue;
             }
+            // The rest of a chain is the head's row.
+            if chains[i].head != i {
+                continue;
+            }
             let Some(n) = self.node(item) else { continue };
             let in_search = shown.as_ref().is_none_or(|s| s.contains(&i));
-            let expanded = !n.children.is_empty() && (searching || !self.collapsed.contains(&item.key));
+            let expanded = !n.children.is_empty() && (searching || !self.collapsed.contains(&*item.key));
             if !n.children.is_empty() && !expanded {
                 hidden_under.push((i, item.depth));
             }
             if !in_search {
                 continue;
             }
+            let chain = &chains[i];
             out.push(Row {
-                key: item.key.clone(),
-                depth: item.depth,
-                title: title_of(n),
+                key: item.key.to_string(),
+                depth: item.depth - chain.shift,
+                title: if chain.len > 1 { format!("{} ×{}", role_name(n), chain.len) } else { title_of(n) },
                 has_children: !n.children.is_empty(),
                 expanded,
-                selected: self.selected.as_deref() == Some(item.key.as_str()),
-                matched: searching && matches(n, &self.query),
+                selected: selected_head == Some(i),
+                matched: searching && self.is_match(i),
                 mark: marks.get(&i).copied().unwrap_or(Mark::None),
             });
         }
@@ -339,36 +429,78 @@ impl LayoutPane {
 
     // ---- internals --------------------------------------------------------------------------
 
+    /// Per item, the chain of bare wrappers it belongs to ([`is_wrapper`]). Items are in pre-order,
+    /// so a parent is placed before its child.
+    fn chains(&self) -> Vec<Chain> {
+        let mut out: Vec<Chain> = Vec::with_capacity(self.items.len());
+        for (i, item) in self.items.iter().enumerate() {
+            let wrapper = self.node(item).is_some_and(is_wrapper);
+            let parent = item.parent.filter(|&p| wrapper && out[p].wrapper);
+            let chain = match parent {
+                Some(p) => {
+                    let head = out[p].head;
+                    out[head].len += 1;
+                    Chain { head, len: 1, shift: out[p].shift + usize::from(p != head), wrapper }
+                }
+                None => Chain { head: i, len: 1, shift: item.parent.map_or(0, |p| out[p].shift + usize::from(out[p].head != p)), wrapper },
+            };
+            out.push(chain);
+        }
+        out
+    }
+
     fn index(&mut self) {
         self.items.clear();
         self.by_key.clear();
         let Some(frame) = &self.frame else { return };
-        let keys = stable_keys(frame);
-        for (win, w) in frame.windows.iter().enumerate() {
+        for (win, (w, keys)) in frame.windows.iter().zip(keyed(frame)).enumerate() {
             let Some(root) = &w.root else { continue };
-            let mut path = Vec::new();
-            flatten(root, win, None, 0, &mut path, &keys[win], &mut 0, &mut self.items);
+            flatten(root, win, None, 0, 0, &mut keys.into_iter(), &mut self.items);
         }
         for (i, item) in self.items.iter().enumerate() {
-            self.by_key.insert(item.key.clone(), i);
+            self.by_key.insert(Arc::clone(&item.key), i);
         }
     }
 
     fn node(&self, item: &Item) -> Option<&Node> {
-        let mut n = self.frame.as_ref()?.windows.get(item.win)?.root.as_ref()?;
-        for &c in &item.path {
-            n = n.children.get(c)?;
+        match item.parent {
+            None => self.frame.as_ref()?.windows.get(item.win)?.root.as_ref(),
+            Some(p) => self.node(&self.items[p])?.children.get(item.child),
         }
-        Some(n)
     }
 
-    /// The key of the node `hit_test` finds at the point, on the frame's first display.
+    /// The key of the node at the point, on the frame's first display: `hit_test`'s node, which
+    /// keeps the drawing order (a tab bar's button over the row scrolled under it). Only when that
+    /// node is an unnamed container (no label, value, identifier or action) does Pick take the
+    /// smallest visible box holding the point in its window instead (the later one of equal
+    /// size): iOS trees list full-size containers after the rows they hold (a scroll view's
+    /// chrome), and the later-sibling-on-top rule alone would take the container (#671, seen in
+    /// Settings on iOS 27.2).
     fn key_at(&self, x: i32, y: i32) -> Option<String> {
         let frame = self.frame.as_ref()?;
         let display = frame.displays.first().map_or(0, |d| d.id);
-        let (_, hit) = act::hit_test(frame, display, x, y)?;
-        let i = self.items.iter().position(|it| self.node(it).is_some_and(|n| std::ptr::eq(n, hit)))?;
-        Some(self.items[i].key.clone())
+        let (window, hit) = act::hit_test(frame, display, x, y)?;
+        let win = frame.windows.iter().position(|w| std::ptr::eq(w, window))?;
+        let shown = self.overlays();
+        let visible: HashSet<&str> = shown.iter().map(|(k, _)| k.as_str()).collect();
+        let named = hit.label.is_some() || hit.value.is_some() || hit.identifier.is_some() || !hit.actions.is_empty();
+        if named {
+            let found = self.items.iter().find(|it| it.win == win && self.node(it).is_some_and(|n| std::ptr::eq(n, hit)));
+            if let Some(item) = found.filter(|it| visible.contains(&*it.key)) {
+                return Some(item.key.to_string());
+            }
+        }
+        let mut best: Option<(i64, usize)> = None;
+        for (i, item) in self.items.iter().enumerate().filter(|(_, it)| it.win == win) {
+            let Some(b) = self.node(item).and_then(|n| n.bounds) else { continue };
+            if !b.contains(x, y) || !visible.contains(&*item.key) {
+                continue;
+            }
+            if best.is_none_or(|(area, _)| b.area() <= area) {
+                best = Some((b.area(), i));
+            }
+        }
+        best.map(|(_, i)| self.items[i].key.to_string())
     }
 
     fn node_of(&self, key: &str) -> Option<&Node> {
@@ -376,19 +508,28 @@ impl LayoutPane {
     }
 
     fn is_match(&self, i: usize) -> bool {
-        self.node(&self.items[i]).is_some_and(|n| matches(n, &self.query))
+        self.hay.get(i).is_some_and(|h| matches(h, &self.needle))
+    }
+
+    fn ensure_hay(&mut self) {
+        if self.hay.len() == self.items.len() {
+            return;
+        }
+        let hay = self.items.iter().map(|it| self.node(it).map_or_else(|| Hay { all: String::new(), ids_end: 0 }, hay_of)).collect();
+        self.hay = hay;
     }
 
     fn select_first_match(&mut self) {
-        let on_match = self.selected.as_ref().and_then(|k| self.by_key.get(k)).is_some_and(|&i| self.is_match(i));
+        self.ensure_hay();
+        let on_match = self.selected.as_ref().and_then(|k| self.by_key.get(k.as_str())).is_some_and(|&i| self.is_match(i));
         if !on_match {
-            self.selected = (0..self.items.len()).find(|&i| self.is_match(i)).map(|i| self.items[i].key.clone());
+            self.selected = (0..self.items.len()).find(|&i| self.is_match(i)).map(|i| self.items[i].key.to_string());
         }
     }
 
     /// The matches and every ancestor of one.
     fn search_shown(&self) -> HashSet<usize> {
-        let mut shown = HashSet::new();
+        let mut shown = HashSet::default();
         for i in 0..self.items.len() {
             if self.is_match(i) {
                 let mut at = Some(i);
@@ -412,7 +553,7 @@ impl LayoutPane {
     /// Diff marks by item index. A window of the diff is the current frame's window of the same
     /// kind and app, in order.
     fn marks(&self) -> HashMap<usize, Mark> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let (Some(diff), Some(frame)) = (&self.diff, &self.frame) else { return out };
         let matched: Vec<usize> = self.window_diffs(frame, diff).iter().map(|(win, ..)| *win).collect();
         for (i, item) in self.items.iter().enumerate() {
@@ -507,7 +648,12 @@ impl LayoutPane {
 
 /// Every node's stable key, by window then pre-order position.
 pub fn stable_keys(frame: &ObserveFrame) -> Vec<Vec<String>> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    keyed(frame).into_iter().map(|w| w.into_iter().map(|k| k.to_string()).collect()).collect()
+}
+
+/// [`stable_keys`] as the shared strings the pane keeps.
+fn keyed(frame: &ObserveFrame) -> Vec<Vec<Arc<str>>> {
+    let mut seen: HashMap<String, usize> = HashMap::default();
     frame
         .windows
         .iter()
@@ -518,72 +664,98 @@ pub fn stable_keys(frame: &ObserveFrame) -> Vec<Vec<String>> {
             *nth += 1;
             let mut out = Vec::new();
             if let Some(root) = &w.root {
-                let mut counts: HashMap<&str, usize> = HashMap::new();
+                let mut counts: HashMap<&str, usize> = HashMap::default();
                 for n in root.walk() {
                     if let Some(id) = n.identifier.as_deref().filter(|s| !s.is_empty()) {
                         *counts.entry(id).or_default() += 1;
                     }
                 }
-                key_nodes(root, &prefix, &counts, &mut out);
+                key_nodes(root, &prefix, &mut Vec::new(), &counts, &mut String::new(), &mut out);
             }
             out
         })
         .collect()
 }
 
-fn key_nodes(n: &Node, path: &str, unique: &HashMap<&str, usize>, out: &mut Vec<String>) {
-    let key = match n.identifier.as_deref().filter(|id| !id.is_empty() && unique.get(id) == Some(&1)) {
-        Some(id) => format!("{}/#{id}", path.split('/').next().unwrap_or(path)),
-        None => path.to_string(),
-    };
-    out.push(key);
-    let mut nth: HashMap<(String, String), usize> = HashMap::new();
+/// One step of a node's path: its role, its name and its nth among the siblings of that pair.
+type Seg<'a> = (&'static str, &'a str, usize);
+
+/// Keys `n` and its subtree. The path string is built only for a node an identifier can't name
+/// (most nodes of a big screen have none or share one), not for every node on the way down.
+fn key_nodes<'a>(
+    n: &'a Node,
+    prefix: &str,
+    segs: &mut Vec<Seg<'a>>,
+    unique: &HashMap<&str, usize>,
+    buf: &mut String,
+    out: &mut Vec<Arc<str>>,
+) {
+    buf.clear();
+    match n.identifier.as_deref().filter(|id| !id.is_empty() && unique.get(id) == Some(&1)) {
+        Some(id) => {
+            let _ = write!(buf, "{}/#{id}", prefix.split('/').next().unwrap_or(prefix));
+        }
+        None => {
+            buf.push_str(prefix);
+            for (role, name, k) in segs.iter() {
+                let _ = write!(buf, "/{role}:{name}#{k}");
+            }
+        }
+    }
+    out.push(Arc::from(buf.as_str()));
+    let mut nth: HashMap<(&'static str, &str), usize> = HashMap::default();
     for c in &n.children {
-        let name = c.identifier.clone().or_else(|| c.label.clone()).unwrap_or_default();
+        let name = c.identifier.as_deref().or(c.label.as_deref()).unwrap_or_default();
         let role = role_name(c);
-        let k = nth.entry((role.clone(), name.clone())).or_default();
-        let seg = format!("{role}:{name}#{k}");
+        let k = nth.entry((role, name)).or_default();
+        segs.push((role, name, *k));
         *k += 1;
-        key_nodes(c, &format!("{path}/{seg}"), unique, out);
+        key_nodes(c, prefix, segs, unique, buf, out);
+        segs.pop();
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Places `n` and its subtree in `out`, taking each node's key from `keys` in pre-order.
 fn flatten(
     n: &Node,
     win: usize,
     parent: Option<usize>,
+    child: usize,
     depth: usize,
-    path: &mut Vec<usize>,
-    keys: &[String],
-    at: &mut usize,
+    keys: &mut impl Iterator<Item = Arc<str>>,
     out: &mut Vec<Item>,
 ) {
     let me = out.len();
-    out.push(Item { key: keys[*at].clone(), parent, depth, win, path: path.clone() });
-    *at += 1;
+    out.push(Item { key: keys.next().unwrap_or_else(|| Arc::from("")), parent, child, depth, win });
     for (i, c) in n.children.iter().enumerate() {
-        path.push(i);
-        flatten(c, win, Some(me), depth + 1, path, keys, at, out);
-        path.pop();
+        flatten(c, win, Some(me), i, depth + 1, keys, out);
     }
 }
 
 /// The role as the wire spells it (`list_item`).
-fn role_name(n: &Node) -> String {
-    serde_json::to_value(n.role).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()
+fn role_name(n: &Node) -> &'static str {
+    n.role.as_str()
 }
 
 fn name_of(n: &Node) -> String {
-    let role = role_name(n);
-    match n.label.as_deref().or(n.value.as_deref()).filter(|s| !s.is_empty()) {
-        Some(t) => format!("{role} \"{t}\""),
-        None => role,
+    let mut out = String::with_capacity(32);
+    write_name(&mut out, n);
+    out
+}
+
+/// The role, then the label or value in quotes when there is one.
+fn write_name(out: &mut String, n: &Node) {
+    out.push_str(role_name(n));
+    if let Some(t) = n.label.as_deref().or(n.value.as_deref()).filter(|s| !s.is_empty()) {
+        out.push_str(" \"");
+        out.push_str(t);
+        out.push('"');
     }
 }
 
 fn title_of(n: &Node) -> String {
-    let mut t = name_of(n);
+    let mut t = String::with_capacity(48);
+    write_name(&mut t, n);
     if let Some(id) = n.identifier.as_deref().filter(|s| !s.is_empty()) {
         let _ = write!(t, " #{id}");
     }
@@ -603,26 +775,37 @@ fn native_text(v: &Value) -> String {
     }
 }
 
-/// Whether a node matches the query by text, id or class.
-fn matches(n: &Node, query: &str) -> bool {
-    let q = query.to_lowercase();
+/// The lowercase text a search reads from a node: text, id and class fields.
+fn hay_of(n: &Node) -> Hay {
+    let native = |k: &str| n.native.get(k).and_then(Value::as_str);
+    let put = |all: &mut String, s: Option<&str>| {
+        let s = s.unwrap_or_default();
+        if s.is_ascii() {
+            let start = all.len();
+            all.push_str(s);
+            all[start..].make_ascii_lowercase();
+        } else {
+            all.push_str(&s.to_lowercase());
+        }
+        all.push('\0');
+    };
+    let mut all = String::with_capacity(96);
+    put(&mut all, n.identifier.as_deref());
+    put(&mut all, native("resource_id"));
+    let ids_end = all.len();
+    for s in [n.label.as_deref(), n.value.as_deref(), native("text"), native("desc"), Some(&n.id), native("class"), Some(role_name(n))] {
+        put(&mut all, s);
+    }
+    Hay { all, ids_end }
+}
+
+/// Whether a node's haystack matches the lowercase query by text, id or class.
+fn matches(h: &Hay, q: &str) -> bool {
     // `#name` is an id search: the identifier and the platform's resource id only.
     if let Some(id) = q.strip_prefix('#') {
-        let has = |s: Option<&str>| s.is_some_and(|s| s.to_lowercase().contains(id));
-        return !id.is_empty() && (has(n.identifier.as_deref()) || has(n.native.get("resource_id").and_then(Value::as_str)));
+        return !id.is_empty() && h.all[..h.ids_end].contains(id);
     }
-    let has = |s: Option<&str>| s.is_some_and(|s| s.to_lowercase().contains(&q));
-    let native = |k: &str| n.native.get(k).and_then(Value::as_str);
-    let role = role_name(n);
-    has(n.label.as_deref())
-        || has(n.value.as_deref())
-        || has(native("text"))
-        || has(native("desc"))
-        || has(n.identifier.as_deref())
-        || has(native("resource_id"))
-        || has(Some(&n.id))
-        || has(native("class"))
-        || role.contains(&q)
+    h.all.contains(q)
 }
 
 #[cfg(test)]
@@ -673,6 +856,39 @@ mod tests {
         );
     }
 
+    /// iOS lists runs of unnamed single-child groups above the first named element (#4019): a run
+    /// is one row, which opens onto what the run holds.
+    #[test]
+    fn a_chain_of_bare_groups_is_one_row_that_opens() {
+        let group = |key: &str, children: Value| serde_json::json!({"key": key, "id": key, "role": "group", "children": children});
+        let leaf = serde_json::json!({"key": "deep", "id": "deep", "role": "button", "label": "Apple Account", "children": []});
+        let mut v = serde_json::to_value(crate::a11y_pane::demo_frame(false, "A", 100, 200)).unwrap();
+        v["windows"][0]["root"]["children"] =
+            serde_json::json!([group("g1", serde_json::json!([group("g2", serde_json::json!([group("g3", serde_json::json!([leaf]))]))]))]);
+        let mut p = LayoutPane::new();
+        p.set_frame(ObserveFrame::from_value(&v).unwrap());
+        let rows = p.rows();
+        let shown: Vec<_> = rows.iter().map(|r| (r.depth, r.title.as_str())).collect();
+        assert_eq!(shown, [(0, "application \"Settings\""), (1, "group ×3"), (2, "button \"Apple Account\"")]);
+        assert!(rows[1].has_children && rows[1].expanded);
+        // A wrapper inside the run selects the run's row.
+        let inner = p.items[2].key.to_string();
+        p.select(Some(&inner));
+        assert!(p.rows()[1].selected);
+        // The run folds and opens as one row.
+        let head = rows[1].key.clone();
+        p.toggle(&head);
+        let folded = p.rows();
+        assert_eq!(folded.len(), 2);
+        assert!(!folded[1].expanded);
+        p.toggle(&head);
+        assert_eq!(p.rows().len(), 3);
+        // One bare group alone is left as it is.
+        v["windows"][0]["root"]["children"] = serde_json::json!([group("g1", serde_json::json!([leaf]))]);
+        p.set_frame(ObserveFrame::from_value(&v).unwrap());
+        assert_eq!(p.rows()[1].title, "group");
+    }
+
     #[test]
     fn collapse_is_kept_by_key_across_frames() {
         let mut p = LayoutPane::new();
@@ -707,6 +923,43 @@ mod tests {
         assert_eq!(p.rows().last().unwrap().title, "text \"Settings\"");
         p.set_query("");
         assert_eq!(p.rows().len(), 4, "clearing the search brings the collapse back");
+    }
+
+    #[test]
+    fn search_reads_lowercase_text_kept_per_frame() {
+        let mut p = LayoutPane::new();
+        p.set_frame(base(false, 60));
+        // A `#` search reads ids only: "wi-fi" is a label, not an id.
+        p.set_query("#wi-fi");
+        assert!(p.rows().iter().all(|r| !r.matched));
+        // Text search is case-insensitive both ways, and never matches across two fields.
+        p.set_query("WI-FI");
+        assert_eq!(p.rows().last().unwrap().title, "list_item \"Wi-Fi\" #wifi");
+        p.set_query("wi-fiwifi");
+        assert!(p.rows().iter().all(|r| !r.matched));
+        // A new frame searches its own text, not the last frame's.
+        p.set_query("bluetooth");
+        let mut next = base(false, 60);
+        next.windows[0].root.as_mut().unwrap().children[1].children[1].label = Some("Hotspot".into());
+        p.set_frame(next);
+        assert!(p.rows().iter().all(|r| !r.matched), "the renamed node no longer matches");
+        p.set_query("hotspot");
+        assert_eq!(p.rows().last().unwrap().title, "list_item \"Hotspot\" #bt");
+    }
+
+    #[test]
+    fn non_ascii_text_matches_its_own_query() {
+        // Word-final sigma lowercases differently per char than per string; both sides must agree.
+        let mut p = LayoutPane::new();
+        let mut f = base(false, 60);
+        f.windows[0].root.as_mut().unwrap().children[0].children[0].label = Some("ΟΔΟΣ Straße".into());
+        p.set_frame(f);
+        for q in ["ΟΔΟΣ", "οδος", "Straße"] {
+            p.set_query(q);
+            assert!(p.rows().iter().any(|r| r.matched && r.title.contains("ΟΔΟΣ")), "{q}");
+        }
+        p.set_query("strasse");
+        assert!(p.rows().iter().all(|r| !r.matched));
     }
 
     #[test]
@@ -849,6 +1102,47 @@ mod tests {
         assert_eq!(p.pick(50, 40), Some(app));
     }
 
+    /// iOS lists a full-size container after the rows it covers (Settings on iOS 27.2): Pick takes
+    /// the row under the point, not the later container.
+    #[test]
+    fn pick_takes_the_smallest_box_not_a_later_full_size_sibling() {
+        let row = node("k3", "0.0.0", "button", Some("Camera"), Some("camera"), [0, 100, 100, 40], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![row]);
+        let chrome = node("k4", "0.1", "group", None, None, [0, 10, 100, 190], vec![]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, chrome])));
+        let key = p.pick(50, 120).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"Camera\""), "{key}");
+    }
+
+    /// A bar drawn over a scrolled list (a tab bar over table cells, an Android bottom bar over
+    /// edge-to-edge content): Pick takes the bar's button, not the smaller label under it.
+    #[test]
+    fn pick_takes_a_tab_bar_button_over_a_label_under_it() {
+        let label = node("k3", "0.0.0", "text", Some("Row under the bar"), None, [0, 160, 60, 20], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![label]);
+        let home = node("k5", "0.1.0", "button", Some("Home"), None, [0, 150, 50, 50], vec![]);
+        let bar = node("k4", "0.1", "group", None, None, [0, 150, 100, 50], vec![home]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, bar])));
+        let key = p.pick(20, 170).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"Home\""), "{key}");
+    }
+
+    /// An iOS full-size unnamed container listed after the rows still yields the row, with the
+    /// list and the container both larger than it and the container last (the #671 case).
+    #[test]
+    fn pick_takes_the_row_under_a_later_unnamed_full_size_container() {
+        let general = node("k3", "0.0.0", "button", Some("General"), None, [0, 60, 100, 40], vec![]);
+        let camera = node("k4", "0.0.1", "button", Some("Camera"), Some("camera"), [0, 100, 100, 40], vec![]);
+        let list = node("k2", "0.0", "list", None, None, [0, 0, 100, 200], vec![general, camera]);
+        let chrome = node("k5", "0.1", "group", None, None, [0, 0, 100, 200], vec![]);
+        let mut p = LayoutPane::new();
+        p.set_frame(frame(1, node("k1", "0", "application", None, None, [0, 0, 100, 200], vec![list, chrome])));
+        let key = p.pick(50, 70).expect("a node");
+        assert_eq!(p.breadcrumbs().last().map(|c| c.text.as_str()), Some("button \"General\""), "{key}");
+    }
+
     #[test]
     fn pick_skips_nodes_android_says_are_not_visible() {
         let mut hidden = base(false, 60);
@@ -971,5 +1265,143 @@ mod tests {
         let rows = p.rows();
         assert!(rows.iter().any(|r| r.mark == Mark::Added), "the new window's rows are added");
         assert!(rows.iter().any(|r| r.mark == Mark::Removed && r.title.ends_with("(window gone)")));
+    }
+    /// A tree of about `n` nodes: a root over groups of 99 leaves. `shift` moves every 7th leaf and
+    /// relabels every 11th, so a diff against the unshifted tree has changed rows.
+    fn synthetic(n: usize, seq: u64, shift: i32) -> ObserveFrame {
+        let mut groups = Vec::new();
+        let mut count = 1;
+        let mut g = 0;
+        while count < n {
+            let mut leaves = Vec::new();
+            for l in 0..99.min(n - count) {
+                let i = g * 99 + l;
+                let label = if shift != 0 && i % 11 == 0 { format!("changed {i}") } else { format!("item {i}") };
+                let y = if shift != 0 && i % 7 == 0 { i as i32 + shift } else { i as i32 };
+                leaves.push(node(
+                    &format!("k{i}"),
+                    &format!("0.{g}.{l}"),
+                    "list_item",
+                    Some(&label),
+                    Some(&format!("id{i}")),
+                    [0, y, 100, 20],
+                    vec![],
+                ));
+            }
+            count += leaves.len() + 1;
+            groups.push(node(&format!("g{g}"), &format!("0.{g}"), "group", None, None, [0, 0, 100, 200], leaves));
+            g += 1;
+        }
+        frame(seq, node("root", "0", "application", None, None, [0, 0, 100, 200], groups))
+    }
+
+    fn node_count(f: &ObserveFrame) -> usize {
+        f.windows.iter().filter_map(|w| w.root.as_ref()).map(|r| r.walk().len()).sum()
+    }
+
+    /// The frame of the Android observe fixture with the most nodes, and the one before it.
+    fn largest_real() -> (ObserveFrame, ObserveFrame) {
+        let text = include_str!("../../crates/sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+        let big = (0..text.lines().count()).max_by_key(|&i| node_count(&real(i))).unwrap();
+        let other = if big == 0 { 1 } else { big - 1 };
+        (real(other), real(big))
+    }
+
+    /// Node counts of every recorded frame in the Android observe fixture, largest last.
+    fn fixture_node_counts() -> Vec<usize> {
+        let text = include_str!("../../crates/sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+        let mut counts: Vec<usize> = (0..text.lines().count()).map(|i| node_count(&real(i))).collect();
+        counts.sort_unstable();
+        counts
+    }
+
+    #[test]
+    fn fixture_frames_are_small() {
+        // The recorded frames bound what a real screen costs here: if a larger fixture lands, the
+        // budget test below should run on it too.
+        let counts = fixture_node_counts();
+        assert!(!counts.is_empty() && *counts.last().unwrap() < 5000, "{counts:?}");
+    }
+
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[v.len() / 2]
+    }
+
+    /// Times one step `runs` times and returns the median in milliseconds.
+    fn time_ms(runs: usize, mut step: impl FnMut()) -> f64 {
+        median(
+            (0..runs)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    step();
+                    t.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect(),
+        )
+    }
+
+    /// Measurement for #3342: apply-frame, search, diff and row building against the 2 ms budget
+    /// for a watch stream that applies a frame on every change. Not an assert, so a loaded runner
+    /// doesn't flake; run `cargo test -p simee-desktop layout_pane_budget --release -- --ignored
+    /// --nocapture` and read the lines it prints.
+    #[test]
+    #[ignore = "measurement: prints timings against the 2 ms budget"]
+    fn layout_pane_budget() {
+        const BUDGET_MS: f64 = 2.0;
+        const RUNS: usize = 21;
+        let (real_a, real_b) = largest_real();
+        let cases = [
+            ("fixture largest frame", real_a, real_b, "settings"),
+            ("synthetic 5000 nodes", synthetic(5000, 1, 0), synthetic(5000, 2, 3), "item 4990"),
+        ];
+        for (name, a, b, query) in cases {
+            let nodes = node_count(&b);
+
+            // set_frame takes the frame by value, so the clone is timed apart and taken off.
+            let cloning = time_ms(RUNS, || {
+                std::hint::black_box(b.clone());
+            });
+
+            // A watch stream's step: a pane that holds frames takes the next one, dropping the oldest.
+            let mut live = LayoutPane::new();
+            live.set_frame(a.clone());
+            live.set_frame(b.clone());
+            let one = (time_ms(RUNS, || live.set_frame(b.clone())) - cloning).max(0.0);
+            let mut p = LayoutPane::new();
+            p.set_frame(b.clone());
+            // Cold: the lowercase text is built again, as for the first query on a new frame.
+            let search = time_ms(RUNS, || {
+                p.set_query("");
+                p.hay.clear();
+                p.set_query(query);
+            });
+            // Every row: the search above leaves only its matches and their ancestors.
+            let mut full = LayoutPane::new();
+            full.set_frame(b.clone());
+            let rows = time_ms(RUNS, || {
+                std::hint::black_box(full.rows());
+            });
+            let mut d = LayoutPane::new();
+            d.set_frame(a.clone());
+            d.set_frame(b.clone());
+            let diff = time_ms(RUNS, || {
+                d.set_diff_mode(false);
+                d.set_diff_mode(true);
+            });
+            let diff_rows = time_ms(RUNS, || {
+                std::hint::black_box(d.rows());
+            });
+            for (step, ms) in [
+                ("apply-frame (clone excluded)", one),
+                ("search", search),
+                ("rows", rows),
+                ("diff", diff),
+                ("rows in diff mode", diff_rows),
+            ] {
+                let verdict = if ms <= BUDGET_MS { "within" } else { "OVER" };
+                println!("layout_pane {name} ({nodes} nodes) {step}: {ms:.3} ms, {verdict} the {BUDGET_MS} ms budget");
+            }
+        }
     }
 }

@@ -95,6 +95,9 @@ install_fixtures() {
 
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
 export SIMEE_CALL_TRACE=${SIMEE_CALL_TRACE:-$log/simee-calls.jsonl}
+# The trace is written by the process that runs a call: a running `simee serve` would take the calls
+# (SIMEE_CALL_TRACE is not part of the forward handshake), so every call runs in its own process.
+export SIMEE_IN_PROCESS=1
 # shellcheck source=automobile-daemon.sh
 . "$repo/scripts/automobile-daemon.sh"
 session=

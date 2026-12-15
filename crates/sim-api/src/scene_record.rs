@@ -1,9 +1,10 @@
-//! `scene_record`: a scene timeline rendered to a video, in software, with no window and no GPU
-//! (docs/research/3d-capture.md, gap 4, the software path). The plan is `scene_play`'s
+//! `scene_record`: a scene timeline rendered to a video, in software with no window and no GPU
+//! (docs/research/3d-capture.md, gap 4, the software path) or on the GPU renderer a process
+//! registers (`scene_renderer`, #3888: `output.renderer` is `auto`, `gpu` or `software`). The plan is `scene_play`'s
 //! (`sim_body::scene::timeline`), but the clock is the take's own: frame `i` is at `i / fps`,
 //! each edit is applied at its planned time over its own duration and ease
 //! (`sim_body::scene::record::Track`, which moves as the desktop window does, #2309), and each frame is `scene_render`'s picture of that moment
-//! (`sim_body::scene::raster`). So a take is a function of its script, the scene it starts from and
+//! (`sim_body::scene::raster`, or the GPU renderer's). So a take is a function of its script, the scene it starts from and
 //! the device, and renders the same however slowly the host draws it.
 //!
 //! The frames go to H.264 (`sim_encode::offline`: VideoToolbox or OpenH264) in a fragmented MP4,
@@ -34,8 +35,9 @@ use sim_body::scene::describe::{self, Ask};
 use sim_body::scene::raster;
 use sim_body::scene::record::{self, Pose, Track};
 use sim_body::scene::{Edit, timeline};
-use sim_core::frame::Frame;
+use sim_core::frame::{Frame, Frame16};
 use sim_core::platform::Platform;
+use sim_core::renderer::{self, Choice, Needs, Pick, Request};
 use sim_encode::AccessUnit;
 use sim_encode::mov::MovWriter;
 use sim_encode::offline::{self, BITRATE_RANGE, Codec, Rate, RgbaEncoder};
@@ -44,6 +46,7 @@ use sim_recording::fmp4::{Fmp4Muxer, Sample, TIMESCALE};
 
 use crate::methods::Session;
 use crate::params::{opt_bool, shot_path_ready};
+use crate::scene_renderer::{self, GpuTake, RenderError, TakeSpec};
 
 /// A keyframe at least this often, seconds.
 const KEYFRAME_SECS: u32 = 2;
@@ -112,6 +115,8 @@ struct Output {
     supersample: Option<u32>,
     /// Bits a PNG channel has: 8 or 16.
     png_depth: u32,
+    /// The renderer the call asks for.
+    renderer: Request,
 }
 
 /// What macOS, which reports no available figure, has free: its free percent of the total.
@@ -135,11 +140,13 @@ fn encoder_pixel_bytes(codec: Codec) -> u64 {
 
 /// Whether the take fits in `available` bytes of the host's memory (none if unreadable): refused
 /// before a frame is drawn, with what it needs and what lowers it.
-fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
+fn admit_memory_on(out: &Output, available: Option<u64>, gpu: bool) -> Result<(), String> {
+    // The GPU renderer draws one frame at a time and doesn't supersample.
+    let (threads, supersample) = if gpu { (1, Some(1)) } else { (render_threads(), out.supersample) };
     let video = if out.path.is_some() { encoder_pixel_bytes(out.codec) } else { 0 };
-    let peak = record::peak_memory_bytes(out.size, out.supersample, render_threads(), out.png_depth == 16, video);
+    let peak = record::peak_memory_bytes(out.size, supersample, threads, out.png_depth == 16, video);
     let pixels = u64::from(out.size.0) * u64::from(out.size.1);
-    let ss = u64::from(out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
+    let ss = u64::from(supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE));
     // Past one band of samples (4 MP) supersampling no longer adds memory, so lowering it won't help.
     let lever = if pixels * ss * ss < raster::BAND_SAMPLES {
         "`output.supersample`, `output.width` and `output.height`"
@@ -153,8 +160,8 @@ fn admit_memory_on(out: &Output, available: Option<u64>) -> Result<(), String> {
             peak >> 20,
             out.size.0,
             out.size.1,
-            out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
-            render_threads(),
+            supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+            threads,
             most >> 20
         )
     })
@@ -215,16 +222,10 @@ fn output_of(p: &Value) -> Result<Output, String> {
             Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("`output.{k}` must be a whole number, not {v}")),
         }
     };
-    match text("renderer")?.as_deref() {
-        None | Some("auto" | "software") => {}
-        Some("gpu") => {
-            return Err(
-                "`output.renderer` \"gpu\" needs the window's process and isn't built yet; \"auto\" and \"software\" render in software"
-                    .into(),
-            );
-        }
-        Some(other) => return Err(format!("unknown `output.renderer` \"{other}\"; it is auto, gpu or software")),
-    }
+    let renderer = match text("renderer")?.as_deref() {
+        None => Request::Auto,
+        Some(name) => Request::parse(name).map_err(|e| e.replace("renderer", "`output.renderer`"))?,
+    };
     let (path, frames_dir) = (text("path")?, text("frames_dir")?);
     if path.is_none() && frames_dir.is_none() {
         return Err("`output` needs a `path` (an .mp4) or a `frames_dir` (PNGs), or both".into());
@@ -288,7 +289,7 @@ fn output_of(p: &Value) -> Result<Output, String> {
     let (w, h) = describe::size(whole("width")?, whole("height")?)
         .map_err(|e| e.replace("`width`", "`output.width`").replace("`height`", "`output.height`"))?;
     // 4:2:0 video has an even size.
-    Ok(Output { path, frames_dir, fps: fps as u32, size: (w & !1, h & !1), codec, rate, supersample, png_depth })
+    Ok(Output { path, frames_dir, fps: fps as u32, size: (w & !1, h & !1), codec, rate, supersample, png_depth, renderer })
 }
 
 pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
@@ -309,8 +310,29 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let (platform, device) = crate::methods::resolve(s, p)?;
     let plan = crate::scene_play::plan_of(p)?;
+    record(s, p, platform, &device, &plan, None)
+}
+
+/// A body drawn with no device behind it, from the default scene: what `demo_render` records for a
+/// synthetic clip (#3605). Its steps name `device` as the one body.
+pub(crate) struct Stand {
+    pub body: Arc<sim_body::body::Body>,
+}
+
+/// The take `p` asks for of `plan` on `device`, or on `stand`'s body when there is no device.
+pub(crate) fn record(
+    s: &mut Session,
+    p: &Value,
+    platform: Platform,
+    device: &str,
+    plan: &timeline::Plan,
+    stand: Option<&Stand>,
+) -> Result<Value, String> {
     let out = output_of(p)?;
     let source = source_of(p)?;
+    if out.renderer == Request::Gpu && scene_renderer::current().is_none() {
+        return scene_renderer::hand_off("scene_record", p);
+    }
     let frames = record::frame_count(plan.total_ms, out.fps);
     if frames > record::MAX_FRAMES {
         return Err(format!(
@@ -326,7 +348,11 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     if let Some(dir) = &out.frames_dir {
         dir_ready(dir)?;
     }
-    admit_memory_on(&out, sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m))))?;
+    let available = sim_host::sample().memory.and_then(|m| m.available_bytes.or(free_of(&m)));
+    // A take that may run on the GPU is admitted once the renderer is chosen (it needs less).
+    if out.renderer == Request::Software {
+        admit_memory_on(&out, available, false)?;
+    }
     if out.path.is_some() {
         // Before the dry run's return: it must refuse what the real encode would.
         offline::check_rate(out.rate).map_err(|e| format!("`output.crf`: {e}"))?;
@@ -337,12 +363,42 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             .map_err(|e| format!("`output.codec`: {e}; give `output.frames_dir` with `png_depth` 16 for a master an editor can import"))?;
     }
     let mut warnings = Vec::new();
-    let take = Take::new(s, p, platform, &device, &plan, &source, out.size, &mut warnings)?;
+    let mut take = Take::new(s, p, platform, device, plan, &source, out.size, stand, &mut warnings)?;
+    // Software refuses these before anything else of the take is worked out, as it always has.
+    if out.renderer == Request::Software
+        && let Some(refused) = take.unsupported.first()
+    {
+        return Err(refused.clone());
+    }
+    take.poses = poses_of(&mut take, out.fps, frames)?;
+    let needs = Needs { f_number: take.poses.iter().any(|pose| pose.camera.aperture > 0.0), other: None };
+    let (pick, note) = match renderer::choose(out.renderer, &scene_renderer::have(), needs)? {
+        Choice::Run { pick, note, registered } => {
+            // A process with no renderer at all is the CLI's normal state: the note, no warning.
+            if let (Some(n), true) = (&note, registered) {
+                warnings.push(n.clone());
+            }
+            (pick, note)
+        }
+        Choice::HandOff => return scene_renderer::hand_off("scene_record", p),
+    };
+    if pick == Pick::Software
+        && let Some(refused) = take.unsupported.first()
+    {
+        return Err(refused.clone());
+    }
+    if out.renderer != Request::Software {
+        admit_memory_on(&out, available, pick == Pick::Gpu)?;
+    }
+    let supersample = if pick == Pick::Gpu { 1 } else { out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE) };
     let mut answer = json!({
-        "device": device, "name": plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
-        "width": out.size.0, "height": out.size.1, "renderer": "software", "source": source.name(),
-        "supersample": out.supersample.unwrap_or(raster::DEFAULT_SUPERSAMPLE),
+        "device": device, "name": &plan.name, "steps": plan.steps, "frames": frames, "fps": out.fps, "duration_ms": plan.total_ms,
+        "width": out.size.0, "height": out.size.1, "renderer": pick.name(), "source": source.name(),
+        "supersample": supersample,
     });
+    if let Some(n) = note {
+        answer["renderer_note"] = json!(n);
+    }
     if out.path.is_some() {
         answer["codec"] = json!(out.codec.name());
         match out.rate {
@@ -385,7 +441,7 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
         id
     };
     let slot = Slot(id);
-    let result = render(s, take, &out, &source, id, frames, &mut warnings);
+    let result = render(s, take, pick, &out, &source, id, frames, &mut warnings);
     drop(slot);
     let done = result?;
     answer["state"] = json!(if done.rendered == frames { "finished" } else { "stopped" });
@@ -406,11 +462,20 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// What a take is made of, gathered before the first frame.
 struct Take {
     ask: Ask,
+    device: String,
+    platform: Platform,
     track: Track,
     /// The plan's edits in time order: milliseconds from the start, and the change.
     edits: Vec<(u64, Edit)>,
     /// A screen picture every frame shows, for `live`.
     still: Option<Arc<Frame>>,
+    /// The steps the software renderer can't draw, as the refusal for each: the GPU draws them.
+    unsupported: Vec<String>,
+    /// The `environment` and `device_finish` steps for this device, in time order: milliseconds
+    /// from the start, the method and its parameters. Only the GPU renderer draws them.
+    changes: Vec<(u64, &'static str, Value)>,
+    /// What each frame draws ([`poses_of`]).
+    poses: Vec<Pose>,
 }
 
 impl Take {
@@ -423,31 +488,49 @@ impl Take {
         plan: &timeline::Plan,
         source: &Source,
         size: (u32, u32),
+        stand: Option<&Stand>,
         warnings: &mut Vec<String>,
     ) -> Result<Take, String> {
-        let body = crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?;
-        let choice = crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_body::finish::Choice::Default);
+        let (body, choice, scene) = match stand {
+            Some(st) => (st.body.clone(), sim_body::finish::Choice::Default, sim_body::scene::Scene::default()),
+            None => (
+                crate::finish::device_body(s, platform, device, p)?.ok_or_else(|| format!("no 3D body for `{device}`"))?,
+                crate::finish::store().and_then(|st| st.read(device)).unwrap_or(sim_body::finish::Choice::Default),
+                crate::scene::snapshot(),
+            ),
+        };
         let finish = sim_body::finish::resolve(&body, &choice).unwrap_or(body.finish);
-        let scene = crate::scene::snapshot();
         // The step devices, as the dispatcher would resolve each (a name or `booted`).
         let mut resolved = std::collections::BTreeMap::new();
         for raw in plan.devices() {
             let ask = json!({"device": raw, "platform": p.get("platform"), "set": p.get("set")});
-            let (_, id) = crate::methods::resolve(s, &ask).map_err(|e| format!("script device `{raw}`: {e}"))?;
+            let (_, id) = match stand {
+                Some(_) => (platform, raw.clone()),
+                None => crate::methods::resolve(s, &ask).map_err(|e| format!("script device `{raw}`: {e}"))?,
+            };
             resolved.insert(raw, id);
         }
         let mut edits = Vec::with_capacity(plan.actions.len());
         let mut elsewhere = std::collections::BTreeSet::new();
+        let (mut unsupported, mut changes) = (Vec::new(), Vec::new());
         for a in &plan.actions {
             let at = |m: String| format!("step {}: {m}", a.step + 1);
+            let mine = a.params["device"].as_str().and_then(|d| resolved.get(d)).is_none_or(|id| id == device);
             if a.method != timeline::SCENE_SET {
-                return Err(at(format!(
+                unsupported.push(at(format!(
                     "`{}` isn't drawn by the software renderer: it has no environment, case color or studio light",
                     a.method
                 )));
+                if mine {
+                    changes.push((a.at_ms, a.method, a.params.clone()));
+                } else {
+                    elsewhere.insert(a.step + 1);
+                }
+                continue;
             }
             if a.params.get("studio").is_some() {
-                return Err(at("`studio` isn't drawn by the software renderer: it has no environment, case color or studio light".into()));
+                unsupported
+                    .push(at("`studio` isn't drawn by the software renderer: it has no environment, case color or studio light".into()));
             }
             let mut e = crate::scene::edit(&a.params).map_err(at)?;
             e.device = a.params["device"].as_str().and_then(|d| resolved.get(d)).cloned();
@@ -486,8 +569,24 @@ impl Take {
         // Where a foldable's hinge rests, which its first hinge motion sets off from.
         let rest = if body.fold.is_some() { Some(describe::solve(&ask)?.placement.hinge) } else { None };
         let track = Track::new(scene, device, rest);
-        Ok(Take { ask, track, edits, still })
+        Ok(Take { ask, device: device.to_owned(), platform, track, edits, still, unsupported, changes, poses: Vec::new() })
     }
+}
+
+/// Every frame's pose, in order: the track is cheap and sequential, the pictures are what take time.
+fn poses_of(take: &mut Take, fps: u32, frames: u64) -> Result<Vec<Pose>, String> {
+    let mut poses: Vec<Pose> = Vec::with_capacity(frames as usize);
+    let mut next = 0;
+    for i in 0..frames {
+        let ms = record::frame_ms(i, fps);
+        while next < take.edits.len() && take.edits[next].0 <= ms {
+            let (at, e) = &take.edits[next];
+            take.track.apply(e, *at as f64 / 1000.0).map_err(|m| format!("at {at} ms: {m}"))?;
+            next += 1;
+        }
+        poses.push(take.track.pose(ms as f64 / 1000.0));
+    }
+    Ok(poses)
 }
 
 /// Refuses a recording (its `manifest`, as `recording` answers it) of a device other than `device`.
@@ -507,6 +606,22 @@ fn recording_frame(s: &mut Session, id: &str, t_ns: u64) -> Result<Frame, String
 /// One frame drawn, its PNG when the take writes them and its coded ProRes frame when it is a .mov.
 type Drawn = Result<(Frame, Option<Vec<u8>>, Option<Vec<u8>>), String>;
 
+/// A 16-bit picture's PNG when the take writes them and its coded ProRes frame when it is a .mov,
+/// made on the thread that drew it. The 8-bit picture the H.264 encoder takes is empty for ProRes.
+fn from_master(master: &Frame16, png: bool, depth: u32, prores: Option<prores::Quality>, size: (u32, u32)) -> Drawn {
+    let png = match (png, depth) {
+        (false, _) => None,
+        (true, 16) => Some(sim_core::frame::encode_png16(master)?),
+        (true, _) => Some(sim_core::frame::encode_png(&master.to_8bit())?),
+    };
+    let coded = match prores {
+        Some(q) => Some(prores::encode_frame(&master.rgba, size, q).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let picture = if prores.is_some() { Frame { width: 0, height: 0, rgba: Vec::new() } } else { master.to_8bit() };
+    Ok((picture, png, coded))
+}
+
 /// What a take wrote.
 struct Done {
     rendered: u64,
@@ -517,6 +632,7 @@ struct Done {
 fn render(
     s: &mut Session,
     mut take: Take,
+    pick: Pick,
     out: &Output,
     source: &Source,
     id: u64,
@@ -526,18 +642,18 @@ fn render(
     if let Some(dir) = &out.frames_dir {
         std::fs::create_dir_all(dir).map_err(|e| format!("`output.frames_dir` {dir}: {e}"))?;
     }
-    // Every pose first: the track is cheap and sequential, the pictures are what take time.
-    let mut poses: Vec<Pose> = Vec::with_capacity(frames as usize);
-    let mut next = 0;
-    for i in 0..frames {
-        let ms = record::frame_ms(i, out.fps);
-        while next < take.edits.len() && take.edits[next].0 <= ms {
-            let (at, e) = &take.edits[next];
-            take.track.apply(e, *at as f64 / 1000.0).map_err(|m| format!("at {at} ms: {m}"))?;
-            next += 1;
+    let poses = std::mem::take(&mut take.poses);
+    let mut gpu: Option<Box<dyn GpuTake>> = match pick {
+        Pick::Software => None,
+        Pick::Gpu => {
+            let renderer = scene_renderer::current().ok_or("the GPU renderer went away before the take started")?;
+            let on = json!({"device": take.device, "platform": take.platform});
+            let environment = crate::methods::dispatch(s, "environment", &on).unwrap_or(Value::Null);
+            let spec = TakeSpec { ask: take.ask.clone(), device: take.device.clone(), environment };
+            Some(renderer.open(&spec).map_err(|e| format!("the GPU renderer couldn't open the take: {e}"))?)
         }
-        poses.push(take.track.pose(ms as f64 / 1000.0));
-    }
+    };
+    let mut changed = 0;
     let mut encoder = match &out.path {
         Some(path) if out.codec == Codec::H264 => Some((
             RgbaEncoder::with_rate(out.size, out.fps, out.fps * KEYFRAME_SECS, out.rate).map_err(|e| e.to_string())?,
@@ -550,7 +666,7 @@ fn render(
         _ => None,
     };
     let mut dropped = 0u64;
-    let threads = render_threads();
+    let threads = if gpu.is_some() { 1 } else { render_threads() };
     let mut rendered = 0u64;
     for batch in poses.chunks(threads).enumerate().map(|(n, c)| (n * threads, c)) {
         let (first, chunk) = batch;
@@ -572,38 +688,57 @@ fn render(
         let png = out.frames_dir.is_some();
         let prores = out.codec.prores().filter(|_| out.path.is_some()).map(|(q, _)| q);
         let deep = out.png_depth == 16 || prores.is_some();
-        let drawn: Vec<Drawn> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = chunk
-                .iter()
-                .zip(&screens)
-                .map(|(pose, screen)| {
-                    scope.spawn(move || {
-                        let mut a = ask.clone();
-                        a.hinge = pose.hinge;
-                        let solved = describe::solve_with(&a, pose.camera, pose.turn)?;
-                        if deep {
-                            let master = describe::render_deep(&a, &solved, screen.as_deref(), false, out.supersample);
-                            let png = match (png, out.png_depth) {
-                                (false, _) => None,
-                                (true, 16) => Some(sim_core::frame::encode_png16(&master)?),
-                                (true, _) => Some(sim_core::frame::encode_png(&master.to_8bit())?),
-                            };
-                            // A .mov is coded from the 16-bit picture here, on the thread that drew it.
-                            let coded = match prores {
-                                Some(q) => Some(prores::encode_frame(&master.rgba, out.size, q).map_err(|e| e.to_string())?),
-                                None => None,
-                            };
-                            let picture = if prores.is_some() { Frame { width: 0, height: 0, rgba: Vec::new() } } else { master.to_8bit() };
-                            return Ok((picture, png, coded));
+        let drawn: Vec<Drawn> = if let Some(g) = &mut gpu {
+            // One frame at a time, in order: a step's change is drawn from its frame on.
+            let mut drawn = Vec::with_capacity(chunk.len());
+            for (k, (pose, screen)) in chunk.iter().zip(&screens).enumerate() {
+                let index = (first + k) as u64;
+                let ms = record::frame_ms(index, out.fps);
+                while changed < take.changes.len() && take.changes[changed].0 <= ms {
+                    let (_, method, params) = &take.changes[changed];
+                    g.change(method, params).map_err(|e| format!("at {ms} ms: `{method}`: {e}"))?;
+                    changed += 1;
+                }
+                let drawn_one =
+                    g.frame(pose, ms as f64 / 1000.0, screen.as_deref()).map_err(|e: RenderError| e.to_string()).and_then(|master| {
+                        if (master.width, master.height) != out.size {
+                            return Err(format!(
+                                "the GPU renderer drew {}x{}, not the take's {}x{}",
+                                master.width, master.height, out.size.0, out.size.1
+                            ));
                         }
-                        let picture = describe::render_with(&a, &solved, screen.as_deref(), false, out.supersample);
-                        let png = if png { Some(sim_core::frame::encode_png(&picture)?) } else { None };
-                        Ok((picture, png, None))
+                        from_master(&master, png, out.png_depth, prores, out.size)
+                    });
+                let failed = drawn_one.is_err();
+                drawn.push(drawn_one);
+                if failed {
+                    break;
+                }
+            }
+            drawn
+        } else {
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = chunk
+                    .iter()
+                    .zip(&screens)
+                    .map(|(pose, screen)| {
+                        scope.spawn(move || {
+                            let mut a = ask.clone();
+                            a.hinge = pose.hinge;
+                            let solved = describe::solve_with(&a, pose.camera, pose.turn)?;
+                            if deep {
+                                let master = describe::render_deep(&a, &solved, screen.as_deref(), false, out.supersample);
+                                return from_master(&master, png, out.png_depth, prores, out.size);
+                            }
+                            let picture = describe::render_with(&a, &solved, screen.as_deref(), false, out.supersample);
+                            let png = if png { Some(sim_core::frame::encode_png(&picture)?) } else { None };
+                            Ok((picture, png, None))
+                        })
                     })
-                })
-                .collect();
-            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("a frame's drawing panicked".into()))).collect()
-        });
+                    .collect();
+                jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err("a frame's drawing panicked".into()))).collect()
+            })
+        };
         for (k, frame) in drawn.into_iter().enumerate() {
             let index = (first + k) as u64;
             let (picture, png, coded) = frame.map_err(|e| format!("frame {index}: {e}"))?;

@@ -815,9 +815,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -1910,6 +1910,16 @@ name = "lz4_flex"
 version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+
+[[package]]
+name = "lzma-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
+dependencies = [
+ "byteorder",
+ "crc",
+]
 
 [[package]]
 name = "mach2"
@@ -3079,9 +3089,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3277,6 +3287,8 @@ dependencies = [
  "simee-android",
  "simee-api-camera",
  "simee-api-core",
+ "simee-api-stream",
+ "simee-api-tooling",
  "simee-apple-tooling",
  "simee-audio",
  "simee-body",
@@ -3289,12 +3301,12 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
- "simee-emu-whpx",
  "simee-encode",
  "simee-host",
  "simee-hostclock",
  "simee-netshape",
  "simee-plan",
+ "simee-prefs-links",
  "simee-prototype",
  "simee-recording",
  "simee-rtc",
@@ -3323,6 +3335,7 @@ version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "interprocess",
+ "rustix",
  "serde_json",
  "signal-hook",
  "simee-core",
@@ -3332,13 +3345,51 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-api-stream"
+version = "0.5.1"
+dependencies = [
+ "serde_json",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-encode",
+ "simee-rtc",
+]
+
+[[package]]
+name = "simee-api-tooling"
+version = "0.5.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-apple-tooling",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-emu-sdk",
+ "simee-emu-sparse",
+ "simee-emu-whpx",
+ "simee-prefs-links",
+ "simee-recording",
+]
+
+[[package]]
 name = "simee-apple-tooling"
 version = "0.5.1"
 dependencies = [
+ "flate2",
+ "libc",
+ "lzma-rs",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
  "simee-core",
+ "toml_edit",
 ]
 
 [[package]]
@@ -3410,7 +3461,9 @@ dependencies = [
  "font8x8",
  "getrandom 0.4.3",
  "jpeg-encoder",
+ "libm",
  "png",
+ "proptest",
  "regex",
  "roxmltree",
  "serde",
@@ -3445,6 +3498,7 @@ dependencies = [
 name = "simee-debug"
 version = "0.5.1"
 dependencies = [
+ "rustix",
  "serde",
  "serde_json",
 ]
@@ -3657,6 +3711,7 @@ dependencies = [
  "simee-api",
  "simee-core",
  "simee-emu-avd",
+ "simee-prototype",
  "simee-recording",
 ]
 
@@ -3687,6 +3742,20 @@ dependencies = [
  "serde_json",
  "simee-a11y",
  "simee-core",
+]
+
+[[package]]
+name = "simee-prefs-links"
+version = "0.5.1"
+dependencies = [
+ "base64 0.23.1",
+ "serde_json",
+ "simee-android",
+ "simee-api-core",
+ "simee-core",
+ "simee-coresim",
+ "simee-emu-avd",
+ "simee-netshape",
 ]
 
 [[package]]

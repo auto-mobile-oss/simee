@@ -10,17 +10,29 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["ios", "xcode", "simulator", "tooling"]
 categories = ["development-tools::testing", "simulation"]
-include = ["/Cargo.toml", "/LICENSE", "/src"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/testdata"]
 
 [lib]
 doctest = false
 
 [dependencies]
+# `xcode_pkg` and `xip`: the xar table of contents is zlib.
+flate2.workspace = true
+# `xip`: the pbzx chunks are xz streams.
+lzma-rs.workspace = true
+# `xcode_pkg`: PackageInfo.
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # `apple_setup`: a plan's consent token.
 sha2.workspace = true
 sim-core.workspace = true
+# `project_pins`: a project's `.simee/tooling.toml`.
+toml_edit.workspace = true
+
+# `xip`: O_NOFOLLOW when writing through a hard link.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [lints]
 workspace = true
