@@ -168,8 +168,13 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     // A fork install of the pinned tag is listed; Google's still loads unless the setting says fork.
     let fork = emu_sdk::fork::dir(&f.sdk, &pin);
     write(&fork.join("lib64").join(emu_sdk::renderer::BACKEND), "fork backend");
-    let marker =
-        emu_sdk::fork::Marker { release: pin.clone(), asset: "a.tar.gz".into(), sha256: "ab".repeat(32), base: "sdk-package r38".into() };
+    let marker = emu_sdk::fork::Marker {
+        release: pin.clone(),
+        asset: "a.tar.gz".into(),
+        sha256: "ab".repeat(32),
+        base: "sdk-package r38".into(),
+        lavapipe: None,
+    };
     write(&fork.join(emu_sdk::fork::MARKER), &marker.to_string());
     let v = inventory(&f.scan(false), None).expect("inventory");
     let src = &v["renderer_source"];

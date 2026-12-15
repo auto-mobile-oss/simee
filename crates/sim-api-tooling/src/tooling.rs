@@ -207,6 +207,13 @@ pub fn call(s: &mut dyn crate::Ctx, method: &str, p: &Value) -> Result<Value, St
             })
         }
         "tooling_xcode" => {
+            if let Some(action) = xcode::action(p)? {
+                let state = state_dir()?;
+                sim_apple_tooling::xcode_host::invalidate();
+                let out = xcode::run(&xcode::Real { state_dir: &state }, &action);
+                sim_apple_tooling::xcode_host::invalidate();
+                return out;
+            }
             let (developer_dir, unpin) = xcode::options(p)?;
             sim_apple_tooling::xcode_host::invalidate();
             let out = xcode::xcode(&state_dir()?, developer_dir, unpin);
@@ -542,9 +549,15 @@ pub fn pin_sets(p: &Value) -> bool {
     str_param(p, "item").is_some()
 }
 
-/// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins.
+/// Whether a `tooling_xcode` call changes anything: it names a `developer_dir` or unpins, or
+/// removes an Xcode (a dry run and a list only read).
 pub fn xcode_sets(p: &Value) -> bool {
-    xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin)
+    match xcode::action(p) {
+        Ok(Some(xcode::Action::Remove { dry_run, .. })) => !dry_run,
+        Ok(Some(xcode::Action::List { .. })) => false,
+        Ok(None) => xcode::options(p).map_or(true, |(dir, unpin)| dir.is_some() || unpin),
+        Err(_) => true,
+    }
 }
 
 /// `tooling_pin`'s `item` and `unpin`.

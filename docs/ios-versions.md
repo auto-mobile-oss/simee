@@ -65,6 +65,30 @@ a 0700 directory).
 xcodes downloads with aria2 when it has one; simee hasn't measured the difference, so it states no
 speedup.
 
+## List and remove Xcodes
+
+`simee tooling xcode list` (`tooling_xcode` with `action: list`, #3662) shows the Xcodes installed in
+`/Applications` and `~/Applications`, each as `removable` or with what blocks it, and the releases
+Apple has published. Apple publishes no machine-readable list, so the releases come from
+[xcodereleases.com](https://xcodereleases.com/data.json), the feed `xcodes` reads. The answer names
+that source and where it came from (`origin`: cache, network or stale cache). The feed is cached for
+a day under the state dir; `--refresh` fetches again, the response is capped at 8 MiB, and a failed
+fetch leaves the installed list with `available_error` (an older cached copy answers when there is
+one). Final releases are shown unless `--prerelease`.
+
+`simee tooling xcode remove <16.2 | app path>` (`action: remove`) moves the app to `~/.Trash`, never
+deleting it. It refuses, naming every reason at once:
+
+| Reason | Where it comes from |
+| --- | --- |
+| The Xcode in use | `DEVELOPER_DIR`, simee's pin, `xcode-select` or the newest installed: the reason `tooling_xcode` reports |
+| simee's own pin | `<state dir>/xcode-pin` |
+| A project's pin | the nearest `.xcode-version` or `.simee/tooling.toml` `xcode` key at or above the working directory; the answer names the file. A pin names a release, so it holds every app of that version |
+| A booted device | any booted device in the default device set while the running CoreSimulatorService executes from that Xcode, or while it can't be told which Xcode that is |
+
+`--dry-run` checks and moves nothing. Installing an Xcode is not part of these actions; setup's
+Xcode steps are unchanged.
+
 ## iPhone
 
 | Feature | iOS 18.0 | iOS 18.6 | iOS 26.5 | iOS 27.0 | iOS 27.1 (Duo) | iOS 27.2 | iOS 27.2 (Duo) |

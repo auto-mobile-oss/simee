@@ -379,12 +379,12 @@ fn tree_row(r: &Row, nth: usize, t: Theme) -> El {
         .child(text(label).key(format!("a11y-title-{nth}")).font(type_::MONO_CAPTION).color(color).grow(1.0).min_w(0.0).truncate())
 }
 
-fn pick_button(on: bool, t: Theme) -> El {
-    row()
+fn pick_button(on: bool, screen: bool, t: Theme) -> El {
+    let button = row()
         .key("a11y-pick")
         .role("button")
         .label("Pick an element on the screen")
-        .help("Pick: hover the screen to outline an element, click to select it".to_owned())
+        .help(if screen { PICK_HELP } else { PICK_NEEDS_SCREEN }.to_owned())
         .checked(on)
         .h(28.0)
         .px(8.0)
@@ -393,10 +393,14 @@ fn pick_button(on: bool, t: Theme) -> El {
         .radius(radius::SM)
         .fill(if on { tok::accent(0, true) } else { t.control_off })
         .hover(t.hover)
-        .on_press(toggle_pick)
         .child(rune::icon(&crate::icons::SELECT, 15.0).color(t.text))
-        .child(text("Pick").font(type_::LABEL).color(t.text))
+        .child(text("Pick").font(type_::LABEL).color(t.text));
+    if screen { button.on_press(toggle_pick) } else { button.opacity(0.5) }
 }
+
+const PICK_HELP: &str = "Pick: hover the screen to outline an element, click to select it";
+/// Pick outlines on the stage's screen, which a stock-emulator device doesn't have here.
+const PICK_NEEDS_SCREEN: &str = "Pick needs the device's screen, which shows only under simee's emulator";
 
 /// The mark on a tree held still while the screen changed, with the one press that goes on.
 fn paused_row(t: Theme) -> El {
@@ -466,9 +470,12 @@ pub fn body(s: &State, t: Theme) -> El {
         return no_device(PaneId::Accessibility, &why, t);
     }
     let i = &s.debug.a11y;
-    let mut trailing = vec![pick_button(i.pick, t)];
+    let mut trailing = vec![pick_button(i.pick, s.showing_screen(), t)];
     trailing.extend(crate::debug::view_trailing::<State>(&s.debug, t));
     let mut c = col().key("panel-accessibility").w_full().gap(8.0).child(header(PaneId::Accessibility, trailing, t));
+    if !s.showing_screen() {
+        c = c.child(text(PICK_NEEDS_SCREEN).key("a11y-pick-note").font(type_::LABEL).color(t.text_secondary).wrap());
+    }
     c = c.child(search_box(i, t));
     let error = i.error_on(s.selected.as_deref());
     if let Some(e) = error {
