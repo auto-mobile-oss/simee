@@ -86,7 +86,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "devices",
         "booted?, platform?(android|ios), form_factor?; iOS: set?",
-        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 boots API 28 and older and clears it)",
+        "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it)",
     ),
     (
         "runtimes",
@@ -1320,12 +1320,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements, ttl_s?",
+        "requirements, ttl_s?, provider?",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`, `ttl_s`: 1-3600, default 3600). A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `unsupported_hardware` when no device matches and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner, expires_at_ms} \
-         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: `apps` and `state` are recorded, not installed or restored; no device is created for a requirement nothing matches; `admission: wait` queues nothing. Android and iOS",
     ),
     (
@@ -5835,6 +5835,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                     if let Some(displays) = crate::ios::displays_of(&mut s.ios, d) {
                         v["displays"] = displays;
                     }
+                }
+            }
+            // Hosted devices open broker sessions hold (#4122) are listed, marked `remote`.
+            if platform != Some(Platform::Ios) && form_factor.is_none() {
+                let rows = crate::state_dir().map(|d| crate::session_broker::remote_device_rows(&d)).unwrap_or_default();
+                if let Some(list) = out.as_array_mut() {
+                    list.extend(rows);
                 }
             }
             Ok(out)
