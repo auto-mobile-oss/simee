@@ -2294,11 +2294,17 @@ pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme
         .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
 }
 
+/// An app's container bytes, data and bundle. An unmeasured size (`null`) counts as nothing; the
+/// Storage pane asks for sizes.
+fn container_bytes(a: &App) -> u64 {
+    a.data_bytes.unwrap_or_default() + a.bundle_bytes.unwrap_or_default()
+}
+
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
 /// clearing an app's data.
 pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
-    apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
+    apps.sort_by_key(|a| std::cmp::Reverse(container_bytes(a)));
     let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
     for (i, a) in apps.into_iter().take(200).enumerate() {
         let data = a.data.clone().unwrap_or_default();
@@ -2326,9 +2332,7 @@ pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
                 then: Some(Tag::Containers),
             }),
         ));
-        c = c.child(
-            mono_row(format!("container-{i}"), vec![(name, 0.0), (bytes(a.data_bytes + a.bundle_bytes), 64.0)], t, Some(buttons)).h(30.0),
-        );
+        c = c.child(mono_row(format!("container-{i}"), vec![(name, 0.0), (bytes(container_bytes(a)), 64.0)], t, Some(buttons)).h(30.0));
     }
     c
 }

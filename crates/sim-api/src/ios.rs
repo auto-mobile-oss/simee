@@ -587,6 +587,14 @@ fn ui_tracer(device: &Device) -> Result<std::path::PathBuf, String> {
         .map_err(|e| format!("the SwiftUI tracer can't be built for this device: {e}"))
 }
 
+/// The library `launch {nav_reader: true}` inserts into an app so its screens are reported
+/// (`crate::nav_reader`, built on first use for the device's simulator SDK).
+fn nav_reader_lib(device: &Device) -> Result<std::path::PathBuf, String> {
+    use crate::nav_reader::{BUILD_FLAGS, BUILD_NAME, SOURCE};
+    sim_netshape::c_dylib(shaper_sdk(device)?, BUILD_NAME, SOURCE, BUILD_FLAGS)
+        .map_err(|e| format!("the navigation reader can't be built for this device: {e}"))
+}
+
 /// simee's in-app shim for the device's runtime (`crate::app_shim`), built on first use.
 fn app_shim(device: &Device) -> Result<std::path::PathBuf, String> {
     use crate::app_shim::{BUILD_FLAGS, BUILD_NAME, SOURCE};
@@ -4520,6 +4528,15 @@ fn launch_restart(p: &Value) -> Result<bool, String> {
     Ok(opt_bool(p, "restart")?.unwrap_or(true))
 }
 
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
 /// How long a launch SpringBoard refused as being updated is answered from memory before one goes
 /// to the device again.
 const BEING_UPDATED_RECHECK: Duration = Duration::from_secs(60);
@@ -6055,9 +6072,28 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if opt_bool(p, "ui_trace")?.unwrap_or(false) {
                 insert_library(&mut env, &ui_tracer(&d)?)?;
             }
+            let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+            refuse_nav_reader_without_restart(nav_reader, launch_restart(p)?)?;
+            if nav_reader {
+                insert_library(&mut env, &nav_reader_lib(&d)?)?;
+            }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
-            Ok(json!({"pid": pid}))
+            if !nav_reader {
+                return Ok(json!({"pid": pid}));
+            }
+            // Where the reader writes: the app's own TMPDIR, read off the process.
+            let tmpdir = match sim_coresim::procs::procargs(pid) {
+                None => Err("the app's arguments couldn't be read (it may have exited)"),
+                Some(buf) => match sim_debug::process::ProcArgs::parse(&buf) {
+                    None => Err("the app's arguments couldn't be parsed"),
+                    Some(a) => a.var("TMPDIR").map(str::to_owned).ok_or("the app has no TMPDIR"),
+                },
+            };
+            Ok(match tmpdir {
+                Ok(t) => json!({"pid": pid, "nav_report": crate::nav_reader::report_path(&t, pid).display().to_string()}),
+                Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
+            })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
@@ -6328,15 +6364,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if out.is_empty() { Err(stderr.trim().to_owned()) } else { Ok(Value::String(out)) }
         }
         "defaults_write" => {
-            let ty = match str_param(p, "type").unwrap_or("string") {
-                "string" => "-string",
-                "int" => "-int",
-                "float" => "-float",
-                "bool" => "-bool",
-                other => return Err(format!("unknown type `{other}`")),
-            };
-            let value =
-                p.get("value").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `value`")?;
+            let value = p.get("value").ok_or("missing parameter `value`")?;
+            let (ty, value) = sim_core::defaults_value::args(str_param(p, "type"), value)?;
             let args = ["write".to_owned(), need_str(p, "domain")?.to_owned(), need_str(p, "key")?.to_owned(), ty.to_owned(), value];
             let (_, stderr) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
             if stderr.trim().is_empty() || !stderr.contains("rror") { Ok(Value::Null) } else { Err(stderr.trim().to_owned()) }
@@ -7998,6 +8027,14 @@ mod tests {
         assert_eq!(launch_restart(&json!({"restart": false})), Ok(false));
         assert_eq!(launch_restart(&json!({"restart": "no"})), Err("`restart` must be true or false, not \"no\"".to_owned()));
         assert!(launch_restart(&json!({"restart": 0})).is_err());
+    }
+
+    #[test]
+    fn nav_reader_is_refused_without_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
     }
 
     fn being_updated_error() -> sim_coresim::Error {

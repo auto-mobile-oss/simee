@@ -534,6 +534,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("perf_record", "@perf_record"),
     ("perf_record_open", "{id: string, artifact: string, open_with: string|null, commands: [[string]], note: string|null}"),
     ("perf_record_delete", "{deleted: string, bytes: number}"),
+    (
+        "perf_record_query",
+        "{id: string, query: \"top\"|\"tree\"|\"hangs\"|\"window\"|\"frames\", device: string, source?: \"perfetto\"|\"xctrace\", basis?: string, \
+         unit?: \"samples\"|\"nanos\", total_weight?: number, samples?: number, functions?: [{function: string, self_weight: number, self_pct: number, \
+         total_weight: number, total_pct: number, self_ms?: number}], roots?: [object], hangs?: any, top?: [object], omitted?: number, \
+         frames?: number, late?: number, late_reasons?: [{reason: string, frames: number}], worst?: [object], frame_timeline?: object, gc?: object, \
+         truncated?: {events: number, note?: string}, unavailable?: string}",
+    ),
+    ("perf_record_compare", "{id: string, other: string, query: \"compare\", device: string, a: object, b: object, changes: [{function: string, a_pct: number, b_pct: number, delta_pct: number, a_ms?: number, b_ms?: number}], omitted: number, truncated?: object}"),
     // #686: the memory tools' kept dumps and reports.
     ("mem_artifacts", "{artifacts: [@mem_artifact], total_bytes: number, budget_bytes: number}"),
     ("mem_artifact", "{...@mem_artifact_fields, size?: number, truncated?: boolean, text?: string, base64?: string, note?: string}"),
@@ -1035,7 +1044,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "hang_watch",
         "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, source?: string, stall_kind?: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms?: number, at_ms: number, stack: string|null, error: string|null}]}",
     ),
-    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
+    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number|null, bundle_bytes: number|null}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),
     ("read", "{bytes: number, base64: string, text: string|null}"),
     ("write", "null"),

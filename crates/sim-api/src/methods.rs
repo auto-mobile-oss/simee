@@ -867,6 +867,23 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("perf_record", "id", "One performance record's manifest"),
     ("perf_record_open", "id", "Open a performance record's artifact in its tool on the host"),
     ("perf_record_delete", "id", "Delete a performance record"),
+    (
+        "perf_record_query",
+        "id, query?(top|tree|hangs|window|frames), from_ms?, to_ms?, limit?, depth?, hang_ms?, refresh_hz?",
+        "Ask a stored trace record a question, without recording again: top (the functions with the most own time or samples), tree (the call tree), \
+         hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) \
+         or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says \
+         `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; \
+         from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). \
+         One path (the stored file): no stock tool reads one, so `backend` does not apply",
+    ),
+    (
+        "perf_record_compare",
+        "id, other, from_ms?, to_ms?, limit?",
+        "Compare two stored trace records, `other` against `id`: each function's share of own time in both, the biggest moves first \
+         (`delta_pct` is positive where `other` spends more), and each side's hangs. Shares, so traces of different lengths compare. \
+         One path (the stored files): no stock tool compares them, so `backend` does not apply",
+    ),
     // Memory artifacts (#686, mem_artifacts.rs): the dumps and reports the memory tools keep, records of the same store.
     (
         "mem_artifacts",
@@ -1449,11 +1466,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("uninstall", "device, bundle_id; Android: user?; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
     (
         "launch",
-        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, set?; Android: activity?, extras?, \
+        "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app. restart (default true) terminates first, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
-         extras, flags, user as intent's; wait_foreground: 30 s at most",
+        "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). \
+         wait_foreground: 30 s. nav_reader: native only (#4139)",
     ),
     ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -2259,7 +2275,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "containers",
         "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
-        "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
+        "App data and bundle containers; data_bytes and bundle_bytes are null unless sizes is true (and, on Android, where a release \
+         app's data can't be reached without root). Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
@@ -2307,7 +2324,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: \
          a running Android app writes its old values back over the file), with a note on why",
     ),
-    ("prefs_delete", "device, bundle_id, store, key; iOS: set?", "Remove one key; visible and app as prefs_write's"),
+    (
+        "prefs_delete",
+        "device, bundle_id, store, key; iOS: set?",
+        "Remove one key; visible and app as prefs_write's, and existed: whether the key was there (null when the store couldn't be read first)",
+    ),
     (
         "prefs_batch",
         "device, bundle_id, store, ops([{key, type, value} | {key, delete: true}]); iOS: set?",
@@ -2544,8 +2565,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_query",
         "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
-        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+        "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
+         params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
@@ -4003,6 +4025,18 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     }
     let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID a call that writes state under the device's id keys it by. [`resolve`] routes a
+/// name that is no AVD's to iOS unlooked-up (a host with no AVDs sends `booted` and `iPhone 16`
+/// there as they are), and an unknown name would leave state behind under it: a UDID is taken as
+/// it is, any other iOS id is selected among the host's simulators, and no match is the "no device
+/// matches" error. Android ids were looked up by [`resolve`].
+pub(crate) fn ios_state_id(s: &mut Session, platform: Platform, id: &str) -> Result<String, String> {
+    if platform != Platform::Ios || sim_core::device::is_udid(id) {
+        return Ok(id.to_owned());
+    }
+    pick_simulator(&simulators(s)?, id)
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -6985,6 +7019,39 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
+    /// state under the id refuses it, and keys a simulator's name or `booted` by its UDID.
+    #[test]
+    fn an_ios_name_is_keyed_by_its_simulators_udid_and_an_unknown_one_is_refused() {
+        // No AVDs at all: `resolve` hands every query to iOS as it is.
+        let (mut s, root) = android_session("ios-exists");
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4199";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4199".into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        for query in ["booted", "iPhone 4199", udid] {
+            let (platform, id) = resolve(&mut s, &json!({"device": query})).expect("routed");
+            assert_eq!((platform, id.as_str()), (Platform::Ios, query));
+            assert_eq!(ios_state_id(&mut s, platform, &id), Ok(udid.to_owned()), "{query}");
+        }
+        let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
+        assert_eq!(ios_state_id(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
+        s.fake_simulators = Some(Vec::new());
+        assert_eq!(ios_state_id(&mut s, Platform::Ios, "booted"), Err("no device matches `booted`".into()));
+        assert_eq!(ios_state_id(&mut s, Platform::Android, "phone"), Ok("phone".into()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 
