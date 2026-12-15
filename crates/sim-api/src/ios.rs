@@ -2580,6 +2580,12 @@ struct TimedStart {
     settled_ms: Option<f64>,
 }
 
+/// `launch`'s parameters in a timed start: no liveness watch, which would sleep inside the timed
+/// window (#4203).
+fn startup_launch_params(restart: bool) -> Value {
+    json!({"restart": restart, "wait_alive_ms": 0})
+}
+
 /// The device's runs of `startup_time`: each prepared as its kind asks ([`sim_core::startup::Kind`]),
 /// from a screen at rest.
 fn startup_runs(
@@ -2598,7 +2604,7 @@ fn startup_runs(
         }
         call(s, method, &sub)
     };
-    let launch = |s: &mut Session, restart: bool| with(s, "launch", json!({"restart": restart})).map(|r| r["pid"].as_i64());
+    let launch = |s: &mut Session, restart: bool| with(s, "launch", startup_launch_params(restart)).map(|r| r["pid"].as_i64());
     // The screen at rest: the app's own pixels have stopped changing, so the next change is the launch's.
     let rest = |s: &mut Session| with(s, "wait_idle", json!({"quiet_ms": 500, "timeout_ms": 15_000})).map(|_| ());
     let (numer, denom) = sim_hostclock::mach_timebase();
@@ -6093,7 +6099,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 insert_library(&mut env, &nav_reader_lib(&d)?)?;
             }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
+            let wait_alive = sim_core::launch::wait_alive_ms(p)?;
             let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
+            // An app that dies at once still gets a pid from the service (#4203): watch it.
+            let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
+            let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+            if let Some(after) = sim_core::launch::watch_alive(wait_alive, alive, pause) {
+                return Err(sim_core::launch::exited_message(bundle, pid, after));
+            }
             if !nav_reader {
                 return Ok(json!({"pid": pid}));
             }
@@ -6867,6 +6880,17 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_timed_start_launches_without_the_liveness_watch() {
+        // The watch sleeps inside `launch`, before the first sample: it would be in every timed start.
+        for restart in [true, false] {
+            let p = super::startup_launch_params(restart);
+            assert_eq!(p["wait_alive_ms"], 0);
+            assert_eq!(p["restart"], restart);
+            assert_eq!(sim_core::launch::wait_alive_ms(&p), Ok(0));
+        }
+    }
+
     #[test]
     fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {
         use serde_json::json;

@@ -433,6 +433,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // wait_idle (#114); after_input: wait for simee's last input's first frame first (#2738).
         "quiet_ms" | "timeout_ms" => Int,
         "after_input" => Bool,
+        // launch (#4203): how long to watch an iOS app's new process.
+        "wait_alive_ms" => Int,
         // startup_time (#166): starts to time (iOS also takes settle_ms and timeout_ms).
         "runs" => Int,
         // HTTPS inspection (#182): network_inspect's body limit, network_flows' cursor and one flow.
