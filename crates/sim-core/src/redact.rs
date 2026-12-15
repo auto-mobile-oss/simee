@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 6;
+pub const RULES: u32 = 7;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -215,8 +215,136 @@ pub fn redact_event_row(row: &Value) -> Value {
         if tool == KEY_EVENT {
             mask_key_args(args);
         }
+        // An iOS device set, an app's or a file's path: the host's home names its user (#4189).
+        mask_home_in(args, Home::host());
     }
     out
+}
+
+/// The host's home directory and user name: what [`mask_home`] takes out of text leaving the host.
+#[derive(Clone, Debug, Default)]
+pub struct Home {
+    dir: Option<String>,
+    user: Option<String>,
+}
+
+/// What stands for a home directory in redacted text.
+pub const HOME_MARK: &str = "~";
+
+/// The roots under which each directory is a user's home: `/Users/<name>`, `/home/<name>`, `C:\Users\<name>`.
+const HOME_ROOTS: &[&str] = &["/Users/", "/home/", "\\Users\\"];
+
+impl Home {
+    /// A home at `dir` (ignored when it is the root or empty) for `user`.
+    pub fn new(dir: Option<&str>, user: Option<&str>) -> Home {
+        let dir = dir.map(|d| d.trim_end_matches(['/', '\\'])).filter(|d| d.len() > 1).map(str::to_owned);
+        let user = user.filter(|u| !u.is_empty()).map(str::to_owned);
+        Home { dir, user }
+    }
+
+    /// This host's: `HOME` (`USERPROFILE` on Windows) and `USER` (`USERNAME`), read once.
+    pub fn host() -> &'static Home {
+        static HOST: std::sync::OnceLock<Home> = std::sync::OnceLock::new();
+        HOST.get_or_init(|| {
+            let var = |names: &[&str]| names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()));
+            let dir = var(&["HOME", "USERPROFILE"]);
+            let user = var(&["USER", "USERNAME", "LOGNAME"]);
+            Home::new(dir.as_deref(), user.as_deref())
+        })
+    }
+}
+
+/// Whether `b` can continue a path segment (a name like `jason2` isn't `jason`).
+fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'@' | b'+')
+}
+
+/// `text` with every home directory in it as [`HOME_MARK`]: the host's own (wherever it is),
+/// and any `/Users/<name>`, `/home/<name>` or `<drive>:\Users\<name>`, whoever's it is. What
+/// follows the home (`/Library/...`) stays, so a path still says what it was.
+pub fn mask_home(text: &str, home: &Home) -> String {
+    let mut out = text.to_owned();
+    if let Some(dir) = &home.dir {
+        out = replace_bounded(&out, dir, HOME_MARK);
+    }
+    for root in HOME_ROOTS {
+        out = mask_root(&out, root);
+    }
+    // The user's name as a whole path segment elsewhere (`/var/<user>/x`): never a bare word,
+    // which may be any word (`dev`, `test`).
+    if let Some(user) = &home.user {
+        for sep in ["/", "\\"] {
+            out = replace_bounded(&out, &format!("{sep}{user}"), &format!("{sep}{HOME_MARK}"));
+        }
+    }
+    out
+}
+
+/// `text` with `needle` as `with` wherever the byte after it doesn't continue its last name.
+fn replace_bounded(text: &str, needle: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(needle) {
+        let end = i + needle.len();
+        out.push_str(&rest[..i]);
+        out.push_str(if rest.as_bytes().get(end).is_none_or(|b| !is_name_byte(*b)) { with } else { needle });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` with each `<root><name>` (and a Windows drive before it) as [`HOME_MARK`].
+fn mask_root(text: &str, root: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(root) {
+        let after = &rest[i + root.len()..];
+        let name = after.bytes().take_while(|b| is_name_byte(*b) || *b >= 0x80).count();
+        let mut start = i;
+        // `C:\Users\x`: the drive goes with it.
+        if root.starts_with('\\') && i >= 2 && rest.as_bytes()[i - 1] == b':' && rest.as_bytes()[i - 2].is_ascii_alphabetic() {
+            start = i - 2;
+        }
+        out.push_str(&rest[..start]);
+        if name == 0 {
+            out.push_str(root);
+        } else {
+            out.push_str(HOME_MARK);
+        }
+        rest = &after[name..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Every string in `value` (keys too) through [`mask_home`].
+pub fn mask_home_in(value: &mut Value, home: &Home) {
+    match value {
+        Value::String(s) => {
+            if needs_home_mask(s, home) {
+                *s = mask_home(s, home);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| mask_home_in(v, home)),
+        Value::Object(map) => {
+            if map.keys().any(|k| needs_home_mask(k, home)) {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(k, v)| (if needs_home_mask(&k, home) { mask_home(&k, home) } else { k }, v))
+                    .collect();
+            }
+            map.values_mut().for_each(|v| mask_home_in(v, home));
+        }
+        _ => {}
+    }
+}
+
+/// A cheap check before the rewrite: most strings name no path.
+fn needs_home_mask(s: &str, home: &Home) -> bool {
+    HOME_ROOTS.iter().any(|r| s.contains(r))
+        || home.dir.as_deref().is_some_and(|d| s.contains(d))
+        || home.user.as_deref().is_some_and(|u| s.contains(u))
 }
 
 /// A `key` event's arguments that say where it went, not what was pressed.
@@ -239,6 +367,7 @@ pub fn redact_log_row(row: &Value) -> Value {
     if let Some(Value::String(s)) = out.get_mut("msg") {
         *s = scrub_string(s);
     }
+    mask_home_in(&mut out, Home::host());
     out
 }
 

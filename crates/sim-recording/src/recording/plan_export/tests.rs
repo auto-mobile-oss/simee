@@ -157,3 +157,32 @@ fn apple_tv_watch_and_vision_recordings_name_their_own_platform() {
     assert_eq!(platform(FormFactor::Vision), "platform: visionos");
     assert_eq!(platform(FormFactor::Phone), "platform: ios");
 }
+
+/// An app's launch and termination are steps (#4189): a replay without the launch starts wherever the device was.
+#[test]
+fn launches_and_terminations_on_the_app_track_are_steps() {
+    let app = |t, kind: &str, args: Value| Event { track: "app".into(), ..ev(t, None, kind, args) };
+    let events = vec![
+        app(0, "launch", json!({"device": "d", "bundle_id": "com.example"})),
+        ev(10, None, "tap", json!({"x": 5, "y": 6})),
+        app(20, "launch", json!({"bundle_id": "com.example", "restart": true})),
+        app(30, "terminate", json!({"bundle_id": "com.example"})),
+        app(40, "install", json!({"path": "/x.apk"})),
+        app(50, "launch", json!({})),
+        ev(60, None, "scroll", json!({"direction": "down"})),
+    ];
+    let plan = build(&events, &opts(false)).unwrap();
+    assert_eq!(plan.steps, 4);
+    assert!(
+        plan.yaml.contains("  - tool: launchApp\n    appId: \"com.example\"\n    label: \"Launch com.example\"\n  - tool: tapAt"),
+        "{}",
+        plan.yaml
+    );
+    assert!(plan.yaml.contains("appId: \"com.example\"\n    coldBoot: true"), "{}", plan.yaml);
+    assert!(plan.yaml.contains("  - tool: terminateApp\n    appId: \"com.example\""), "{}", plan.yaml);
+    assert_eq!(plan.skipped.get("launch:no bundle_id"), Some(&1));
+    assert_eq!(plan.skipped.get("scroll"), Some(&1), "a scroll has no point-based step: counted");
+    assert!(!plan.skipped.contains_key("install"), "other app events aren't the plan's");
+    // A launch alone is a plan.
+    assert_eq!(build(&events[..1], &opts(false)).unwrap().steps, 1);
+}

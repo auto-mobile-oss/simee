@@ -317,13 +317,14 @@ fn write_perfetto(job: &Job<'_>) -> Result<Report, String> {
     Ok(Report { bytes, warnings, extra: json!({"rows": rows}) })
 }
 
-/// `automobile_plan` (#1070): the input events as an AutoMobile plan ([`sim_recording::recording::plan_export`]).
+/// `automobile_plan` (#1070): the input events (and app launches) as an AutoMobile plan ([`sim_recording::recording::plan_export`]).
 fn write_automobile_plan(job: &Job<'_>) -> Result<Report, String> {
     let redacted = !job.reveal;
     let at = overlapping(job.range);
     let (events, cut) = typed_rows::<Event>(
         &job.dir.join("events.jsonl"),
-        |v| v["track"] == "input" && at(v),
+        // The app track's launches and terminations are steps too (#4189).
+        |v| (v["track"] == "input" || v["track"] == "app") && at(v),
         |v| if redacted { redact::redact_event_row(v) } else { v.clone() },
     )?;
     let m = job.manifest;

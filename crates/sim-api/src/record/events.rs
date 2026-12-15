@@ -22,6 +22,11 @@ pub(crate) fn track_of(method: &str) -> Option<&'static str> {
     Some(match method {
         "tap" | "swipe" | "touch" | "key" | "type" | "select" | "button" | "rotary" | "watch_gesture" | "remote_swipe" | "touchpad"
         | "stylus" | "pointer" | "xr" | "vision" => "input",
+        // Gestures, UI-reader actions and what answers the keyboard or an alert (#4189): every input
+        // method that acts is one (a test names any the catalog's input group adds without a track).
+        "scroll" | "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" | "act" | "global_action" | "ime_action" | "keyboard"
+        | "system_alert" | "wake_and_unlock" | "siri" | "clipboard_set" => "input",
+        "repair_input" | "motion_trace" => "device",
         "rotate" | "fold" | "boot" | "shutdown" | "park" | "unpark" | "appearance" | "location" | "network_shape" | "network_mock"
         | "network_inspect" | "network_clear" | "status_bar" | "clear_status_bar" | "content_size" | "increase_contrast"
         | "dynamic_island" | "backlight" | "keyboard_language" | "keyboard_layout" | "locale" | "hardware_keyboard" | "battery"
@@ -126,6 +131,10 @@ impl Recorders {
     /// Writes the event of a call that `begin_call` said to; `lookup` names its device.
     pub(crate) fn end_call(&self, lookup: &mut crate::stream::Lookup<'_>, method: &str, p: &Value, started: u64, ok: bool) {
         let Some(track) = track_of(method) else { return };
+        // `keyboard` without `hide`, `system_alert` without `press`: a read is no event.
+        if crate::catalog::call_effect(method, p).is_some_and(crate::catalog::Effect::read_only) {
+            return;
+        }
         let d_ns = (self.mono)().saturating_sub(started);
         // A device that is gone after the call (`shutdown`) is still named by its parameter.
         let device = match lookup(p, false) {
@@ -137,7 +146,9 @@ impl Recorders {
         };
         let mut args = p.clone();
         if let Some(fields) = args.as_object_mut() {
+            // How the call found its device, not what it did: `set` is a host path (#4189).
             fields.remove("platform");
+            fields.remove("set");
         }
         let src = SOURCE.get();
         self.note(&device, Note { track, kind: method, src, args, t_ns: started, d_ns, ok: Some(ok) });

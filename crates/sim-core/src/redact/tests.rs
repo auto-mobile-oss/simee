@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 6);
+    assert_eq!(RULES, 7);
 }
 
 #[test]
@@ -142,4 +142,48 @@ fn a_biometric_enroll_pin_leaves_as_a_size() {
     assert_eq!((&out["pin"], &out["action"], &out["finger_id"]), (&json!("[redacted] (4 bytes)"), &json!("enroll"), &json!(2)));
     let row = redact_event_row(&json!({"t": 1, "track": "device", "type": "biometric", "args": args}));
     assert!(!row.to_string().contains("4821"), "the biometric row kept the PIN: {row}");
+}
+
+#[test]
+fn home_directories_leave_as_a_mark_whoever_they_belong_to() {
+    let home = Home::new(Some("/Users/zelda/"), Some("zelda"));
+    let cases = [
+        ("/Users/zelda/Library/Developer/set", "~/Library/Developer/set"),
+        ("set=/Users/zelda", "set=~"),
+        ("/home/ci-runner/work/x.apk", "~/work/x.apk"),
+        (r"C:\Users\zelda\AppData\simee", r"~\AppData\simee"),
+        ("file:///Users/other.person/a b", "file://~/a b"),
+        ("/var/folders/zelda/T", "/var/folders/~/T"),
+        // A name that only starts like the user's stays, and so does a word that is one.
+        ("/var/zeldas/x and zelda", "/var/zeldas/x and zelda"),
+        ("/Users/", "/Users/"),
+        ("nothing here", "nothing here"),
+    ];
+    for (text, want) in cases {
+        assert_eq!(mask_home(text, &home), want, "{text}");
+    }
+    // A home outside any root is the host's own: masked whole.
+    let odd = Home::new(Some("/opt/people/zelda"), None);
+    assert_eq!(mask_home("/opt/people/zelda/x /opt/people/zeldas", &odd), "~/x /opt/people/zeldas");
+    // The root and an empty home are no home.
+    assert_eq!(mask_home("/x", &Home::new(Some("/"), Some(""))), "/x");
+}
+
+#[test]
+fn a_rows_strings_and_keys_lose_the_home_but_keep_their_shape() {
+    let home = Home::new(Some("/Users/zelda"), Some("zelda"));
+    let mut v = json!({"set": "/Users/zelda/sets/a", "n": 3, "list": ["/home/zelda/x", "y"], "/Users/zelda/k": true});
+    mask_home_in(&mut v, &home);
+    assert_eq!(v, json!({"set": "~/sets/a", "n": 3, "list": ["~/x", "y"], "~/k": true}));
+    assert!(!v.to_string().contains("zelda"));
+}
+
+#[test]
+fn an_exported_rows_host_home_is_masked() {
+    let Some(dir) = Home::host().dir.clone() else { return };
+    let row = json!({"t": 1, "track": "app", "type": "install", "args": {"device": "d", "path": format!("{dir}/app.apk")}});
+    let out = redact_event_row(&row);
+    assert_eq!(out["args"]["path"], format!("{HOME_MARK}/app.apk"));
+    let log = redact_log_row(&json!({"msg": format!("opened {dir}/x")}));
+    assert_eq!(log["msg"], format!("opened {HOME_MARK}/x"));
 }
