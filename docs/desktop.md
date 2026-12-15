@@ -1812,9 +1812,14 @@ listing selects the newest group.
   iOS (until `failures_watch` has an iOS path). A failure backs the wait off (doubling, 4 times) and
   the page says why in place of "No failures yet"; hiding the page or switching device lets go of
   the feed (`failures_pane::Follow`) and drops answers still out.
-- **Not yet.** iOS `crash_reports` still reads every report on the host to find the device's UDID,
-  so the 10 s poll is costly on a host with many reports (#4018 gap 3); the Host pages row has no
-  count; the forced-crash check on both platforms hasn't been run (it needs a Mac).
+- **Count.** The "Host pages" row (while folded) and the Failures entry show how many groups the
+  page lists. The feed runs only while the page shows, so the count fills once the page has been
+  opened; it isn't polled with the page closed.
+- **iOS cost.** `crash_reports` remembers per report file (UDID, path, size, modified time)
+  whether it names the device, so a repeat listing reads only new or changed files; the cache holds
+  4096 files (`sim-debug`'s `storage.rs`).
+- **Not yet.** The forced-crash check on both platforms and the cost of the Android poll (seven
+  `dumpsys` calls each) haven't been measured (they need a Mac and an emulator).
 
 Scenes: `pane-failures` (and its light, Android and Android-light variants) lists two groups,
 `pane-failures-selected` has the first group picked and `pane-failures-empty` shows the empty text.

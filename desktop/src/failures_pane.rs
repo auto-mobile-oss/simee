@@ -145,6 +145,12 @@ impl FailuresPane {
         self.failures.is_empty()
     }
 
+    /// How many distinct failures (groups) the page lists: the count a nav row shows so a crash
+    /// can be noticed with the page closed.
+    pub fn group_count(&self) -> usize {
+        self.groups().len()
+    }
+
     /// What the pane says when there is nothing to list.
     pub fn empty_message(&self) -> Option<&'static str> {
         self.is_empty().then_some("No failures yet. Crashes, ANRs and native crashes from watched devices appear here, grouped.")
