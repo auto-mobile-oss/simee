@@ -268,9 +268,12 @@ pub fn cap(mut findings: Vec<Finding>, not_evaluated: Vec<NotEvaluated>) -> Repo
     Report { findings, summary, truncated, not_evaluated }
 }
 
-/// Every node, parents before children.
+/// Every node on screen, parents before children: a node scrolled out of sight (`visible: false`,
+/// [`crate::mark_clipped`]) isn't judged (#4190), though what it holds still is.
 pub fn collect<'a>(n: &'a A11yNode, out: &mut Vec<&'a A11yNode>) {
-    out.push(n);
+    if n.visible {
+        out.push(n);
+    }
     for c in &n.children {
         collect(c, out);
     }
