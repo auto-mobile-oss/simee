@@ -592,7 +592,7 @@
         "readOnlyHint": true,
         "title": "screenshot"
       },
-      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (width and height; a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
+      "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes (scale (0-1] or max_size shrinks). width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1352,7 +1352,7 @@
         "readOnlyHint": false,
         "title": "launch"
       },
-      "description": "Launch an app. restart (default true) terminates first, false fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), extras, flags, user as intent's; wait_foreground: 30 s at most. iOS: wait_alive_ms (100; 0 off) reports a startup death. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
+      "description": "Launch an app. restart false fronts it, else terminates first; malloc_stack_logging: mem_leaks (Android: root); wait_foreground: 30 s max. Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "activity": {
