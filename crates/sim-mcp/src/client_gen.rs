@@ -1,7 +1,7 @@
 //! The generated half of the official clients (#4126): `clients/methods.json`, the method table
 //! with each method's input schema (what a client in any language reads), and
 //! `clients/python/src/simee/_methods.py`, a typed wrapper per method built from it. Both come from
-//! `METHODS`, `input_schema` and `platforms`; `cargo xtask clients` rewrites them and a test fails
+//! `METHODS`, `input_schema` and `platforms`; `cargo xtask docs` rewrites them and a test fails
 //! when one is stale, so a new API method needs no client work.
 use std::fmt::Write as _;
 
@@ -77,7 +77,7 @@ fn py_param(name: &str) -> String {
 fn python_methods() -> String {
     let mut out = String::from(
         "\"\"\"Typed wrappers for every API method, generated from the method table.\n\n\
-         Do not edit: `cargo xtask clients` rewrites this file from `sim-api`'s `METHODS` and input\n\
+         Do not edit: `cargo xtask docs` rewrites this file from `sim-api`'s `METHODS` and input\n\
          schemas, and a test fails when it is stale. Every wrapper takes keyword arguments, leaves out\n\
          the ones that are `None` and passes `**extra` through, so a parameter newer than this file\n\
          still works.\n\"\"\"\n\
@@ -132,7 +132,7 @@ fn files() -> Vec<(&'static str, String)> {
     vec![("clients/methods.json", methods_json()), ("clients/python/src/simee/_methods.py", python_methods())]
 }
 
-/// The files rewritten (`SIMEE_BLESS=1`, `cargo xtask clients`), or the names of the stale ones.
+/// The files rewritten (`SIMEE_BLESS=1`, `cargo xtask docs`), or the names of the stale ones.
 #[test]
 fn generated_clients_are_current() {
     let root = crate::docs_gen::repo_root();
@@ -154,7 +154,7 @@ fn generated_clients_are_current() {
             stale.push(file);
         }
     }
-    assert!(stale.is_empty(), "{stale:?} differ from the method table; run `cargo xtask clients` and commit the result");
+    assert!(stale.is_empty(), "{stale:?} differ from the method table; run `cargo xtask docs` and commit the result");
 }
 
 #[test]

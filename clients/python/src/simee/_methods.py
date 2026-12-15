@@ -1,6 +1,6 @@
 """Typed wrappers for every API method, generated from the method table.
 
-Do not edit: `cargo xtask clients` rewrites this file from `sim-api`'s `METHODS` and input
+Do not edit: `cargo xtask docs` rewrites this file from `sim-api`'s `METHODS` and input
 schemas, and a test fails when it is stale. Every wrapper takes keyword arguments, leaves out
 the ones that are `None` and passes `**extra` through, so a parameter newer than this file
 still works.
