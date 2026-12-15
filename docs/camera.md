@@ -343,7 +343,7 @@ the MCP server's `camera` toolset (docs/mcp.md):
 
 | Method | CLI | What it does |
 |---|---|---|
-| `camera_sources {kind?}` | `simee camera sources [--kind host\|virtual\|synthetic]` | The host's cameras (each with its `virtual` flag) and the synthetic kinds, each with the `source` id to link, and the camera permission's status and fix. Reads the TCC status; never prompts. |
+| `camera_sources {kind?}` | `simee camera sources [--kind host\|virtual\|synthetic]` | The host's cameras (each with its `virtual` flag) and the synthetic kinds, each with the `source` id to link, and the camera permission's status and fix. Reads the TCC status; never prompts. `ready` says per platform whether a camera can be linked from this process: on iOS, whether the capture shim is built and insertable (`error` names what is missing). |
 | `camera_link {device, facing, source}` | `simee camera link <device> [--back\|--front\|--both] <source>` | Links a camera (`facing`: back, front or both) to a source. |
 | `camera_unlink {device, facing?}` | `simee camera unlink <device> [--back\|--front]` | Removes the link (default both); the camera goes back to the AVD's own (`hw.camera.*` in config.ini: none, the test card, or a source id there). |
 | `camera_links {device?}` | `simee camera links [<device>]` | Every link, one row per camera, with its state. |

@@ -76,6 +76,8 @@ pub use emu_avd::Env;
 pub use emu_avd::Running as RunningInstance;
 /// AVD export and import results ([`Android::export_avd`], [`Android::import_avd`]).
 pub use emu_avd::bundle;
+/// An AVD's simee state directory, `<avd>/simee`.
+pub use emu_avd::state_dir;
 use emu_avd::{NewAvd, Running};
 use emu_proto::vhal;
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, Runner, RuntimeInfo, Selection, select};
@@ -2292,7 +2294,21 @@ impl Device {
     /// screen under simee's emu. Looks only, so a refusal lets `auto` fall back before any input.
     pub fn check_display_input(&self) -> Result<(), String> {
         self.check_touch_screen()?;
-        self.running_simee("input over the display socket").map(drop)
+        self.running_simee("input over the display socket")?;
+        // A socket emu couldn't bind (or a wedged emu) leaves no file: `auto` falls back to adb.
+        let avd = self.avd()?;
+        let socket = display::socket(&avd.dir);
+        #[cfg(unix)]
+        if !socket.exists() {
+            return Err(format!(
+                "{} has no display socket at {}{}",
+                self.info.name,
+                socket.display(),
+                emu_avd::display_link::length_note(&socket)
+            ));
+        }
+        let _ = socket;
+        Ok(())
     }
 
     /// Whether the device takes touch at all (an SDK TV's `hw.screen=no-touch` doesn't): the
@@ -2638,6 +2654,7 @@ impl Device {
 
     /// Simulated location.
     pub fn set_location(&self, latitude: f64, longitude: f64) -> Result<(), String> {
+        sim_core::input_check::location(latitude, longitude)?;
         // The console takes longitude first.
         self.console(&[format!("geo fix {longitude} {latitude}")]).map(drop)
     }
@@ -3835,6 +3852,22 @@ mod tests {
         let d = f.android.device("emulator-5554").expect("by name");
         assert_eq!((d.info.udid.as_str(), d.running.is_none()), ("emulator-5554", true));
         assert_eq!(f.android.avd_of_serial("emulator-5554"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn display_input_is_refused_before_any_touch_when_emu_serves_no_socket() {
+        let f = fixture("nosock");
+        f.android.create("phone", "system-images;android-36;google_apis;arm64-v8a", None).expect("phone");
+        let mut d = f.android.device("phone").expect("phone");
+        d.running = Some(Running { pid: 4242, avd_name: "phone".into(), console_port: 5750, adb_port: 5751, avd_dir: None, simee: true });
+        // A refusal from the check (not a failed touch) is what lets `auto` fall back to adb.
+        let err = d.check_display_input().expect_err("no socket");
+        assert!(err.contains("no display socket"), "{err}");
+        let socket = display::socket(&d.avd().expect("avd").dir);
+        std::fs::create_dir_all(socket.parent().expect("dir")).expect("state dir");
+        let _listener = emu_avd::display_link::Listener::bind(&socket).expect("bind");
+        d.check_display_input().expect("served");
     }
 
     #[test]

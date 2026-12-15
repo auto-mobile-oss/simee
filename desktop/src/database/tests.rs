@@ -681,3 +681,67 @@ fn the_first_table_with_rows_opens_by_itself() {
     db.answered(Kind::Rows, 5, Some(APP), &json!({"columns": ["msg"], "rows": [], "token": "t2"}));
     assert!(matches!(&db.view, Some(View::Table { name, .. }) if name == "log"));
 }
+
+// ----- order and fade (#4178) -------------------------------------------------------------------
+
+fn mixed() -> Value {
+    json!([
+        {"path": "a.db", "bytes": 10, "readable": true, "empty": true},
+        {"path": "b.db", "bytes": 20, "readable": false, "empty": null},
+        {"path": "c.db", "bytes": 30, "readable": true, "empty": false},
+        {"path": "d.db", "bytes": 40, "readable": true, "empty": false},
+    ])
+}
+
+#[test]
+fn databases_list_with_rows_first_then_empty_then_unreadable() {
+    let found = files(&mixed());
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["c.db", "d.db", "a.db", "b.db"]);
+    assert_eq!(found.iter().map(|f| f.rank().faded()).collect::<Vec<_>>(), [false, false, true, true]);
+    assert_eq!(found.iter().map(DbFile::rank).collect::<Vec<_>>(), [Rank::Usable, Rank::Usable, Rank::Empty, Rank::Unreadable]);
+}
+
+/// Pin: an answer without the new fields (an older server) keeps its order with nothing faded.
+#[test]
+fn an_older_server_keeps_its_order_and_fades_nothing() {
+    let found = files(&json!([{"path": "z.db", "bytes": 1}, {"path": "m.db", "bytes": 2}, {"path": "a.db", "bytes": 3}]));
+    assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["z.db", "m.db", "a.db"]);
+    assert!(found.iter().all(|f| !f.rank().faded() && f.readable.is_none() && f.empty.is_none()));
+}
+
+#[test]
+fn the_database_shown_is_a_usable_one_and_a_failed_open_moves_it_last() {
+    let mut db = Db::default();
+    db.perform(Op::App(APP.into()));
+    send(&mut db, Kind::List, 1);
+    // The biggest and the one with a WAL are unreadable or empty: the usable one is still shown.
+    db.answered(
+        Kind::List,
+        1,
+        Some(APP),
+        &json!([
+            {"path": "big.db", "bytes": 9000, "wal_bytes": 4, "readable": false},
+            {"path": "empty.db", "bytes": 8000, "readable": true, "empty": true},
+            {"path": "used.db", "bytes": 100, "readable": true, "empty": false},
+        ]),
+    );
+    assert_eq!(db.path.as_deref(), Some("used.db"));
+    assert_eq!(db.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["used.db", "empty.db", "big.db"]);
+
+    // A server that doesn't say `readable`: opening one that fails moves it last, with the reason.
+    let mut old = Db::default();
+    old.perform(Op::App(APP.into()));
+    send(&mut old, Kind::List, 1);
+    old.answered(Kind::List, 1, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(old.path.as_deref(), Some("a.db"));
+    send(&mut old, Kind::Tables, 2);
+    assert!(old.failed(Kind::Tables, 2, Some(APP), "file is not a database".into()));
+    assert_eq!(old.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b.db", "a.db"]);
+    assert_eq!(old.files[1].reason.as_deref(), Some("file is not a database"));
+    assert_eq!(old.path.as_deref(), Some("a.db"), "still the one shown: the selection stays");
+    // A relist from the same server keeps it there.
+    old.reload();
+    send(&mut old, Kind::List, 3);
+    old.answered(Kind::List, 3, Some(APP), &json!([{"path": "a.db", "bytes": 9000}, {"path": "b.db", "bytes": 100}]));
+    assert_eq!(old.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["b.db", "a.db"]);
+}
