@@ -147,10 +147,23 @@ pub fn parse(dump: &str) -> Vec<Notification> {
 /// `active`. The service files a post a moment after `cmd` returns, so a dump read at once can
 /// list the post before it with the same tag (which it replaces): matching the text and title as
 /// well tells the new one from that (#4183).
+/// `title` and `text` are compared as the dump shows them: its first line, trimmed, and on API
+/// 30-32 (no `String (..)` wrapper) as [`extra`] reads a value shaped like `Done (3)`.
 pub fn posted<'a>(active: &'a [Notification], tag: &str, title: Option<&str>, text: &str) -> Option<&'a Notification> {
     active.iter().find(|n| {
-        n.package == "com.android.shell" && n.tag.as_deref() == Some(tag) && n.text.as_deref() == Some(text) && n.title.as_deref() == title
+        n.package == "com.android.shell"
+            && n.tag.as_deref() == Some(tag)
+            && listed_as(n.text.as_deref(), Some(text))
+            && listed_as(n.title.as_deref(), title)
     })
+}
+
+/// Whether a value read from the dump (`shown`) is the one posted (`sent`), as the dump prints it.
+fn listed_as(shown: Option<&str>, sent: Option<&str>) -> bool {
+    let Some(sent) = sent else { return shown.is_none() };
+    let line = sent.lines().next().unwrap_or("").trim();
+    let printed = (!line.is_empty() && line != "null").then(|| line.to_owned());
+    [printed, extra(line)].iter().any(|c| c.as_deref() == shown)
 }
 
 #[cfg(test)]
@@ -225,5 +238,12 @@ Current Notification Manager state:
         assert_eq!(posted(&active, "hello", Some("Build done"), "All 13 tests passed"), None, "the last post's text");
         assert_eq!(posted(&active, "hello", None, "All 12 tests passed"), None, "no title asked for, one shown");
         assert_eq!(posted(&active, "other", Some("Build done"), "All 12 tests passed"), None);
+        // As the dump prints them (#4183): the first line of a multi-line text, trimmed edges, and
+        // on API 30-32 a `Done (3)`-shaped value read as `3`.
+        assert_eq!(posted(&active, "hello", Some("Build done"), "All 12 tests passed\nsecond line").map(|n| n.id), Some(2000));
+        assert_eq!(posted(&active, "hello", Some(" Build done "), "  All 12 tests passed ").map(|n| n.id), Some(2000));
+        let old_api = vec![Notification { text: Some("3".into()), title: None, ..active[0].clone() }];
+        assert_eq!(posted(&old_api, "hello", None, "Done (3)").map(|n| n.id), Some(2000));
+        assert_eq!(posted(&old_api, "hello", None, "Done (4)"), None, "still the post's own text");
     }
 }
