@@ -5543,6 +5543,10 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
 }
 
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // The result envelope's opt-in note (#4119): taken off before the method sees its parameters.
+    let hint = crate::failure::hint_wanted(p)?;
+    let p = crate::failure::without_hint(p);
+    let p = p.as_ref();
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
@@ -5571,7 +5575,14 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
     }
-    let mut result = outcome?;
+    // A call that worked but missed its goal says so, in one place (#4119).
+    let mut result = crate::failure::mark(method, p, outcome?);
+    if hint && !method.starts_with("record") {
+        let device = str_param(p, "device").unwrap_or("booted");
+        if let Ok(status) = dispatch_method(s, "record_status", &json!({"device": device})) {
+            result = crate::failure::note_recording(result, &status);
+        }
+    }
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
     }
