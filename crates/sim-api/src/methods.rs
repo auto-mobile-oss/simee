@@ -2489,7 +2489,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
          the reader's global Back, iOS by connecting the hardware keyboard and pressing a hardware key (F13), which puts the \
          software keyboard down whichever mode the simulator was in and keeps it down until hardware_keyboard {on: false} \
-         (the result carries a `warning` saying so; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
+         (the result carries a `warning` and `hardware_keyboard` saying it connected the hardware keyboard, which it assumes was disconnected since the software keyboard was up; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
          already gone is not Backed, but one that goes between the read and the Back lets Back reach the app. \
          Android's stock path is `adb shell dumpsys input_method` (mInputShown and the served field's inputType and \
          imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
@@ -2499,7 +2499,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
         "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
-         before anything is sent when no keyboard is shown, or when the keyboard's return key is another action (a field \
+         (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field \
          whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
          keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
          reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
@@ -2510,9 +2510,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
          over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \
          hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}). \
-         With the software keyboard down (after `type`'s hardware keys or a hide), iOS disconnects the hardware keyboard to \
-         bring the focused field's keyboard up (waiting up to 2 s; none coming up is refused: no field is being edited), \
-         acts on it as above and connects the hardware keyboard again, answering software_keyboard: \"brought up\"; it has \
+         With the software keyboard down (after `type`'s hardware keys or a hide), iOS reads again for 0.6 s (a keyboard just tapped up is still coming); \
+         if it stays down and a text field has focus, the hardware keyboard is taken to be connected (simee can't read it): \
+         it is disconnected to bring the keyboard up (waiting up to 2 s), acted on as above, and connected again, \
+         answering software_keyboard: \"brought up\" and hardware_keyboard saying it was connected again; with no focused field \
+         nothing is touched and the call is refused. Every iOS answer says in `hardware_keyboard` whether the call changed the \
+         connection (left as found, or connected). It has \
          no stock path",
     ),
     (

@@ -402,6 +402,7 @@ fn native_act(
             out["hidden"] = json!(true);
             if platform == Platform::Ios {
                 out["warning"] = json!(IOS_HARDWARE_WARNING);
+                out["hardware_keyboard"] = json!("connected (a hide needs it; it was disconnected, since the software keyboard was up)");
             }
             Ok(out)
         }
@@ -449,17 +450,38 @@ fn action_json(action: ImeAction, before: &Keyboard, via: &str) -> Value {
     out
 }
 
-/// iOS `ime_action` with the software keyboard down ([`Look::bring_up`], #4198): disconnects the
-/// hardware keyboard, waits for the focused field's software keyboard to come up, checks and acts
-/// on it as [`ios_look`] says, and connects the hardware keyboard again whatever happened, which
-/// puts the software keyboard back down. No keyboard coming up means no field is being edited.
+/// How long an iOS `ime_action` that found the software keyboard down reads again before it
+/// believes it: right after a tap the keyboard reads `shown: false` for up to ~0.4 s (#4198).
+const COMING_UP_WITHIN: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// iOS `ime_action` with the software keyboard down ([`Look::bring_up`], #4198). simee can't read
+/// whether the hardware keyboard is connected, so it reads again first (a keyboard just tapped up
+/// is still coming), and toggles the hardware keyboard only on evidence it is connected: a text
+/// field has focus but no software keyboard shows. Then it disconnects it, waits for the keyboard,
+/// checks and acts on it as [`ios_look`] says, and connects it again whatever happened, which puts
+/// the software keyboard back down. With no focused field nothing is touched. The answer's
+/// `hardware_keyboard` says what the call left.
 fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, action: ImeAction) -> Result<Value, String> {
+    let ((_, frame), shown) = wait_for(|| read(reader, device, Platform::Ios), |(k, _)| k.shown, COMING_UP_WITHIN.min(hide_within()))?;
+    if shown {
+        let look = ios_look(read(reader, device, Platform::Ios)?.0, &frame, action);
+        if let Some(why) = look.refusal {
+            return Err(why);
+        }
+        let via = ios_return(keys, device, look.return_key_at)?;
+        let mut out = action_json(action, &look.before, via);
+        out["hardware_keyboard"] = json!(LEFT_AS_FOUND);
+        return Ok(out);
+    }
+    if frame.get("focus").is_none_or(Value::is_null) {
+        return Err("no software keyboard is shown and no text field has focus, so nothing was sent and the hardware keyboard was left as found: focus a field (tap it) first".into());
+    }
     keys.hardware_keyboard(device, false)?;
     let acted = (|| {
         let ((up, frame), shown) = wait_for(|| read(reader, device, Platform::Ios), |(k, _)| k.shown, hide_within())?;
         if !shown {
             return Err(format!(
-                "no software keyboard came up within {} ms of disconnecting the hardware keyboard, so no text field is being edited: focus one (tap it) first",
+                "no software keyboard came up within {} ms of disconnecting the hardware keyboard, so the field can't be acted on",
                 hide_within().as_millis()
             ));
         }
@@ -471,11 +493,16 @@ fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, ac
         Ok(action_json(action, &look.before, via))
     })();
     let restored = keys.hardware_keyboard(device, true);
-    let mut out = acted?;
+    let mut out = acted.map_err(|e| format!("{e} (the hardware keyboard was disconnected, then connected again)"))?;
     restored.map_err(|e| format!("the action ran, but connecting the hardware keyboard again failed: {e}"))?;
     out["software_keyboard"] = json!("brought up");
+    out["hardware_keyboard"] =
+        json!("connected again (a field had focus with no software keyboard, so it was taken to be connected before)");
     Ok(out)
 }
+
+/// An iOS answer's `hardware_keyboard` when the call never changed the connection.
+const LEFT_AS_FOUND: &str = "left as found";
 
 /// The native path whole: [`native_look`], then [`native_act`].
 #[cfg(test)]

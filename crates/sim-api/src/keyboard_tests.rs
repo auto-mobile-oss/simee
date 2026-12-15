@@ -5,6 +5,11 @@ use sim_a11y::act::{Act, Acted, Global};
 use sim_core::platform::Platform;
 
 use super::*;
+
+thread_local! {
+    /// Whether a [`FakeKeys`] disconnected the hardware keyboard last: a [`FakeReader`] with `up` shows it then.
+    static DISCONNECTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use crate::observe::{Automation, Reader, Stream};
 
 /// A frame with a keyboard window (shown or not) over an app whose node `f1` in window 0 has the
@@ -26,16 +31,21 @@ struct FakeReader {
     accept: bool,
     /// Frames read after a Back or ime_enter: the screen the action leaves.
     after: Option<Vec<Value>>,
+    /// The screen while the hardware keyboard is disconnected.
+    up: Option<Value>,
 }
 
 impl FakeReader {
     fn new(frames: Vec<Value>) -> FakeReader {
-        FakeReader { frames, reads: 0, sent: Vec::new(), accept: true, after: None }
+        FakeReader { frames, reads: 0, sent: Vec::new(), accept: true, after: None, up: None }
     }
 }
 
 impl Reader for FakeReader {
     fn observe(&mut self, _: &str, _: Automation) -> Result<Value, String> {
+        if let (true, Some(up)) = (DISCONNECTED.get(), &self.up) {
+            return Ok(up.clone());
+        }
         let i = self.reads.min(self.frames.len() - 1);
         self.reads += 1;
         Ok(self.frames[i].clone())
@@ -75,6 +85,7 @@ impl Keys for FakeKeys {
     }
     fn hardware_keyboard(&mut self, _: &str, on: bool) -> Result<(), String> {
         self.2.push(on);
+        DISCONNECTED.set(!on);
         Ok(())
     }
 }
@@ -231,6 +242,7 @@ fn ios_presses_return_for_the_action_and_a_key_to_hide() {
     assert_eq!((&out["hidden"], keys.0.as_slice()), (&json!(true), [IOS_HIDE_USAGE].as_slice()), "{out}");
     assert!(r.sent.is_empty(), "iOS sends no reader actions");
     assert!(out["warning"].as_str().is_some_and(|w| w.contains("hardware-keyboard mode")), "{out}");
+    assert!(out["hardware_keyboard"].as_str().is_some_and(|h| h.starts_with("connected")), "{out}");
 }
 
 /// An iOS frame with the software keyboard down (a hardware key was used, or no field is focused).
@@ -238,6 +250,14 @@ fn ios_down() -> Value {
     let mut down = frame(false, None);
     down["platform"] = json!("ios");
     down["focus"] = Value::Null;
+    down
+}
+
+/// An iOS frame with no software keyboard but a focused text field: what a connected hardware
+/// keyboard looks like.
+fn ios_down_focused() -> Value {
+    let mut down = ios_down();
+    down["focus"] = json!({"window": 0, "node": "f1"});
     down
 }
 
@@ -264,29 +284,49 @@ fn ios_hide_connects_the_hardware_keyboard_first() {
 /// taps its return key, and connects it again.
 #[test]
 fn ios_ime_action_brings_a_lowered_keyboard_up_and_restores_the_hardware_keyboard() {
-    let mut r = FakeReader::new(vec![ios_down(), ios_down(), ios_frame("search", true)]);
+    let mut r = FakeReader::new(vec![ios_down_focused()]);
+    r.up = Some(ios_frame("search", true));
     let mut keys = FakeKeys::default();
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Search)).expect("acted");
-    assert_eq!(out, json!({"action": "search", "return_key": "search", "via": "tap return key", "software_keyboard": "brought up"}));
+    assert_eq!(
+        out,
+        json!({"action": "search", "return_key": "search", "via": "tap return key", "software_keyboard": "brought up", "hardware_keyboard": out["hardware_keyboard"]})
+    );
+    assert!(out["hardware_keyboard"].as_str().is_some_and(|h| h.starts_with("connected again")), "{out}");
     assert_eq!((keys.2.as_slice(), keys.1.as_slice()), ([false, true].as_slice(), [(1050.0, 2360.0)].as_slice()));
     // The keyboard that comes up is still checked: another return key is refused, nothing tapped,
     // and the hardware keyboard is connected again.
-    let mut r = FakeReader::new(vec![ios_down(), ios_frame("search", true)]);
+    let mut r = FakeReader::new(vec![ios_down_focused()]);
+    r.up = Some(ios_frame("search", true));
     let mut keys = FakeKeys::default();
     let e = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Done)).expect_err("another key");
     assert!(e.contains("`search`, not `done`"), "{e}");
     assert_eq!((keys.2.as_slice(), keys.1.len()), ([false, true].as_slice(), 0));
 }
 
+/// A refused call with no focused field never touches the hardware keyboard: it may well have been
+/// disconnected, and simee can't read it.
 #[test]
-fn ios_ime_action_with_no_field_refuses_after_the_wait_and_reconnects() {
+fn ios_ime_action_with_no_field_refuses_and_leaves_the_hardware_keyboard() {
     TEST_HIDE_WITHIN.set(Some(std::time::Duration::from_millis(150)));
     let mut keys = FakeKeys::default();
     let e = native(&mut FakeReader::new(vec![ios_down()]), Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Done))
         .expect_err("no keyboard");
     TEST_HIDE_WITHIN.set(None);
-    assert!(e.contains("no software keyboard came up") && e.contains("focus one"), "{e}");
-    assert_eq!((keys.2.as_slice(), keys.0.len(), keys.1.len()), ([false, true].as_slice(), 0, 0));
+    assert!(e.contains("no text field has focus") && e.contains("left as found"), "{e}");
+    assert_eq!((keys.2.len(), keys.0.len(), keys.1.len()), (0, 0, 0));
+}
+
+/// The tap race: the keyboard reads down right after a tap and is up a moment later. The call
+/// taps its key without toggling the hardware keyboard.
+#[test]
+fn ios_ime_action_right_after_a_tap_does_not_toggle_the_hardware_keyboard() {
+    let mut r = FakeReader::new(vec![ios_down_focused(), ios_down_focused(), ios_frame("search", true)]);
+    let mut keys = FakeKeys::default();
+    let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Search)).expect("acted");
+    assert_eq!(out["hardware_keyboard"], "left as found", "{out}");
+    assert!(out.get("software_keyboard").is_none(), "{out}");
+    assert_eq!((keys.2.len(), keys.1.as_slice()), (0, [(1050.0, 2360.0)].as_slice()));
 }
 
 #[test]
