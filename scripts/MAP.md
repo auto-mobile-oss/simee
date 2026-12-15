@@ -48,6 +48,7 @@
 - `inspect-image.py` (what a system image expects of the board, unpacked without booting: fstab, modules, input names, vendor HALs)
 - `ios-matrix.sh` (every iOS feature on one device: the `docs/ios-versions.md` table)
 - `low-disk.sh`: the low-disk build mode for small VMs (one target dir, pruning, a preflight that refuses to start without room) (#1769)
+- `media/check-clip.py` (a rendered clip checked with ffprobe and one pinned 8x8 frame from `media/pins/`, standard library only; `.github/workflows/demo-render.yml` runs it on lavapipe and WARP, #3658)
 - `mediamtx-fetch.sh` (the pinned, SHA-256-checked MediaMTX release: version and hashes live there; CI's `mediamtx` and macOS `lint-test` jobs run `simee-rtc`'s tests against it)
 - `mediamtx.sh` (MediaMTX on free ports by hand)
 - `net-bench.sh` (idle CPU with the NAT and link only, throughput through the NAT)

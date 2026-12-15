@@ -68,6 +68,27 @@ A `scene` step's `action` is a change a `scene_play` step makes (`yaw`, `spin`, 
 (`degrees` for `yaw` and `spin`; a `spin` is in-plane and turns in quarters, so its degrees must be a multiple of 90; `target` for `focus`, default `screen`; `flip` and `reset` default to true).
 Window steps and the camera rig are not drawn yet.
 
+## Rendering off macOS
+
+A take is the desktop's headless `--scene-script` run with `--video` (`desktop/src/video_sink.rs`):
+it draws the 3D scene on the host's GPU, or on a CPU adapter (Mesa's lavapipe, WARP), and encodes
+H.264 in process with OpenH264 (Linux needs the desktop's `openh264` feature). A take never steps
+the scene down for a CPU adapter: it renders at its scripted detail and quality
+(`SIMEE_SCENE_TAKE=1` makes any other run one; `docs/desktop.md`).
+
+`.github/workflows/demo-render.yml` renders `scripts/media/demo-render-clip.json` (a yaw and a
+pause, 11 frames at 10 fps, 480x360 points) on `ubuntu-latest` (lavapipe) and `windows-latest`
+(WARP) when a file that affects rendering changes. `scripts/media/check-clip.py` checks each clip
+with ffprobe (H.264, yuv420p, the frame count) and one pinned frame: frame 5 shrunk to 8x8 and
+compared with `scripts/media/pins/demo-render-<host>.json` within a tolerance, since the two
+software rasterizers don't agree to the pixel. A pin holds for that host family only. To re-pin
+after a rendering change, run the job: a mismatch prints this run's values; or write one with
+`check-clip.py --write-pin FILE`. ffmpeg is the pinned BtbN build `scripts/ci/ffmpeg-fetch.sh`
+fetches, with its Windows archive checked against its SHA-256 in the workflow.
+
+HEVC Main 10 has no encoder off macOS yet: the host refuses it and names the encoder it lacks
+(`crates/sim-encode/src/offline.rs`).
+
 ## Action checks
 
 The catalog checks each step's `action`: a `device` step names a method of the API's table
@@ -98,6 +119,11 @@ stages only; per-stage times for the build, render, encode and upload, the basel
 total are not recorded yet, and the gate is not wired into CI.
 
 ## Not built yet
+
+- An Android-replay clip rendered off macOS (it needs a recording made on a device lane), `needs`
+  routing of Android and synthetic clips to Linux workers (#3658), render seconds per output second
+  on lavapipe, WARP and a Mac GPU, and an HEVC Main 10 encoder off macOS (Media Foundation, VA-API
+  or ffmpeg).
 
 - Live takes and replay from a take cached by the hash of the clip's setup and steps, so a clip
   that needs a device or macOS can't render yet; `--camera` presets and the camera rig (#3601).
