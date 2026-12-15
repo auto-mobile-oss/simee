@@ -5853,7 +5853,9 @@ mod tests {
             include_str!("stream_cli.rs"),
             include_str!("tooling_cli.rs"),
         ];
-        let sources = sources.map(|s| s.split("#[cfg(test)]").next().unwrap_or(s));
+        // Cut at the `tests` module only: another `#[cfg(test)]` item above the calls (main.rs on main
+        // has `exec_exit_tests`) must not hide them.
+        let sources = sources.map(|s| s.split("#[cfg(test)]\nmod tests {").next().unwrap_or(s));
         let method_after = |text: &str, bound: bool| -> Option<String> {
             let rest = text[text.find("call(")? + 5..].trim_start().strip_prefix('"')?;
             let (name, args) = rest.split_once('"')?;
@@ -5886,7 +5888,7 @@ mod tests {
                 }
             }
         }
-        assert!(checked > 80, "the scan found only {checked} calls");
+        assert!(checked > 80, "the scan found only {checked} calls: a `#[cfg(test)]` item above the calls hides them from it");
         assert!(bad.is_empty(), "CLI calls send keys their method lacks:\n{}", bad.join("\n"));
     }
 
