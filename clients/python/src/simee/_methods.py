@@ -51,7 +51,7 @@ class Methods:
         return self.call("devices_usage", {k: v for k, v in params.items() if v is not None})
 
     def memory_sample(self, *, devices: Optional[List[Any]] = None, **extra: Any) -> Any:
-        """iOS simulators' memory now (#3085): one pass over the host's process table, without forking, and each process's phys_footprint in the launchd_sim tree of each simulator `devices` names (UDIDs; left out, every running one). Returns available (false off macOS, with reason), devices [{udid, footprint_bytes, processes}] (a named device that isn't running is left out) and host_bytes, their sum. Cheap enough to call every second: `simee memory-watch` does, keeping each device's peak Platforms: iOS."""
+        """iOS simulators' memory now (#3085): one pass over the host's process table, without forking, and each process's phys_footprint in the launchd_sim tree of each simulator `devices` names (UDIDs; left out, every running one). Returns available (false off macOS, with reason), devices [{udid, footprint_bytes, processes}] (a named device that isn't running is left out, and a `note` names it; `devices` that isn't a list of UDIDs is refused) and host_bytes, their sum. Cheap enough to call every second: `simee memory-watch` does, keeping each device's peak Platforms: iOS."""
         params: Dict[str, Any] = {"devices": devices}
         params.update(extra)
         return self.call("memory_sample", {k: v for k, v in params.items() if v is not None})

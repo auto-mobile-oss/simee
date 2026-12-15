@@ -53,7 +53,7 @@ pub fn parse(args: &[String]) -> Result<Mode, Failure> {
 /// The command behind `cargo xtask docs`: the tests that render the generated doc blocks and the clients' files, told to
 /// rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764).
 pub fn docs_command() -> (&'static str, Vec<&'static str>) {
-    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "generated_docs_are_current", "generated_clients_are_current"])
+    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "--", "generated_docs_are_current", "generated_clients_are_current"])
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
