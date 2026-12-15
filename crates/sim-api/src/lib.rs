@@ -99,6 +99,7 @@ pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
 mod device_reset;
+mod failure;
 mod farm;
 mod finish;
 mod forward;
@@ -268,6 +269,9 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
+pub use failure::RECORDING_HINT;
 
 /// simee's state directory: the folder [`use_state_dir`] gave this process, else
 /// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS,

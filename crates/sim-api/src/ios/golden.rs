@@ -66,15 +66,6 @@ fn xcode_label() -> Option<String> {
     })
 }
 
-/// The usable runtime `query` names: by identifier first, then by name (ignoring case).
-fn runtime<'a>(runtimes: &'a [RuntimeInfo], query: &str) -> Result<&'a RuntimeInfo, String> {
-    let usable = || runtimes.iter().filter(|r| r.available);
-    usable()
-        .find(|r| r.identifier.eq_ignore_ascii_case(query))
-        .or_else(|| usable().find(|r| r.name.eq_ignore_ascii_case(query)))
-        .ok_or_else(|| sim_core::device::runtime_not_installed(runtimes, query))
-}
-
 /// How `g` stands on this host: whether its device is in the set and the build installed under
 /// its runtime's identifier.
 fn judge(ctx: &Context, runtimes: &[RuntimeInfo], g: &Golden) -> Validity {
@@ -210,7 +201,16 @@ pub(super) fn ensure(s: &mut Session, p: &Value) -> Result<Value, String> {
         .ok_or_else(|| format!("no device type `{dt_query}` (see `device_types`)"))?
         .clone();
     let runtimes = ctx.runtimes().map_err(err)?;
-    let rt = runtime(&runtimes, need_str(p, "runtime")?)?.clone();
+    // The runtime the way `create` resolves it: an identifier, a name, a version or `latest`, one
+    // that runs the device type (a bare `27.2` is the general iOS 27.2, #4200).
+    let rt = sim_core::device::pick_runtime(
+        &runtimes,
+        need_str(p, "runtime")?,
+        super::ios_family(dt.form_factor),
+        dt.form_factor,
+        Some(&dt.identifier),
+    )?
+    .clone();
     let _building = reg::hold_build(&state, lock_deadline(), &crate::progress::call_canceled)?;
     let now = reg::read(&state)?;
     // The golden this one replaces stays, record and device, until the new one has settled and
@@ -491,24 +491,5 @@ mod tests {
         for bad in [json!(0), json!(101), json!("4"), json!(-1)] {
             assert!(count(&json!({"count": bad})).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_runtime_is_found_by_identifier_before_name() {
-        let rt = |id: &str, name: &str, build: &str, available: bool| RuntimeInfo {
-            identifier: id.into(),
-            name: name.into(),
-            version: "27.2".into(),
-            build: build.into(),
-            available,
-            platform: sim_core::platform::Platform::Ios,
-            availability_error: None,
-            availability_fix: None,
-            supported_device_types: Vec::new(),
-        };
-        let list = [rt("beta.iOS-27-2", "iOS 27.2", "24B1", true), rt("com.apple.iOS-27-2", "iOS 27.2", "24B8117", true)];
-        assert_eq!(runtime(&list, "COM.APPLE.iOS-27-2").map(|r| r.build.as_str()), Ok("24B8117"));
-        assert_eq!(runtime(&list, "iOS 27.2").map(|r| r.build.as_str()), Ok("24B1"), "the first by name");
-        assert!(runtime(&[rt("x", "iOS 26.0", "1", false)], "x").is_err(), "an unusable runtime isn't one");
     }
 }

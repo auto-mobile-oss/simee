@@ -72,10 +72,61 @@ fn choose(mode: &str) -> Option<GpuChoice> {
 /// `config.ini` (and any name this doesn't know) keeps the default, the host renderer; only the
 /// flag asks for software rendering that way.
 pub fn resolve(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
-    resolve_on(flag, config_mode, cfg!(target_os = "macos"))
+    resolve_on(flag, config_mode, System::host())
 }
 
-fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, macos: bool) -> GpuChoice {
+/// The host a boot runs on: the mode table differs per system, and passing it keeps every row
+/// testable on any host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum System {
+    MacOs,
+    Linux,
+    Other,
+}
+
+impl System {
+    pub const fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Notice on Linux when a software mode other than lavapipe runs SwiftShader: the SDK's lavapipe
+/// crashes `emu` around the end of boot there (#4033), so only `lavapipe` itself runs it.
+pub const LINUX_SOFTWARE_NOTICE: &str = "emu: on Linux hosts this mode runs SwiftShader; only -gpu lavapipe (or \
+     hw.gpu.mode=lavapipe) runs lavapipe, which can crash late in boot (#4033)";
+
+/// Notice on Linux for `host`: there is no host GPU backend there yet.
+pub const LINUX_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running SwiftShader \
+     (-gpu-driver names a Vulkan driver)";
+
+/// Linux's table: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
+/// every other software mode do too, with a notice.
+fn linux(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
+    let mode = match flag {
+        Some(f) => Some(f),
+        None => config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()),
+    };
+    let swift = |notice| GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice };
+    match mode {
+        Some("lavapipe") => GpuChoice { backend: Backend::Lavapipe, guest_fallback: false, notice: None },
+        None | Some("auto" | "swiftshader" | "swiftshader_indirect") => swift(None),
+        Some("host") => swift(Some(LINUX_HOST_NOTICE)),
+        Some(_) => swift(Some(LINUX_SOFTWARE_NOTICE)),
+    }
+}
+
+/// [`resolve`] for `system`, so every system's table is testable on any host.
+pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System) -> GpuChoice {
+    if system == System::Linux {
+        return linux(flag, config_mode);
+    }
+    let macos = system == System::MacOs;
     let host = GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None };
     let choice = match flag {
         Some(f) => choose(f).unwrap_or(host),
@@ -159,19 +210,25 @@ mod tests {
 
     #[test]
     fn modes_map_to_backends() {
-        let b = |m| resolve_on(Some(m), None, false).backend;
+        let b = |m| resolve_on(Some(m), None, System::Other).backend;
         assert_eq!(b("host"), Backend::Host);
         assert_eq!(b("swiftshader_indirect"), Backend::SwiftShader);
         assert_eq!(b("lavapipe"), Backend::Lavapipe);
         assert_eq!(b("swangle"), Backend::Lavapipe);
-        assert!(!resolve(Some("lavapipe"), None).guest_fallback);
+        assert!(!resolve_on(Some("lavapipe"), None, System::Other).guest_fallback);
     }
 
     #[test]
     fn guest_and_software_use_lavapipe_with_the_notice() {
         for m in ["guest", "software"] {
-            assert_eq!(resolve(Some(m), None), GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None });
-            assert_eq!(resolve(None, Some(m)), GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None });
+            assert_eq!(
+                resolve_on(Some(m), None, System::Other),
+                GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None }
+            );
+            assert_eq!(
+                resolve_on(None, Some(m), System::Other),
+                GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None }
+            );
         }
     }
 
@@ -181,16 +238,22 @@ mod tests {
     #[test]
     fn off_and_none_use_lavapipe_like_stock() {
         for m in ["off", "none"] {
-            assert_eq!(resolve(Some(m), None), GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None });
-            assert_eq!(resolve_on(Some(m), None, true), resolve_on(Some(m), None, false));
+            assert_eq!(
+                resolve_on(Some(m), None, System::Other),
+                GpuChoice { backend: Backend::Lavapipe, guest_fallback: true, notice: None }
+            );
+            assert_eq!(resolve_on(Some(m), None, System::MacOs), resolve_on(Some(m), None, System::Other));
         }
     }
 
     #[test]
     fn flag_beats_config() {
-        assert_eq!(resolve(Some("host"), Some("guest")), GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None });
-        assert_eq!(resolve_on(Some("swiftshader"), Some("software"), false).backend, Backend::SwiftShader);
-        assert_eq!(resolve(Some("off"), Some("auto")).backend, Backend::Lavapipe);
+        assert_eq!(
+            resolve_on(Some("host"), Some("guest"), System::Other),
+            GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None }
+        );
+        assert_eq!(resolve_on(Some("swiftshader"), Some("software"), System::Other).backend, Backend::SwiftShader);
+        assert_eq!(resolve_on(Some("off"), Some("auto"), System::Other).backend, Backend::Lavapipe);
     }
 
     #[test]
@@ -205,33 +268,64 @@ mod tests {
     #[test]
     fn config_swiftshader_falls_back_to_lavapipe_on_macos_with_a_notice() {
         for m in ["swiftshader", "swiftshader_indirect"] {
-            let c = resolve_on(None, Some(m), true);
+            let c = resolve_on(None, Some(m), System::MacOs);
             assert_eq!(c.backend, Backend::Lavapipe, "{m}");
             assert!(c.notice.is_some_and(|n| n.contains("lavapipe")), "{m}");
-            let c = resolve_on(Some(m), None, true);
+            let c = resolve_on(Some(m), None, System::MacOs);
             assert_eq!(c.backend, Backend::Lavapipe, "a flag that slipped past parse_flag never reaches the ICD");
             assert!(c.notice.is_some());
             // Elsewhere SwiftShader is unchanged.
-            assert_eq!(resolve_on(None, Some(m), false), GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None });
+            assert_eq!(
+                resolve_on(None, Some(m), System::Other),
+                GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None }
+            );
         }
     }
 
     #[test]
     fn other_modes_are_the_same_on_macos() {
         for m in MODES.iter().filter(|m| !m.starts_with("swiftshader")) {
-            assert_eq!(resolve_on(Some(m), None, true), resolve_on(Some(m), None, false), "{m}");
-            assert_eq!(resolve_on(None, Some(m), true), resolve_on(None, Some(m), false), "{m}");
+            assert_eq!(resolve_on(Some(m), None, System::MacOs), resolve_on(Some(m), None, System::Other), "{m}");
+            assert_eq!(resolve_on(None, Some(m), System::MacOs), resolve_on(None, Some(m), System::Other), "{m}");
             assert!(parse_flag_on(m, true).is_ok(), "{m}");
-            assert!(resolve_on(Some(m), None, true).notice.is_none(), "{m}");
+            assert!(resolve_on(Some(m), None, System::MacOs).notice.is_none(), "{m}");
         }
+    }
+
+    #[test]
+    fn linux_runs_lavapipe_only_when_asked_and_swiftshader_otherwise() {
+        let on = |f, c| resolve_on(f, c, System::Linux);
+        let swift = |notice| GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice };
+        let lavapipe = GpuChoice { backend: Backend::Lavapipe, guest_fallback: false, notice: None };
+        assert_eq!(on(Some("lavapipe"), None), lavapipe);
+        assert_eq!(on(None, Some("lavapipe")), lavapipe, "hw.gpu.mode counts");
+        assert_eq!(on(Some("swiftshader"), Some("lavapipe")), swift(None), "the flag wins");
+        assert_eq!(on(Some("lavapipe"), Some("auto")), lavapipe);
+        for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto")), (Some("swiftshader_indirect"), None)] {
+            assert_eq!(on(f, c), swift(None), "{f:?} {c:?}");
+        }
+        assert_eq!(on(Some("host"), None), swift(Some(LINUX_HOST_NOTICE)));
+        assert_eq!(on(None, Some("host")), swift(Some(LINUX_HOST_NOTICE)));
+        for m in ["software", "swangle", "angle_indirect", "guest", "off", "none"] {
+            assert_eq!(on(Some(m), None), swift(Some(LINUX_SOFTWARE_NOTICE)), "-gpu {m}");
+        }
+        for m in ["software", "swangle", "angle_indirect", "guest"] {
+            assert_eq!(on(None, Some(m)), swift(Some(LINUX_SOFTWARE_NOTICE)), "hw.gpu.mode={m}");
+        }
+        // In config.ini `off` and `none` keep the default, as on every system.
+        assert_eq!(on(None, Some("off")), swift(None));
+        assert_eq!(on(None, Some("mesa")), swift(None));
+        assert!(!LINUX_SOFTWARE_NOTICE.contains('\n') && !LINUX_HOST_NOTICE.contains('\n'));
     }
 
     #[test]
     fn default_is_unchanged() {
         let host = GpuChoice { backend: Backend::Host, guest_fallback: false, notice: None };
-        assert_eq!(resolve(None, None), host);
-        assert_eq!(resolve(None, Some("auto")), host);
-        assert_eq!(resolve(None, Some("off")), host);
-        assert_eq!(resolve(None, Some("mesa")), host);
+        for system in [System::MacOs, System::Other] {
+            assert_eq!(resolve_on(None, None, system), host);
+            assert_eq!(resolve_on(None, Some("auto"), system), host);
+            assert_eq!(resolve_on(None, Some("off"), system), host);
+            assert_eq!(resolve_on(None, Some("mesa"), system), host);
+        }
     }
 }

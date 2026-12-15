@@ -1209,13 +1209,54 @@ at most ten per run, and removes the label. It doesn't update the branch itself:
 workflow's token starts no CI, and the repository has no App token. Both run
 `scripts/ci/stale_base.py` (`python3 -I`), tested by `scripts/ci/test-stale-base.sh` (#4217).
 
+## Running one job at a commit
+
+Bisecting a red main needs one job at one commit, without a push. `ci-dispatch.yml` runs any job
+of `ci.yml`, `windows.yml` or a `post-merge-*.yml` workflow that way, by `repository_dispatch`
+(Contents write, which an agent session has) or its "Run workflow" button (`workflow`, `jobs`, `ref`):
+
+```bash
+scripts/ci/dispatch.sh ci linux <sha>            # only `linux`, at <sha>
+scripts/ci/dispatch.sh windows windows <branch>
+scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
+```
+
+`jobs` is a comma list of job ids, no spaces (empty or `all`: every job); `ref` is a branch, tag or
+commit (default: the workflow's ref). The run summary names the workflow, jobs and ref.
+
+- **It never writes the required `ci-ok`.** `ci-dispatch.yml` calls the workflow (`workflow_call`,
+  inputs `jobs` and `ref`) instead of triggering it, so every check is named for its caller:
+  `dispatch-ci / linux`, `dispatch-ci / ci-ok`. A dispatch can therefore run any subset, at any
+  ref, on a pull request's branch or on main, without replacing that commit's real `ci-ok` (a
+  skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has
+  no `workflow_dispatch` or `repository_dispatch` trigger (a plain "Run workflow" on it would write
+  `ci-ok` on the branch's head); `jobs=all` here is its "Run workflow".
+- **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
+  (the others read their outputs).
+- **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
+  job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
+  unknown job id (it lists the known ones) and a run that matched no job.
+- A dispatched run has a group of its own (`ci-<run id>`), so it never cancels or waits for main's
+  run, and it saves no cache. `dispatch-ci` holds `actions: write` and `issues: write` only because a
+  called job can't ask for more than its caller, and GitHub checks that statically (`cache-usage` and
+  `nightly-red` have them, and run on pushes and the schedule alone); `test-dispatch.sh` checks that
+  its permissions cover every called job's.
+- A dispatch runs the default branch's workflow files on the ref's tree, so a commit older than a
+  script one of them calls fails at that step. For those, push a branch at the commit and use the
+  workflow's own "Run workflow" with that branch selected: it runs the branch's workflow file.
+- Pull-request, merge-queue, push and nightly runs are unchanged: the filters are true for them.
+- On a push to main, `ci-ok`'s summary (`scripts/ci/main-range.sh`) lists the merges the run
+  covers (the previous finished main run's SHA to this one, a coalesced run covers several), that
+  run's verdict, any earlier run still going or cancelled, and the `dispatch.sh` commands that
+  bisect it. It is advisory and never changes `ci-ok`'s result.
+
 ## CI cache
 
 The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the least recently used
 entries, and a pull request then restores an older `rust-cache` entry or none and rebuilds its
 dependencies (#1768). The rules:
 
-- One job saves each `shared-key`, and only on main (`save-if`). Every other job that reads the key
+- One job saves each `shared-key`, and only on main (`save-if`; never a dispatched run). Every other job that reads the key
   sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a

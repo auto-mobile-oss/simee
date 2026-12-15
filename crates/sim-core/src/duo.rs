@@ -98,6 +98,19 @@ impl Display {
     }
 }
 
+/// Whether the device type `device_type_id` has the built-in screen `which` names: `outer` and
+/// `inner` are an iPhone Duo's two, so any other device type is refused them, as Android refuses a
+/// display its device lacks. The main screen and CarPlay's (checked apart) pass.
+pub fn check_builtin(which: Display, device_type_id: &str) -> Result<(), String> {
+    match which {
+        Display::Builtin(screen) if !folds(device_type_id) => {
+            let name = screen.as_str();
+            Err(format!("display={name} is an iPhone Duo's {name} screen; this device has one built-in screen (use `main`)"))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The screen in use given whether each of a two-screen device's screens shows anything: the
 /// inner one when only it is lit, else the outer one (folded, booting, or both black).
 pub fn active(outer_lit: bool, inner_lit: bool) -> Screen {
@@ -1248,6 +1261,20 @@ fn angle_in(line: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_second_built_in_screen_is_the_duo_s_alone() {
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let phone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        for which in [Display::Builtin(Screen::Outer), Display::Builtin(Screen::Inner)] {
+            assert_eq!(check_builtin(which, duo), Ok(()));
+            let e = check_builtin(which, phone).expect_err("one screen");
+            assert!(e.contains("this device has one built-in screen"), "{e}");
+        }
+        assert!(check_builtin(Display::Builtin(Screen::Outer), phone).expect_err("outer").starts_with("display=outer"));
+        assert_eq!(check_builtin(Display::Active, phone), Ok(()));
+        assert_eq!(check_builtin(Display::CarPlay, phone), Ok(()));
+    }
+
     use std::time::{Duration, Instant};
 
     #[test]

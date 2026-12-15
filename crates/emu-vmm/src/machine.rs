@@ -475,6 +475,8 @@ pub struct MachineConfig {
     pub touch_screen: bool,
     /// With `input`: a touchpad of this many units (`hw.touchpad0`).
     pub touchpad: Option<(u32, u32)>,
+    /// With `input`: a stylus device (`hw.stylus`).
+    pub stylus: bool,
     /// With `input`: the dual-mode mouse (Android XR headsets' `VirtioDualModeMouse`).
     pub dual_mode_mouse: bool,
     /// Android XR: the `qemud:xr_service` link (console `xr`).
@@ -889,8 +891,13 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
             slots[slots::TOUCHPAD as usize] = Some(Box::new(pad));
             ph
         });
+        let stylus = cfg.stylus.then(|| {
+            let (pen, sh) = Input::new(Kind::Stylus { width: w, height: h }, virtio::input::STYLUS_NAME);
+            slots[slots::STYLUS as usize] = Some(Box::new(pen));
+            sh
+        });
         if let Some(cb) = &cfg.on_input {
-            cb(Inputs { screen: (w, h), touch: th, keyboard: kh, rotary: rh, mouse, touchpad });
+            cb(Inputs { screen: (w, h), touch: th, keyboard: kh, rotary: rh, mouse, touchpad, stylus });
         }
     }
     if let Some(adb) = &cfg.adb {

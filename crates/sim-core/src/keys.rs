@@ -521,6 +521,45 @@ pub fn console_presses(scancodes: &[u16]) -> (Vec<String>, Vec<String>) {
     (down, up)
 }
 
+/// The HID keyboard usage (page 7) of an Android keycode, for the keys an iOS device's keyboard
+/// has: letters, digits, punctuation, Enter, Escape, Tab, Space, Delete, the arrows, paging and F1-F12.
+/// `None` for a key it has no usage for (HOME, POWER, VOLUME_UP: those are `button`s).
+pub fn hid_usage(code: u16) -> Option<u32> {
+    let code = u32::from(code);
+    Some(match code {
+        29..=54 => 0x04 + (code - 29),
+        8..=16 => 0x1e + (code - 8),
+        7 => 0x27,
+        66 => 0x28,
+        111 => 0x29,
+        67 => 0x2a,
+        61 => 0x2b,
+        62 => 0x2c,
+        69 => 0x2d,
+        70 => 0x2e,
+        71 => 0x2f,
+        72 => 0x30,
+        73 => 0x31,
+        74 => 0x33,
+        75 => 0x34,
+        68 => 0x35,
+        55 => 0x36,
+        56 => 0x37,
+        76 => 0x38,
+        131..=142 => 0x3a + (code - 131),
+        122 => 0x4a,
+        92 => 0x4b,
+        112 => 0x4c,
+        123 => 0x4d,
+        93 => 0x4e,
+        22 => 0x4f,
+        21 => 0x50,
+        20 => 0x51,
+        19 => 0x52,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +672,22 @@ mod tests {
         let (down, up) = console_presses(&[29, 46]);
         assert_eq!(down, ["event send EV_KEY:29:1", "event send EV_KEY:46:1"]);
         assert_eq!(up, ["event send EV_KEY:46:0", "event send EV_KEY:29:0"]);
+    }
+
+    #[test]
+    fn android_keys_map_to_hid_usages() {
+        let usage = |name: &str| hid_usage(keycode(name).expect(name));
+        assert_eq!(usage("ENTER"), Some(0x28));
+        assert_eq!(usage("KEYCODE_A"), Some(0x04));
+        assert_eq!(usage("Z"), Some(0x1d));
+        assert_eq!(usage("KEYCODE_1"), Some(0x1e));
+        assert_eq!(usage("KEYCODE_0"), Some(0x27));
+        assert_eq!(usage("ESCAPE"), Some(0x29));
+        assert_eq!(usage("DEL"), Some(0x2a));
+        assert_eq!(usage("F1"), Some(0x3a));
+        assert_eq!(usage("F12"), Some(0x45));
+        assert_eq!(usage("DPAD_UP"), Some(0x52));
+        assert_eq!(usage("HOME"), None);
+        assert_eq!(usage("VOLUME_UP"), None);
     }
 }
