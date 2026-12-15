@@ -62,6 +62,7 @@ def fail(request: Dict[str, Any], message: str) -> Dict[str, Any]:
     return {"id": request["id"], "ok": False, "error": message}
 
 
+@unittest.skipIf(sys.platform == "win32", "the fake server is a unix socket; the Windows pipe has no test yet")
 class ClientTests(unittest.TestCase):
     def serve(self, handler: Callable[[Dict[str, Any]], Any]) -> FakeServer:
         server = FakeServer(handler)
