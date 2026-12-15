@@ -3037,7 +3037,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // (`swipe` and `touch`; #943).
         "tap" => {
             crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
-            play_on(input, udid, p, &tap_samples(p, TAP_HOLD)?, None)
+            play_checked(input, udid, p, &tap_samples(p, TAP_HOLD)?, None, true)
         }
         "swipe" => {
             crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
@@ -3139,18 +3139,53 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             )
         }
         "key" => {
-            if p.get("android_keycode").is_some_and(|v| !v.is_null()) {
-                return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`".into());
-            }
             crate::backend::refuse_on_bypass("key", p, "on iOS")?;
-            refuse_android_key_params(p)?;
-            let usage = opt_u64(p, "usage").ok_or("missing number parameter `usage`")? as u32;
+            let usage = key_usage(p)?;
             let keys = [KeyEvent { usage, direction: Direction::Down }, KeyEvent { usage, direction: Direction::Up }];
             null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))
         }
         "repair_input" => input.repair_input(udid),
         other => Err(format!("`{other}` isn't an input method")),
     }
+}
+
+/// A `display` the device lacks is refused, as Android refuses one: `outer` and `inner` are an
+/// iPhone Duo's, and CarPlay's screen is an iPhone's (#4191).
+fn refuse_absent_display(s: &mut Session, p: &Value) -> Result<(), String> {
+    let which = display(p)?;
+    if which == duo::Display::Active {
+        return Ok(());
+    }
+    let info = s.device(p)?.info();
+    duo::check_builtin(which, &info.device_type_id)?;
+    if which == duo::Display::CarPlay {
+        sim_core::carplay::device_plan(&info).map_err(|e| format!("display=carplay: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The HID usage `key` presses: `usage` (16 bits within a page), or the one key an Android
+/// keycode name (`ENTER`, `KEYCODE_A`) stands for on a keyboard, so a key name works on both
+/// platforms. A number, a combination and a key without a keyboard usage stay Android's.
+fn key_usage(p: &Value) -> Result<u32, String> {
+    let name = match p.get("android_keycode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if !name.contains('+') && !name.trim().chars().all(|c| c.is_ascii_digit()) => Some(name),
+        Some(_) => {
+            return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`, or by a key name such as ENTER".into());
+        }
+    };
+    if let Some(name) = name {
+        if p.get("usage").is_some_and(|v| !v.is_null()) {
+            return Err("give `usage` (a HID usage) or a key name, not both".into());
+        }
+        refuse_android_key_params(p)?;
+        let code = sim_core::keys::keycode(name)?;
+        return sim_core::keys::hid_usage(code)
+            .ok_or_else(|| format!("`{name}` has no key on an iOS keyboard (`button` presses the device's own buttons)"));
+    }
+    refuse_android_key_params(p)?;
+    sim_core::input_check::hid_usage(opt_u64(p, "usage").ok_or("missing number parameter `usage`")?)
 }
 
 /// `key` on iOS presses a HID `usage` once: `modifiers`, `long_press` and `hold_ms` belong to
@@ -3741,15 +3776,41 @@ fn paced(samples: &[Sample], send: impl FnMut(&Sample) -> Result<(), String>) ->
 /// Duo's inner screen when it is unfolded), an iPhone Duo's `outer` or `inner` one, or the CarPlay
 /// screen; with an `edge`, as a touch that comes in from that edge of the device's screen.
 fn play_on(input: &mut Input, udid: &str, p: &Value, samples: &[Sample], edge: Option<ScreenEdge>) -> Result<Value, String> {
+    play_checked(input, udid, p, samples, edge, false)
+}
+
+/// [`play_on`], refusing first any sample off the screen when `on_screen` (`tap`: a swipe may
+/// start or end past an edge, a tap there lands on nothing; #4191).
+fn play_checked(
+    input: &mut Input,
+    udid: &str,
+    p: &Value,
+    samples: &[Sample],
+    edge: Option<ScreenEdge>,
+    on_screen: bool,
+) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     let carplay = which == duo::Display::CarPlay;
     if carplay && edge.is_some() {
         return Err("`edge` is for the device's own screen, not CarPlay's".into());
     }
     let car = if carplay { input.carplay_screen(udid)? } else { Size::new(0.0, 0.0) };
+    let within = |size: Size| {
+        if !on_screen {
+            return Ok(());
+        }
+        samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, size.width, size.height))
+    };
     let played = input.run_on(udid, (!carplay).then_some(which), panel, |hid, screen| match screen {
-        Some(screen) => play(hid, screen.facing(panel), samples, edge),
-        None => paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err)),
+        Some(screen) => {
+            let screen = screen.facing(panel);
+            within(screen.size())?;
+            play(hid, screen, samples, edge)
+        }
+        None => {
+            within(car)?;
+            paced(samples, |s| hid.carplay_touch(car.normalize(s.point), s.phase).map_err(err))
+        }
     });
     played.map(|()| Value::Null)
 }
@@ -4535,7 +4596,9 @@ pub(crate) fn boot_plan_text(p: &Value, many: bool) -> Result<String, String> {
 
 /// `logs`' window, predicate and whether it answers from the device's stream (`stream`, default false).
 pub(crate) fn log_options(p: &Value) -> Result<(&str, Option<&str>, bool), String> {
-    Ok((str_param(p, "last").unwrap_or("1m"), str_param(p, "predicate"), opt_bool(p, "stream")?.unwrap_or(false)))
+    let last = str_param(p, "last").unwrap_or("1m");
+    sim_core::input_check::last_window(last)?;
+    Ok((last, str_param(p, "predicate"), opt_bool(p, "stream")?.unwrap_or(false)))
 }
 
 /// How long a memory tool may run (`timeout_s`, default [`crate::memtools::DEFAULT_TIMEOUT`]).
@@ -5444,6 +5507,9 @@ fn explained(mut runtimes: Vec<sim_core::device::RuntimeInfo>, detail: bool) -> 
 /// Dispatches one device method.
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     let ok = |r: sim_coresim::Result<()>| r.map(|()| Value::Null).map_err(err);
+    if (INPUT_METHODS.contains(&method) || matches!(method, "screen" | "screenshot")) && p.get("display").is_some_and(|v| !v.is_null()) {
+        refuse_absent_display(s, p)?;
+    }
     match method {
         "devices" => {
             let booted = p.get("booted").and_then(Value::as_bool).unwrap_or(false);
@@ -5985,7 +6051,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": true, "changed": false, "prior": null, "backend_used": "native",
                 "note": "a simulator never locks itself: SpringBoard's idle timer doesn't run on one, so it stays awake already"}))
         }
-        "location" => ok(s.device(p)?.set_location(need_f64(p, "latitude")?, need_f64(p, "longitude")?)),
+        "location" => {
+            let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
+            sim_core::input_check::location(latitude, longitude)?;
+            ok(s.device(p)?.set_location(latitude, longitude))
+        }
         // Two backends (#2428): native is CoreSimulator's privacy calls, stock is `simctl privacy`;
         // both read back from the device's TCC.db and locationd's plist.
         "privacy" => crate::backend::run(
@@ -6015,14 +6085,19 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     None => Ok(None),
                 }
             };
-            let bars = |key: &str| opt_u64(p, key).unwrap_or(3);
+            let check = |key: &str, max: u64, default: u64| sim_core::input_check::bounded(p, key, max, default);
+            let (wifi_bars, cellular_bars, battery_level) =
+                (check("wifi_bars", 3, 3)?, check("cellular_bars", 4, 3)?, check("battery_level", 100, 100)?);
+            if let Some(time) = str_param(p, "time") {
+                sim_core::input_check::status_time(time)?;
+            }
             let overrides = StatusBar {
                 time: str_param(p, "time").map(str::to_owned),
                 data_network: pick("data_network", debug::DATA_NETWORKS)?,
-                wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, bars("wifi_bars"))),
-                cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, bars("cellular_bars"))),
+                wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, wifi_bars)),
+                cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, cellular_bars)),
                 operator: str_param(p, "operator").map(str::to_owned),
-                battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, opt_u64(p, "battery_level").unwrap_or(100))),
+                battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, battery_level)),
             };
             ok(s.device(p)?.override_status_bar(&overrides))
         }
@@ -6093,11 +6168,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let dir = crate::device_reset::default_dir("ios")?;
             crate::device_reset::run(&IosResetTarget(&d), "ios", &d.udid(), &dir, p)
         }
-        "memory_warning" => ok(s.device(p)?.memory_warning()),
+        "memory_warning" => {
+            let d = s.device(p)?;
+            d.memory_warning().map_err(err)?;
+            // The warning is the device's: an app can't be singled out, so say so (#4191).
+            Ok(match str_param(p, "bundle_id") {
+                Some(bundle) => {
+                    json!({"scope": "device", "note": format!("iOS posts the memory warning to the whole device; `bundle_id` {bundle} did not narrow it")})
+                }
+                None => Value::Null,
+            })
+        }
         "notify" => {
             let d = s.device(p)?;
-            let name = need_str(p, "name")?;
-            if let Some(state) = opt_u64(p, "state") {
+            let name = sim_core::input_check::notification_name(need_str(p, "name")?)?;
+            if let Some(state) = sim_core::input_check::notification_state(p)? {
                 d.set_notification_state(name, state).map_err(err)?;
             }
             ok(d.post_notification(name))
@@ -6160,7 +6245,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // `pid`, or the running app `bundle_id` names, as help says (scripts/e2e-harness.sh found it refused).
             let tree = device_tree(&s.device(p)?.info().udid)?;
             let pid = app_pid(&tree, p)?;
-            let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
+            let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Darwin)?;
             kill_in(&tree, i64::from(pid), signal)
         }
         "connections" => {
@@ -6700,6 +6785,32 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {
+        use serde_json::json;
+        assert_eq!(super::key_usage(&json!({"usage": 40})), Ok(0x28));
+        assert_eq!(super::key_usage(&json!({"android_keycode": "ENTER"})), Ok(0x28));
+        assert_eq!(super::key_usage(&json!({"android_keycode": "KEYCODE_A"})), Ok(0x04));
+        let e = super::key_usage(&json!({"usage": 99999})).expect_err("17 bits");
+        assert!(e.contains("16 bits"), "{e}");
+        for bad in [json!({"android_keycode": 66}), json!({"android_keycode": "CTRL+C"})] {
+            assert!(super::key_usage(&bad).expect_err("android's").contains("`android_keycode` is Android only"), "{bad}");
+        }
+        assert!(super::key_usage(&json!({"android_keycode": "HOME"})).expect_err("a button").contains("no key on an iOS keyboard"));
+        assert!(super::key_usage(&json!({"android_keycode": "ENTER", "usage": 40})).is_err());
+        assert!(super::key_usage(&json!({"android_keycode": "ENTER", "long_press": true})).is_err());
+        assert!(super::key_usage(&json!({})).is_err());
+    }
+
+    #[test]
+    fn logs_refuse_a_last_that_is_no_window() {
+        use serde_json::json;
+        assert_eq!(super::log_options(&json!({"last": "5m"})).map(|o| o.0), Ok("5m"));
+        assert_eq!(super::log_options(&json!({})).map(|o| o.0), Ok("1m"));
+        let e = super::log_options(&json!({"last": "banana"})).expect_err("banana");
+        assert!(e.contains("<n>s, <n>m, <n>h or <n>d"), "{e}");
+    }
+
     #[test]
     fn open_url_without_a_target_app_names_none_and_never_reads_or_waits() {
         // `route: auto` (or none) has no app to wait for: no app, no read, no pause (the front app
