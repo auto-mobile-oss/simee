@@ -435,13 +435,16 @@ fn defaults_read_and_write_work_as_before_with_a_deprecation_warning() {
         (
             "defaults_write",
             "device, domain, key, value, type?, set?",
-            "Deprecated, removed next release: use `prefs_write`. Write a preference (type: string|int|float|bool)"
+            "Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool)"
         )
     );
     for (m, new) in [("defaults_read", "prefs_read"), ("defaults_write", "prefs_write")] {
         let warning = crate::deprecation(m).expect("deprecated");
         assert!(warning.contains("deprecated") && warning.contains(new), "{warning}");
     }
+    // The pointer says how the arguments map: `prefs_write` names the domain as `store`, not `domain`.
+    let pointer = crate::deprecation("defaults_write").expect("deprecated");
+    assert!(pointer.contains("`store`") && pointer.contains("`domain`") && pointer.contains("`type`"), "{pointer}");
     assert_eq!(crate::deprecation("prefs_read"), None);
     // The wire reply carries it beside the result, and only for these methods.
     let mut out = Vec::new();

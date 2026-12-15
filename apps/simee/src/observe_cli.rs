@@ -273,6 +273,11 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    // A refusal (`accepted: false`) is printed above and ends the command nonzero, for a script's `&&` (#4190).
+    if answer["accepted"] == false {
+        let why = ["error", "reason", "note"].iter().find_map(|k| answer[*k].as_str()).unwrap_or("the action was not accepted");
+        bail!("act refused: {why}");
+    }
     Ok(())
 }
 
@@ -552,6 +557,11 @@ mod tests {
         s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
         assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
         assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
+        // A refusal is printed, then fails the command (#4190); a result with no `accepted` field doesn't.
+        let mut s = Script::new(vec![Ok(json!({"accepted": false, "reason": "covered by another view"})), Ok(json!({"offered": true}))]);
+        let e = s.run(&["act", "pixel", "3", "k", "click"]).expect_err("refused").to_string();
+        assert_eq!(e, "act refused: covered by another view");
+        s.run(&["act", "pixel", "3", "k", "click"]).expect("no accepted field is no refusal");
         // iOS's text edits (#2434) take `backend`.
         let mut s = Script::new(vec![Ok(json!({"accepted": true, "value": "wifi", "verified": true}))]);
         s.run(&["act", "iphone", "3", "k", "append_text", "--text", "fi", "--backend", "native"]).expect("append");
