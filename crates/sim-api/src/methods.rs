@@ -1394,7 +1394,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
          with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
-         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
+         screen scrolls as a trackpad does instead, with the pointer moved to (x, y); an iPhone's strokes stay above a shown \
+         software keyboard (a point on it moves up), so none is swipe-typed, when the device's UI reader is running (an \
+         observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
     ),
     (
         "pinch",
@@ -2506,15 +2508,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // The software keyboard (#2436): AutoMobile reads and closes it around text entry.
     (
         "keyboard",
-        "device, hide?, backend?(auto|native|stock); iOS: set?",
+        "device, hide?, wait_ms?, backend?(auto|native|stock); iOS: set?",
         "The software keyboard: {shown, type (text|number|decimal|phone|email|url|datetime), return_key (return, go, \
          search, send, done, next...), return_label, window}, as observe frames give it (docs/observe.md \"Keyboard\"); with \
-         no keyboard shown every field but shown is null. hide: true hides a shown keyboard first and waits up to 2 s for it \
+         no keyboard shown every field but shown is null. wait_ms (0-10000, default 0) reads again until a keyboard comes \
+         up or that long passes, as right after a tap focuses a field (it animates in over a few hundred ms). hide: true hides a shown keyboard first and waits up to 2 s for it \
          to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
          observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
-         the reader's global Back, iOS with a hardware key (F13), which puts the software keyboard down only while the \
-         hardware keyboard is connected (the default) and keeps it down until hardware_keyboard {on: false} (the result \
-         carries a `warning` saying so; a later field then reads shown: false). Android's Back as hide reads first, so a keyboard \
+         the reader's global Back, iOS by connecting the hardware keyboard and pressing a hardware key (F13), which puts the \
+         software keyboard down whichever mode the simulator was in and keeps it down until hardware_keyboard {on: false} \
+         (the result carries a `warning` and `hardware_keyboard` saying it connected the hardware keyboard, which it assumes was disconnected since the software keyboard was up; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
          already gone is not Backed, but one that goes between the read and the Back lets Back reach the app. \
          Android's stock path is `adb shell dumpsys input_method` (mInputShown and the served field's inputType and \
          imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
@@ -2524,7 +2527,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
         "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
-         before anything is sent when no keyboard is shown, or when the keyboard's return key is another action (a field \
+         (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field \
          whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
          keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
          reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
@@ -2534,8 +2537,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read \
          (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
          over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \
-         hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}, and \
-         an ime_action refusal for a hidden keyboard says so); it has no stock path",
+         hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}). \
+         With the software keyboard down (after `type`'s hardware keys or a hide), iOS reads again for 0.6 s (a keyboard just tapped up is still coming); \
+         if it stays down and a text field has focus, the hardware keyboard is taken to be connected (simee can't read it): \
+         it is disconnected to bring the keyboard up (waiting up to 2 s), acted on as above, and connected again, \
+         answering software_keyboard: \"brought up\" and hardware_keyboard saying it was connected again; with no focused field \
+         nothing is touched and the call is refused. Every iOS answer says in `hardware_keyboard` whether the call changed the \
+         connection (left as found, or connected). It has \
+         no stock path",
     ),
     (
         "system_alert",
@@ -6050,6 +6059,14 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         let avds: Vec<String> = s.android.backend().devices().into_iter().map(|d| d.udid).collect();
                         sim_core::device::checked_name(need_str(&p, "name")?, "", [], avds.iter().map(String::as_str))?;
                     }
+                    if m == "scroll" {
+                        if let Some(o) = p.as_object_mut() {
+                            o.remove(crate::keyboard::KEYBOARD_TOP);
+                        }
+                        if let Some(top) = ios_keyboard_top(s, &p) {
+                            p[crate::keyboard::KEYBOARD_TOP] = json!(top);
+                        }
+                    }
                     let result = crate::ios::call(&mut s.ios, m, &p);
                     note_input(s, platform, need_str(&p, "device")?, m, result)
                 }
@@ -6061,6 +6078,25 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         other => Err(format!("unknown method `{other}`; call `help`")),
     }
+}
+
+/// A shown software keyboard's top on the iOS device `p` names (resolved), for an iOS `scroll` on
+/// its own screen to stay above (#4198): read through the device's UI reader only when it is
+/// already running (an `observe`, `keyboard` or `ime_action` started it), so a scroll never pays
+/// for starting it. `None` with no keyboard shown, the reader not running, or a read that failed.
+fn ios_keyboard_top(s: &mut Session, p: &Value) -> Option<i64> {
+    let display = str_param(p, "display");
+    if !matches!(display, None | Some("main" | "active")) || p.get("panel").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let udid = str_param(p, "device")?.to_owned();
+    s.observe.ios.use_set(s.ios.set().ok()?);
+    let reader = s.observe.reader(Platform::Ios);
+    if reader.running(&udid) != Ok(true) {
+        return None;
+    }
+    let frame = reader.observe(&udid, crate::observe::Automation::Default).ok()?;
+    sim_a11y::keyboard::top(&frame)
 }
 
 /// Passes `result` through, first noting a successful input method (any in the catalog's input

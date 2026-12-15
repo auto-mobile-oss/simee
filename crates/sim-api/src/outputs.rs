@@ -1087,12 +1087,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
-            hidden?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            hidden?: boolean, warning?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "ime_action",
-        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
-            fallback_reason?: string}"#,
+        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
+            software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "system_alert",

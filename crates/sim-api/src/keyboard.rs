@@ -41,6 +41,11 @@ fn hide_within() -> std::time::Duration {
 use crate::observe::{Automation, Reader};
 use crate::params::{opt_bool, str_param};
 
+/// The parameter the dispatcher sets on an iOS `scroll` to a shown software keyboard's top, in
+/// screen pixels, from the device's running UI reader (`sim_a11y::keyboard::top`, #4198), for its
+/// strokes to stay above. Not a caller's parameter: the dispatcher drops one a caller sends.
+pub(crate) const KEYBOARD_TOP: &str = "_keyboard_top";
+
 /// The methods this module serves.
 pub(crate) const METHODS: &[&str] = &["keyboard", "ime_action"];
 
@@ -51,18 +56,42 @@ pub(crate) fn is_method(method: &str) -> bool {
 /// What one call asks for, read before either path runs so both refuse a bad request alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
-    /// `keyboard`, hiding it first when `hide` is true.
-    State { hide: bool },
+    /// `keyboard`, waiting up to `wait_ms` for one to come up first, and hiding it when `hide` is true.
+    State { hide: bool, wait_ms: u64 },
     /// `ime_action`.
     Action(ImeAction),
 }
 
 fn request(method: &str, p: &Value) -> Result<Request, String> {
     match method {
-        "keyboard" => Ok(Request::State { hide: opt_bool(p, "hide")?.unwrap_or(false) }),
+        "keyboard" => Ok(Request::State { hide: opt_bool(p, "hide")?.unwrap_or(false), wait_ms: wait_ms(p)? }),
         "ime_action" => Ok(Request::Action(ImeAction::parse(str_param(p, "action"))?)),
         other => Err(format!("`{other}` isn't a keyboard method")),
     }
+}
+
+/// The longest `keyboard`'s `wait_ms` waits.
+const MAX_WAIT_MS: u64 = 10_000;
+
+/// `keyboard`'s `wait_ms` (#4198): how long to wait for a keyboard to come up (it animates in a few
+/// hundred ms after a tap focuses a field); 0 when absent.
+fn wait_ms(p: &Value) -> Result<u64, String> {
+    match p.get("wait_ms") {
+        None | Some(Value::Null) => Ok(0),
+        Some(v) => v
+            .as_u64()
+            .filter(|ms| *ms <= MAX_WAIT_MS)
+            .ok_or_else(|| format!("invalid `wait_ms`: {v}; it takes a whole number of milliseconds from 0 to {MAX_WAIT_MS}")),
+    }
+}
+
+/// Reads `read` again, while `shown` says no keyboard, until one comes up or `wait_ms` passes: the
+/// last state (`before` itself when it was shown or there is no wait).
+fn wait_shown<K>(before: K, wait_ms: u64, mut read: impl FnMut() -> Result<K, String>, shown: impl Fn(&K) -> bool) -> Result<K, String> {
+    if wait_ms == 0 || shown(&before) {
+        return Ok(before);
+    }
+    Ok(wait_for(&mut read, &shown, std::time::Duration::from_millis(wait_ms))?.0)
 }
 
 /// What the native path needs beyond the reader: iOS's key presses and taps, through the iOS
@@ -72,6 +101,8 @@ pub(crate) trait Keys {
     fn press(&mut self, device: &str, usage: u16) -> Result<(), String>;
     /// Taps the screen pixel (`x`, `y`), as `tap` takes it.
     fn tap(&mut self, device: &str, x: f64, y: f64) -> Result<(), String>;
+    /// Connects (`on`) or disconnects the iOS device's hardware keyboard, as `hardware_keyboard` does.
+    fn hardware_keyboard(&mut self, device: &str, on: bool) -> Result<(), String>;
 }
 
 struct IosKeys<'a> {
@@ -94,6 +125,14 @@ impl Keys for IosKeys<'_> {
             p["set"] = set.clone();
         }
         crate::ios::call(self.ios, "tap", &p).map(drop)
+    }
+
+    fn hardware_keyboard(&mut self, device: &str, on: bool) -> Result<(), String> {
+        let mut p = json!({"device": device, "on": on});
+        if let Some(set) = &self.set {
+            p["set"] = set.clone();
+        }
+        crate::ios::call(self.ios, "hardware_keyboard", &p).map(drop)
     }
 }
 
@@ -192,16 +231,26 @@ fn state_json(k: &Keyboard) -> Value {
 
 /// Reads `read` again until it says the keyboard is gone or [`HIDE_WITHIN`] passes after `sent`
 /// (named in the error): the last state.
-fn wait_hidden<K>(mut read: impl FnMut() -> Result<K, String>, shown: impl Fn(&K) -> bool, sent: &str) -> Result<K, String> {
-    let within = hide_within();
+fn wait_hidden<K>(read: impl FnMut() -> Result<K, String>, shown: impl Fn(&K) -> bool, sent: &str) -> Result<K, String> {
+    let (now, gone) = wait_for(read, |k| !shown(k), hide_within())?;
+    if gone { Ok(now) } else { Err(format!("the keyboard is still shown {} ms after {sent}", hide_within().as_millis())) }
+}
+
+/// Reads `read` again until `done` says so or `within` passes: the last read, and whether it was
+/// done.
+fn wait_for<K>(
+    mut read: impl FnMut() -> Result<K, String>,
+    done: impl Fn(&K) -> bool,
+    within: std::time::Duration,
+) -> Result<(K, bool), String> {
     let deadline = Instant::now() + within;
     loop {
         let now = read()?;
-        if !shown(&now) {
-            return Ok(now);
+        if done(&now) {
+            return Ok((now, true));
         }
         if Instant::now() >= deadline {
-            return Err(format!("the keyboard is still shown {} ms after {sent}", within.as_millis()));
+            return Ok((now, false));
         }
         std::thread::sleep(POLL);
     }
@@ -219,6 +268,21 @@ struct Look {
     /// act reports it as a failure, so `auto` doesn't hand the call to stock, which would only
     /// read the same screen. A look that can't read at all fails instead, and stock may run.
     refusal: Option<String>,
+    /// iOS `ime_action` with the software keyboard down: the act disconnects the hardware keyboard
+    /// to bring it up, looks again, acts, and connects it again (#4198). A hardware key (a hide, or
+    /// `type`'s keys) leaves the simulator keeping the software keyboard down while the hardware
+    /// keyboard is connected, and only the software keyboard's return key can be checked.
+    bring_up: bool,
+}
+
+impl Look {
+    fn of(before: Keyboard) -> Look {
+        Look { before, focus: None, return_key_at: None, refusal: None, bring_up: false }
+    }
+
+    fn refused(before: Keyboard, why: String) -> Look {
+        Look { refusal: Some(why), ..Look::of(before) }
+    }
 }
 
 /// The native path's look: one observe read, and every refusal, before anything is sent, so `auto`
@@ -228,24 +292,15 @@ struct Look {
 /// through and answered as null.
 fn native_look(reader: &mut dyn Reader, platform: Platform, device: &str, req: Request) -> Result<Look, String> {
     let (before, frame) = read(reader, device, platform)?;
-    let Request::Action(action) = req else { return Ok(Look { before, focus: None, return_key_at: None, refusal: None }) };
-    if let Err(why) = soft::check(action, before.shown, before.return_key.as_deref()) {
-        let why = if platform == Platform::Ios && !before.shown { format!("{why}{IOS_HARDWARE_HINT}") } else { why };
-        return Ok(Look { before, focus: None, return_key_at: None, refusal: Some(why) });
+    let Request::Action(action) = req else { return Ok(Look::of(before)) };
+    if platform == Platform::Ios {
+        if !before.shown {
+            return Ok(Look { bring_up: true, ..Look::of(before) });
+        }
+        return Ok(ios_look(before, &frame, action));
     }
-    if platform != Platform::Android {
-        let return_key_at = match ios_return_key(&frame, &before) {
-            Some(key) if key.get("enabled").and_then(Value::as_bool) == Some(false) => {
-                let why = format!(
-                    "the keyboard's {} key is disabled (iOS turns it off while the field is empty, for example)",
-                    before.return_key.as_deref().unwrap_or("return")
-                );
-                return Ok(Look { before, focus: None, return_key_at: None, refusal: Some(why) });
-            }
-            Some(key) => center(key.get("bounds")),
-            None => None,
-        };
-        return Ok(Look { before, focus: None, return_key_at, refusal: None });
+    if let Err(why) = soft::check(action, before.shown, before.return_key.as_deref()) {
+        return Ok(Look::refused(before, why));
     }
     if before.return_key.is_none() {
         return Err("the keyboard doesn't name its return key (an IME that doesn't expose its keys, or a hardware keyboard in use), so the field's action can't be checked".into());
@@ -253,7 +308,27 @@ fn native_look(reader: &mut dyn Reader, platform: Platform, device: &str, req: R
     let focus = frame.get("focus").filter(|f| !f.is_null()).ok_or("the keyboard is shown but no node has input focus")?;
     let window = focus.get("window").and_then(Value::as_i64).ok_or("the frame's focus names no window")?;
     let key = focus.get("node").and_then(Value::as_str).ok_or("the frame's focus names no node")?;
-    Ok(Look { before, focus: Some((window, key.to_owned())), return_key_at: None, refusal: None })
+    Ok(Look { focus: Some((window, key.to_owned())), ..Look::of(before) })
+}
+
+/// iOS's look for an `ime_action` on a read whose keyboard is `before`: refused for another return
+/// key or a disabled one, else where its return key is, when the frame shows it.
+fn ios_look(before: Keyboard, frame: &Value, action: ImeAction) -> Look {
+    if let Err(why) = soft::check(action, before.shown, before.return_key.as_deref()) {
+        return Look::refused(before, why);
+    }
+    let return_key_at = match ios_return_key(frame, &before) {
+        Some(key) if key.get("enabled").and_then(Value::as_bool) == Some(false) => {
+            let why = format!(
+                "the keyboard's {} key is disabled (iOS turns it off while the field is empty, for example)",
+                before.return_key.as_deref().unwrap_or("return")
+            );
+            return Look::refused(before, why);
+        }
+        Some(key) => center(key.get("bounds")),
+        None => None,
+    };
+    Look { return_key_at, ..Look::of(before) }
 }
 
 /// iOS: the keyboard window's return key node: a key (`XCUIElementType` 20) labeled as the
@@ -294,8 +369,12 @@ fn native_act(
     }
     let before = look.before;
     match req {
-        Request::State { hide: false } => Ok(state_json(&before)),
-        Request::State { hide: true } => {
+        Request::State { hide, wait_ms } if !before.shown && wait_ms > 0 => {
+            let up = wait_shown(before, wait_ms, || read(reader, device, platform).map(|(k, _)| k), |k| k.shown)?;
+            native_act(reader, keys, platform, device, Request::State { hide, wait_ms: 0 }, Look::of(up))
+        }
+        Request::State { hide: false, .. } => Ok(state_json(&before)),
+        Request::State { hide: true, .. } => {
             if !before.shown {
                 let mut out = state_json(&before);
                 out["hidden"] = json!(false);
@@ -309,26 +388,28 @@ fn native_act(
                     }
                     "the global Back action"
                 }
+                // A key puts the software keyboard down only while the hardware keyboard is
+                // connected; connecting it puts the keyboard down where it was disconnected (#4198).
                 (Platform::Ios, Some(keys)) => {
+                    keys.hardware_keyboard(device, true)?;
                     keys.press(device, IOS_HIDE_USAGE)?;
-                    "a hardware key press (F13)"
+                    "connecting the hardware keyboard and a key press (F13)"
                 }
                 (Platform::Ios, None) => return Err("no key path for iOS".into()),
             };
-            let after = wait_hidden(|| read(reader, device, platform).map(|(k, _)| k), |k| k.shown, sent).map_err(|e| {
-                if platform == Platform::Ios {
-                    format!("{e}: a key puts the software keyboard down only while the hardware keyboard is connected (hardware_keyboard {{on: true}})")
-                } else {
-                    e
-                }
-            })?;
+            let after = wait_hidden(|| read(reader, device, platform).map(|(k, _)| k), |k| k.shown, sent)?;
             let mut out = state_json(&after);
             out["hidden"] = json!(true);
             if platform == Platform::Ios {
                 out["warning"] = json!(IOS_HARDWARE_WARNING);
+                out["hardware_keyboard"] = json!("connected (a hide needs it; it was disconnected, since the software keyboard was up)");
             }
             Ok(out)
         }
+        Request::Action(action) if look.bring_up => match keys {
+            Some(keys) => ios_brought_up(reader, keys, device, action),
+            None => Err("no key path for iOS".into()),
+        },
         Request::Action(action) => {
             let via = match (platform, keys, look.focus) {
                 (Platform::Android, _, Some((window, key))) => {
@@ -344,26 +425,84 @@ fn native_act(
                 // Tapping the keyboard's own key leaves the software keyboard as it is; a HID Return
                 // (a keyboard with no return key on screen) is a hardware key, after which the
                 // simulator keeps the software keyboard down.
-                (Platform::Ios, Some(keys), _) => match look.return_key_at {
-                    Some((x, y)) => {
-                        keys.tap(device, x, y)?;
-                        "tap return key"
-                    }
-                    None => {
-                        keys.press(device, soft::HID_RETURN)?;
-                        "HID return key"
-                    }
-                },
+                (Platform::Ios, Some(keys), _) => ios_return(keys, device, look.return_key_at)?,
                 _ => return Err("nothing to act on: the look found no focused node or key path".into()),
             };
-            let mut out = json!({"action": action.as_str(), "return_key": before.return_key, "via": via});
-            if via == "HID return key" {
-                out["warning"] = json!(IOS_HARDWARE_WARNING);
-            }
-            Ok(out)
+            Ok(action_json(action, &before, via))
         }
     }
 }
+
+/// iOS: taps the keyboard's return key at `at`, or presses HID Return when it shows none; how.
+fn ios_return(keys: &mut dyn Keys, device: &str, at: Option<(f64, f64)>) -> Result<&'static str, String> {
+    match at {
+        Some((x, y)) => keys.tap(device, x, y).map(|()| "tap return key"),
+        None => keys.press(device, soft::HID_RETURN).map(|()| "HID return key"),
+    }
+}
+
+/// An `ime_action`'s answer.
+fn action_json(action: ImeAction, before: &Keyboard, via: &str) -> Value {
+    let mut out = json!({"action": action.as_str(), "return_key": before.return_key, "via": via});
+    if via == "HID return key" {
+        out["warning"] = json!(IOS_HARDWARE_WARNING);
+    }
+    out
+}
+
+/// How long an iOS `ime_action` that found the software keyboard down reads again before it
+/// believes it: right after a tap the keyboard reads `shown: false` for up to ~0.4 s (#4198).
+const COMING_UP_WITHIN: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// iOS `ime_action` with the software keyboard down ([`Look::bring_up`], #4198). simee can't read
+/// whether the hardware keyboard is connected, so it reads again first (a keyboard just tapped up
+/// is still coming), and toggles the hardware keyboard only on evidence it is connected: a text
+/// field has focus but no software keyboard shows. Then it disconnects it, waits for the keyboard,
+/// checks and acts on it as [`ios_look`] says, and connects it again whatever happened, which puts
+/// the software keyboard back down. With no focused field nothing is touched. The answer's
+/// `hardware_keyboard` says what the call left.
+fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, action: ImeAction) -> Result<Value, String> {
+    let ((_, frame), shown) = wait_for(|| read(reader, device, Platform::Ios), |(k, _)| k.shown, COMING_UP_WITHIN.min(hide_within()))?;
+    if shown {
+        let look = ios_look(read(reader, device, Platform::Ios)?.0, &frame, action);
+        if let Some(why) = look.refusal {
+            return Err(why);
+        }
+        let via = ios_return(keys, device, look.return_key_at)?;
+        let mut out = action_json(action, &look.before, via);
+        out["hardware_keyboard"] = json!(LEFT_AS_FOUND);
+        return Ok(out);
+    }
+    if frame.get("focus").is_none_or(Value::is_null) {
+        return Err("no software keyboard is shown and no text field has focus, so nothing was sent and the hardware keyboard was left as found: focus a field (tap it) first".into());
+    }
+    keys.hardware_keyboard(device, false)?;
+    let acted = (|| {
+        let ((up, frame), shown) = wait_for(|| read(reader, device, Platform::Ios), |(k, _)| k.shown, hide_within())?;
+        if !shown {
+            return Err(format!(
+                "no software keyboard came up within {} ms of disconnecting the hardware keyboard, so the field can't be acted on",
+                hide_within().as_millis()
+            ));
+        }
+        let look = ios_look(up, &frame, action);
+        if let Some(why) = look.refusal {
+            return Err(why);
+        }
+        let via = ios_return(keys, device, look.return_key_at)?;
+        Ok(action_json(action, &look.before, via))
+    })();
+    let restored = keys.hardware_keyboard(device, true);
+    let mut out = acted.map_err(|e| format!("{e} (the hardware keyboard was disconnected, then connected again)"))?;
+    restored.map_err(|e| format!("the action ran, but connecting the hardware keyboard again failed: {e}"))?;
+    out["software_keyboard"] = json!("brought up");
+    out["hardware_keyboard"] =
+        json!("connected again (a field had focus with no software keyboard, so it was taken to be connected before)");
+    Ok(out)
+}
+
+/// An iOS answer's `hardware_keyboard` when the call never changed the connection.
+const LEFT_AS_FOUND: &str = "left as found";
 
 /// The native path whole: [`native_look`], then [`native_act`].
 #[cfg(test)]
@@ -372,17 +511,13 @@ fn native(reader: &mut dyn Reader, keys: Option<&mut dyn Keys>, platform: Platfo
     native_act(reader, keys, platform, device, req, look)
 }
 
-/// Added to an iOS `ime_action` refusal for a hidden keyboard: a hide (or a HID Return) leaves the
-/// simulator in hardware-keyboard mode, which keeps the software keyboard down on every later field.
-const IOS_HARDWARE_HINT: &str = " (if a hide or a HID Return ran earlier, the simulator is in hardware-keyboard mode and keeps the software keyboard down: `hardware_keyboard {on: false}` brings it back)";
-
 /// The `warning` on an iOS result that left the simulator in hardware-keyboard mode.
 const IOS_HARDWARE_WARNING: &str = "the simulator is now in hardware-keyboard mode: the software keyboard stays down on later fields until `hardware_keyboard {on: false}`";
 
 /// The HID usage iOS's hide presses: F13, a key nothing types or binds. With the hardware keyboard
 /// connected (`hardware_keyboard`, the simulator's default), a key from it puts the software
 /// keyboard down, and it stays down while that keyboard is in use: `hardware_keyboard {on: false}`
-/// brings it back. Disconnected, the key changes nothing and the hide's wait fails.
+/// brings it back. Disconnected, the key changes nothing, so the hide connects it first.
 const IOS_HIDE_USAGE: u16 = 0x68;
 
 /// What the stock path needs of a guest: one shell command's output.
@@ -437,8 +572,12 @@ fn stock_look(sh: &impl Shell, req: Request) -> Result<Editor, String> {
 /// The stock path's act: `input keyevent` Back (and the wait) or Enter.
 fn stock_act(sh: &impl Shell, req: Request, before: Editor) -> Result<Value, String> {
     match req {
-        Request::State { hide: false } => Ok(editor_json(&before)),
-        Request::State { hide: true } => {
+        Request::State { hide, wait_ms } if !before.shown && wait_ms > 0 => {
+            let up = wait_shown(before, wait_ms, || dump(sh), |e| e.shown)?;
+            stock_act(sh, Request::State { hide, wait_ms: 0 }, up)
+        }
+        Request::State { hide: false, .. } => Ok(editor_json(&before)),
+        Request::State { hide: true, .. } => {
             if !before.shown {
                 let mut out = editor_json(&before);
                 out["hidden"] = json!(false);

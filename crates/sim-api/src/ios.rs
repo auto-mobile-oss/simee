@@ -3861,6 +3861,9 @@ fn play_checked(
 /// `panel`), so it is made on the input worker. An iPhone takes the pointer service's scroll and
 /// scrolls nothing (iOS 26.5 and 27.2), so it always drags. `display: carplay` drags on the car
 /// screen in its own pixels ([`sim_core::scroll::carplay`], #2293).
+///
+/// On the screen in use, the plan stays above a shown software keyboard ([`crate::keyboard::KEYBOARD_TOP`], #4198),
+/// so no stroke comes down on its keys and is swipe-typed into the focused field.
 fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> {
     let (which, panel) = (display(p)?, opt_panel(p)?);
     let (at, dx, dy) = scroll_params(p)?;
@@ -3880,7 +3883,9 @@ fn scroll_on(input: &mut Input, udid: &str, p: &Value) -> Result<Value, String> 
     let mut strokes = 0;
     input.run_on(udid, Some(which), panel, |hid, screen| {
         let screen = screen.ok_or("no screen size")?.facing(panel);
-        let plan = sim_core::scroll::plan(screen.size(), at, dx, dy)?;
+        let floor =
+            if which == duo::Display::Active && !panel { p.get(crate::keyboard::KEYBOARD_TOP).and_then(Value::as_f64) } else { None };
+        let plan = sim_core::scroll::plan_above(screen.size(), at, dx, dy, floor)?;
         strokes = plan.len();
         // A scroll view follows the finger only past UIKit's pan threshold: lead past it, in the
         // touched screen's pixels (#2293).
