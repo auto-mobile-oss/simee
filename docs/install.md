@@ -195,7 +195,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)               # 4 min, cached under ~/.
 emu -accel-check                                       # says which QEMU runs the guest, and on what
 emu -provision 36 -tag google_apis                     # 1 min: platform-tools, the x86_64 image (1.9 GB), the renderer
 simee create Pixel --platform android --system-image 36
-simee boot Pixel --timeout 900                         # TCG boots take minutes; the default wait is 120 s
+simee boot Pixel                                       # TCG boots take minutes; the wait defaults to 900 s
 export PATH=$HOME/Android/Sdk/platform-tools:$PATH     # provisioning doesn't put adb on the PATH
 adb -s emulator-5554 shell
 ```

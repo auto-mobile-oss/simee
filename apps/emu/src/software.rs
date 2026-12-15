@@ -31,7 +31,7 @@ pub fn accel_check() -> (bool, String) {
 /// a VM (which fails with EBUSY while another hypervisor holds VT-x on kernels before 6.12). The
 /// error says why not and how to fix it.
 fn kvm_device() -> std::result::Result<(), String> {
-    emu_kvm::open().and_then(|k| k.create_vm(0)).map(drop).map_err(|e| e.to_string())
+    emu_kvm::usable()
 }
 
 /// [`kvm_device`], and `qemu` was built with KVM (`-accel help` lists it).
