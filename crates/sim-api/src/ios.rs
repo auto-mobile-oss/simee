@@ -419,10 +419,13 @@ fn inspect_state(d: &Device, udid: &str) -> Value {
 /// Whether the device was booted with the current shaper build in its environment: its
 /// SpringBoard (Apple TV: PineBoard) was started with that exact dylib in
 /// `DYLD_INSERT_LIBRARIES` (dyld stops a process whose inserted library doesn't load, so a running
-/// SpringBoard has it mapped). An older build counts as not injected (so it gets rebooted).
+/// SpringBoard has it mapped) and `SIMEE_NETSHAPE` naming the device's current profile file. An
+/// older build, or one that kept its profile elsewhere, counts as not injected (so it gets rebooted).
 fn boot_injected(device: &Device) -> bool {
     let Ok(dylib) = shaper_sdk(device).and_then(sim_netshape::dylib) else { return false };
-    device_tree(&device.info().udid).is_ok_and(|tree| springboard_inserts(&tree, &dylib.display().to_string()))
+    device_tree(&device.info().udid).is_ok_and(|tree| {
+        springboard_boots_with(&tree, &dylib.display().to_string(), &sim_netshape::profile_path(&device.info().udid).display().to_string())
+    })
 }
 
 /// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
@@ -444,15 +447,15 @@ fn injection_of(device: &Device, removal_asked: bool) -> sim_core::device_getenv
     sim_core::device_getenv::injection(launchd_injected(device), boot_injected(device), removal_asked)
 }
 
-/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted, read
-/// from its `KERN_PROCARGS2` environment.
-fn springboard_inserts(tree: &[i32], dylib: &str) -> bool {
+/// Whether the SpringBoard (or PineBoard) among `tree` was started with `dylib` inserted and
+/// `SIMEE_NETSHAPE` set to `profile`, read from its `KERN_PROCARGS2` environment.
+fn springboard_boots_with(tree: &[i32], dylib: &str, profile: &str) -> bool {
     let springboard =
         tree.iter().copied().find(|&pid| sim_coresim::procs::proc(pid).is_some_and(|p| matches!(p.name(), "SpringBoard" | "PineBoard")));
     springboard
         .and_then(sim_coresim::procs::procargs)
         .and_then(|buf| sim_debug::process::ProcArgs::parse(&buf))
-        .is_some_and(|args| args.inserts(dylib))
+        .is_some_and(|args| args.boots_with(dylib, profile))
 }
 
 /// The pid of the device's `launchd_sim` (the root of its process tree).
@@ -7567,7 +7570,7 @@ mod tests {
         assert_eq!(kill_in(&tree, 1, 0), Err("pid 1 is not a process of this device".into()));
         assert_eq!(kill_in(&tree, 1 << 40, 0), Err(format!("pid {} is not a process of this device", 1i64 << 40)));
         assert!(kill_in(&tree, i64::from(me), 1 << 40).expect_err("bad signal").starts_with(&format!("kill {me} failed")));
-        assert!(!springboard_inserts(&tree, "/x/netshape.dylib"));
+        assert!(!springboard_boots_with(&tree, "/x/netshape.dylib", "/x/u.conf"));
         assert!(device_tree("00000000-0000-0000-0000-000000000000").expect_err("no device").contains("is the device booted?"));
         let data = std::env::temp_dir().join(format!("simee-spawn-check-{me}"));
         let settings = sim_audio::settings_path(&data);

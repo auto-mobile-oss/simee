@@ -64,7 +64,7 @@ pub struct Injection {
 /// The injection as read, given whether the call asked for it removed (`inject: false`, or a
 /// clear): a boot injection can't be removed live, so it asks for a reboot.
 pub fn injection(launchd_injected: bool, boot_injected: bool, removal_asked: bool) -> Injection {
-    Injection { injected: launchd_injected || boot_injected, boot_injected, reboot_required: removal_asked && boot_injected }
+    Injection { injected: launchd_injected, boot_injected, reboot_required: removal_asked && boot_injected }
 }
 
 #[cfg(test)]
@@ -75,9 +75,11 @@ mod tests {
     fn the_injection_is_what_the_device_has_and_a_boot_one_needs_a_reboot_to_go() {
         let none = injection(false, false, true);
         assert_eq!((none.injected, none.boot_injected, none.reboot_required), (false, false, false));
-        // inject:false after a boot injection: still injected, said so.
+        // inject:false after a boot injection: `injected` is launchd's, as `network_state` says it
+        // (a boot injection puts the shaper there too); `boot_injected` and the reboot say the rest.
         let kept = injection(false, true, true);
-        assert_eq!((kept.injected, kept.boot_injected, kept.reboot_required), (true, true, true));
+        assert_eq!((kept.injected, kept.boot_injected, kept.reboot_required), (false, true, true));
+        assert_eq!(injection(true, true, false).injected, injection(true, false, false).injected);
         // A launchd injection was asked for and is there; a boot one asked for stays no reboot.
         assert!(!injection(true, false, true).reboot_required);
         assert!(!injection(true, true, false).reboot_required);
