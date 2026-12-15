@@ -2076,8 +2076,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, program, args?, env?; iOS: set?; Android: timeout_s?, max_bytes?, root?",
         "Run a program inside the device; returns stdout/stderr and how it ended: exit_code (null when a signal ended it; \
          `simee exec` exits with it), signal. iOS: a bare name resolves in the device runtime's /usr/bin, /bin, /usr/sbin, /sbin and \
-         /usr/libexec; an absolute path resolves under the runtime root, and only a path outside the host's system \
-         directories runs from the host. Android: over adb as the shell user, the argv passed through \
+         /usr/libexec (it has no true or false); an absolute path resolves under the runtime root, and only a path in \
+         Xcode's simulator platforms or outside the host's system directories runs from the host. Android: over adb as the shell user, the argv passed through \
          unchanged (quoted, so nothing in it is expanded; a program can't start with `-`), with exit_code; past timeout_s (30, at \
          most 86400) it is stopped and the call fails, and a stream that reaches max_bytes (8 MiB) is cut there (truncated true) \
          and the program stopped if it still ran (exit_code null). Stopping it stops its process group, so what it started too. \
@@ -2565,7 +2565,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "crash_reports",
         "device; iOS: set?; Android: bundle_id?",
         "Crash reports for this device, newest first: iOS entries are host file paths of reports for programs in the device's \
-         runtime or data (never a host program's), Android entries are report text. Android: \
+         runtime or data, Xcode's simulator platforms or a simulator tool built on the host (never a host system program's), Android entries are report text. Android: \
          the crashes, ANRs and tombstones the device's DropBox kept, each headed `<time> <tag> <process> pid <pid>: <summary>`, \
          after an `incomplete:` line when a tag's dump was cut; bundle_id keeps that app's",
     ),

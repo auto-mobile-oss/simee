@@ -9,10 +9,23 @@ use serde_json::Value;
 /// such a path only under the device's runtime root.
 const HOST_SYSTEM_DIRS: &[&str] = &["/bin/", "/sbin/", "/usr/", "/System/", "/Library/", "/private/", "/opt/", "/Applications/"];
 
+/// Xcode's simulator platforms: what they hold (the xctest agent, platform tools) is built for the
+/// simulator, though it sits under `/Applications/`.
+const SIMULATOR_PLATFORMS: &[&str] =
+    &["/iPhoneSimulator.platform/", "/AppleTVSimulator.platform/", "/WatchSimulator.platform/", "/XRSimulator.platform/"];
+
+/// Whether `path` is in one of Xcode's simulator platforms ([`SIMULATOR_PLATFORMS`]).
+fn in_simulator_platform(path: &str) -> bool {
+    SIMULATOR_PLATFORMS.iter().any(|p| path.contains(p))
+}
+
 /// Whether `exec` may run the host file at `path` itself when the runtime root has no such file:
-/// an absolute path outside the host's system directories (a simulator binary built on the host).
+/// an absolute path in one of Xcode's simulator platforms or outside the host's system directories
+/// (a simulator binary built on the host).
 pub fn host_program_allowed(path: &str) -> bool {
-    path.starts_with('/') && !path.split('/').any(|c| c == "..") && !HOST_SYSTEM_DIRS.iter().any(|d| path.starts_with(d))
+    path.starts_with('/')
+        && !path.split('/').any(|c| c == "..")
+        && (in_simulator_platform(path) || !HOST_SYSTEM_DIRS.iter().any(|d| path.starts_with(d)))
 }
 
 /// The process path a crash report names: an `.ips` report's `procPath` (its second JSON document;
@@ -29,12 +42,14 @@ fn report_path(text: &str) -> Option<String> {
 }
 
 /// Whether the crash report `text` is of a process of the device `udid`: its program lives in the
-/// device's data (an installed app) or in a simulator runtime, not on the host. A report that
-/// names no program is left out: it can't be told from the host's.
+/// device's data (an installed app), in a simulator runtime, or anywhere else `exec` runs a host
+/// path from ([`host_program_allowed`]: Xcode's simulator platforms, a tool built on the host), not
+/// in the host's system directories. A report that names no program is left out: it can't be told
+/// from the host's.
 pub fn report_is_device_process(text: &str, udid: &str) -> bool {
     let Some(path) = report_path(text) else { return false };
     let in_runtime = path.contains("/CoreSimulator/") || path.contains(".simruntime/") || path.contains("/RuntimeRoot/");
-    in_runtime && text.contains(udid)
+    (in_runtime || host_program_allowed(&path)) && text.contains(udid)
 }
 
 #[cfg(test)]
@@ -42,6 +57,8 @@ mod tests {
     use super::*;
 
     const UDID: &str = "6F1C2B7E-0000-4000-8000-000000000001";
+    const XCTEST: &str =
+        "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Xcode/Agents/xctest";
 
     #[test]
     fn host_system_programs_are_not_run_from_the_host() {
@@ -49,6 +66,8 @@ mod tests {
             assert!(!host_program_allowed(p), "{p}");
         }
         assert!(host_program_allowed("/Users/dev/build/Tool"));
+        assert!(host_program_allowed(XCTEST), "Xcode's simulator platform, under /Applications/");
+        assert!(!host_program_allowed("/Applications/Xcode.app/Contents/MacOS/Xcode"));
         assert!(!host_program_allowed("/Users/dev/../../bin/sh"));
         assert!(!host_program_allowed("tool"));
     }
@@ -59,6 +78,15 @@ mod tests {
             "{{\"app_name\":\"Demo\"}}\n{{\"procPath\":\"/Users/a/Library/Developer/CoreSimulator/Devices/{UDID}/data/Containers/Bundle/Demo.app/Demo\"}}"
         );
         assert!(report_is_device_process(&ips, UDID));
+    }
+
+    #[test]
+    fn the_xctest_agent_and_a_host_built_simulator_tool_are_the_devices() {
+        for path in [XCTEST, "/Users/dev/build/Debug-iphonesimulator/Tool"] {
+            let ips = format!("{{\"app_name\":\"x\"}}\n{{\"procPath\":\"{path}\",\"env\":\"SIMULATOR_UDID={UDID}\"}}");
+            assert!(report_is_device_process(&ips, UDID), "{path}");
+            assert!(!report_is_device_process(&ips, "OTHER-UDID"), "{path}");
+        }
     }
 
     #[test]

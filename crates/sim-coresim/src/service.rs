@@ -266,8 +266,9 @@ pub struct ExecOutput {
     pub pid: i32,
     pub stdout: String,
     pub stderr: String,
-    /// The program's wait status as the service's termination handler reported it (decode it with
-    /// `sim_core::wait_status`); `None` when the handler didn't answer in time.
+    /// The program's wait status as the service's termination handler reported it (a `waitpid`
+    /// status: 256 for exit code 1; decode it with `sim_core::signal::decode_wait_status`); `None`
+    /// when the handler didn't answer in time.
     pub status: Option<i32>,
 }
 
@@ -293,7 +294,10 @@ impl Running {
             return Err(Error::Service { op: "exec", message: format!("{path} didn't finish in {secs}s, so it was killed") });
         };
         let (stdout, stderr) = read.map_err(|e| Error::Invalid(format!("read: {e}")))?;
-        // The pipes close when the program does, and the handler runs just after: a short wait.
+        // The pipes close when the program does, and the handler runs just after, on a queue of
+        // the service's own (no run loop needed: it answers in a CLI that has none). Measured on
+        // iOS 27.2 it can still be pending when the pipes close (6 in 10 `defaults` runs read
+        // nothing without waiting), so wait briefly; it arrives within milliseconds (#4195).
         let status = status.recv_timeout(Duration::from_secs(2)).ok();
         Ok(ExecOutput {
             pid,
