@@ -232,6 +232,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Benchmarks](docs/benchmarks.md) | every published number and the command behind it |
 | [CLI](docs/cli.md) and [API](docs/api.md) | commands and methods for both platforms |
 | [MCP server](docs/mcp.md) | `simee mcp`: every method as a tool for an agent, with resources, tasks and a device view |
+| [Client libraries](docs/clients.md) | a typed Python client generated from the method table |
 | [Debugging](docs/debugging.md) | the iOS debug surface, network shaping, audio, Android counters |
 | [Desktop window](docs/desktop.md) | the window, its shortcuts and per-device controls |
 | [Android backend](docs/android.md) | emu status, provisioning, performance notes |
