@@ -18,12 +18,18 @@ use crate::{Error, Host, Revision};
 /// The repository package that carries the renderer.
 pub const PACKAGE: &str = "emulator";
 /// The renderer library; a `lib64` without it isn't a renderer. The macOS package carries a
-/// `.dylib`, the Linux one a `.so`.
-pub const BACKEND: &str = if cfg!(target_os = "macos") { "libgfxstream_backend.dylib" } else { "libgfxstream_backend.so" };
+/// `.dylib`, the Linux one a `.so`, the Windows one (and the fork's) a `.dll`.
+pub const BACKEND: &str = if cfg!(target_os = "macos") {
+    "libgfxstream_backend.dylib"
+} else if cfg!(windows) {
+    "libgfxstream_backend.dll"
+} else {
+    "libgfxstream_backend.so"
+};
 
 /// The host whose `emulator` package carries a renderer this one can load: Apple silicon's on
 /// macOS, the host's own elsewhere. Google publishes the package for macOS (arm64, x64), Linux x64
-/// and Windows x64 (37.x), so on arm64 Linux this resolves to nothing and provisioning says so.
+/// and Windows x64 (37.x), so on arm64 Linux and Windows this resolves to nothing and provisioning says so.
 pub fn host() -> Host {
     if cfg!(target_os = "macos") { Host::MACOS_ARM64 } else { Host::current() }
 }

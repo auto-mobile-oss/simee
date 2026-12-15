@@ -433,7 +433,7 @@ fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, rest
                 // An agent that never came up started nothing: the refusal lets `auto` run stock.
                 start(&adb, &|adb, i| {
                     crate::android_intent::send_native(adb, android, i)
-                        .map_err(|e| if e.contains(sim_android::settings_agent::START_FAILED) { sim_core::backend::refused(e) } else { e })
+                        .map_err(|e| if sim_android::settings_agent::nothing_ran(&e) { sim_core::backend::refused(e) } else { e })
                 })
             },
         ),
@@ -468,7 +468,7 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
                 (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
                 (None, Some(package)) => d.adb(android)?.terminate(package).map(|()| Value::Null),
                 (Some(pid), None) => {
-                    let signal = p.get("signal").and_then(Value::as_i64).unwrap_or(15);
+                    let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
                     d.adb(android)?.kill(pid, signal, force).map(|()| Value::Null)
                 }
                 (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
@@ -1378,7 +1378,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 },
                 |_: &mut (), (req, adb)| {
                     let agent = crate::android_settings_provider::Agent { adb: &adb, android: &android };
-                    crate::android_settings_provider::run(&agent, &req)
+                    crate::android_settings_provider::run_native(&agent, &req)
                 },
             ),
             (
@@ -5032,9 +5032,12 @@ mod tests {
             ]
         );
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["volume"], json!(60));
-        // As on iOS, a level over 100 is 100: the stream's top index.
-        assert_eq!(run(&mut s, "audio_volume", json!({"level": 150})), Ok(Value::Null));
+        // 100 is the stream's top index; a level over it is refused (#4192).
+        assert_eq!(run(&mut s, "audio_volume", json!({"level": 100})), Ok(Value::Null));
         assert!(adb.calls().iter().any(|c| c.ends_with("--set 25 --get")), "{:?}", adb.calls());
+        let before = adb.calls().len();
+        assert!(run(&mut s, "audio_volume", json!({"level": 150})).expect_err("150").contains("0 to 100"));
+        assert_eq!(adb.calls().len(), before, "refused before adb");
         assert_eq!(run(&mut s, "audio_volume", json!({"level": 0})), Ok(Value::Null));
         assert_eq!(run(&mut s, "audio_state", json!({})).expect("state")["settings"]["streams"][2]["volume"], json!(0));
         let before = adb.calls().len();

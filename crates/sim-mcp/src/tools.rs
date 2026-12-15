@@ -391,10 +391,10 @@ const WITHHELD: &[(&str, &str, &str)] = &[
     (
         "screenshot",
         "path",
-        "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far \
-         fewer bytes (scale (0-1] or max_size shrinks; JPEG quality 1-100). width and height are the full size; a \
+        "The screen as an image, a full-size PNG by default. To read it, use max_size 1024, format jpeg: far \
+         fewer bytes (scale (0-1] or max_size shrinks). width and height are the full size; a \
          resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe \
-         take `screen`'s units (width and height; a folded foldable: the guest's layout)",
+         take `screen`'s units (a folded foldable: the guest's layout)",
     ),
     (
         "recording_frame",
@@ -636,7 +636,10 @@ pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
     let known = schema["properties"].as_object()?;
     fields
         .keys()
-        .find(|k| !known.contains_key(*k) && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE))
+        .find(|k| {
+            !known.contains_key(*k)
+                && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE | sim_api::RECORDING_HINT)
+        })
         .cloned()
 }
 

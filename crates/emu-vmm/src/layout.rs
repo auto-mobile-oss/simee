@@ -99,6 +99,10 @@ pub mod slots {
     /// virtio-input touchpad (`hw.touchpad0`: the display glasses' temple), a multi-touch device
     /// named `virtio_input_multi_touch_touchpad_0` (stock: on PCI like its other inputs).
     pub const TOUCHPAD: u32 = 16;
+    /// virtio-input stylus (`hw.stylus`), simee's addition: stock's pen rides on its touch screen,
+    /// which gives the screen the `STYLUS` source (#4182). Not on the stock board; an empty slot
+    /// without `hw.stylus`.
+    pub const STYLUS: u32 = 12;
     /// Not on the stock board (which puts vsock on PCI); the guest driver doesn't care.
     pub const VSOCK: u32 = 24;
     pub const RNG: u32 = 25;
@@ -161,8 +165,8 @@ mod tests {
     fn every_slot_is_taken_once() {
         use slots::*;
         let mut all = [
-            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE, USERDATA,
-            METADATA, VENDOR,
+            GPU, TOUCH, KEYBOARD, ROTARY, MOUSE, TOUCHPAD, STYLUS, VSOCK, RNG, NET, SEGMENT, WIFI, VPORTS, SOUND, BALLOON, SYSTEM, CACHE,
+            USERDATA, METADATA, VENDOR,
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]) && all.iter().all(|s| *s < 32), "{all:?}");

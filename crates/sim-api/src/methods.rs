@@ -1448,10 +1448,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, wait_alive_ms?, set?; Android: activity?, extras?, \
          flags?, user?, wait_foreground?, backend?(auto|native|stock)",
-        "Launch an app. restart (default true) terminates first, false \
-         fronts it; malloc_stack_logging: mem_leaks stacks (Android: root). Android: activity (of the app), \
-         extras, flags, user as intent's; wait_foreground: 30 s at most. iOS: wait_alive_ms (default 100, 0 \
-         off) watches the new process and reports one that died at startup.",
+        "Launch an app. restart false fronts it, else terminates first; malloc_stack_logging: mem_leaks (Android: root); \
+         wait_foreground: 30 s max.",
     ),
     ("terminate", "device, bundle_id; Android: user?; iOS: set?", "Terminate an app (Android: `am force-stop`)"),
     // An app's lifecycle (#2442): AutoMobile's AppStateWaiter, LaunchForegroundWait, AppLifecycle and CrashApp.
@@ -2529,7 +2527,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_list",
         "device, bundle_id; iOS: set?",
-        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
+        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes, readable, empty}, path as the file \
          methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through \
          run-as (a debuggable build)",
     ),
@@ -2587,7 +2585,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -2706,7 +2704,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
-         emu, and airplane mode off)",
+         emu, and airplane mode off). iOS answers injected, boot_injected and reboot_required: an `inject: \"boot\"` injection stays until the device reboots",
     ),
     (
         "port_reverse",
@@ -2955,7 +2953,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The sources a device camera can link to, each with the `source` id camera_link takes: the host's cameras (built-in, \
          external, Continuity Camera, and virtual cameras such as OBS Virtual Camera, flagged `virtual`) and the synthetic kinds \
          (pattern:testcard, qr:, text:, image:, video: on macOS and Linux, solid:); and the host's camera permission (macOS: the TCC status of the app that \
-         started the server, with the fix when it blocks capture), read without ever prompting",
+         started the server, with the fix when it blocks capture), read without ever prompting; and `ready` per platform (iOS: whether the capture shim is built and insertable, else `error` says what is missing)",
     ),
     (
         "camera_link",
@@ -3221,7 +3219,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "stylus",
         "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
         "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
-         touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil \
+         touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke. iPad: the Apple Pencil \
          (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the \
          simulator's touch screen has none)",
     ),
@@ -5544,6 +5542,10 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
 }
 
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // The result envelope's opt-in note (#4119): taken off before the method sees its parameters.
+    let hint = crate::failure::hint_wanted(p)?;
+    let p = crate::failure::without_hint(p);
+    let p = p.as_ref();
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
@@ -5572,7 +5574,14 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
     }
-    let mut result = outcome?;
+    // A call that worked but missed its goal says so, in one place (#4119).
+    let mut result = crate::failure::mark(method, p, outcome?);
+    if hint && !method.starts_with("record") {
+        let device = str_param(p, "device").unwrap_or("booted");
+        if let Ok(status) = dispatch_method(s, "record_status", &json!({"device": device})) {
+            result = crate::failure::note_recording(result, &status);
+        }
+    }
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
     }

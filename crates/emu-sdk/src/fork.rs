@@ -5,12 +5,12 @@
 //! An install copies a base `lib64` (Google's: the SDK's `emulator/lib64`, else simee's own
 //! install; hard links where the volume allows) into `<sdk>/simee/renderer-fork/<tag>/lib64`,
 //! with the fork's `libgfxstream_backend` in place of the base's. ANGLE, SwiftShader, the Vulkan
-//! loader and the ICDs keep coming from Google. Where Google ships nothing (arm64 Linux) the
+//! loader and the ICDs keep coming from Google. Where Google ships nothing (arm64 Linux and Windows) the
 //! install holds the backend alone. Fork installs live beside, never inside, `<sdk>/simee/renderer`:
 //! that directory's names are SDK revisions and its `current` link follows them.
 //!
 //! Which one loads is [`Preference`]: Google's prebuilt unless `SIMEE_RENDERER_SOURCE=fork`,
-//! except on arm64 Linux, which defaults to the fork. A preferred source that isn't installed
+//! except on arm64 Linux and Windows, which default to the fork. A preferred source that isn't installed
 //! falls back to the other ([`crate::renderer::choose`]).
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -82,8 +82,11 @@ impl Pin {
 pub fn host_key(host: Host) -> Option<&'static str> {
     match (host.os, host.arch) {
         ("macosx", "aarch64") => Some("macos-arm64"),
+        ("macosx", "x64") => Some("macos-x86_64"),
         ("linux", "x64") => Some("linux-x86_64"),
         ("linux", "aarch64") => Some("linux-arm64"),
+        ("windows", "x64") => Some("windows-x86_64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
         _ => None,
     }
 }
@@ -258,10 +261,10 @@ impl fmt::Display for Preference {
     }
 }
 
-/// What `host` loads when nothing says: Google's prebuilt, except on arm64 Linux, where Google
-/// publishes none.
+/// What `host` loads when nothing says: Google's prebuilt, except on arm64 Linux and arm64
+/// Windows, where Google publishes none.
 pub fn default_preference(host: Host) -> Preference {
-    if host == (Host { os: "linux", arch: "aarch64" }) { Preference::Fork } else { Preference::Prebuilt }
+    if host.arch == "aarch64" && matches!(host.os, "linux" | "windows") { Preference::Fork } else { Preference::Prebuilt }
 }
 
 /// The preference named by `value` (the text of [`SOURCE_ENV`]) on `host`. An empty or invalid
@@ -635,6 +638,9 @@ mod tests {
     const MAC: Host = Host::MACOS_ARM64;
     const LINUX_X64: Host = Host { os: "linux", arch: "x64" };
     const LINUX_ARM64: Host = Host { os: "linux", arch: "aarch64" };
+    const MAC_X64: Host = Host { os: "macosx", arch: "x64" };
+    const WIN_X64: Host = Host { os: "windows", arch: "x64" };
+    const WIN_ARM64: Host = Host { os: "windows", arch: "aarch64" };
 
     fn scratch(name: &str) -> sim_core::scratch::Scratch {
         sim_core::scratch::Scratch::new(&format!("emu-sdk-fork-{name}"))
@@ -649,15 +655,34 @@ mod tests {
     fn the_compiled_in_pin_names_every_host_the_fork_builds_for() {
         let p = pin().expect("renderer-pin.txt is well formed");
         assert!(p.release.starts_with("simee-"), "{}", p.release);
-        for h in [MAC, LINUX_X64, LINUX_ARM64] {
+        for h in [MAC, MAC_X64, LINUX_X64, LINUX_ARM64, WIN_X64, WIN_ARM64] {
             let a = p.asset_for(h).unwrap_or_else(|| panic!("no asset for {h}"));
             assert!(a.file.contains(&p.release) && a.file.ends_with(".tar.gz"), "{a:?}");
             assert!(a.size > 0, "{a:?}");
         }
-        assert_eq!(p.asset_for(Host { os: "macosx", arch: "x64" }), None, "no Intel Mac build");
-        assert_eq!(p.asset_for(Host { os: "windows", arch: "x64" }), None, "no Windows build yet");
+        assert_eq!(p.assets.len(), 6, "one archive per host: {:?}", p.assets);
+        assert_eq!(p.asset_for(Host { os: "freebsd", arch: "x64" }), None);
         let a = p.asset_for(LINUX_ARM64).expect("arm64 linux");
         assert_eq!(download(&p, a, "https://x/").url, format!("https://x/{}/{}", p.release, a.file));
+    }
+
+    #[test]
+    fn every_host_has_its_own_key_and_the_key_names_its_archive() {
+        let keys = [
+            (MAC, "macos-arm64"),
+            (MAC_X64, "macos-x86_64"),
+            (LINUX_X64, "linux-x86_64"),
+            (LINUX_ARM64, "linux-arm64"),
+            (WIN_X64, "windows-x86_64"),
+            (WIN_ARM64, "windows-arm64"),
+        ];
+        let p = pin().expect("pin");
+        for (h, key) in keys {
+            assert_eq!(host_key(h), Some(key), "{h}");
+            assert!(p.asset_for(h).is_some_and(|a| a.file.ends_with(&format!("-{key}.tar.gz"))), "{h}");
+        }
+        assert_eq!(host_key(Host { os: "windows", arch: "riscv" }), None);
+        assert!(Host::KNOWN.iter().filter(|h| h.os != "windows" || h.arch == "x64").all(|h| host_key(*h).is_some()));
     }
 
     #[test]
@@ -722,6 +747,9 @@ mod tests {
         assert_eq!(default_preference(MAC), Preference::Prebuilt);
         assert_eq!(default_preference(LINUX_X64), Preference::Prebuilt);
         assert_eq!(default_preference(LINUX_ARM64), Preference::Fork);
+        assert_eq!(default_preference(MAC_X64), Preference::Prebuilt);
+        assert_eq!(default_preference(WIN_X64), Preference::Prebuilt);
+        assert_eq!(default_preference(WIN_ARM64), Preference::Fork);
         assert_eq!(preference_from(Some("fork"), MAC), (Preference::Fork, None));
         assert_eq!(preference_from(Some(" Prebuilt "), LINUX_ARM64), (Preference::Prebuilt, None));
         assert_eq!(preference_from(Some(""), LINUX_ARM64), (Preference::Fork, None));
@@ -862,7 +890,7 @@ mod tests {
             }
             let work = scratch("lvp-fresh");
             let sdk = sdk_with_google(&work);
-            let (p, base) = release(&work, ("simee-2026.12.13", b"fork backend"), ("lavapipe-26.2.8-1", b"lavapipe one"));
+            let (p, base) = release(&work, ("simee-2026.12.14", b"fork backend"), ("lavapipe-26.2.8-1", b"lavapipe one"));
             let inst = sdk.install_renderer_fork(&p.pin, Some(&p.lvp), LINUX_X64, &base).expect("install");
             let lib = inst.lib64();
             assert_eq!(read(lib.join(BACKEND)), b"fork backend");
@@ -879,13 +907,13 @@ mod tests {
             assert_eq!(read(google.join(LVP_ICD)), b"google icd");
             assert_eq!(read(google.join(BACKEND)), b"google backend");
             let tags = |pkg: &str| sdk.history_entries().iter().filter(|h| h.package == pkg).map(|h| h.to.clone()).collect::<Vec<_>>();
-            assert_eq!(tags(HISTORY_PACKAGE), [Some("simee-2026.12.13".to_owned())]);
+            assert_eq!(tags(HISTORY_PACKAGE), [Some("simee-2026.12.14".to_owned())]);
             assert_eq!(tags(LAVAPIPE_HISTORY_PACKAGE), [Some("lavapipe-26.2.8-1".to_owned())]);
             // Current while both pins hold; a different lavapipe makes a provision redo it.
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", want.as_ref()), Some(inst.clone()));
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", None), None);
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", want.as_ref()), Some(inst.clone()));
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", None), None);
             let other = Lavapipe { sha256: "00".repeat(32), ..want.clone().expect("pinned") };
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", Some(&other)), None);
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", Some(&other)), None);
             // Retention counts overlays, whichever part moved.
             assert!(expired_with(sdk.root(), None).is_empty());
             let _ = std::fs::remove_dir_all(work);
@@ -901,12 +929,12 @@ mod tests {
             }
             let work = scratch("lvp-update");
             let sdk = sdk_with_google(&work);
-            let (one, base) = release(&work, ("simee-2026.12.13", b"backend one"), ("lavapipe-1", b"lavapipe one"));
+            let (one, base) = release(&work, ("simee-2026.12.14", b"backend one"), ("lavapipe-1", b"lavapipe one"));
             sdk.install_renderer_fork(&one.pin, Some(&one.lvp), LINUX_X64, &base).expect("first");
 
             // lavapipe alone: the renderer's release is gone from the server.
-            let (two, base) = release(&work, ("simee-2026.12.13", b"backend one"), ("lavapipe-2", b"lavapipe two"));
-            std::fs::remove_dir_all(work.join("srv/simee-2026.12.13")).expect("rm");
+            let (two, base) = release(&work, ("simee-2026.12.14", b"backend one"), ("lavapipe-2", b"lavapipe two"));
+            std::fs::remove_dir_all(work.join("srv/simee-2026.12.14")).expect("rm");
             assert_eq!(two.pin, one.pin, "the same archive, the same pin");
             let inst = sdk.install_renderer_fork(&two.pin, Some(&two.lvp), LINUX_X64, &base).expect("lavapipe only");
             assert_eq!(read(inst.lib64().join(BACKEND)), b"backend one");
@@ -928,7 +956,7 @@ mod tests {
             assert_eq!(read(inst.lib64().join(LVP_LIBRARY)), b"lavapipe two");
             assert_eq!(read(inst.dir.join("licenses/mesa.txt")), b"mesa license");
             let tags: Vec<String> = installed(sdk.root()).into_iter().map(|i| i.marker.release).collect();
-            assert_eq!(tags, ["simee-2027.01.05", "simee-2026.12.13"], "the older overlay stays for a running emu");
+            assert_eq!(tags, ["simee-2027.01.05", "simee-2026.12.14"], "the older overlay stays for a running emu");
             let n = sdk.history_entries().iter().filter(|h| h.package == LAVAPIPE_HISTORY_PACKAGE).count();
             assert_eq!(n, 2, "a kept lavapipe is not a new install");
             let _ = std::fs::remove_dir_all(work);
@@ -943,7 +971,7 @@ mod tests {
             }
             let work = scratch("lvp-tamper");
             let sdk = sdk_with_google(&work);
-            let (mut p, base) = release(&work, ("simee-2026.12.13", b"fork backend"), ("lavapipe-1", b"lavapipe one"));
+            let (mut p, base) = release(&work, ("simee-2026.12.14", b"fork backend"), ("lavapipe-1", b"lavapipe one"));
             let good = p.lvp.clone();
             p.lvp.assets[0].sha256 = "00".repeat(32);
             let err = sdk.install_renderer_fork(&p.pin, Some(&p.lvp), LINUX_X64, &base).expect_err("sha256");
@@ -969,9 +997,9 @@ mod tests {
             }
             let work = scratch("lvp-none");
             let sdk = sdk_with_google(&work);
-            let (tar, size, sha) = archive(&work, "simee-2026.12.13", b"fork backend");
-            let base = serve(&work.join("srv"), "simee-2026.12.13", &tar);
-            let p = pin_for("simee-2026.12.13", tar.file_name().and_then(|n| n.to_str()).expect("name"), size, &sha);
+            let (tar, size, sha) = archive(&work, "simee-2026.12.14", b"fork backend");
+            let base = serve(&work.join("srv"), "simee-2026.12.14", &tar);
+            let p = pin_for("simee-2026.12.14", tar.file_name().and_then(|n| n.to_str()).expect("name"), size, &sha);
             let (ltar, lsize, lsha) = lvp_archive(&work, "lavapipe-1", b"lavapipe one");
             let lvp = lvp_pin("lavapipe-1", &ltar, lsize, &lsha);
             assert_eq!(lvp.asset_for(MAC), None);
@@ -980,7 +1008,7 @@ mod tests {
             assert_eq!(inst.marker.lavapipe, None);
             assert_eq!(read(inst.lib64().join(LVP_LIBRARY)), b"google lavapipe", "Google's, untouched");
             assert!(!inst.dir.join("licenses").exists());
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", None), Some(inst));
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", None), Some(inst));
             assert!(sdk.history_entries().iter().all(|h| h.package != LAVAPIPE_HISTORY_PACKAGE));
             let _ = std::fs::remove_dir_all(work);
         }
@@ -995,7 +1023,7 @@ mod tests {
             let work = scratch("lvp-arm");
             let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
             sdk.quiet = true;
-            let (p, base) = release(&work, ("simee-2026.12.13", b"fork backend"), ("lavapipe-1", b"lavapipe one"));
+            let (p, base) = release(&work, ("simee-2026.12.14", b"fork backend"), ("lavapipe-1", b"lavapipe one"));
             let inst = sdk.install_renderer_fork(&p.pin, Some(&p.lvp), LINUX_X64, &base).expect("install");
             assert_eq!(inst.marker.base, "none");
             assert_eq!(read(inst.lib64().join(LVP_LIBRARY)), b"lavapipe one");
@@ -1012,13 +1040,13 @@ mod tests {
             }
             let work = scratch("overlay");
             let sdk = sdk_with_google(&work);
-            let (tar, size, sha) = archive(&work, "simee-2026.12.13", b"fork backend");
-            let base = serve(&work.join("srv"), "simee-2026.12.13", &tar);
+            let (tar, size, sha) = archive(&work, "simee-2026.12.14", b"fork backend");
+            let base = serve(&work.join("srv"), "simee-2026.12.14", &tar);
             let file = tar.file_name().and_then(|n| n.to_str()).expect("name");
-            let p = pin_for("simee-2026.12.13", file, size, &sha);
+            let p = pin_for("simee-2026.12.14", file, size, &sha);
 
             let inst = sdk.install_renderer_fork(&p, None, MAC, &base).expect("install");
-            assert_eq!(inst.dir, sdk.root().join("simee/renderer-fork/simee-2026.12.13"));
+            assert_eq!(inst.dir, sdk.root().join("simee/renderer-fork/simee-2026.12.14"));
             let lib = inst.lib64();
             assert_eq!(std::fs::read(lib.join(BACKEND)).expect("backend"), b"fork backend");
             assert_eq!(std::fs::read(lib.join("libEGL.so")).expect("angle"), b"angle");
@@ -1030,22 +1058,22 @@ mod tests {
             assert_eq!(std::fs::read(sdk.root().join("emulator/lib64").join(BACKEND)).expect("google"), b"google backend");
             assert_eq!(installed(sdk.root()), vec![inst.clone()]);
             assert!(!sdk.downloads().join(format!("{file}.part")).exists(), "the archive is deleted");
-            assert!(sdk.history_entries().iter().any(|h| h.package == HISTORY_PACKAGE && h.to.as_deref() == Some("simee-2026.12.13")));
+            assert!(sdk.history_entries().iter().any(|h| h.package == HISTORY_PACKAGE && h.to.as_deref() == Some("simee-2026.12.14")));
 
             // Google's prebuilt stays the default; the setting picks the fork; absent it, it falls back.
             let c = renderer::choose_with(sdk.root(), None, Preference::Prebuilt).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64), (renderer::Source::SdkPackage, sdk.root().join("emulator/lib64")));
             let c = renderer::choose_with(sdk.root(), None, Preference::Fork).expect("ok").expect("choice");
             assert_eq!((c.source, c.lib64.clone()), (renderer::Source::Fork, lib));
-            assert!(c.reason.contains("simee-2026.12.13") && c.reason.contains("sdk-package r37.3.10"), "{}", c.reason);
+            assert!(c.reason.contains("simee-2026.12.14") && c.reason.contains("sdk-package r37.3.10"), "{}", c.reason);
 
             // The install is current until Google's renderer moves under it; then a provision redoes it.
             assert_eq!(overlay_base(sdk.root()), "sdk-package r37.3.10");
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", None), Some(inst.clone()));
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", None), Some(inst.clone()));
             assert_eq!(current_install(sdk.root(), "simee-2027.01.05", None), None);
             let props = sdk.root().join("emulator/source.properties");
             std::fs::write(&props, "Pkg.Revision=37.4.1\n").expect("props");
-            assert_eq!(current_install(sdk.root(), "simee-2026.12.13", None), None, "laid over r37.3.10, Google's is now r37.4.1");
+            assert_eq!(current_install(sdk.root(), "simee-2026.12.14", None), None, "laid over r37.3.10, Google's is now r37.4.1");
             std::fs::write(&props, "Pkg.Revision=37.3.10\n").expect("props");
 
             // A later tag is installed beside it, and only the newest two are kept.
@@ -1058,12 +1086,12 @@ mod tests {
             let file3 = tar3.file_name().and_then(|n| n.to_str()).expect("name");
             sdk.install_renderer_fork(&pin_for("simee-2027.02.01", file3, size3, &sha3), None, MAC, &base3).expect("third");
             let tags: Vec<String> = installed(sdk.root()).into_iter().map(|i| i.marker.release).collect();
-            assert_eq!(tags, ["simee-2027.02.01", "simee-2027.01.05", "simee-2026.12.13"]);
+            assert_eq!(tags, ["simee-2027.02.01", "simee-2027.01.05", "simee-2026.12.14"]);
             let gone: Vec<String> = expired_with(sdk.root(), Some("simee-2027.02.01")).into_iter().map(|i| i.marker.release).collect();
-            assert_eq!(gone, ["simee-2026.12.13"]);
+            assert_eq!(gone, ["simee-2026.12.14"]);
             // The pinned release is kept even when older, so pinning back to it still loads.
-            assert!(expired_with(sdk.root(), Some("simee-2026.12.13")).is_empty());
-            // `prune` follows the compiled-in pin, which is simee-2026.12.13.
+            assert!(expired_with(sdk.root(), Some("simee-2026.12.14")).is_empty());
+            // `prune` follows the compiled-in pin, which is simee-2026.12.14.
             sdk.prune(SystemTime::now());
             assert_eq!(installed(sdk.root()).len(), 3, "the pinned tag is never pruned");
             let _ = std::fs::remove_dir_all(work);

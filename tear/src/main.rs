@@ -18,6 +18,7 @@ mod ext4_image;
 mod farm;
 mod flock;
 mod guest_time;
+mod h4;
 mod hpack;
 mod hub;
 mod image_caches;
@@ -38,6 +39,7 @@ mod signpost;
 mod sparse;
 mod state_lock;
 mod transcode;
+mod vhal;
 mod ws;
 
 fn main() {
@@ -57,6 +59,8 @@ fn main() {
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
+        Box::new(h4::H4Test),
+        Box::new(vhal::VhalTest),
         Box::new(hpack::HpackTest),
         Box::new(device_queue::DeviceQueueTest),
         Box::new(mcp_tasks::TasksTest),

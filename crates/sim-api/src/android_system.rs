@@ -130,8 +130,7 @@ impl<A: Agent> Agent for Tracked<'_, A> {
                 Ok(reply)
             }
             Err(e) => {
-                let before_any_change =
-                    read || e.starts_with(sim_android::settings_agent::START_FAILED) || e.contains("java.lang.SecurityException");
+                let before_any_change = read || sim_android::settings_agent::nothing_ran(&e) || e.contains("java.lang.SecurityException");
                 if before_any_change && !self.acted.get() {
                     self.refused.set(true);
                 } else if !before_any_change {
@@ -603,6 +602,17 @@ mod tests {
         assert!(g.log.borrow().is_empty(), "nothing ran: {:?}", g.log.borrow());
         let e = run_native(&failing(&g, svc, "the guest socket @simee: timed out"), |n| system(n, &req)).expect_err("timed out");
         assert!(!e.contains('\u{0}'), "a timed out write may have run: {e:?}");
+    }
+
+    /// An agent whose binders stayed dead after its restart ran nothing (#4183): refused.
+    #[test]
+    fn a_dead_agent_after_its_restart_is_a_refusal() {
+        let req = SystemRequest::parse(&json!({"dnd": "priority"})).expect("req");
+        let g = fake(0);
+        let dead = format!("{}the settings agent: svc: DeadObjectException", sim_android::settings_agent::STALE);
+        let e = run_native(&failing(&g, |_| true, &dead), |n| system(n, &req)).expect_err("dead");
+        assert!(e.starts_with(&sim_core::backend::refused(&dead)), "{e:?}");
+        assert!(g.log.borrow().is_empty(), "nothing ran: {:?}", g.log.borrow());
     }
 
     /// A write that applied some of its changes and then failed is never retried on stock, a

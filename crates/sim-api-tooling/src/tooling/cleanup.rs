@@ -205,6 +205,8 @@ struct Builder<'a> {
     rules: &'a Rules,
     o: &'a Options,
     homes: usize,
+    /// Set when a known AVD home couldn't be read: what only an AVD there could keep is kept.
+    blind: Option<String>,
     candidates: Vec<Candidate>,
     kept: Vec<Value>,
     compactable: u64,
@@ -246,6 +248,9 @@ impl Builder<'_> {
         let now = self.v.now;
         // Everything below is the user's to lose, or an idle package: busy and unknown never go.
         let too_young = |at: Option<u64>| days.is_some_and(|d| !older(at.or_else(|| super::mtime(&path)), d, now));
+        if let Some(why) = self.blind.clone().filter(|_| matches!(kind, "system_image" | "golden" | "orphan_avd_dir")) {
+            return self.keep(kind, id, &path, why);
+        }
         match kind {
             "system_image" => {
                 if let Some(why) = referenced_why(item).or_else(|| in_use_why(item)).or_else(|| protection(self.rules, id)) {
@@ -389,9 +394,17 @@ fn compactable_bytes(dir: &Path) -> u64 {
     total
 }
 
+/// Why nothing an unseen AVD could use is deleted: a known AVD home was missing or unreadable, so
+/// an image (or a directory no `.ini` points at) may be used from there.
+fn blind_why(inv: &Value) -> Option<String> {
+    let w: Vec<&str> = inv["avd_home_warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    (!w.is_empty()).then(|| format!("an AVD home couldn't be scanned, so what uses this is unknown: {}", w.join("; ")))
+}
+
 fn make_plan(v: &CleanView, rules: &Rules, o: &Options, inv: &Value) -> Plan {
     let homes = inv["avd_homes"].as_array().map_or(0, Vec::len);
-    let mut b = Builder { v, rules, o, homes, candidates: Vec::new(), kept: Vec::new(), compactable: 0 };
+    let blind = blind_why(inv);
+    let mut b = Builder { v, rules, o, homes, blind, candidates: Vec::new(), kept: Vec::new(), compactable: 0 };
     let items: Vec<Value> = inv["items"].as_array().cloned().unwrap_or_default();
     let retained: Vec<PathBuf> = emu_sdk::renderer::expired(v.host.sdk.root(), v.now).into_iter().map(|r| r.dir).collect();
     for item in &items {
@@ -417,6 +430,7 @@ fn plan_json(plan: &Plan, token: &str, inv: &Value) -> Value {
         "candidates": plan.candidates,
         "kept": plan.kept,
         "avd_homes": inv["avd_homes"],
+        "avd_home_warnings": inv["avd_home_warnings"],
         "reclaimable_bytes": freed,
         "compactable_bytes": plan.compactable,
         "device_bytes": devices,

@@ -54,6 +54,7 @@ pub const SW_LID: u16 = 0x00;
 pub const ABS_X: u16 = 0x00;
 pub const ABS_Y: u16 = 0x01;
 pub const ABS_Z: u16 = 0x02;
+pub const ABS_PRESSURE: u16 = 0x18;
 pub const ABS_MT_SLOT: u16 = 0x2f;
 pub const ABS_MT_TOUCH_MAJOR: u16 = 0x30;
 pub const ABS_MT_TOUCH_MINOR: u16 = 0x31;
@@ -89,6 +90,8 @@ pub const SCREEN_ABS_MAX: u32 = MOUSE_ABS_MAX;
 pub const SCREEN_PRESSURE_MAX: u32 = 0x400;
 /// The touch screen's `ABS_MT_ORIENTATION` max (stock's, in degrees).
 pub const SCREEN_ORIENTATION_MAX: u32 = 90;
+/// The stylus device's name (simee's own: stock has none; its pen rides on the touch screen).
+pub const STYLUS_NAME: &str = "virtio_input_stylus";
 /// The stock dual-mode mouse's name, which the guest matches on.
 pub const DUAL_MODE_MOUSE_NAME: &str = "QEMU Virtio Dual Mode Mouse";
 /// Buttons the stock dual-mode mouse declares (its `keymap_button`).
@@ -145,7 +148,7 @@ pub enum Kind {
     /// (`virtio-input-multi-touch.c`): axes 0..=[`SCREEN_ABS_MAX`] that host pixels are scaled
     /// to, pressure 0..=[`SCREEN_PRESSURE_MAX`], touch size and orientation axes, `ABS_Z`,
     /// `SW_LID`, no `BTN_TOUCH` and no input properties, and a stylus (`ABS_MT_TOOL_TYPE`,
-    /// `BTN_TOOL_RUBBER`, `BTN_STYLUS` and a slot for the pen; see `PenState`). Otherwise the
+    /// no stylus keys, and a slot for the pen; see `PenState`). Otherwise the
     /// display glasses' touchpad: axes in its own units, `BTN_TOUCH`, pressure 0..=255,
     /// `INPUT_PROP_DIRECT`, no pen.
     Touch {
@@ -158,6 +161,16 @@ pub enum Kind {
     /// `virtio-dual-mode-mouse` (stock `hw/input/virtio-input-hid.c`): absolute X/Y, relative
     /// X/Y and both wheels, the mouse buttons. Named [`DUAL_MODE_MOUSE_NAME`].
     DualModeMouse,
+    /// A stylus on its own device (`hw.stylus`), simee's addition: the touch screen carries no
+    /// stylus keys because they give it the `STYLUS` source, which makes Gboard treat every
+    /// finger tap as a pen's (#4182). Absolute `ABS_X`/`ABS_Y` 0..=[`SCREEN_ABS_MAX`] over a
+    /// `width`×`height` display, `ABS_PRESSURE` 0..=[`SCREEN_PRESSURE_MAX`], `BTN_TOUCH`,
+    /// `BTN_TOOL_PEN`, `BTN_TOOL_RUBBER` (the eraser end), `BTN_STYLUS` (the barrel button) and
+    /// `INPUT_PROP_DIRECT`. See `StylusState`.
+    Stylus {
+        width: u32,
+        height: u32,
+    },
 }
 
 impl Kind {
@@ -167,7 +180,7 @@ impl Kind {
     /// and lands on pixel `p` (any other device: unchanged).
     pub fn axis(self, x: i32, y: i32) -> (i32, i32) {
         match self {
-            Kind::Touch { width, height, screen: true } => (to_axis(x, width), to_axis(y, height)),
+            Kind::Touch { width, height, screen: true } | Kind::Stylus { width, height } => (to_axis(x, width), to_axis(y, height)),
             _ => (x, y),
         }
     }
@@ -226,7 +239,8 @@ enum Msg {
 
 /// The stylus as the queued events leave it. Stock's pen protocol (`multitouch-screen.c`): its
 /// own slot ([`PEN_SLOT`]), `ABS_MT_TOOL_TYPE` pen, or `MT_TOOL_MAX` with `BTN_TOOL_RUBBER` for
-/// the eraser, the barrel button as `BTN_STYLUS`, and the changed axes on a move. Contact is
+/// the eraser (the screen has no stylus keys, so no `BTN_TOOL_RUBBER` or `BTN_STYLUS`; the
+/// barrel button isn't sent), and the changed axes on a move. Contact is
 /// pressure alone (the screen has no `BTN_TOUCH`): a pen in range with none is hovering, which
 /// Android reports as hover events from a stylus, and a finger's contact is its own slot's.
 #[derive(Default)]
@@ -237,7 +251,6 @@ struct PenState {
     y: i32,
     /// On the device's axis ([`Contact::pressure`]).
     pressure: i32,
-    button: bool,
     eraser: bool,
 }
 
@@ -249,12 +262,6 @@ impl PenState {
         // A leave, or the other end of the pen: the contact ends.
         if self.in_range && (s.phase == PenPhase::Leave || s.eraser != self.eraser) {
             ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, 0));
-            if self.eraser {
-                ev.push(InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 0));
-            }
-            if self.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, 0));
-            }
             ev.push(InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1));
             ev.push(InputEvent::syn());
             *self = PenState::default();
@@ -281,13 +288,7 @@ impl PenState {
                 InputEvent::new(EV_ABS, ABS_MT_POSITION_Y, s.y),
                 InputEvent::new(EV_ABS, ABS_MT_TOOL_TYPE, if s.eraser { MT_TOOL_MAX } else { MT_TOOL_PEN }),
             ]);
-            if s.eraser {
-                ev.push(InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 1));
-            }
             ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, pressure));
-            if s.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, 1));
-            }
         } else {
             if s.x != self.x {
                 ev.push(InputEvent::new(EV_ABS, ABS_MT_POSITION_X, s.x));
@@ -298,13 +299,82 @@ impl PenState {
             if pressure != self.pressure {
                 ev.push(InputEvent::new(EV_ABS, ABS_MT_PRESSURE, pressure));
             }
-            if s.button != self.button {
-                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, i32::from(s.button)));
-            }
         }
-        *self = PenState { in_range: true, touching, x: s.x, y: s.y, pressure, button: s.button, eraser: s.eraser };
+        *self = PenState { in_range: true, touching, x: s.x, y: s.y, pressure, eraser: s.eraser };
         if ev.len() == start {
             return None; // in range already, and nothing changed
+        }
+        ev.push(InputEvent::syn());
+        Some(Batch { events: ev, sent: 0, move_from: None })
+    }
+}
+
+/// The stylus device's pen as the queued events leave it: single-touch protocol, `BTN_TOOL_PEN`
+/// (or `BTN_TOOL_RUBBER` for the eraser end) while in range, `BTN_TOUCH` and `ABS_PRESSURE`
+/// while touching, `BTN_STYLUS` for the barrel button, and only the changed axes on a move.
+#[derive(Default)]
+struct StylusState {
+    in_range: bool,
+    touching: bool,
+    x: i32,
+    y: i32,
+    pressure: i32,
+    button: bool,
+    eraser: bool,
+}
+
+impl StylusState {
+    fn tool(eraser: bool) -> u16 {
+        if eraser { BTN_TOOL_RUBBER } else { BTN_TOOL_PEN }
+    }
+
+    fn batch(&mut self, s: &PenSample) -> Option<Batch> {
+        let c = Contact { screen: true };
+        let mut ev = Vec::new();
+        // A leave, or the other end of the pen: the contact and the tool end.
+        if self.in_range && (s.phase == PenPhase::Leave || s.eraser != self.eraser) {
+            if self.touching {
+                ev.extend([InputEvent::new(EV_ABS, ABS_PRESSURE, 0), InputEvent::new(EV_KEY, BTN_TOUCH, 0)]);
+            }
+            if self.button {
+                ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, 0));
+            }
+            ev.extend([InputEvent::new(EV_KEY, Self::tool(self.eraser), 0), InputEvent::syn()]);
+            *self = StylusState::default();
+        }
+        if s.phase == PenPhase::Leave {
+            return (!ev.is_empty()).then_some(Batch { events: ev, sent: 0, move_from: None });
+        }
+        let touching = match s.phase {
+            PenPhase::Down => true,
+            PenPhase::Move => self.touching,
+            _ => false,
+        };
+        let kept = if self.touching { self.pressure } else { PEN_PRESSURE };
+        let pressure = if touching { s.pressure.map_or(kept, |p| c.pressure(i32::from(p)).max(1)) } else { 0 };
+        let start = ev.len();
+        let entering = !self.in_range;
+        if entering {
+            ev.push(InputEvent::new(EV_KEY, Self::tool(s.eraser), 1));
+        }
+        if entering || s.x != self.x {
+            ev.push(InputEvent::new(EV_ABS, ABS_X, s.x));
+        }
+        if entering || s.y != self.y {
+            ev.push(InputEvent::new(EV_ABS, ABS_Y, s.y));
+        }
+        if touching != self.touching {
+            ev.push(InputEvent::new(EV_KEY, BTN_TOUCH, i32::from(touching)));
+        }
+        if pressure != self.pressure {
+            ev.push(InputEvent::new(EV_ABS, ABS_PRESSURE, pressure));
+        }
+        if s.button != self.button {
+            ev.push(InputEvent::new(EV_KEY, BTN_STYLUS, i32::from(s.button)));
+        }
+        *self = StylusState { in_range: true, touching, x: s.x, y: s.y, pressure, button: s.button, eraser: s.eraser };
+        if ev.len() == start {
+            return None;
         }
         ev.push(InputEvent::syn());
         Some(Batch { events: ev, sent: 0, move_from: None })
@@ -530,6 +600,7 @@ impl Input {
     pub fn take_queued(&self) -> Vec<Vec<InputEvent>> {
         let Some(rx) = &self.rx else { return Vec::new() };
         let (mut touch, mut pen, c) = (TouchState::default(), PenState::default(), self.kind.contact());
+        let (mut stylus, is_stylus) = (StylusState::default(), matches!(self.kind, Kind::Stylus { .. }));
         rx.try_iter()
             .filter_map(|m| match m {
                 Msg::Events(e) => {
@@ -537,6 +608,7 @@ impl Input {
                     Some(e)
                 }
                 Msg::Touch { x, y, down } => touch.batch(x, y, down, c).map(|b| b.events),
+                Msg::Pen(s) if is_stylus => stylus.batch(&s).map(|b| b.events),
                 Msg::Pen(s) => pen.batch(&s, c).map(|b| {
                     touch.raw(&b.events);
                     b.events
@@ -570,9 +642,13 @@ impl Input {
             }
         };
         match (self.kind, u16::from(typ)) {
-            // Stock's touch screens: the pen's eraser end and barrel button, no BTN_TOUCH.
-            (Kind::Touch { screen: true, .. }, EV_KEY) => [BTN_TOOL_RUBBER, BTN_STYLUS].into_iter().for_each(&mut set),
+            // The touch screen has no keys: a stylus key (BTN_STYLUS, BTN_TOOL_*) makes Android
+            // classify it as stylus-capable, and Gboard then opens its stylus onboarding instead
+            // of the keyboard (#4182). Contact is the slot's pressure and tracking id.
+            (Kind::Touch { screen: true, .. }, EV_KEY) => return Vec::new(),
             (Kind::Touch { screen: false, .. }, EV_KEY) => set(BTN_TOUCH),
+            (Kind::Stylus { .. }, EV_KEY) => [BTN_TOUCH, BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_STYLUS].into_iter().for_each(&mut set),
+            (Kind::Stylus { .. }, EV_ABS) => [ABS_X, ABS_Y, ABS_PRESSURE].into_iter().for_each(&mut set),
             (Kind::Touch { screen, .. }, EV_ABS) => {
                 for c in [ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID, ABS_MT_PRESSURE] {
                     set(c);
@@ -622,7 +698,8 @@ impl Input {
             (Kind::Touch { .. }, ABS_MT_TRACKING_ID) => (0, 0xffff),
             (Kind::Touch { screen: true, .. }, ABS_MT_PRESSURE) => (0, SCREEN_PRESSURE_MAX),
             (Kind::Touch { .. }, ABS_MT_PRESSURE) => (0, 0xff),
-            (Kind::DualModeMouse, ABS_X | ABS_Y) => (0, MOUSE_ABS_MAX),
+            (Kind::DualModeMouse | Kind::Stylus { .. }, ABS_X | ABS_Y) => (0, MOUSE_ABS_MAX),
+            (Kind::Stylus { .. }, ABS_PRESSURE) => (0, SCREEN_PRESSURE_MAX),
             _ => return Vec::new(),
         };
         [min, max, 0, 0, 0].iter().flat_map(|v: &u32| v.to_le_bytes()).collect()
@@ -648,7 +725,7 @@ impl Input {
                 // Stock's screen has none. Without INPUT_PROP_DIRECT Android would make it a
                 // pointer; the image's `virtio_input_multi_touch_1.idc` (`touch.deviceType =
                 // touchScreen`, matched by the device name) is what makes it a touch screen.
-                Kind::Touch { screen: false, .. } => vec![1 << INPUT_PROP_DIRECT],
+                Kind::Touch { screen: false, .. } | Kind::Stylus { .. } => vec![1 << INPUT_PROP_DIRECT],
                 _ => Vec::new(),
             },
             CFG_EV_BITS => self.ev_bits(sub),
@@ -737,6 +814,8 @@ struct Worker {
     queued: usize,
     touch: TouchState,
     pen: PenState,
+    stylus: StylusState,
+    is_stylus: bool,
     contact: Contact,
 }
 
@@ -745,7 +824,8 @@ impl Worker {
 
     fn new(mem: Arc<GuestRam>, irq: Arc<Interrupt>, eventq: Queue, statusq: Option<Queue>, kind: Kind) -> Worker {
         let (touch, pen, contact) = (TouchState::default(), PenState::default(), kind.contact());
-        Worker { mem, irq, eventq, statusq, pending: VecDeque::new(), queued: 0, touch, pen, contact }
+        let (stylus, is_stylus) = (StylusState::default(), matches!(kind, Kind::Stylus { .. }));
+        Worker { mem, irq, eventq, statusq, pending: VecDeque::new(), queued: 0, touch, pen, stylus, is_stylus, contact }
     }
 
     /// Handles messages until `Stop` (or every sender is gone), taking everything already
@@ -775,6 +855,11 @@ impl Worker {
             }
             Msg::Touch { x, y, down } => {
                 if let Some(b) = self.touch.batch(x, y, down, self.contact) {
+                    self.push(b);
+                }
+            }
+            Msg::Pen(s) if self.is_stylus => {
+                if let Some(b) = self.stylus.batch(&s) {
                     self.push(b);
                 }
             }
@@ -874,6 +959,9 @@ pub struct Inputs {
     pub mouse: Option<InputHandle>,
     /// A touchpad beside the screen (`hw.touchpad0`: Android XR display glasses).
     pub touchpad: Option<InputHandle>,
+    /// The stylus device (`hw.stylus`); none without it, and the screen's pen then carries no
+    /// eraser or barrel button.
+    pub stylus: Option<InputHandle>,
 }
 
 #[cfg(test)]
@@ -926,7 +1014,17 @@ mod tests {
         for (w, h) in [(720, 1280), (2560, 1600), (454, 454)] {
             let (mut dev, _h) = Input::new(Kind::Touch { width: w, height: h, screen: true }, "virtio_input_multi_touch_1");
             let set = |bits: Vec<u8>| (0..1024u16).filter(|&c| has(&bits, c)).collect::<Vec<_>>();
-            assert_eq!(set(cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8)), [BTN_TOOL_RUBBER, BTN_STYLUS]);
+            // No stylus keys (#4182): BTN_STYLUS / BTN_TOOL_* make Android treat the screen as a
+            // pen and Gboard open its stylus onboarding on every tap of a text field.
+            assert!(cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8).is_empty());
+            for code in [BTN_STYLUS, BTN_TOOL_RUBBER, BTN_TOOL_PEN] {
+                assert!(!has(&cfg(&mut dev, CFG_EV_BITS, EV_KEY as u8), code));
+            }
+            // The finger's axes stay.
+            let abs_bits = cfg(&mut dev, CFG_EV_BITS, EV_ABS as u8);
+            for c in [ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID] {
+                assert!(has(&abs_bits, c));
+            }
             let max = |info: Vec<u8>| {
                 (u32::from_le_bytes([info[0], info[1], info[2], info[3]]), u32::from_le_bytes([info[4], info[5], info[6], info[7]]))
             };
@@ -953,6 +1051,55 @@ mod tests {
             assert!(cfg(&mut dev, CFG_PROP_BITS, 0).is_empty(), "no INPUT_PROP_DIRECT");
             assert_eq!(cfg(&mut dev, CFG_ID_DEVIDS, 0), [0x06, 0, 0, 0, 0, 0, 0, 0]);
         }
+    }
+
+    /// The stylus device (`hw.stylus`) carries what the touch screen leaves off, only as its own
+    /// device: stylus keys, absolute pen axes and `INPUT_PROP_DIRECT`; the screen has none.
+    #[test]
+    fn the_stylus_device_has_the_pen_keys_and_the_screen_has_none() {
+        let keys = |dev: &mut Input| {
+            let bits = cfg(dev, CFG_EV_BITS, EV_KEY as u8);
+            (0..1024u16).filter(|&c| has(&bits, c)).collect::<Vec<_>>()
+        };
+        let (mut screen, _h) = Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "virtio_input_multi_touch_1");
+        assert!(keys(&mut screen).is_empty());
+        let (mut pen, _h) = Input::new(Kind::Stylus { width: 720, height: 1280 }, STYLUS_NAME);
+        assert_eq!(cfg(&mut pen, CFG_ID_NAME, 0), STYLUS_NAME.as_bytes());
+        assert_eq!(keys(&mut pen), [BTN_TOOL_PEN, BTN_TOOL_RUBBER, BTN_TOUCH, BTN_STYLUS]);
+        let abs = cfg(&mut pen, CFG_EV_BITS, EV_ABS as u8);
+        assert_eq!((0..64u16).filter(|&c| has(&abs, c)).collect::<Vec<_>>(), [ABS_X, ABS_Y, ABS_PRESSURE]);
+        assert_eq!(cfg(&mut pen, CFG_PROP_BITS, 0), vec![1 << INPUT_PROP_DIRECT]);
+    }
+
+    #[test]
+    fn the_stylus_device_sends_tools_contact_pressure_and_the_button() {
+        use sim_core::stylus::{PenPhase::*, PenSample};
+        let (dev, h) = Input::new(Kind::Stylus { width: 2560, height: 1600 }, STYLUS_NAME);
+        h.pen(PenSample { button: true, pressure: Some(255), ..PenSample::new(0, 0, Down) });
+        h.pen(PenSample { eraser: true, ..PenSample::new(0, 0, Hover) });
+        h.pen(PenSample::new(0, 0, Leave));
+        let k = |c, v| InputEvent::new(EV_KEY, c, v);
+        let b = dev.take_queued();
+        assert_eq!(
+            b[0],
+            [
+                k(BTN_TOOL_PEN, 1),
+                InputEvent::new(EV_ABS, ABS_X, 0),
+                InputEvent::new(EV_ABS, ABS_Y, 0),
+                k(BTN_TOUCH, 1),
+                InputEvent::new(EV_ABS, ABS_PRESSURE, 1024),
+                k(BTN_STYLUS, 1),
+                InputEvent::syn()
+            ]
+        );
+        // The other end of the pen: the first tool, contact and button end, then the eraser.
+        assert_eq!(
+            &b[1][..5],
+            [InputEvent::new(EV_ABS, ABS_PRESSURE, 0), k(BTN_TOUCH, 0), k(BTN_STYLUS, 0), k(BTN_TOOL_PEN, 0), InputEvent::syn()]
+        );
+        assert!(b[1].contains(&k(BTN_TOOL_RUBBER, 1)));
+        assert_eq!(b[2], [k(BTN_TOOL_RUBBER, 0), InputEvent::syn()]);
+        assert_eq!(b.len(), 3);
     }
 
     /// The guest kernels' two ways of sizing a virtio multi-touch device. Android 11's and 12's
@@ -1178,16 +1325,12 @@ mod tests {
         h.pen(PenSample { eraser: true, ..PenSample::new(5, 5, Leave) });
         h.touch(100, 100, true);
         let b = dev.take_queued();
-        assert!(
-            b[0].contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 1))
-                && b[0].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, PEN_PRESSURE))
-        );
-        // The pen end lifts and leaves (button up, contact ended), then the eraser comes in.
+        assert!(b[0].contains(&InputEvent::new(EV_ABS, ABS_MT_PRESSURE, PEN_PRESSURE)));
+        // The pen end leaves (contact ended), then the eraser comes in. No stylus keys: the
+        // screen doesn't advertise them.
         let leave = b[1].iter().position(|e| *e == InputEvent::new(EV_ABS, ABS_MT_TRACKING_ID, -1)).expect("leave");
-        assert!(b[1][..leave].contains(&InputEvent::new(EV_KEY, BTN_STYLUS, 0)));
         assert!(b[1][leave..].contains(&InputEvent::new(EV_ABS, ABS_MT_TOOL_TYPE, MT_TOOL_MAX)));
-        assert!(b[1][leave..].contains(&InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 1)));
-        assert!(b[2].contains(&InputEvent::new(EV_KEY, BTN_TOOL_RUBBER, 0)));
+        assert!(b.iter().flatten().all(|e| e.typ != EV_KEY), "no key events from the screen");
         // The finger after the pen selects slot 0 again.
         assert_eq!(b[3][0], InputEvent::new(EV_ABS, ABS_MT_SLOT, 0));
     }

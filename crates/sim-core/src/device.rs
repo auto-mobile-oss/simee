@@ -191,6 +191,37 @@ pub fn resolve_runtime<'a>(
     device_type.and_then(|t| resolve_for(runtimes, query, default_os, Some(t))).or_else(|| resolve_for(runtimes, query, default_os, None))
 }
 
+/// The runtime a device-making call (`create`, `golden_ensure`) uses for `query`: `latest` (any
+/// case) is [`default_runtime`] for the form factor and device type; anything else is
+/// [`resolve_runtime`] (an identifier, a name, or a version, with the OS from `default_os`). The
+/// one resolver both calls share, so they pick the same runtime (#4200). `Err` when nothing usable
+/// matches ([`runtime_not_installed`]) or the match doesn't run `device_type`, which names the
+/// device types the runtime does run.
+pub fn pick_runtime<'a>(
+    runtimes: &'a [RuntimeInfo],
+    query: &str,
+    default_os: &str,
+    form_factor: Option<crate::form_factor::FormFactor>,
+    device_type: Option<&str>,
+) -> Result<&'a RuntimeInfo, String> {
+    let found = if query.trim().eq_ignore_ascii_case("latest") {
+        default_runtime(runtimes, form_factor, device_type)
+    } else {
+        resolve_runtime(runtimes, query, default_os, device_type)
+    };
+    let found = found.ok_or_else(|| runtime_not_installed(runtimes, query))?;
+    if !runtime_runs(found, device_type) {
+        return Err(format!(
+            "no installed runtime named `{query}` runs the device type `{}`; {} ({}) runs only: {}",
+            device_type.unwrap_or_default(),
+            found.name,
+            found.identifier,
+            found.supported_device_types.join(", ")
+        ));
+    }
+    Ok(found)
+}
+
 fn resolve_for<'a>(runtimes: &'a [RuntimeInfo], query: &str, default_os: &str, device_type: Option<&str>) -> Option<&'a RuntimeInfo> {
     let usable = || runtimes.iter().filter(|r| r.available);
     if let Some(r) = usable().find(|r| r.identifier.eq_ignore_ascii_case(query)) {
@@ -1252,6 +1283,28 @@ mod tests {
         // A type no match runs picks as without one, so `create` says what the runtime runs.
         assert_eq!(pick("27.2", Some("com.apple.CoreSimulator.SimDeviceType.iPhone-6")), Some(general));
         assert_eq!(pick("26", phone).map(|id| id.ends_with("iOS-26-5")), Some(true));
+    }
+
+    #[test]
+    fn pick_runtime_is_one_resolver_for_every_spelling() {
+        let all = ios_27_2_pair();
+        let general = "com.apple.CoreSimulator.SimRuntime.iOS-27-2";
+        let specific = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4";
+        let phone = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
+        let duo = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";
+        let pick = |q: &str, t: &str| pick_runtime(&all, q, "iOS", None, Some(t)).map(|r| r.identifier.as_str());
+        for q in ["27.2", "iOS 27.2", general, "latest", "LATEST", "27", "ios 27"] {
+            assert_eq!(pick(q, phone), Ok(general), "{q}");
+        }
+        assert_eq!(pick("27.2", duo), Ok(specific));
+        assert_eq!(pick("latest", duo), Ok(specific));
+        assert_eq!(pick(specific, duo), Ok(specific));
+        // Naming the device-specific runtime for a type it doesn't run is refused, with what it runs.
+        let e = pick(specific, phone).expect_err("the Duo's runtime doesn't run an iPhone 17");
+        assert!(e.contains("runs only") && e.contains("iPhone-Duo"), "{e}");
+        let e = pick("99.9", phone).expect_err("not installed");
+        assert!(e.contains("isn't installed"), "{e}");
+        assert_eq!(pick_runtime(&all, "27.2", "iOS", None, None).map(|r| r.identifier.as_str()), Ok(general), "no device type");
     }
 
     #[test]
