@@ -14,8 +14,9 @@ pub struct App {
     pub data: Option<String>,
     /// Bundle container (the installed .app), relative to the device data directory.
     pub bundle: Option<String>,
-    pub data_bytes: u64,
-    pub bundle_bytes: u64,
+    /// Bytes, only when asked for (`sizes`): `None` is not measured, not an empty container.
+    pub data_bytes: Option<u64>,
+    pub bundle_bytes: Option<u64>,
 }
 
 /// One directory entry.
@@ -164,6 +165,58 @@ pub fn remove(root: &Path, rel: &str) -> Result<(), String> {
     if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What clearing an iOS data container does with one entry, by its path inside the container.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Clear {
+    /// Left as is: the container manager's metadata, without which the container is lost.
+    Keep,
+    /// A directory a fresh install has: kept with its mode, its contents cleared.
+    Empty,
+    /// Removed, whatever it is.
+    Remove,
+}
+
+/// The container manager's record of whose container this is.
+const CONTAINER_METADATA: &str = ".com.apple.mobile_container_manager.metadata.plist";
+
+/// The directories a fresh data container has and the app expects: `Library` only holds the two
+/// that follow it, so it is emptied of everything else.
+const CONTAINER_SKELETON: [&str; 6] = ["Documents", "Library", "Library/Caches", "Library/Preferences", "tmp", "SystemData"];
+
+/// What to do with the entry at `rel` (`/`-separated, relative to the container) when clearing a
+/// container. `real_dir` is true for a directory that is not a symlink: a link is never kept, since
+/// emptying it would empty its target.
+pub fn clear_action(rel: &str, real_dir: bool) -> Clear {
+    if rel == CONTAINER_METADATA {
+        Clear::Keep
+    } else if real_dir && CONTAINER_SKELETON.contains(&rel) {
+        Clear::Empty
+    } else {
+        Clear::Remove
+    }
+}
+
+/// Empties the data container at `rel` under the device data directory: removes what the app wrote
+/// and keeps the metadata plist and the skeleton directories (with their modes), so the container
+/// is still the app's and the app can write to it. A symlink is removed, never followed.
+pub fn clear_container(root: &Path, rel: &str) -> Result<(), String> {
+    clear_dir(root, rel.trim_end_matches('/'), "")
+}
+
+fn clear_dir(root: &Path, dir_rel: &str, inner: &str) -> Result<(), String> {
+    let dir = resolve(root, dir_rel)?.1;
+    for entry in list(root, dir_rel)? {
+        let entry_inner = if inner.is_empty() { entry.name.clone() } else { format!("{inner}/{}", entry.name) };
+        let real_dir = fs::symlink_metadata(dir.join(&entry.name)).is_ok_and(|m| m.is_dir());
+        match clear_action(&entry_inner, real_dir) {
+            Clear::Keep => {}
+            Clear::Empty => clear_dir(root, &format!("{dir_rel}/{}", entry.name), &entry_inner)?,
+            Clear::Remove => remove(root, &format!("{dir_rel}/{}", entry.name))?,
+        }
+    }
+    Ok(())
+}
+
 fn containers(root: &Path, kind: &str, container_id: &dyn Fn(&Path) -> Option<String>) -> Vec<(String, PathBuf)> {
     let base = root.join("Containers").join(kind).join("Application");
     fs::read_dir(base).map(|it| it.flatten().filter_map(|e| Some((container_id(&e.path())?, e.path()))).collect()).unwrap_or_default()
@@ -179,11 +232,11 @@ pub fn apps(root: &Path, sizes: bool, container_id: impl Fn(&Path) -> Option<Str
         |p: &Path| p.strip_prefix(root).unwrap_or(p).components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
     let mut apps: Vec<App> = Vec::new();
     for (id, path) in containers(root, "Data", &container_id) {
-        let data_bytes = if sizes { size(&path) } else { 0 };
+        let data_bytes = sizes.then(|| size(&path));
         apps.push(App { bundle_id: id, data: Some(rel(&path)), data_bytes, ..App::default() });
     }
     for (id, path) in containers(root, "Bundle", &container_id) {
-        let bundle_bytes = if sizes { size(&path) } else { 0 };
+        let bundle_bytes = sizes.then(|| size(&path));
         match apps.iter_mut().find(|a| a.bundle_id == id) {
             Some(app) => {
                 app.bundle = Some(rel(&path));
@@ -225,6 +278,62 @@ pub fn crash_reports(udid: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_action_keeps_metadata_and_skeleton() {
+        assert_eq!(clear_action(CONTAINER_METADATA, false), Clear::Keep);
+        for d in CONTAINER_SKELETON {
+            assert_eq!(clear_action(d, true), Clear::Empty, "{d}");
+            assert_eq!(clear_action(d, false), Clear::Remove, "{d} as a link or file");
+        }
+        assert_eq!(clear_action("Library/Application Support", true), Clear::Remove);
+        assert_eq!(clear_action("Documents/Caches", true), Clear::Remove, "only the top-level skeleton");
+        assert_eq!(clear_action("data.db", false), Clear::Remove);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_container_empties_and_keeps_the_skeleton() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("sim-debug-clear-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("dev");
+        let c = root.join("Containers/Data/Application/U");
+        for d in ["Documents/sub", "Library/Caches", "Library/Preferences", "Library/Application Support", "tmp", "SystemData", "Other"] {
+            fs::create_dir_all(c.join(d)).expect("dir");
+        }
+        fs::set_permissions(c.join("tmp"), fs::Permissions::from_mode(0o700)).expect("mode");
+        for f in [CONTAINER_METADATA, "Documents/a.txt", "Documents/sub/b", "Library/Preferences/p.plist", "Library/Caches/c", "stray"] {
+            fs::write(c.join(f), b"x").expect("file");
+        }
+        let host = base.join("host");
+        fs::create_dir_all(&host).expect("host");
+        fs::write(host.join("secret"), b"s").expect("secret");
+        fs::remove_dir_all(c.join("SystemData")).expect("rm");
+        std::os::unix::fs::symlink(&host, c.join("SystemData")).expect("link");
+
+        clear_container(&root, "Containers/Data/Application/U").expect("clear");
+
+        assert!(c.join(CONTAINER_METADATA).is_file());
+        for d in ["Documents", "Library", "Library/Caches", "Library/Preferences", "tmp"] {
+            assert!(c.join(d).is_dir(), "{d}");
+        }
+        assert_eq!(fs::metadata(c.join("tmp")).expect("tmp").permissions().mode() & 0o777, 0o700);
+        for gone in [
+            "Documents/a.txt",
+            "Documents/sub",
+            "Library/Preferences/p.plist",
+            "Library/Caches/c",
+            "Library/Application Support",
+            "Other",
+            "stray",
+        ] {
+            assert!(fs::symlink_metadata(c.join(gone)).is_err(), "{gone}");
+        }
+        assert!(fs::symlink_metadata(c.join("SystemData")).is_err(), "a linked skeleton directory is removed");
+        assert!(host.join("secret").is_file(), "the link's target is untouched");
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn only_finished_reports_are_listed() {
@@ -384,12 +493,22 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                App { bundle_id: "com.a".into(), data: at("Data", "D2"), bundle: at("Bundle", "B1"), data_bytes: 5, bundle_bytes: 5 },
-                App { bundle_id: "com.b".into(), data: at("Data", "D1"), data_bytes: 5, ..App::default() },
-                App { bundle_id: "com.c".into(), bundle: at("Bundle", "B2"), bundle_bytes: 5, ..App::default() },
+                App {
+                    bundle_id: "com.a".into(),
+                    data: at("Data", "D2"),
+                    bundle: at("Bundle", "B1"),
+                    data_bytes: Some(5),
+                    bundle_bytes: Some(5)
+                },
+                App { bundle_id: "com.b".into(), data: at("Data", "D1"), data_bytes: Some(5), ..App::default() },
+                App { bundle_id: "com.c".into(), bundle: at("Bundle", "B2"), bundle_bytes: Some(5), ..App::default() },
             ],
             "a container whose id is None (D3) is left out"
         );
+        // Without `sizes` nothing is measured: unknown (null), not 0 bytes (#4202).
+        let unsized_apps = apps(&root, false, id);
+        assert!(unsized_apps.iter().all(|a| a.data_bytes.is_none() && a.bundle_bytes.is_none()), "{unsized_apps:?}");
+        assert_eq!(serde_json::to_value(&unsized_apps[1]).expect("json")["data_bytes"], serde_json::Value::Null);
         assert!(apps(&root.join("missing"), false, id).is_empty());
         fs::remove_dir_all(root).ok();
     }

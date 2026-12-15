@@ -6,34 +6,58 @@ use sim_core::platform::Platform;
 use super::*;
 use crate::prefs::plist::{Plist, encode};
 
-/// What `sqlite3 -json` (3.45) printed for two statements over a table with a text holding a
-/// newline and quotes, a duplicate column name and nulls; captured, not written by hand.
-const TWO_SETS: &str = "[{\"id\":2,\"name\":\"it's \\\"q\\\"\",\"name\":\"it's \\\"q\\\"\",\"b\":null,\"r\":2.0},\n\
-{\"id\":3,\"name\":\"z\",\"name\":\"z\",\"b\":null,\"r\":null}]\n[{\"one\":1}]\n";
+/// What `sqlite3 -safe -quote -header` (3.37) printed for two statements and an empty one, each
+/// followed by the set-end statement, over a table with a text holding a newline and quotes, a
+/// blob, a duplicate column name and nulls; captured, not written by hand.
+const TWO_SETS: &str = "'id','name','name','b','r'\n\
+2,'it''s \"q\"','it''s \"q\"',X'00ff10',2.0\n\
+3,'a\nb','a\nb',NULL,NULL\n\
+'simee_set_end'\n1\n\
+'simee_set_end'\n1\n\
+'one'\n1\n\
+'simee_set_end'\n1\n";
 
 #[test]
-fn json_output_reads_as_ordered_sets() {
+fn quote_output_reads_as_ordered_sets() {
     let sets = parse_sets(TWO_SETS).expect("sets");
-    assert_eq!(sets.len(), 2);
+    assert_eq!(sets.len(), 2, "the empty statement is no set: {sets:?}");
     assert_eq!(sets[0].columns, ["id", "name", "name", "b", "r"]);
     assert_eq!(
         sets[0].rows,
         vec![
-            vec![json!(2), json!("it's \"q\""), json!("it's \"q\""), Value::Null, json!(2.0)],
-            vec![json!(3), json!("z"), json!("z"), Value::Null, Value::Null],
+            vec![json!(2), json!("it's \"q\""), json!("it's \"q\""), json!({"base64": "AP8Q"}), json!(2.0)],
+            vec![json!(3), json!("a\nb"), json!("a\nb"), Value::Null, Value::Null],
         ]
     );
     assert_eq!(sets[1], Set { columns: vec!["one".into()], rows: vec![vec![json!(1)]] });
-    // Cut by `head` mid-set: no closing `]`.
-    let cut = parse_sets("[{\"a\":1},\n{\"a\":2},\n").expect("cut");
+    // Cut by `head` mid-set: no set-end.
+    let cut = parse_sets("'a'\n1\n2\n").expect("cut");
     assert_eq!(cut[0].rows.len(), 2);
     // No rows: sqlite3 prints nothing at all.
     assert_eq!(parse_sets(""), Ok(Vec::new()));
-    // An infinite real, as SQLite prints it, and the biggest integer.
-    let odd = parse_sets("[{\"inf\":9.0e+999,\"ninf\":-9.0e+999,\"big\":9223372036854775807}]\n").expect("odd");
-    assert_eq!(odd[0].rows[0], vec![json!("Infinity"), json!("-Infinity"), json!(i64::MAX)]);
-    assert!(parse_sets("Error: no such table\n").expect_err("an error").contains("not a JSON result"));
-    assert!(parse_sets("[{\"a\":1},\n{\"a\":nul").expect_err("an error").contains("can't read sqlite3's row"));
+    // An infinite real, as SQLite prints it, the biggest integer, a real and an empty blob and text.
+    let odd = parse_sets("'inf','ninf','big','r','b','t'\nInf,-Inf,9223372036854775807,0.10000000000000000555,X'',''\n").expect("odd");
+    assert_eq!(odd[0].rows[0], vec![json!("Infinity"), json!("-Infinity"), json!(i64::MAX), json!(0.1), json!({"base64": ""}), json!("")]);
+    // A row the output cap cut mid-way ends the reading with the whole rows before it.
+    for cut in ["'a'\n1\n2", "'a'\n1\n'tex", "'a'\n1\nX'00"] {
+        assert_eq!(parse_sets(cut).expect("cut")[0].rows, vec![vec![json!(1)]], "{cut}");
+    }
+    assert!(parse_sets("Error: no such table\n").expect_err("an error").contains("can't read sqlite3's row"));
+    assert!(parse_sets("1\n").expect_err("an error").contains("not a result header"));
+    assert!(parse_sets("'a'\nX'0g'\n").expect_err("an error").contains("isn't hex"));
+}
+
+/// #4202: SQLite's `-json` printed a blob as a string (its bytes unescaped), so `00 ff 10` read as
+/// `"\u0000ÿ\u0010"` on macOS and with a replacement character on Android. A blob is the same
+/// `{base64}` on both platforms, and a text that looks like one stays text.
+#[test]
+fn a_blob_is_tagged_and_text_stays_text() {
+    let sets = parse_sets("'b','t','n'\nX'00ff10','00ff10',X'414243'\n").expect("sets");
+    assert_eq!(sets[0].rows[0], vec![json!({"base64": "AP8Q"}), json!("00ff10"), json!({"base64": "QUJD"})]);
+    let answer = query_result(sets, 10);
+    assert_eq!(answer["rows"][0][0], json!({"base64": "AP8Q"}));
+    // What a query answers is what a parameter takes back.
+    assert_eq!(literal(&answer["rows"][0][0]), Ok("X'00FF10'".into()));
 }
 
 #[test]
@@ -75,7 +99,8 @@ fn reads_are_read_only_and_writes_are_not() {
         [
             "-safe",
             "-bail",
-            "-json",
+            "-quote",
+            "-header",
             "-readonly",
             "-cmd",
             ".timeout 5000",
@@ -83,7 +108,8 @@ fn reads_are_read_only_and_writes_are_not() {
             ".parameter set :n \"5\"",
             "./db",
             "PRAGMA query_only=1",
-            "SELECT 1"
+            "SELECT 1",
+            "SELECT 1 AS simee_set_end"
         ]
     );
     // From SQLite 3.54, `-bail` with an SQL `-cmd` skips every SQL argument (#1713): each `-cmd` is
@@ -98,7 +124,7 @@ fn reads_are_read_only_and_writes_are_not() {
     assert!(!snap.contains(&"-readonly".to_owned()) && snap.contains(&"PRAGMA query_only=1".to_owned()));
     let write = sqlite_args(&Plan { write: true, head: None, ..read_plan() }, "./db");
     assert!(!write.contains(&"-readonly".to_owned()) && !write.contains(&"PRAGMA query_only=1".to_owned()));
-    assert!(write.starts_with(&["-safe".into(), "-bail".into(), "-json".into()]));
+    assert!(write.starts_with(&["-safe".into(), "-bail".into(), "-quote".into(), "-header".into()]));
 }
 
 /// The Android listing runs under toybox on the device and, in the tests, the host's `sh`: every
@@ -115,8 +141,11 @@ fn the_script_guards_the_path_and_keeps_the_exit_status() {
     let s = script(&read_plan(), "databases/a b.db");
     assert!(s.starts_with("f='./databases/a b.db'\n"), "{s}");
     assert!(s.contains("realpath") && s.contains("command -v sqlite3"), "{s}");
-    assert!(s.contains("{ sqlite3 '-safe' '-bail' '-json' '-readonly'"), "{s}");
-    assert!(s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1'; echo \"simee-exit:$?\" >&2; } | head -n 11\n"), "{s}");
+    assert!(s.contains("{ sqlite3 '-safe' '-bail' '-quote' '-header' '-readonly'"), "{s}");
+    assert!(
+        s.contains("\"$f\" 'PRAGMA query_only=1' 'SELECT 1' 'SELECT 1 AS simee_set_end'; echo \"simee-exit:$?\" >&2; } | head -c 11\n"),
+        "{s}"
+    );
     assert!(!s.contains("cp \"$f\""), "no snapshot unless asked");
     let snap = script(&Plan { snapshot: Some("cache/.simee-db-x".into()), ..read_plan() }, "a.db");
     assert!(snap.contains("t='cache/.simee-db-x'\n") && snap.contains("[ \"$i\" -ge 5 ]") && snap.contains("f=\"$t/db\""), "{snap}");
@@ -130,9 +159,9 @@ fn ran(stdout: &str, stderr: &str, code: i32) -> Ran {
 
 #[test]
 fn outcomes_name_what_went_wrong() {
-    assert_eq!(outcome(&ran("[{\"a\":1}]\n", "simee-exit:0\n", 0), Some(2)), Ok(()));
+    assert_eq!(outcome(&ran("'a'\n1\n", "simee-exit:0\n", 0), Some(3)), Ok(()));
     // `head` kept its lines and closed the pipe: sqlite3 died of SIGPIPE.
-    assert_eq!(outcome(&ran("[{\"a\":1},\n{\"a\":2},\n", "simee-exit:141\n", 0), Some(2)), Ok(()));
+    assert_eq!(outcome(&ran("'a'\n1\n2\n", "simee-exit:141\n", 0), Some(3)), Ok(()));
     assert_eq!(outcome(&ran("", "simee-exit:141\n", 0), Some(2)), Err("sqlite3 exited with status 141".into()));
     assert_eq!(
         outcome(&ran("", "Error: in prepare, no such table: nope\nsimee-exit:1\n", 0), None),
@@ -147,7 +176,7 @@ fn outcomes_name_what_went_wrong() {
         Err("sqlite3: line 0: cannot run ATTACH in safe mode".into())
     );
     assert!(
-        outcome(&ran("", "sqlite3: Error: unknown option: -json\nUse -help for a list of options.\nsimee-exit:1\n", 0), None)
+        outcome(&ran("", "sqlite3: Error: unknown option: -safe\nUse -help for a list of options.\nsimee-exit:1\n", 0), None)
             .expect_err("an error")
             .contains("too old")
     );
@@ -214,24 +243,41 @@ fn tables_group_columns_under_their_table() {
 
 #[test]
 fn results_keep_the_limit_and_say_what_was_done() {
-    let sets = parse_sets("[{\"a\":1},\n{\"a\":2},\n{\"a\":3},\n").expect("sets");
+    let sets = parse_sets("'a'\n1\n2\n3\n").expect("sets");
     assert_eq!(query_result(sets, 2), json!({"columns": ["a"], "rows": [[1], [2]], "row_count": 2, "truncated": true}));
     let two = query_result(parse_sets(TWO_SETS).expect("sets"), 10);
     assert_eq!((two["row_count"].clone(), two["other_sets"].clone(), two["truncated"].clone()), (json!(2), json!(1), json!(false)));
     assert_eq!(query_result(Vec::new(), 5), json!({"columns": [], "rows": [], "row_count": 0, "truncated": false}));
 
-    let sets = parse_sets("[{\"simee_before\":2}]\n[{\"id\":4}]\n[{\"simee_after\":3}]\n").expect("sets");
+    let sets =
+        parse_sets(&format!("'simee_before'\n2\n{end}'id'\n4\n{end}'simee_after'\n3\n{end}", end = "'simee_set_end'\n1\n")).expect("sets");
     let out = exec_result(Platform::Android, sets, 10, AppState::Untouched { running: Some(true) });
     assert_eq!(
         (&out["changes"], &out["rows"], &out["app"], &out["running"], &out["through"]),
         (&json!(1), &json!([[4]]), &json!("untouched"), &json!(true), &json!("sqlite_locking"))
     );
     assert!(out["note"].as_str().is_some_and(|n| n.contains("stop_app")));
-    let stopped =
-        exec_result(Platform::Android, parse_sets("[{\"simee_before\":0}]\n[{\"simee_after\":0}]\n").expect("s"), 10, AppState::Stopped);
+    let stopped = exec_result(
+        Platform::Android,
+        parse_sets("'simee_before'\n0\n'simee_set_end'\n1\n'simee_after'\n0\n'simee_set_end'\n1\n").expect("s"),
+        10,
+        AppState::Stopped,
+    );
     assert_eq!((&stopped["app"], &stopped["rows"], &stopped["running"]), (&json!("stopped"), &json!([]), &Value::Null));
     let ios = exec_result(Platform::Ios, Vec::new(), 10, AppState::Untouched { running: None });
     assert!(ios["changes"].is_null() && ios["note"].as_str().is_some_and(|n| n.contains("Core Data")));
+}
+
+/// #4202: an iOS `db_exec` said `running: null` while the app ran: the host asked nobody. The
+/// caller reads the app's state and the host reports it.
+#[test]
+fn an_ios_write_reports_whether_the_app_was_running() {
+    for running in [Some(true), Some(false), None] {
+        let state = IosHost::new(PathBuf::from("/nonexistent")).with_running(running).before_write("com.example", false).expect("state");
+        assert_eq!(state, AppState::Untouched { running });
+        let out = exec_result(Platform::Ios, Vec::new(), 10, state);
+        assert_eq!(out["running"], json!(running));
+    }
 }
 
 #[test]
@@ -331,21 +377,25 @@ fn every_parameter_is_checked_before_anything_runs() {
 fn the_methods_answer_through_a_target() {
     let p =
         json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 1, "snapshot": true});
-    let mut f = Fake::new(Platform::Android, vec![ran("[{\"a\":1},\n{\"a\":2},\n", "simee-exit:141\n", 0)]);
+    let mut f = Fake::new(Platform::Android, vec![ran("'a'\n1\n2\n", "simee-exit:0\n", 0)]);
     assert_eq!(
         answer(&mut f, "db_query", &p),
         Ok(json!({"columns": ["a"], "rows": [[1]], "row_count": 1, "truncated": true, "token": null}))
     );
-    assert!(f.scripts[0].contains("| head -n 2\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
+    assert!(f.scripts[0].contains("| head -c 8388608\n") && f.scripts[0].contains("t='cache/.simee-db-test'"), "{}", f.scripts[0]);
 
     assert_eq!(
         answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})),
         Ok(json!([
-            {"path": "data/user/0/com.a/databases/n.db", "name": "n.db", "container": "data", "bytes": 1, "wal_bytes": null}
+            {"path": "data/user/0/com.a/databases/n.db", "name": "n.db", "container": "data", "bytes": 1, "wal_bytes": null,
+             "readable": null, "empty": null}
         ]))
     );
 
-    let mut f = Fake::new(Platform::Android, vec![ran("[{\"simee_before\":0}]\n[{\"simee_after\":2}]\n", "simee-exit:0\n", 0)]);
+    let mut f = Fake::new(
+        Platform::Android,
+        vec![ran("'simee_before'\n0\n'simee_set_end'\n1\n'simee_after'\n2\n'simee_set_end'\n1\n", "simee-exit:0\n", 0)],
+    );
     let out = answer(
         &mut f,
         "db_exec",
@@ -355,8 +405,10 @@ fn the_methods_answer_through_a_target() {
     assert_eq!((&out["changes"], &out["app"]), (&json!(2), &json!("stopped")));
     assert_eq!(f.writes, [true]);
     assert!(
-        f.scripts[0].contains("'SELECT total_changes() AS simee_before' 'DELETE FROM t' 'SELECT total_changes() AS simee_after'")
-            && !f.scripts[0].contains("-readonly"),
+        f.scripts[0].contains(
+            "'SELECT total_changes() AS simee_before' 'SELECT 1 AS simee_set_end' 'DELETE FROM t' 'SELECT 1 AS simee_set_end' \
+             'SELECT total_changes() AS simee_after' 'SELECT 1 AS simee_set_end'"
+        ) && !f.scripts[0].contains("-readonly"),
         "{}",
         f.scripts[0]
     );
@@ -401,7 +453,7 @@ fn the_script_stamps_a_read_before_sqlite3_opens_it_and_a_write_not_at_all() {
 #[test]
 fn if_changed_answers_unchanged_from_the_stamp_alone_and_reads_when_it_moved() {
     let p = json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT count(*) AS n FROM t"});
-    let rows = |n: u32| format!("[{{\"n\":{n}}}]\n");
+    let rows = |n: u32| format!("'n'\n{n}\n");
     // A read answers the token its stamp makes.
     let mut f = Fake::new(Platform::Android, vec![ran(&rows(3), &format!("{}simee-exit:0\n", stamp_lines(1000)), 0)]);
     let first = answer(&mut f, "db_query", &p).expect("read");
@@ -554,9 +606,12 @@ fn ios_lists_the_apps_and_its_groups_databases() {
 /// The host's `sqlite3`, when it has one new enough (`-json`, `-safe`).
 #[cfg(unix)]
 fn sqlite3() -> bool {
-    let ok = Command::new("sqlite3").args(["-safe", "-json", ":memory:", "SELECT 1 AS a"]).output().is_ok_and(|o| o.status.success());
+    let ok = Command::new("sqlite3")
+        .args(["-safe", "-quote", "-header", ":memory:", "SELECT 1 AS a"])
+        .output()
+        .is_ok_and(|o| o.status.success());
     if !ok {
-        eprintln!("SKIP: no sqlite3 with -json and -safe on this host");
+        eprintln!("SKIP: no sqlite3 with -quote and -safe on this host");
     }
     ok
 }
@@ -717,7 +772,7 @@ fn the_android_scripts_run_under_a_posix_shell() {
             sql: vec!["SELECT a FROM t ORDER BY a".into()],
             params: Vec::new(),
             write: false,
-            head: Some(11),
+            head: Some(1 << 20),
             snapshot: snapshot.clone(),
         };
         let ran = run_host(&data, &script(&plan, &at.rel), std::time::Duration::from_secs(30), 1 << 20).expect("run");
@@ -780,4 +835,152 @@ fn root_reads_a_copy_and_only_reads() {
         assert!(e.contains(m) && e.contains("copy"), "{e}");
     }
     assert!(root_param("db_query", &json!({"root": "yes"})).is_err());
+}
+
+/// #4202 with the host's own `sqlite3`: a blob of `00 ff 10` comes back as `{base64}`, not as a
+/// string that differs by platform, a text that looks like it stays text, and a parameter takes
+/// the answer back.
+#[cfg(unix)]
+#[test]
+fn a_blob_column_comes_back_as_base64_from_the_real_sqlite3() {
+    if !sqlite3() {
+        return;
+    }
+    let dir = Dir::new("blob");
+    ios_tree(&dir.0);
+    let db = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support/Blob.sqlite");
+    sql(
+        &db,
+        "CREATE TABLE b(id INTEGER PRIMARY KEY, data BLOB, note TEXT); \
+         INSERT INTO b(data, note) VALUES (x'00ff10', '00ff10'), (x'', 'two' || char(10) || 'lines'), (NULL, 'it''s');",
+    );
+    let mut host = IosHost::new(dir.0.to_path_buf());
+    let path = "Containers/Data/Application/AAAA/Library/Application Support/Blob.sqlite";
+    let ask = |host: &mut IosHost, extra: Value| {
+        let mut p = json!({"bundle_id": "com.example.app", "path": path, "sql": "SELECT id, data, note FROM b ORDER BY id"});
+        for (k, v) in extra.as_object().expect("object") {
+            p[k] = v.clone();
+        }
+        answer(host, "db_query", &p).expect("query")
+    };
+    let got = ask(&mut host, json!({}));
+    assert_eq!(got["columns"], json!(["id", "data", "note"]));
+    assert_eq!(got["rows"], json!([[1, {"base64": "AP8Q"}, "00ff10"], [2, {"base64": ""}, "two\nlines"], [3, null, "it's"]]), "{got}");
+    // The answer is what a parameter takes: the same row found by its blob.
+    let found = ask(&mut host, json!({"sql": "SELECT id FROM b WHERE data = ?1", "params": {"1": got["rows"][0][1].clone()}}));
+    assert_eq!(found["rows"], json!([[1]]), "{found}");
+}
+
+/// `-quote` prints a text's newlines as they are, so a row can span lines: rows are counted by the
+/// parser, never by `head`'s lines.
+#[test]
+fn multi_line_texts_are_whole_rows_and_a_cut_stream_says_truncated() {
+    let out = "'a'\n'a\nb'\n'c\nd'\n'e'\n'simee_set_end'\n1\n";
+    let sets = parse_sets(out).expect("sets");
+    assert_eq!(sets[0].rows, vec![vec![json!("a\nb")], vec![json!("c\nd")], vec![json!("e")]]);
+    assert_eq!(query_result(sets, 2)["truncated"], json!(true));
+    assert_eq!(query_result(sets_of(out), 3)["truncated"], json!(false));
+
+    // Through the method: the stream reached the byte bound, so rows may be missing.
+    let p = json!({"bundle_id": "com.a", "path": "data/user/0/com.a/databases/n.db", "sql": "SELECT a FROM t", "limit": 10});
+    let full = "'a'\n".to_owned() + &"'x'\n".repeat(READ_BYTES / 4);
+    let mut f = Fake::new(Platform::Android, vec![ran(&full[..READ_BYTES], "simee-exit:141\n", 0)]);
+    assert_eq!(answer(&mut f, "db_query", &p).expect("answer")["truncated"], json!(true));
+    let mut f = Fake::new(Platform::Android, vec![ran("'a'\n'x'\n", "simee-exit:0\n", 0)]);
+    assert_eq!(answer(&mut f, "db_query", &p).expect("answer")["truncated"], json!(false));
+    assert!(f.scripts[0].contains(&format!("| head -c {READ_BYTES}\n")), "{}", f.scripts[0]);
+}
+
+fn sets_of(out: &str) -> Vec<Set> {
+    parse_sets(out).expect("sets")
+}
+
+/// A one-column row holding the marker's name is data unless the marker's own row follows.
+#[test]
+fn a_row_named_like_the_set_end_marker_is_data() {
+    let sets = sets_of("'a'\n'simee_set_end'\n'x'\n'simee_set_end'\n1\n'b'\n2\n'simee_set_end'\n1\n");
+    assert_eq!(sets.len(), 2, "{sets:?}");
+    assert_eq!(sets[0].rows, vec![vec![json!("simee_set_end")], vec![json!("x")]]);
+    assert_eq!(sets[1].rows, vec![vec![json!(2)]]);
+}
+
+/// SQLite 3.50+ prints a text with a control character other than tab and newline as `unistr`.
+#[test]
+fn a_unistr_text_is_decoded() {
+    let sets = sets_of("'a','b'\nunistr('a\\u0001b'),unistr('it''s\\\\ \\U0001F600 \\000d\n\\+00000A')\n3,unistr('x')\n");
+    assert_eq!(sets[0].rows[0], vec![json!("a\u{1}b"), json!("it's\\ \u{1F600} \r\n\n")]);
+    assert_eq!(sets[0].rows[1], vec![json!(3), json!("x")]);
+    assert!(parse_sets("'a'\nunistr('\\uZZ')\n").expect_err("bad").contains("isn't a character"));
+    // A row cut inside `unistr(` ends the reading with the whole rows before it.
+    assert_eq!(sets_of("'a'\n1\nunistr('a\\u00")[0].rows, vec![vec![json!(1)]]);
+    assert_eq!(sets_of("'a'\n1\nunistr('a')")[0].rows, vec![vec![json!(1)]]);
+}
+
+/// What the host's `sqlite3` prints for control characters, whichever form it uses.
+#[cfg(unix)]
+#[test]
+fn control_characters_in_real_sqlite_output_are_read() {
+    if !sqlite3() {
+        return;
+    }
+    let out = Command::new("sqlite3")
+        .args([
+            "-safe",
+            "-quote",
+            "-header",
+            ":memory:",
+            "SELECT 'a' || char(1) || 'b' AS t, 'c' || char(13) || 'd' || char(10) || 'e' AS u",
+        ])
+        .output()
+        .expect("sqlite3");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let sets = sets_of(&String::from_utf8_lossy(&out.stdout));
+    assert_eq!(sets[0].rows, vec![vec![json!("a\u{1}b"), json!("c\rd\ne")]]);
+}
+
+#[test]
+fn a_probe_reads_what_the_script_printed() {
+    let ok = |out: &str| Ran { stdout: out.into(), code: Some(0), ..Ran::default() };
+    assert_eq!(parse_probe(&ok("simee-probe:rows\n")), Probe { readable: Some(true), empty: Some(false) });
+    assert_eq!(parse_probe(&ok("simee-probe:empty\n")), Probe { readable: Some(true), empty: Some(true) });
+    assert_eq!(parse_probe(&ok("simee-probe:unreadable\n")), Probe { readable: Some(false), empty: None });
+    // No sqlite3 (exit 127), no marker or a run that failed: not known.
+    assert_eq!(parse_probe(&Ran { code: Some(127), ..Ran::default() }), Probe::default());
+    assert_eq!(parse_probe(&ok("")), Probe::default());
+    let script = probe_script("databases/n.db");
+    assert!(script.contains("-readonly") && script.contains("LIMIT 1") && !script.contains("PRAGMA"), "{script}");
+}
+
+#[test]
+fn db_list_says_which_databases_are_readable_and_empty() {
+    let mut f = Fake::new(Platform::Android, vec![ran("simee-probe:rows\n", "", 0)]);
+    let out = answer(&mut f, "db_list", &json!({"bundle_id": "com.a"})).expect("list");
+    assert_eq!((&out[0]["readable"], &out[0]["empty"]), (&json!(true), &json!(false)));
+    assert!(f.scripts[0].contains("sqlite_master"), "{}", f.scripts[0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn db_list_probes_real_databases_with_the_hosts_sqlite3() {
+    if !sqlite3() {
+        return;
+    }
+    let dir = Dir::new("ios-probe");
+    ios_tree(&dir.0);
+    let support = dir.0.join("Containers/Data/Application/AAAA/Library/Application Support");
+    sql(
+        &support.join("Full.sqlite"),
+        "CREATE TABLE a(x); CREATE TABLE \"we\"\"ird\"(x); INSERT INTO \"we\"\"ird\" VALUES (1); CREATE VIEW v AS SELECT x FROM a;",
+    );
+    sql(&support.join("Blank.sqlite"), "CREATE TABLE a(x); CREATE VIEW v AS SELECT 1 AS x;");
+    let mut host = IosHost::new(dir.0.to_path_buf());
+    let out = answer(&mut host, "db_list", &json!({"bundle_id": "com.example.app"})).expect("list");
+    let state = |name: &str| {
+        let row = out.as_array().expect("array").iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("{name}: {out}"));
+        (row["readable"].clone(), row["empty"].clone())
+    };
+    assert_eq!(state("Full.sqlite"), (json!(true), json!(false)));
+    assert_eq!(state("Blank.sqlite"), (json!(true), json!(true)));
+    // The tree's Model.sqlite is SQLite's magic and zeros: listed, but not a database sqlite3 can read.
+    assert_eq!(state("Model.sqlite"), (json!(false), Value::Null));
 }

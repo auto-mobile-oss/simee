@@ -10,7 +10,7 @@
 //! the reading of their output are `sim_core::app_ops`'s and `sim_core::notification_policy`'s;
 //! every caller value reaches the stock shell single quoted.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -52,31 +52,49 @@ pub(crate) struct AgentGuest<'a, A: Agent> {
     agent: &'a A,
     acted: Cell<bool>,
     refused: Cell<bool>,
+    /// The commands that changed something and were answered with exit 0, in order.
+    applied: RefCell<Vec<String>>,
 }
 
 impl<A: Agent> Guest for AgentGuest<'_, A> {
     fn run(&self, cmd: &Command) -> Result<(String, bool), String> {
         let sent = self.agent.request(&cmd.agent_request());
-        let denied = matches!(&sent, Err(e) if e.contains("java.lang.SecurityException"));
+        let denied = matches!(&sent, Err(e) if e.contains("java.lang.SecurityException") || sim_android::settings_agent::nothing_ran(e));
         if denied && !self.acted.get() {
             self.refused.set(true);
         } else if cmd.changes() {
             // Sent, and not refused: it may have run, whatever came back.
             self.acted.set(true);
         }
-        cmd.agent_output(&sent?)
+        let out = cmd.agent_output(&sent?)?;
+        if cmd.changes() && out.1 {
+            self.applied.borrow_mut().push(cmd.shell_line());
+        }
+        Ok(out)
     }
 }
 
-/// Runs `procedure` on the agent: its result, with an error that the agent's refusal ended while
-/// nothing had changed marked refused, so `backend: auto` runs stock for that call. A failure after
-/// a change was sent (a SecurityException included) is never marked: stock would run it again.
+/// Runs `procedure` on the agent: its result, with an error that the agent's refusal (or a dead
+/// agent that couldn't be brought back, #4183) ended while nothing had changed marked refused, so
+/// `backend: auto` runs stock for that call. A failure after a change was sent (a SecurityException
+/// included) is never marked: stock would run it again. It names what had already changed, so a
+/// caller sees a partial change rather than a bare error.
 pub(crate) fn run_native<A: Agent>(
     agent: &A,
     procedure: impl FnOnce(&AgentGuest<'_, A>) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let g = AgentGuest { agent, acted: Cell::new(false), refused: Cell::new(false) };
-    procedure(&g).map_err(|e| if g.refused.get() && !g.acted.get() { sim_core::backend::refused(e) } else { e })
+    let g = AgentGuest { agent, acted: Cell::new(false), refused: Cell::new(false), applied: RefCell::default() };
+    procedure(&g).map_err(|e| {
+        let applied = g.applied.borrow();
+        if g.refused.get() && !g.acted.get() {
+            sim_core::backend::refused(e)
+        } else if applied.is_empty() {
+            e
+        } else {
+            let ran: Vec<String> = applied.iter().map(|l| format!("`{l}`")).collect();
+            format!("{e} (partly applied: {} had already run)", ran.join(", "))
+        }
+    })
 }
 
 /// The native path's check: the request reads, the device has adb, and this host can supply the
@@ -255,7 +273,7 @@ pub(crate) fn policy_request(p: &Value) -> Result<PolicyRequest, String> {
         package: package(p)?,
         enabled: opt_bool(p, "enabled")?,
         dnd_access: opt_bool(p, "dnd_access")?,
-        listener: str_param(p, "listener").map(|c| np::component(c).map(str::to_owned)).transpose()?,
+        listener: str_param(p, "listener").map(|c| np::component(c).map(np::expand_component)).transpose()?,
         listener_access: opt_bool(p, "listener_access")?,
     };
     if (req.enabled.is_some() || req.dnd_access.is_some()) && req.package.is_none() {
@@ -412,7 +430,8 @@ mod tests {
         // The same exception after the set was sent: it may have run, so it is never retried.
         let agent = Scripted::new(vec![out("No operations.\n"), out(""), Err(DENIED.into())]);
         let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("read back denied");
-        assert_eq!(e, DENIED, "not marked refused");
+        assert!(e.starts_with(DENIED) && !e.starts_with('\u{0}'), "not marked refused: {e:?}");
+        assert!(e.contains("partly applied") && e.contains("appops set"), "{e}");
         // Any other failure, before or after, is never a refusal.
         let agent = Scripted::new(vec![Err("the settings agent: cmd appops get: java.lang.IllegalStateException: busy".into())]);
         let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("busy");
@@ -426,6 +445,21 @@ mod tests {
             asked[1],
             json!({"op": "svc", "call": "shell", "service": "appops", "args": ["set", "com.example.app", "WRITE_SETTINGS", "allow"]})
         );
+    }
+
+    /// A dead agent that stayed dead after its restart ran nothing: refused, so `auto` runs stock.
+    /// One that died after a change was applied reports that change instead of a bare error (#4183).
+    #[test]
+    fn a_dead_agent_is_a_refusal_before_a_change_and_a_partial_change_after_one() {
+        let dead = format!("{}the settings agent: cmd appops get: DeadObjectException", sim_android::settings_agent::STALE);
+        let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
+        let agent = Scripted::new(vec![Err(dead.clone())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("dead");
+        assert_eq!(e, sim_core::backend::refused(&dead));
+        let agent = Scripted::new(vec![out("No operations.\n"), out(""), Err(dead.clone())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("died after the set");
+        assert!(!e.starts_with('\u{0}'), "stock would set it again: {e:?}");
+        assert!(e.contains("DeadObjectException") && e.contains("partly applied") && e.contains("appops set"), "{e}");
     }
 
     /// Below API 33 enabling an app's posting puts its POST_NOTIFICATION op back to the default
@@ -456,7 +490,9 @@ mod tests {
         let denied = "the settings agent: get: java.lang.SecurityException: no";
         let agent = Scripted::new(vec![out(""), Err(denied.into())]);
         let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("read back denied");
-        assert_eq!(e, denied);
+        // Not marked refused, and it names the change that did run (#4183).
+        assert!(e.starts_with(denied) && !e.starts_with('\u{0}'), "{e:?}");
+        assert!(e.contains("partly applied") && e.contains("allow_dnd"), "{e}");
         // A non-zero result code is the command's failure, named by its stock line.
         let agent = Scripted::new(vec![Ok(json!({"ok": true, "output": "boom\n", "code": 255}))]);
         let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("exit");
@@ -482,7 +518,8 @@ mod tests {
         assert!(policy_request(&json!({"listener": "com.example.app/.S"})).is_err());
         assert!(policy_request(&json!({"listener_access": true})).is_err());
         assert!(policy_request(&json!({"listener": "com.example.app/.S;reboot", "listener_access": true})).is_err());
-        assert!(policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).is_ok());
+        let short = policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).expect("short name");
+        assert_eq!(short.listener.as_deref(), Some("com.example.app/com.example.app.S"), "a short class name is expanded");
     }
 }
 

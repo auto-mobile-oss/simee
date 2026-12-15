@@ -279,6 +279,23 @@ bench_budget_allows() {
 # run until the job's own timeout (a matrix cell lost 3.5 hours to one simee screenshot, 2026-12-06).
 with_timeout() { timeout -k 5 "${BENCH_CALL_TIMEOUT:-60}" "$@"; }
 
+# bench_jank LOG SERIAL [PID]: scripts/android-jank.sh's key=value line on stdout. Its stderr goes to
+# LOG, and a run that failed or timed out (BENCH_CALL_TIMEOUT) prints nothing and returns its
+# status, so the exit status survives and a caller never reads a failure as 0 (#3285).
+bench_jank() {
+  local log=$1 out
+  shift
+  out=$(ANDROID_HOME=$BENCH_SDK with_timeout "$BENCH_REPO/scripts/android-jank.sh" "$@" 2>>"$log") || return $?
+  printf '%s\n' "$out" | tail -1
+}
+# jank_field NAME LINE: the value of NAME in a bench_jank line; `failed` where the line is empty or
+# lacks the field, so summarize.py leaves the round out of the median instead of counting a 0.
+jank_field() {
+  local v
+  v=$(printf ' %s\n' "$2" | sed -n "s/.* $1=\([^ ]*\).*/\1/p")
+  echo "${v:-failed}"
+}
+
 # Cleanup runs in reverse order of registration, after every tracked PID has stopped.
 bench_on_exit() { BENCH_CLEANUP+=("$*"); }
 

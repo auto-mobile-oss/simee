@@ -167,7 +167,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_stage",
-        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?",
+        "platform?(android|ios), items?, channel?(stable|beta|dev|canary), confirm?, accept_android_sdk_license?, source?(auto|catalog|xcodebuild|cache), cache?",
         "Download, verify and unpack the newest revision of installed Android packages that have an update (#862, part of #834), \
          beside the SDK; the installed package isn't touched. `items` names packages (ids as `tooling_inventory` and `tooling_check` \
          give them; default: every one with an update), `channel` as in `tooling_check`. Goes through the policy's `download` class \
@@ -180,9 +180,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `status`: `staged`, `needs_confirmation`, `needs_license`, `refused`, `skipped` (not an update, or the renderer, which `tooling_apply` \
          fetches itself), `failed`, `canceled`. The SDK's own `emulator` package isn't managed and can't be named. iOS (macOS, #867): `items` names \
          simulator runtime builds (`tvos:24K122`; default: every SDK pairing the inventory calls `missing` that needs a download), \
-         each downloaded with `xcodebuild -downloadPlatform <OS> -buildVersion <build> -exportPath` into `<state dir>/apple-staged/` \
-         (retried with `-architectureVariant arm64` on Apple silicon; xcodebuild's own error when both fail), through the same \
-         policy and a disk check; nothing is installed. Xcode itself isn't staged: it needs an Apple ID, which simee never handles",
+         each fetched into `<state dir>/apple-staged/` from `source` (default `auto`: the shared `cache`, then Apple's public catalog once \
+         the Xcode license is accepted, then `xcodebuild -downloadPlatform`, retried with `-architectureVariant arm64` on Apple silicon), \
+         through the same policy and a disk check; `items` also takes a release (`ios:18.6`) the catalog resolves. A download stops at \
+         its stated size and is checked for size and SHA-256 before it is staged; `cache` (or `SIMEE_RUNTIME_CACHE`) is a directory, \
+         filled by a stage, or a read-only https mirror; nothing is installed. Each result says its `source`. Xcode itself isn't \
+         staged: it needs an Apple ID, which simee never handles",
     ),
     (
         "tooling_apply",
@@ -301,8 +304,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tooling_xcode",
-        "developer_dir?, unpin?",
-        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only): with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
+        "developer_dir?, unpin?, action?(list|remove), version?, refresh?, prerelease?, limit?, dry_run?",
+        "Which Xcode simee uses, and a pin for it (#866, part of #834; macOS only). `action: list` (#3662) answers the installed Xcodes (`removable`, and `blocked_by` naming each reason) and the releases Apple has published, read from xcodereleases.com's `data.json` (`source`; cached for a day under the state dir, `refresh` fetches again, `origin` says cache, network or stale cache; final releases unless `prerelease`, newest `limit` (20)); a failed fetch leaves `available_error`. `action: remove` moves the installed Xcode named by `version` or `developer_dir` to the Trash (`dry_run` only checks) and refuses, naming each source at once, the Xcode in use, simee's pin, one a project's `.xcode-version` or `.simee/tooling.toml` pins, and one a booted device runs from. Without `action`: with no parameters it reads `pin` (the saved developer directory and whether it still exists and has SimulatorKit, or null), `in_use` (the directory simee and its children use, `source` and `reason`) and `installed` (every `Xcode*.app` in `/Applications` and `~/Applications`). `developer_dir` (an Xcode app or its `Contents/Developer`, absolute, with SimulatorKit) saves it as simee's own pin in `<state dir>/xcode-pin`; `unpin` removes it. The order is `DEVELOPER_DIR` (an explicit environment always wins), the pin, the `xcode-select` selection, then the newest installed Xcode; a pin whose Xcode was removed is passed over and `reason` says so. simee exports the choice as `DEVELOPER_DIR` to every child (`xcrun`, `simctl`, compilers), so nothing system-wide changes: no `sudo`, no `xcode-select -s`. A pin applies to the next call of every process, a running device keeps the Xcode it booted with. Returns `changed` for a set or unpin",
     ),
     (
         "tooling_setup",
@@ -2256,7 +2259,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "containers",
         "device, sizes?; iOS: backend?(auto|native|stock), set?; Android: root?",
-        "App data and bundle containers. Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
+        "App data and bundle containers; data_bytes and bundle_bytes are null unless sizes is true (and, on Android, where a release \
+         app's data can't be reached without root). Android: each third-party app's data dir (`data/user/0/<package>`) and APK dir; the \
          file methods take paths in one app's container (`data/data/<package>`, `data/user/<n>/<package>`, \
          `sdcard/Android/data/<package>`, the APK dir read only) and reach it through run-as for a debuggable app, otherwise \
          as root when adbd is root or `su 0` works. None of them runs `adb root` unless given root: true, since it restarts \
@@ -2304,7 +2308,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whether the app sees it now or after_relaunch, app what was done to the app for it (untouched, stopped, relaunched: \
          a running Android app writes its old values back over the file), with a note on why",
     ),
-    ("prefs_delete", "device, bundle_id, store, key; iOS: set?", "Remove one key; visible and app as prefs_write's"),
+    (
+        "prefs_delete",
+        "device, bundle_id, store, key; iOS: set?",
+        "Remove one key; visible and app as prefs_write's, and existed: whether the key was there (null when the store couldn't be read first)",
+    ),
     (
         "prefs_batch",
         "device, bundle_id, store, ops([{key, type, value} | {key, delete: true}]); iOS: set?",
@@ -2528,7 +2536,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_list",
         "device, bundle_id; iOS: set?",
-        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes}, path as the file \
+        "An app's SQLite databases (Room, Core Data, GRDB, raw SQLite): {path, name, container, bytes, wal_bytes, readable, empty}, path as the file \
          methods take it. iOS: the app's data container and its app groups', on the host; Android: its data directory, through \
          run-as (a debuggable build)",
     ),
@@ -2541,8 +2549,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "db_query",
         "device, bundle_id, path, sql, params?, limit?(1-10000), snapshot?, if_changed?; iOS: set?; Android: root?",
-        "Read with the platform's own `sqlite3 -json` (the host's on iOS, the guest's as the app on Android): read-only, at most \
-         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}. params binds ?1 or :name ({\"1\": v}, \
+        "Read with the platform's own `sqlite3` (the host's on iOS, the guest's as the app on Android): read-only, at most \
+         limit rows (500 unless asked), {columns, rows, row_count, truncated, token}; a BLOB value is {base64} (the same on both platforms, as \
+         params take it), never a string. params binds ?1 or :name ({\"1\": v}, \
          {\"name\": v}; a blob as {base64}). Reads the live database through SQLite's own locking (WAL included); snapshot: true \
          reads a consistent copy of the database and its WAL instead. token is the database's and its WAL's size, inode and time \
          and the WAL index's header, read before the query; if_changed: <token> (sent with the same path and sql) answers {unchanged: true, token} from those alone while they are the same, so a \
@@ -2586,7 +2595,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_shape",
         "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -2705,7 +2714,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "Remove shaping and inspection: clear the device proxy, stop the proxy, remove injection and the simee CA, also what a \
          simee process that exited left (Android: `network speed full`, `network delay none`, `network loss none` under simee's \
-         emu, and airplane mode off)",
+         emu, and airplane mode off). iOS answers injected, boot_injected and reboot_required: an `inject: \"boot\"` injection stays until the device reboots",
     ),
     (
         "port_reverse",
@@ -2954,7 +2963,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "The sources a device camera can link to, each with the `source` id camera_link takes: the host's cameras (built-in, \
          external, Continuity Camera, and virtual cameras such as OBS Virtual Camera, flagged `virtual`) and the synthetic kinds \
          (pattern:testcard, qr:, text:, image:, video: on macOS and Linux, solid:); and the host's camera permission (macOS: the TCC status of the app that \
-         started the server, with the fix when it blocks capture), read without ever prompting",
+         started the server, with the fix when it blocks capture), read without ever prompting; and `ready` per platform (iOS: whether the capture shim is built and insertable, else `error` says what is missing)",
     ),
     (
         "camera_link",
@@ -3220,7 +3229,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "stylus",
         "device, x, y, phase?(tap|hover|down|move|up|leave), pressure?(1-255), button?, eraser? | x, y, to_x, to_y, duration_ms? (a stroke); iOS: set?",
         "A stylus on the touch screen at the screenshot's pixels. Android: what the stock emulator's gRPC pen events send: hover over it, \
-         touch, move, lift or leave, with the barrel button or the eraser end; or draw a stroke. iPad: the Apple Pencil \
+         touch, move, lift or leave; the barrel button and the eraser end need `hw.stylus=yes` in the AVD (a stylus device of its own); or draw a stroke. iPad: the Apple Pencil \
          (UITouch type .pencil): tap, down, move, up or a stroke; hover, pressure, button and eraser are refused (the \
          simulator's touch screen has none)",
     ),
@@ -4000,6 +4009,18 @@ pub(crate) fn ios_device_exists(s: &mut Session, platform: Platform, query: &str
     }
     let found = simulators(s)?.iter().any(|d| d.udid.eq_ignore_ascii_case(query));
     if found { Ok(()) } else { Err(format!("no device matches `{query}`")) }
+}
+
+/// The UDID a call that writes state under the device's id keys it by. [`resolve`] routes a
+/// name that is no AVD's to iOS unlooked-up (a host with no AVDs sends `booted` and `iPhone 16`
+/// there as they are), and an unknown name would leave state behind under it: a UDID is taken as
+/// it is, any other iOS id is selected among the host's simulators, and no match is the "no device
+/// matches" error. Android ids were looked up by [`resolve`].
+pub(crate) fn ios_state_id(s: &mut Session, platform: Platform, id: &str) -> Result<String, String> {
+    if platform != Platform::Ios || sim_core::device::is_udid(id) {
+        return Ok(id.to_owned());
+    }
+    pick_simulator(&simulators(s)?, id)
 }
 
 /// A listing from the iOS backend (empty where there is none).
@@ -5543,6 +5564,10 @@ fn install_missing_image(s: &mut Session, image: &str, confirm: bool, accept_lic
 }
 
 pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // The result envelope's opt-in note (#4119): taken off before the method sees its parameters.
+    let hint = crate::failure::hint_wanted(p)?;
+    let p = crate::failure::without_hint(p);
+    let p = p.as_ref();
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
@@ -5571,7 +5596,14 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
     }
-    let mut result = outcome?;
+    // A call that worked but missed its goal says so, in one place (#4119).
+    let mut result = crate::failure::mark(method, p, outcome?);
+    if hint && !method.starts_with("record") {
+        let device = str_param(p, "device").unwrap_or("booted");
+        if let Ok(status) = dispatch_method(s, "record_status", &json!({"device": device})) {
+            result = crate::failure::note_recording(result, &status);
+        }
+    }
     if matches!(method, "boot" | "boot_many") {
         crate::links::reconcile(s);
     }
@@ -6971,6 +7003,39 @@ pub(crate) mod tests {
         assert_eq!(resolve(&mut s, &json!({"device": "phone", "platform": "android"})), Ok((Platform::Android, "phone".into())));
         assert_eq!(resolve(&mut s, &json!({"device": "NOPE", "platform": "android"})), Err("no device matches `NOPE`".into()));
         assert_eq!(physical_serial(&mut s, "booted"), None);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4199: a name that is no AVD or simulator resolves to iOS unlooked-up; a call that writes
+    /// state under the id refuses it, and keys a simulator's name or `booted` by its UDID.
+    #[test]
+    fn an_ios_name_is_keyed_by_its_simulators_udid_and_an_unknown_one_is_refused() {
+        // No AVDs at all: `resolve` hands every query to iOS as it is.
+        let (mut s, root) = android_session("ios-exists");
+        let udid = "0000AAAA-BBBB-CCCC-DDDD-EEEEFFFF4199";
+        s.fake_simulators = Some(vec![sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: "iPhone 4199".into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        }]);
+        for query in ["booted", "iPhone 4199", udid] {
+            let (platform, id) = resolve(&mut s, &json!({"device": query})).expect("routed");
+            assert_eq!((platform, id.as_str()), (Platform::Ios, query));
+            assert_eq!(ios_state_id(&mut s, platform, &id), Ok(udid.to_owned()), "{query}");
+        }
+        let (platform, id) = resolve(&mut s, &json!({"device": "no-such-device"})).expect("routed");
+        assert_eq!(ios_state_id(&mut s, platform, &id), Err("no device matches `no-such-device`".into()));
+        s.fake_simulators = Some(Vec::new());
+        assert_eq!(ios_state_id(&mut s, Platform::Ios, "booted"), Err("no device matches `booted`".into()));
+        assert_eq!(ios_state_id(&mut s, Platform::Android, "phone"), Ok("phone".into()), "an AVD was looked up by resolve");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -231,6 +231,14 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
+/// `--cache`: a directory made absolute here, an https URL as given.
+fn absolute_cache(cache: &str) -> anyhow::Result<String> {
+    if cache.starts_with("http://") || cache.starts_with("https://") {
+        return Ok(cache.to_owned());
+    }
+    std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
+}
+
 /// `simee tooling stage`'s arguments.
 #[derive(clap::Args)]
 pub struct StageArgs {
@@ -248,6 +256,14 @@ pub struct StageArgs {
     /// Android: accept the license of what is downloaded (see `tooling install`).
     #[arg(long)]
     pub accept_android_sdk_license: bool,
+    /// iOS: where a runtime comes from. `auto` (default): the cache, then Apple's public catalog (once the
+    /// Xcode license is accepted), then `xcodebuild`.
+    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
+    pub source: Option<String>,
+    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
+    /// default `SIMEE_RUNTIME_CACHE`.
+    #[arg(long)]
+    pub cache: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -351,7 +367,10 @@ pub struct PinArgs {
 
 /// `simee tooling xcode`'s arguments.
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct XcodeArgs {
+    #[command(subcommand)]
+    pub action: Option<XcodeAction>,
     /// The Xcode app (`/Applications/Xcode-26.6.app`) or its `Contents/Developer` to pin.
     pub path: Option<String>,
     /// Release the pin.
@@ -359,6 +378,37 @@ pub struct XcodeArgs {
     pub unpin: bool,
     #[arg(long)]
     pub json: bool,
+}
+
+/// What `simee tooling xcode` does besides read and pin (#3662).
+#[derive(clap::Subcommand)]
+pub enum XcodeAction {
+    /// The installed Xcodes (and which can be removed) and the releases Apple has published, read
+    /// from xcodereleases.com and cached for a day.
+    List {
+        /// Fetch the list again, whatever the cache holds.
+        #[arg(long)]
+        refresh: bool,
+        /// Include betas, release candidates and developer previews.
+        #[arg(long)]
+        prerelease: bool,
+        /// How many releases to show.
+        #[arg(long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move an installed Xcode to the Trash. Refuses the one in use, simee's pin, a project's
+    /// `.xcode-version` or `.simee/tooling.toml` pin, and one a booted device runs from.
+    Remove {
+        /// The release (`16.2`) or the Xcode app (`/Applications/Xcode-16.2.app`).
+        target: String,
+        /// Say what would happen and move nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `simee tooling sdk`'s arguments.
@@ -433,7 +483,23 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_pins(&r["pins"], out)?;
             }
         }
-        ToolingCmd::Xcode(XcodeArgs { path, unpin, json }) => {
+        ToolingCmd::Xcode(XcodeArgs { action: Some(action), .. }) => {
+            let (r, json) = match action {
+                XcodeAction::List { refresh, prerelease, limit, json } => {
+                    (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
+                }
+                XcodeAction::Remove { target, dry_run, json } => {
+                    let key = if target.starts_with('/') { "developer_dir" } else { "version" };
+                    (call("tooling_xcode", json!({"action": "remove", key: target, "dry_run": dry_run}))?, json)
+                }
+            };
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_xcode_action(&r, out)?;
+            }
+        }
+        ToolingCmd::Xcode(XcodeArgs { path, unpin, json, action: None }) => {
             let r = call("tooling_xcode", json!({"developer_dir": path, "unpin": unpin}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -455,10 +521,15 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, json }) => {
+        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, source, cache, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
+                params["source"] = json!(source);
+                // A path is the caller's: the server it is forwarded to runs elsewhere.
+                params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
+            } else if source.is_some() || cache.is_some() {
+                return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -1166,6 +1237,46 @@ fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> 
     Ok(())
 }
 
+fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if r["removed"].is_boolean() {
+        let app = text(&r["app"]);
+        match (r["removed"] == true, r["dry_run"] == true) {
+            (true, _) => writeln!(out, "moved {app} to {}", text(&r["trashed_to"]))?,
+            (false, true) => writeln!(out, "{app} can be removed (dry run: nothing moved)")?,
+            (false, false) => writeln!(out, "{app} was not removed")?,
+        }
+        return Ok(());
+    }
+    writeln!(out, "installed")?;
+    for x in r["installed"].as_array().into_iter().flatten() {
+        let state = if x["removable"] == true {
+            "removable".to_owned()
+        } else {
+            x["blocked_by"].as_array().into_iter().flatten().filter_map(|b| b["why"].as_str()).collect::<Vec<_>>().join(", ")
+        };
+        writeln!(
+            out,
+            "  {:<8} {}  [{state}]",
+            x["version"].as_str().unwrap_or("?"),
+            x["app"].as_str().unwrap_or_else(|| x["dir"].as_str().unwrap_or("?"))
+        )?;
+    }
+    for f in r["unreadable_pins"].as_array().into_iter().flatten() {
+        writeln!(out, "  warning: pin file can't be read: {}", text(f))?;
+    }
+    match r["available"].as_array() {
+        Some(list) => {
+            writeln!(out, "available ({}, {})", text(&r["source"]), text(&r["origin"]))?;
+            for a in list {
+                let mark = if a["installed"] == true { "  (installed)" } else { "" };
+                writeln!(out, "  {:<26} {:<8} {}{mark}", text(&a["name"]), text(&a["build"]), a["date"].as_str().unwrap_or(""))?;
+            }
+        }
+        None => writeln!(out, "available: {}", text(&r["available_error"]))?,
+    }
+    Ok(())
+}
+
 fn print_xcode(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
     if changed_asked {
         let verb = if r["pin"].is_object() { "pinned" } else { "unpinned" };
@@ -1656,6 +1767,13 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
+        let c = absolute_cache("rtcache").expect("path");
+        assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
+        assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
+    }
+
+    #[test]
     fn a_relative_lock_path_is_made_absolute_here() {
         let (r, _, calls) = try_policy(PolicyArgs { lock: Some("farm.lock".into()), yes: true, ..policy_args() }, None);
         r.expect("run");
@@ -1730,7 +1848,7 @@ mod tests {
             "installed": [{"dir": "/A/Xcode-26.6.app/Contents/Developer", "version": "26.6.0", "simulator_kit": true}],
             "changed": true,
         });
-        let cmd = ToolingCmd::Xcode(XcodeArgs { path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
+        let cmd = ToolingCmd::Xcode(XcodeArgs { action: None, path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
         let (out, calls) = printed(cmd, reply);
         assert_eq!(
             out,
@@ -1739,7 +1857,7 @@ mod tests {
         );
         assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"developer_dir": "/A/Xcode-26.6.app", "unpin": false}))]);
         let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
-        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
+        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { action: None, path: None, unpin: true, json: false }), reply);
         assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
     }
 
@@ -1979,6 +2097,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |m, p| {
@@ -2013,6 +2133,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |_, _| {
@@ -2208,5 +2330,43 @@ mod tests {
         assert!(seen[0].1.get("platform").is_none() && seen[0].1.get("prewarm").is_none());
         assert!(run_args(&["apply", "--no-prewarm", "-y"]).expect_err("android").contains("--platform ios"));
         assert!(run_args(&["stage", "--platform", "tvos"]).is_err());
+    }
+
+    #[test]
+    fn xcode_list_prints_installed_with_blockers_and_the_available_releases() {
+        let reply = json!({"source": "https://xcodereleases.com/data.json", "origin": "cache",
+            "installed": [
+                {"app": "/A/Xcode-16.2.app", "dir": "/A/Xcode-16.2.app/Contents/Developer", "version": "16.2", "removable": false,
+                 "blocked_by": [{"why": "project_pin", "reason": "x"}, {"why": "in_use", "reason": "y"}]},
+                {"app": "/A/Xcode-27.2.app", "dir": "d", "version": "27.2", "removable": true, "blocked_by": []}],
+            "available": [{"name": "27.2", "build": "27C5", "date": "2026-11-01", "installed": true},
+                          {"name": "27.3 Beta 2", "build": "27C5a", "date": null, "installed": false}]});
+        let cmd = XcodeArgs {
+            action: Some(XcodeAction::List { refresh: true, prerelease: true, limit: 5, json: false }),
+            path: None,
+            unpin: false,
+            json: false,
+        };
+        let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply);
+        assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"action": "list", "refresh": true, "prerelease": true, "limit": 5}))]);
+        assert!(out.contains("16.2     /A/Xcode-16.2.app  [project_pin, in_use]"), "{out}");
+        assert!(out.contains("/A/Xcode-27.2.app  [removable]"), "{out}");
+        assert!(out.contains("27.2") && out.contains("(installed)") && out.contains("27.3 Beta 2"), "{out}");
+    }
+
+    #[test]
+    fn xcode_remove_names_the_xcode_by_release_or_by_path() {
+        let reply = json!({"removed": true, "app": "/A/Xcode-16.2.app", "trashed_to": "/h/.Trash/Xcode-16.2.app"});
+        for (target, key) in [("16.2", "version"), ("/A/Xcode-16.2.app", "developer_dir")] {
+            let cmd = XcodeArgs {
+                action: Some(XcodeAction::Remove { target: target.into(), dry_run: false, json: false }),
+                path: None,
+                unpin: false,
+                json: false,
+            };
+            let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply.clone());
+            assert_eq!(calls[0].1, json!({"action": "remove", key: target, "dry_run": false}));
+            assert_eq!(out, "moved /A/Xcode-16.2.app to /h/.Trash/Xcode-16.2.app\n");
+        }
     }
 }

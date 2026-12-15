@@ -841,6 +841,12 @@ impl Avd {
         flag.then(|| Some((num("hw.touchpad0.width")?, num("hw.touchpad0.height")?))).flatten()
     }
 
+    /// Whether the AVD asks for a stylus device (`hw.stylus=yes`): the pen's own virtio-input
+    /// device, with the eraser and barrel button keys the touch screen leaves off (#4182).
+    pub fn stylus(&self) -> bool {
+        self.get("hw.stylus").is_some_and(|v| matches!(v.trim(), "yes" | "true"))
+    }
+
     /// Whether the screen takes touch: everything but `hw.screen=no-touch` (the SDK's TVs).
     pub fn touch_screen(&self) -> bool {
         self.get("hw.screen").map(str::trim) != Some("no-touch")
@@ -2531,6 +2537,7 @@ mod tests {
         let glasses = NewAvd::for_profile("glasses", "system-images/android-36/ai-glasses/arm64-v8a", &xr.image_profile("ai-glasses"));
         assert_eq!((glasses.lcd, glasses.ram_mb), ((450, 450, 160), 2048));
         assert_eq!(made.touchpad(), None);
+        assert!(!made.stylus(), "no stylus device unless hw.stylus asks for one");
         let glasses_sys = sdk.join("system-images/android-36/ai-glasses/arm64-v8a");
         std::fs::create_dir_all(&glasses_sys).expect("mkdir");
         std::fs::write(glasses_sys.join("system.img"), b"s").expect("write");
