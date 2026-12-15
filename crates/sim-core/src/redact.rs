@@ -273,7 +273,9 @@ fn mask_home_as(text: &str, home: &Home, route: bool) -> String {
     if let Some(dir) = &home.dir {
         out = replace_bounded(&out, dir, HOME_MARK);
     }
-    if route {
+    // A route or web URL keeps its `/home/feed`; a `file://` URL is a path on a host, so it is
+    // masked like one (a home other than this host's, as on Windows where `$HOME` isn't the home).
+    if route && !out.contains("file://") {
         return out;
     }
     for root in HOME_ROOTS {
@@ -319,7 +321,8 @@ fn mask_root(text: &str, root: &str) -> String {
         // Inside a URL (`https://x.com/home/feed`, `app://home/x`) or a longer segment, it is no home.
         let before = &out[..];
         let mid_url =
-            before.as_bytes().last().is_some_and(|b| is_name_byte(*b) || matches!(b, b'/' | b':')) && !before.ends_with("file://");
+            // `app://home/x` ends in `/` before the root; a bare `:` (`disk:/Users/x`) is a label, not a URL.
+            before.as_bytes().last().is_some_and(|b| is_name_byte(*b) || *b == b'/') && !before.ends_with("file://");
         if name == 0 || mid_url {
             out.push_str(&rest[start..i + root.len()]);
             rest = after;

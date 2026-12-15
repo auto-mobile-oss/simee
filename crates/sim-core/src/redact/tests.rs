@@ -194,15 +194,20 @@ fn routes_and_urls_keep_their_home_segment_and_real_home_paths_are_masked() {
     for kept in ["https://x.com/home/feed", "myapp://home/settings", "see https://x.com/Users/list"] {
         assert_eq!(mask_home(kept, &home), kept, "{kept}");
     }
-    let mut v = json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "/home/alice/.android"});
+    let mut v = json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "/home/alice/.android", "uri": "file:///Users/bob/page.html"});
     mask_home_in(&mut v, &home);
-    assert_eq!(v, json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "~/.android"}));
+    assert_eq!(
+        v,
+        json!({"route": "/home/feed", "deep_link": "/home/feed", "url": "myapp://home/settings", "path": "~/.android", "uri": "file://~/page.html"}),
+        "a file URL in a URL field is a path, another user's home included"
+    );
     for (text, want) in [
         ("/home/alice/.android", "~/.android"),
         ("/Users/bob/Library/x", "~/Library/x"),
         ("C:\\Users\\carol\\AppData", "~\\AppData"),
         ("open /Users/bob/x", "open ~/x"),
         ("file:///Users/bob/x", "file://~/x"),
+        ("disk:/Users/bob", "disk:~"),
     ] {
         assert_eq!(mask_home(text, &home), want, "{text}");
     }
