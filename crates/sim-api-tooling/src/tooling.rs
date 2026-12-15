@@ -696,6 +696,13 @@ fn stock_emulator_among(processes: Option<&[(i32, String)]>, known: &[Running]) 
     Some(processes.iter().any(|(pid, comm)| is_stock_emulator(comm) && !known.iter().any(|r| r.pid == *pid)))
 }
 
+/// Whether a stock emulator runs: one that advertised itself counts, and so does a qemu process
+/// that didn't (`unidentified`, `None` where the processes can't be listed). `None` only when no
+/// advertised stock emulator says yes and the processes can't be listed.
+fn stock_running(unidentified: Option<bool>, known: &[Running]) -> Option<bool> {
+    if known.iter().any(|r| !r.simee) { Some(true) } else { unidentified }
+}
+
 /// The host's processes by `ps`. `None` where there is no `ps` (Windows), it is missing or fails,
 /// or its output can't be read: a probe that can't tell says so.
 pub fn host_processes() -> Option<Vec<(i32, String)>> {
@@ -886,7 +893,8 @@ pub fn inventory(scan: &Scan, kind: Option<&str>) -> Result<Value, String> {
         "running": running_out,
         "items": items,
         "totals": by_kind,
-        "stock_emulators_running": stock_emulators,
+        "stock_emulators_running": stock_running(stock_emulators, &running),
+        "unidentified_emulators_running": stock_emulators,
     });
     if scan.sizes.any() {
         out["bytes"] = json!(items.iter().filter_map(|i| i.bytes).sum::<u64>());

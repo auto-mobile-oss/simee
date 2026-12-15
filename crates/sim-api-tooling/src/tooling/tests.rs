@@ -808,3 +808,13 @@ fn a_broken_policy_file_asks_with_why() {
     }
     let _ = fs::remove_dir_all(&state);
 }
+
+#[test]
+fn an_advertised_stock_emulator_counts_as_running_and_a_simee_one_does_not() {
+    let stock = Running { simee: false, ..running_at(7) };
+    assert_eq!(stock_running(Some(false), std::slice::from_ref(&stock)), Some(true), "it is identified, not unidentified");
+    assert_eq!(stock_running(None, &[stock]), Some(true));
+    assert_eq!(stock_running(Some(false), &[running_at(7)]), Some(false));
+    assert_eq!(stock_running(None, &[running_at(7)]), None);
+    assert_eq!(stock_running(Some(true), &[]), Some(true));
+}

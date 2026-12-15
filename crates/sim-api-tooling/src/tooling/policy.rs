@@ -315,7 +315,7 @@ pub fn pin(state_dir: &Path, installed: &Installed, item: Option<&str>, unpin: b
         if !installed.iter().any(|(id, _)| id == item) {
             let known: Vec<&str> = installed.iter().map(|(id, _)| id.as_str()).collect();
             return Err(format!(
-                "'{item}' isn't an installed package simee manages: one of {}, or an iOS runtime build as `<os>:<build>` (`tvos:24K122`)",
+                "'{item}' isn't an installed package simee manages: one of {}, or an iOS runtime build as `<os>:<build>` (`<os>` is ios, tvos, watchos or visionos; `tooling_inventory` with `platform: ios` lists the installed runtimes' builds)",
                 known.join(", ")
             ));
         }
@@ -489,6 +489,8 @@ mod tests {
         let r = pin(&d, &installed(), Some(" tvOS:24K122 "), false).expect("ios pin");
         assert_eq!((r["item"].clone(), r["changed"].clone()), (json!("tvos:24K122"), json!(true)));
         assert!(pin(&d, &installed(), Some("tvos:x"), false).expect_err("not a build").contains("<os>:<build>"));
+        let e = pin(&d, &installed(), Some("tvos:x"), false).expect_err("not a build");
+        assert!(!e.contains("24K122") && e.contains("tooling_inventory"), "no example that may not be installed; says where to look: {e}");
         assert_eq!(pin(&d, &Vec::new(), Some("tvos:24K122"), true).expect("ios unpin")["changed"], true);
         // Unpinning what's gone from disk still works.
         let r = pin(&d, &Vec::new(), Some(IMG), true).expect("unpin");
