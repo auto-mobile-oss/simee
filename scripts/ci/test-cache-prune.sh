@@ -69,9 +69,9 @@ entry() { # id, key, created_at, ref, last_accessed_at
   printf ,
   entry 27 toolchain-Linux-X64-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
   printf ,
-  entry 28 deps-Linux-X64-linux-ca46dc2f37b98696-d7134170aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2026-12-01T00:00:00Z
+  entry 28 deps-Linux-X64-linux-ca46dc2f37b98696-d7134170aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-8323988014bc41d2 2026-12-01T00:00:00Z
   printf ,
-  entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 2026-12-05T00:00:00Z
+  entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-9a34c0d1e2f3a4b5 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)

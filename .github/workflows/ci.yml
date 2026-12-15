@@ -304,7 +304,7 @@ jobs:
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -365,7 +365,7 @@ jobs:
           cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -584,7 +584,7 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/ci-setup-save
         with:
           deps: ${{ steps.setup.outputs.deps }}
@@ -647,7 +647,7 @@ jobs:
       # must clean).
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && steps.setup.outputs.deps != 'hit' }}
+          SAVE: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-apple-darwin target desktop/target
       - if: needs.plan.outputs.lint == 'true'
         run: >-
@@ -690,7 +690,7 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
           "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
           du -sm target desktop/target | sed 's/^/after the trim, MB: /'
-      - if: github.ref == 'refs/heads/main'
+      - if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
