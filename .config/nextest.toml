@@ -75,6 +75,34 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 filter = 'package(simee-prototype) & (test(=every_valid_spec_round_trips_through_its_envelope) | test(=the_corpus_uses_icons_and_capabilities))'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# Generated from the `linux` job logs of the 3 main CI runs of 2026-12-14 and 2026-12-15 by scripts/ci/nextest-priority.py (docs/development.md
+# "Test order"): the tests slower than the tier's seconds in every run start first, so the
+# slowest don't begin last. Overrides in the default profile apply to every profile.
+[[profile.default.overrides]]
+filter = '''
+    (binary_id(=simee-api) & test(=android::tests::app_info_reads_dumpsys_and_the_signing_block))
+  | (binary_id(=simee-api) & test(=android::tests::users_and_getprop_run_stock_and_read_the_output))
+  | (binary_id(=simee-api) & test(=android::tests::foreground_reads_the_resumed_activity_and_keyguard_over_adb))
+  | (binary_id(=simee-api) & test(=methods::tests::the_schema_requires_what_the_dispatchers_require))
+  | (binary_id(=simee-api) & test(=record::tests::real_encoder::five_seconds_of_the_display_record_to_decodable_segments_within_a_frame_of_the_wall_time))
+'''
+priority = 100
+
+[[profile.default.overrides]]
+filter = '''
+    (binary_id(=simee-api) & test(=lease::tests::many_clients_share_one_table_through_lease_renew_expiry_force_and_serialization))
+  | (binary_id(=simee-api) & test(=android::tests::every_declared_android_method_says_which_backend_ran_3_of_4))
+  | (binary_id(=simee-api) & test(=signposts::tests::a_session_shares_the_devices_writer_with_plan_run_and_other_writers))
+  | (binary_id(=simee-api) & test(=scene_record::tests::a_take_encodes_to_the_same_mp4_bytes_every_time))
+  | (binary_id(=simee-encode::openh264) & test(=a_stream_and_a_recorder_share_one_real_encoder_and_both_decode_from_an_idr))
+  | (binary_id(=simee::bin/simee) & test(=tests::a_screenshot_to_stdout_is_the_png_here_and_on_a_server))
+  | (binary_id(=simee-api) & test(=methods::tests::results_fit_their_output_schemas))
+  | (binary_id(=simee-api) & test(=record::tests::real_encoder::a_stream_and_a_recording_on_one_device_make_one_connection_and_one_encode))
+  | (binary_id(=simee::cli_android) & test(=devices_are_created_listed_driven_and_deleted))
+  | (binary_id(=simee-api) & test(=android_hang::tests::a_frozen_app_makes_no_stall_event_and_a_thawed_one_does))
+'''
+priority = 50
+
 [profile.ci]
 fail-fast = false
 retries = 1

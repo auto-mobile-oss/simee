@@ -221,6 +221,8 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
             run(sh, &cmd::system_locales_put(tags), ran)?;
             // persist.sys.locale too, when the shell can be root: what native code and the next
             // boot's early stages read (the framework rewrites it from the setting otherwise).
+            // The first tag only: the framework keeps one tag there (zygote passes it as
+            // -Duser.locale); the whole list lives in the `system_locales` setting written above.
             if let Some(set) = as_root(root(sh)?, cmd::setprop(cmd::LOCALE_PROP, &tags[0])) {
                 run(sh, &set, ran)?;
             }
@@ -499,6 +501,26 @@ mod tests {
 
         let e = go(&Guest { refuse_restart: true, ..Guest::default() }, 34, json!({"setting": "language", "value": "de"}));
         assert!(e.expect_err("no root").contains("the shell can't be root"));
+    }
+
+    /// A list keeps its first tag in the property and all of it in the setting, and is read back
+    /// from the running configuration after the restart (#4183).
+    #[test]
+    fn a_locale_list_is_stored_by_the_framework_and_read_back_from_the_running_configuration() {
+        let g = Guest { root: true, ..Guest::default() };
+        let set = go(&g, 34, json!({"setting": "language", "value": "de-DE,en-US"})).expect("set");
+        assert_eq!(
+            set["commands"],
+            json!(["settings put system system_locales de-DE,en-US", "su 0 setprop persist.sys.locale de-DE", "am restart"])
+        );
+        assert_eq!(g.get("persist.sys.locale").as_deref(), Some("de-DE"));
+        assert_eq!(set["value"], json!(["de-DE", "en-US"]), "what `am get-config` reads after the restart");
+        assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
+        let again = go(&g, 34, json!({"setting": "language", "value": "de-DE,en-US"})).expect("again");
+        assert_eq!(again["restarted"], false);
+        let reset = go(&g, 34, json!({"setting": "language", "reset": true})).expect("reset");
+        assert_eq!(reset["value"], json!(["en-US"]));
+        assert_eq!(*g.running.borrow(), "en-rUS", "the device left German too, not only the report");
     }
 
     #[test]

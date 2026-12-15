@@ -37,9 +37,22 @@ on:
         description: "The windows job links with rust-lld (lld-link) instead of MSVC's link.exe"
         type: boolean
         default: false
+  # `ci-dispatch.yml` calls this workflow to run one job at any commit (docs/development.md
+  # "Running one job at a commit").
+  workflow_call:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids to run alone (no spaces), or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or commit to check out (default: the caller's ref)"
+        required: false
+        type: string
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
   # A run on main finishes; a newer push waits as the one pending run (ci.yml says why).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -55,6 +68,7 @@ env:
 
 jobs:
   windows:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,'))
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -64,6 +78,7 @@ jobs:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
       - uses: ./.github/actions/rust-toolchain
@@ -89,7 +104,7 @@ jobs:
           shared-key: windows
           # Inputs are empty on push, so main's pushes still save; a trial dispatch never does (it
           # would install cargo-nextest or link with lld into main's entry).
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.nextest && !inputs.lld }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && !inputs.nextest && !inputs.lld }}
           # Same value in both jobs (cache paths are part of the cache version), and the nextest
           # trial's cargo-nextest.exe stays out of the entry (docs/development.md "CI cache").
           cache-bin: false
@@ -129,11 +144,13 @@ jobs:
   # Restore-only from `windows`'s entry, so it adds no cache entry (docs/development.md "CI
   # cache"); OpenH264's C++ is not in it and builds each run, well inside `windows`'s time.
   windows-openh264:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,'))
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
@@ -192,7 +209,7 @@ jobs:
   # Not on pull requests (see the top): a dependency change that needs a new build tool shows up on
   # main's next run.
   from-source:
-    if: github.event_name != 'pull_request' && !inputs.nextest && !inputs.lld
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',from-source,')) && (github.event_name != 'pull_request' && !inputs.nextest && !inputs.lld)
     runs-on: windows-latest
     # A cold release build of simee and then emu, no cache (the release profile's dependencies
     # are in no entry here).
@@ -200,6 +217,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - name: Leave out nasm, cmake, clang and perl

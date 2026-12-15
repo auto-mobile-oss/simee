@@ -247,6 +247,8 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
+- **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that `plan`
+  checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
   save mode is main with `deps != 'hit'`.
 - **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
