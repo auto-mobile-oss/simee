@@ -148,7 +148,7 @@ pub fn parse(dump: &str) -> Vec<Notification> {
 /// list the post before it with the same tag (which it replaces): matching the text and title as
 /// well tells the new one from that (#4183).
 /// `title` and `text` are compared as the dump shows them: its first line, trimmed, and on API
-/// 30-32 (no `String (..)` wrapper) as [`extra`] reads a value shaped like `Done (3)`.
+/// 30-32 (no `String (..)` wrapper) as the parser reads a value shaped like `Done (3)`.
 pub fn posted<'a>(active: &'a [Notification], tag: &str, title: Option<&str>, text: &str) -> Option<&'a Notification> {
     active.iter().find(|n| {
         n.package == "com.android.shell"
