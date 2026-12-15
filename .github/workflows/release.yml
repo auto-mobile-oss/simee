@@ -59,32 +59,12 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           HEAD_REF: ${{ github.head_ref }}
         run: |
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$EVENT" = workflow_dispatch ]; then
-            mode=dry-run
-          elif [ "$EVENT" = pull_request ]; then
-            # Every target, before the merge publishes: a release PR, or a change to how releases
-            # are built. Any other PR touching Cargo.toml has nothing to check here.
-            if [[ "$HEAD_REF" == release/* ]] ||
-              grep -qE '^(\.github/workflows/release\.yml|scripts/release/)' <<<"$(git diff --name-only HEAD^1 HEAD)"; then
-              mode=dry-run
-            else
-              echo "not a release PR and the release build is unchanged: no dry run"
-              mode=skip
-            fi
-          elif [ "$REF_TYPE" = tag ]; then
-            if [ "$REF_NAME" != "v$version" ]; then
-              echo "::error::tag $REF_NAME does not match workspace version $version"
-              exit 1
-            fi
-            mode=release
-          elif gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" > /dev/null 2>&1; then
-            echo "v$version is already tagged: no release"
-            mode=skip
-          else
-            mode=release
-          fi
+          # The decision lives in scripts/release/release-mode.sh: a failed GitHub API call fails
+          # this step instead of reading as "not tagged yet" (#4136).
+          # Its own statement, so a failure stops the step (a pipe would hide the exit status).
+          decision="$(scripts/release/release-mode.sh)"
+          version="$(sed -n 's/^version=//p' <<<"$decision")"
+          mode="$(sed -n 's/^mode=//p' <<<"$decision")"
           # Trusted publishing needs each crate to exist on crates.io, so the very first version
           # is published by hand. Until then a release run would only fail at the login.
           if [ "$mode" = release ]; then
@@ -109,6 +89,7 @@ jobs:
             echo "::error::crates new to crates.io need a manual first publish: see the log and docs/development.md Releasing"
             exit 1
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "mode=$mode" | tee -a "$GITHUB_OUTPUT"
 
   # The `simee` CLI and the `emu` emulator. macOS: Apple silicon, and Intel (#240) where `emu`
