@@ -340,9 +340,10 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls
+        /// included (default 120; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
         /// core for 10 s) and print the timings. A device booted but not settled in time prints
         /// "booted, not settled" and still exits 0.
@@ -422,9 +423,9 @@ enum Cmd {
         /// Boots in flight at once (default: a quarter of the host's CPUs, at least 2).
         #[arg(short = 'j', long)]
         concurrency: Option<u64>,
-        /// Seconds each device's boot may take.
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
+        /// Seconds each device's boot may take (default 300; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: wait until each device is quiet (the default; kept for older scripts).
         #[arg(long, hide = true, conflicts_with = "no_settle")]
         settle: bool,
@@ -3042,6 +3043,12 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
 
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
+/// `boot`'s `timeout_s`: the flag when given; else 120 s, except in software mode, where nothing is sent
+/// and the API's 900 s default applies.
+fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
+    flag.or(if software { None } else { Some(120) })
+}
+
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     let mut call = |method: &str, params: Value| transport.call(method, params);
     let mut input = false;
@@ -3214,7 +3221,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
-            let mut params = json!({"device": device, "timeout_s": timeout, "env": env, "shaped": shaped});
+            let mut params = json!({"device": device, "env": env, "shaped": shaped});
+            if let Some(t) = boot_timeout(timeout, sim_android::software_mode()) {
+                params["timeout_s"] = json!(t);
+            }
             // Only when asked, so `boot` sends what it always has to an Android device (which
             // rejects these with the reason).
             if settle {
@@ -3298,7 +3308,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             admission_timeout,
             json,
         } => {
-            let mut params = json!({"concurrency": concurrency, "timeout_s": timeout});
+            let mut params = json!({"concurrency": concurrency});
+            if let Some(t) = timeout {
+                params["timeout_s"] = json!(t);
+            }
             match &clone_from {
                 Some(golden) => {
                     params["clone_from"] = json!(golden);
@@ -5767,6 +5780,14 @@ fn runtime_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #[test]
+    fn boot_waits_120_s_unless_given_or_in_software_mode() {
+        assert_eq!(super::boot_timeout(None, false), Some(120));
+        assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
+        assert_eq!(super::boot_timeout(Some(30), false), Some(30));
+        assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    }
+
     #[test]
     fn plan_run_exits_zero_for_passed_and_skipped_and_fails_otherwise() {
         use serde_json::json;
