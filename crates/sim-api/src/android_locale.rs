@@ -215,22 +215,29 @@ fn boot_zone(sh: &impl Shell) -> Result<String, String> {
 /// `language` and `locale`: the stored system locales, then a framework restart when the
 /// configuration in force isn't what was asked for. Returns the locales in force.
 fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<Value, String> {
+    // A change takes the settings file's write time first: the framework restart below must wait
+    // until the provider has written the change, or the restarted framework reads the old list.
+    let mut written = None;
     let wanted = match &req.change {
         Change::Read => None,
         Change::Set(Wanted::Tags(tags)) => {
+            let root = root(sh)?;
+            written = Some(Written { root, stamp: stamp(sh, root)?, at: clock.now() });
             run(sh, &cmd::system_locales_put(tags), ran)?;
             // persist.sys.locale too, when the shell can be root: what native code and the next
             // boot's early stages read (the framework rewrites it from the setting otherwise).
             // The first tag only: the framework keeps one tag there (zygote passes it as
             // -Duser.locale); the whole list lives in the `system_locales` setting written above.
-            if let Some(set) = as_root(root(sh)?, cmd::setprop(cmd::LOCALE_PROP, &tags[0])) {
+            if let Some(set) = as_root(root, cmd::setprop(cmd::LOCALE_PROP, &tags[0])) {
                 run(sh, &set, ran)?;
             }
             Some(tags.clone())
         }
         Change::Reset => {
+            let root = root(sh)?;
+            written = Some(Written { root, stamp: stamp(sh, root)?, at: clock.now() });
             run(sh, &cmd::system_locales_delete(), ran)?;
-            if let Some(clear) = as_root(root(sh)?, cmd::setprop(cmd::LOCALE_PROP, "")) {
+            if let Some(clear) = as_root(root, cmd::setprop(cmd::LOCALE_PROP, "")) {
                 run(sh, &clear, ran)?;
             }
             let (persist, product) = (prop(sh, cmd::LOCALE_PROP)?, prop(sh, cmd::PRODUCT_LOCALE_PROP)?);
@@ -243,11 +250,15 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         && !want.is_empty()
         && !locale::config_has(config.as_ref(), want)
     {
+        // The wait for the settings write counts in restart_ms: it is part of what the change costs.
         let started = clock.now();
+        if let Some(w) = &written {
+            wait_written(sh, w, clock)?;
+        }
         restart(sh, ran)?;
         // A deadline on the clock, not a count of reads: each read is an adb round trip, which a
         // loaded host or a restarting framework can make slow.
-        let deadline = started + RESTART_TIMEOUT;
+        let deadline = clock.now() + RESTART_TIMEOUT;
         loop {
             clock.sleep(RESTART_POLL);
             config = locale::parse_config(&read(sh, &cmd::get_config())?);
@@ -273,6 +284,47 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
         Setting::Locale => config.locales.first().map_or(Value::Null, |t| json!(t)),
         _ => json!(config.locales),
     })
+}
+
+/// The settings file's write time before a change to `system_locales`, and when it was taken.
+struct Written {
+    root: Root,
+    stamp: Option<String>,
+    at: Instant,
+}
+
+/// The settings file's write time, as root; `None` when the shell can't be root or `stat` fails.
+fn stamp(sh: &impl Shell, root: Root) -> Result<Option<String>, String> {
+    match as_root(root, cmd::settings_stamp()) {
+        Some(argv) => read(sh, &argv).map(|out| locale::parse_stamp(&out)),
+        None => Ok(None),
+    }
+}
+
+/// How often the settings file's write time is read while waiting for the provider to write.
+const WRITTEN_POLL: Duration = Duration::from_millis(100);
+
+/// Waits until the settings provider has written the change to its file, so the framework
+/// restart that follows can't lose it (#4183): the provider keeps a change in memory for up to
+/// [`cmd::SETTINGS_WRITE_MAX`] before it writes, and a restart within that time starts the
+/// framework from the file's old list. As root that is the file's write time moving; otherwise
+/// (or when it doesn't move) the provider's longest delay, counted from the change.
+fn wait_written(sh: &impl Shell, w: &Written, clock: &dyn Clock) -> Result<(), String> {
+    let deadline = w.at + cmd::SETTINGS_WRITE_MAX;
+    if let Some(before) = &w.stamp {
+        while clock.now() < deadline {
+            if stamp(sh, w.root)?.is_some_and(|now| now != *before) {
+                return Ok(());
+            }
+            clock.sleep(WRITTEN_POLL);
+        }
+        return Ok(());
+    }
+    let now = clock.now();
+    if now < deadline {
+        clock.sleep(deadline - now);
+    }
+    Ok(())
 }
 
 /// Restarts the framework: `am restart`, or as root `setprop ctl.restart zygote` when it is refused.
@@ -303,6 +355,13 @@ mod tests {
         down: Cell<u32>,
         root: bool,
         refuse_restart: bool,
+        /// The settings provider's file: the `system_locales` it holds, how many times it was
+        /// written, and how many reads of its write time a change waits in memory before it is
+        /// written (0: at once). A restart drops what wasn't written, as on a device (#4183).
+        disk: RefCell<Option<String>>,
+        writes: Cell<u32>,
+        lazy: u32,
+        pending: Cell<Option<u32>>,
     }
 
     impl Default for Guest {
@@ -315,6 +374,10 @@ mod tests {
                 down: Cell::new(0),
                 root: false,
                 refuse_restart: false,
+                disk: RefCell::default(),
+                writes: Cell::new(0),
+                lazy: 0,
+                pending: Cell::new(None),
             }
         }
     }
@@ -330,7 +393,25 @@ mod tests {
                 _ => s.remove(key),
             };
         }
+        /// A change to `system_locales` in the provider's memory, written now or later.
+        fn changed(&self) {
+            if self.lazy == 0 {
+                self.write();
+            } else {
+                self.pending.set(Some(self.lazy));
+            }
+        }
+        fn write(&self) {
+            *self.disk.borrow_mut() = self.get("system_locales");
+            self.writes.set(self.writes.get() + 1);
+            self.pending.set(None);
+        }
         fn restarted(&self) {
+            // The provider starts again from its file: a change not written yet is gone.
+            self.pending.set(None);
+            let disk = self.disk.borrow().clone();
+            self.set("system:system_locales", disk.as_deref());
+            self.set("system_locales", disk.as_deref());
             let tags = self.get("system_locales").or_else(|| self.get("persist.sys.locale")).or_else(|| self.get("ro.product.locale"));
             let quals: Vec<String> = locale::split_tags(&tags.unwrap_or_default())
                 .iter()
@@ -356,6 +437,17 @@ mod tests {
             };
             let out = match w.as_slice() {
                 ["id", "-u"] => if as_root { "0\n" } else { "2000\n" }.to_owned(),
+                ["stat", "-c", "%y", "/data/system/users/0/settings_system.xml"] if !as_root => {
+                    return Ok(("stat: '/data/system/users/0/settings_system.xml': Permission denied\n".into(), Some(1)));
+                }
+                ["stat", "-c", "%y", "/data/system/users/0/settings_system.xml"] => {
+                    match self.pending.get() {
+                        Some(n) if n <= 1 => self.write(),
+                        Some(n) => self.pending.set(Some(n - 1)),
+                        None => {}
+                    }
+                    format!("2026-12-15 01:00:{:02}.000000000 -0600\n", self.writes.get())
+                }
                 ["getprop", name] => format!("{}\n", self.get(name).unwrap_or_default()),
                 ["setprop", "debug.force_rtl", v] => {
                     self.set("prop:debug.force_rtl", Some(v));
@@ -388,6 +480,7 @@ mod tests {
                     self.set(&format!("{ns}:{key}"), Some(v));
                     if *key == "system_locales" {
                         self.set("system_locales", Some(v));
+                        self.changed();
                     }
                     String::new()
                 }
@@ -395,6 +488,7 @@ mod tests {
                     self.set(&format!("{ns}:{key}"), None);
                     if *key == "system_locales" {
                         self.set("system_locales", None);
+                        self.changed();
                     }
                     "Deleted 1 rows\n".into()
                 }
@@ -523,6 +617,45 @@ mod tests {
         assert_eq!(*g.running.borrow(), "en-rUS", "the device left German too, not only the report");
     }
 
+    /// The settings provider writes a change to its file a moment after it answers; a framework
+    /// restart before that starts from the file's old list, so a list after another list never
+    /// took and a reset left the device in the old language (#4183, seen on android-36). The
+    /// restart waits for the file's write time to move.
+    #[test]
+    fn the_restart_waits_until_the_settings_provider_has_written_the_change() {
+        let g = Guest { root: true, lazy: 3, ..Guest::default() };
+        let clock = Fake::default();
+        let req = |p: Value| parse(&p).expect("req");
+        let fr = apply(&g, Some(36), &req(json!({"setting": "language", "value": "fr-FR,en-US"})), &clock).expect("fr");
+        assert_eq!(fr["value"], json!(["fr-FR", "en-US"]));
+        assert_eq!(g.disk.borrow().as_deref(), Some("fr-FR,en-US"), "written before the restart");
+
+        let start = clock.now();
+        let de = apply(&g, Some(36), &req(json!({"setting": "language", "value": "de-DE,en-US"})), &clock).expect("de");
+        assert_eq!(de["value"], json!(["de-DE", "en-US"]));
+        assert_eq!(*g.running.borrow(), "de-rDE,en-rUS");
+        assert!(clock.now() - start < cmd::SETTINGS_WRITE_MAX, "it saw the write and didn't wait out the longest delay");
+        assert!(g.log.borrow().iter().any(|l| l == "su 0 stat -c %y /data/system/users/0/settings_system.xml"));
+
+        let reset = apply(&g, Some(36), &req(json!({"setting": "language", "reset": true})), &clock).expect("reset");
+        assert_eq!(reset["value"], json!(["en-US"]));
+        assert_eq!(*g.running.borrow(), "en-rUS", "the device left German too, not only the report");
+        assert_eq!(*g.disk.borrow(), None);
+    }
+
+    /// A provider whose file never moves (the setting already held the value) costs its longest
+    /// write delay, then the restart goes ahead.
+    #[test]
+    fn a_settings_file_that_never_moves_waits_out_the_longest_write_delay() {
+        let g = Guest { root: true, lazy: u32::MAX, ..Guest::default() };
+        let clock = Fake::default();
+        let start = clock.now();
+        let set = apply(&g, Some(36), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock).expect("set");
+        assert_eq!(set["value"], json!(["ja-JP"]), "persist.sys.locale carries one tag through the restart");
+        assert!(clock.now() - start >= cmd::SETTINGS_WRITE_MAX);
+        assert!(set["restart_ms"].as_u64().expect("restart_ms") >= 2500, "the wait counts in what the change cost: {set}");
+    }
+
     #[test]
     fn a_framework_that_never_comes_back_with_the_locales_is_an_error() {
         // `am restart` here leaves the framework down for good.
@@ -570,7 +703,10 @@ mod tests {
         let e = apply(&g, Some(34), &parse(&json!({"setting": "language", "value": "ja-JP"})).expect("req"), &clock);
         assert!(e.expect_err("stuck").contains("after 90s"));
         let took = clock.now() - start;
-        assert!(took >= RESTART_TIMEOUT && took < RESTART_TIMEOUT + Duration::from_secs(3), "{took:?}");
+        // Before the restart, the settings provider's longest write delay: this shell can't be
+        // root to see the file written (#4183).
+        let limit = RESTART_TIMEOUT + cmd::SETTINGS_WRITE_MAX;
+        assert!(took >= limit && took < limit + Duration::from_secs(3), "{took:?}");
         // One read before the restart, then one per 1.5 s (a 0.5 s wait and a 1 s read).
         assert_eq!(g.reads.get(), 1 + 60);
     }

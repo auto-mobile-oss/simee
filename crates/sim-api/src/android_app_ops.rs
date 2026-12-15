@@ -416,6 +416,26 @@ mod tests {
 
     const DENIED: &str = "the settings agent: cmd appops get: java.lang.SecurityException: Permission Denial";
 
+    /// The service files a post after `cmd` returns: the first dump still lists the post it
+    /// replaces under the same tag, and the read waits for the new one (#4183, seen on android-36).
+    #[test]
+    fn a_post_is_read_back_once_the_service_lists_it_not_the_one_it_replaced() {
+        let dump = |text: &str| {
+            format!(
+                "  Notification List:\n    NotificationRecord(0x1: pkg=com.android.shell user=UserHandle{{0}} id=2020 tag=ci importance=3 key=0|com.android.shell|2020|ci|2000: Notification(channel=shell_cmd flags=0x0))\n      extras={{\n        android.text=String ({text})\n      }}\n"
+            )
+        };
+        let req = post_request(&json!({"text": "second", "tag": "ci"})).expect("req");
+        let agent = Scripted::new(vec![out(""), out(&dump("first")), out(&dump("first")), out(&dump("second"))]);
+        let got = run_native(&agent, |g| post_run(g, &req)).expect("posted");
+        assert_eq!(got["notification"]["text"], "second", "{got}");
+        assert_eq!(agent.asked.borrow().len(), 4, "the post, then three reads");
+        // Never listed: an error that says the post ran.
+        let agent = Scripted::new((0..=POST_READS).map(|i| if i == 0 { out("") } else { out(&dump("first")) }).collect());
+        let e = run_native(&agent, |g| post_run(g, &req)).expect_err("not listed");
+        assert!(e.contains("lists no notification tagged ci with its text"), "{e}");
+    }
+
     #[test]
     fn only_a_security_exception_before_any_change_is_a_refusal() {
         let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
@@ -564,9 +584,23 @@ pub(crate) fn post_request(p: &Value) -> Result<PostRequest, String> {
 pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
     let post = Command::Post { tag: req.tag.clone(), title: req.title.clone(), text: req.text.clone() };
     run(g, &post, np::refusal)?;
-    let found = active(g)?.into_iter().find(|n| n.tag.as_deref() == Some(req.tag.as_str()) && n.package == "com.android.shell");
-    let Some(n) = found else {
-        return Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {}", post.shell_line(), req.tag));
-    };
-    Ok(json!({"tag": req.tag, "notification": n.to_json()}))
+    // The service files the post a moment after `cmd` returns: read the dump until it lists this
+    // one, not the one it replaced under the same tag (#4183).
+    for tries_left in (0..POST_READS).rev() {
+        let active = active(g)?;
+        if let Some(n) = notes::posted(&active, &req.tag, req.title.as_deref(), &req.text) {
+            return Ok(json!({"tag": req.tag, "notification": n.to_json()}));
+        }
+        if tries_left > 0 {
+            std::thread::sleep(POST_WAIT);
+        }
+    }
+    Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {} with its text", post.shell_line(), req.tag))
 }
+
+/// How many times `notification_post` reads the dump for its post, and the wait between reads.
+const POST_READS: u32 = 20;
+#[cfg(not(test))]
+const POST_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg(test)]
+const POST_WAIT: std::time::Duration = std::time::Duration::from_millis(1);

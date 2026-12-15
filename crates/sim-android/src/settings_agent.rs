@@ -391,6 +391,34 @@ mod tests {
         assert!(SOURCE.contains(&format!("\"{AGENT_SOCKET}\"")), "it serves the socket the host connects to");
     }
 
+    /// Every service command `app_ops`, `notification_policy` and `notification_post` send the
+    /// agent is one its `served` list lets through: `notification_post`'s `post` was missing, so
+    /// the native path answered "this agent doesn't serve `cmd notification post`" on a device
+    /// (#4183) while the test agent, which serves any verb, passed.
+    #[test]
+    fn the_agent_serves_every_service_command_the_host_sends() {
+        use sim_core::app_ops::Command;
+        let commands = [
+            Command::OpsGet { package: "p".into(), op: None },
+            Command::OpsSet { package: "p".into(), op: "o".into(), mode: "allow".into() },
+            Command::Listener { component: "p/.S".into(), allow: true },
+            Command::Listener { component: "p/.S".into(), allow: false },
+            Command::Dnd { package: "p".into(), allow: true },
+            Command::Dnd { package: "p".into(), allow: false },
+            Command::Permission { package: "p".into(), grant: true },
+            Command::Permission { package: "p".into(), grant: false },
+            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into() },
+        ];
+        let served = SOURCE.split("static boolean served(").nth(1).and_then(|s| s.split("\n        }\n").next()).expect("served()");
+        for c in &commands {
+            let req = c.agent_request();
+            assert_eq!(req["call"], "shell", "{c:?}");
+            let (service, verb) = (req["service"].as_str().expect("service"), req["args"][0].as_str().expect("verb"));
+            assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
+            assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
+        }
+    }
+
     /// A scripted guest socket: the replies it gives in order, the starts and stops it saw.
     fn script(replies: Vec<Option<&str>>, restart_fails: bool) -> (Result<Value, String>, usize, usize, usize) {
         let mut replies = replies.into_iter();

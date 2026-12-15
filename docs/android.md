@@ -1742,6 +1742,23 @@ Not yet verified on a device (#187's checks, which need a Mac):
 Android's network time (NITZ from the modem, NTP when automatic time is on) can still set the
 guest's wall clock back to the host's.
 
+## Device locales (#4183)
+
+`locale` (`language`, `locale`) stores the list in the `system_locales` setting, sets
+`persist.sys.locale` to its first tag as root, and restarts the framework when the configuration
+in force differs. The settings provider answers `settings put` from memory and writes
+`/data/system/users/0/settings_system.xml` about 200 ms later (AOSP's `SettingsState`: 200 ms,
+at most 2 s). A framework restart inside that window loses the change, and the restarted
+framework takes the list from the file's old `system_locales` before `persist.sys.locale`.
+Measured on android-36 google_apis arm64 under emu, 2026-12-15: `settings put system
+system_locales it-IT,en-US; su 0 setprop ctl.restart zygote` comes back with the old list; from
+`fr-FR,en-US`, `locale` with `de-DE,en-US` waited 90 s and failed reading `fr-FR,en-US`, and a
+reset left the file's list in place. A single tag seemed to work only because the file held no
+list, so `persist.sys.locale` won. `locale` now reads the file's write time (`stat`, as root)
+before the change and waits until it moves, or 2.5 s without root, before it restarts. After that
+change, the same sequence (lists, a single tag, resets) stuck every time and each read back from
+`am get-config`, with `restart_ms` about 1.9 s (1.7 s before).
+
 ## Performance notes
 
 **Resolving `device: "booted"`.** The default device query reads the discovery directory first. With a simee `emu` advertising and more than 100 AVDs (more than 250 on macOS), it loads and checks only the AVDs the advertisements name plus the AVDs the host's qemu processes run (one pass over the process table, which finds a stock emulator that advertises nothing), so the answer is the one the full scan gives and its cost follows the host's process count, not the AVD count. At or below the threshold, or with no simee advertisement, it reads every AVD's lock. The pass reads every process's command line and asks for a start time only of a qemu (to remember it) or of a PID it remembers. Linux VM, synthetic home of ini files on tmpfs, 112 host processes, median of 51: at 200 AVDs and one advertisement 2.1 ms against 2.6 ms for the full scan; the process pass is about 1.9 ms of that and a lock about 12 µs. macOS (M3 Max, macOS 26.6, about 1,100 host processes, synthetic home in the temp dir, one advertisement, no emulator running, not quiet-gated), median of 51 per round, the median of 3 rounds shown:

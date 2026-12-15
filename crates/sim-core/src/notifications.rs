@@ -143,6 +143,16 @@ pub fn parse(dump: &str) -> Vec<Notification> {
     out
 }
 
+/// The shell's notification `cmd notification post` made with `tag`, `title` and `text`, in
+/// `active`. The service files a post a moment after `cmd` returns, so a dump read at once can
+/// list the post before it with the same tag (which it replaces): matching the text and title as
+/// well tells the new one from that (#4183).
+pub fn posted<'a>(active: &'a [Notification], tag: &str, title: Option<&str>, text: &str) -> Option<&'a Notification> {
+    active.iter().find(|n| {
+        n.package == "com.android.shell" && n.tag.as_deref() == Some(tag) && n.text.as_deref() == Some(text) && n.title.as_deref() == title
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +214,16 @@ Current Notification Manager state:
         assert!(post_args(None, None, "  ").expect_err("refused").contains("`text`"));
         assert!(post_args(None, Some(&"t".repeat(201)), "x").expect_err("refused").contains("`title`"));
         assert!(post_args(None, None, "a\0b").is_err());
+    }
+
+    /// A post is found by its tag, title and text: the one it replaced, under the same tag, is not
+    /// it (#4183).
+    #[test]
+    fn a_post_is_told_from_the_one_it_replaces() {
+        let active = parse(DUMP);
+        assert_eq!(posted(&active, "hello", Some("Build done"), "All 12 tests passed").map(|n| n.id), Some(2000));
+        assert_eq!(posted(&active, "hello", Some("Build done"), "All 13 tests passed"), None, "the last post's text");
+        assert_eq!(posted(&active, "hello", None, "All 12 tests passed"), None, "no title asked for, one shown");
+        assert_eq!(posted(&active, "other", Some("Build done"), "All 12 tests passed"), None);
     }
 }

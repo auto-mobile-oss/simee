@@ -299,6 +299,8 @@ pub fn android_gate(setting: Setting, api: u32) -> Result<(), String> {
 
 /// The Android commands `locale` runs, as words; `sim-api` adds `su 0` where they need root.
 pub mod android {
+    use std::time::Duration;
+
     use super::{Argv, argv};
 
     /// Reads a system property.
@@ -384,6 +386,27 @@ pub mod android {
     pub fn rtl_get() -> Argv {
         argv(&["settings", "get", "global", FORCE_RTL])
     }
+
+    /// The file the settings provider keeps user 0's `system` settings in (`system_locales`).
+    pub const SETTINGS_SYSTEM_FILE: &str = "/data/system/users/0/settings_system.xml";
+
+    /// When [`SETTINGS_SYSTEM_FILE`] was last written (as root: its directory is system's). The
+    /// provider holds a change in memory and writes the file a moment later, so a framework
+    /// restart before that write loses the change (#4183); the time moving says it was written.
+    pub fn settings_stamp() -> Argv {
+        argv(&["stat", "-c", "%y", SETTINGS_SYSTEM_FILE])
+    }
+
+    /// The longest the settings provider holds a change before it writes the file: AOSP's
+    /// `SettingsState.MAX_WRITE_SETTINGS_DELAY_MILLIS` (2 s), with a margin for the write itself.
+    pub const SETTINGS_WRITE_MAX: Duration = Duration::from_millis(2500);
+}
+
+/// The modification time [`android::settings_stamp`] printed: `None` when it printed something
+/// else (no root, no such file), so the caller waits out [`android::SETTINGS_WRITE_MAX`] instead.
+pub fn parse_stamp(out: &str) -> Option<String> {
+    let line = out.lines().next()?.trim();
+    line.starts_with(|c: char| c.is_ascii_digit()).then(|| line.to_owned())
 }
 
 /// The configuration in force, as `am get-config` prints it.
@@ -1092,5 +1115,16 @@ mod tests {
         assert_eq!(e, "AppleLanguages reads nothing after setting fr");
         let e = go(&mut dev, &mut saved, "rtl", Some(json!(true)), false, Some("com.a")).expect_err("inert rtl");
         assert_eq!(e, "NSForceRightToLeftWritingDirection reads nothing after setting YES");
+    }
+
+    /// The settings file's write time reads as a time; anything else (a refused `su`, no file) is
+    /// no stamp (#4183).
+    #[test]
+    fn a_settings_stamp_is_the_write_time_or_nothing() {
+        assert_eq!(parse_stamp("2026-12-15 01:18:09.024000102 -0600\n").as_deref(), Some("2026-12-15 01:18:09.024000102 -0600"));
+        assert_eq!(parse_stamp("stat: '/data/system/users/0/settings_system.xml': Permission denied\n"), None);
+        assert_eq!(parse_stamp("su: not found\n"), None);
+        assert_eq!(parse_stamp(""), None);
+        assert_eq!(android::settings_stamp(), ["stat", "-c", "%y", "/data/system/users/0/settings_system.xml"]);
     }
 }
