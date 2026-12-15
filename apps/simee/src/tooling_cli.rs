@@ -1325,7 +1325,9 @@ fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
 
 fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> {
     let empty = Vec::new();
-    if r["stock_emulators_running"] == true {
+    // `use unknown` follows the unidentified emulators, not `stock_emulators_running`, which also
+    // counts an advertised one (whose AVD and images are known).
+    if r["unidentified_emulators_running"] == true {
         writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
     }
     for i in r["items"].as_array().unwrap_or(&empty) {
@@ -2009,7 +2011,8 @@ mod tests {
         let reply = json!({
             "avd_homes": [{"path": "/a", "exists": false}, {"path": "/b", "exists": false}],
             "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
-            "stock_emulators_running": true
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": true
         });
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply.clone());
@@ -2020,6 +2023,19 @@ mod tests {
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: true }), reply);
         assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
         assert!(!out.contains("recorded earlier"), "{out}");
+    }
+
+    #[test]
+    fn an_advertised_stock_emulator_prints_no_use_unknown_warning() {
+        let reply = json!({
+            "avd_homes": [],
+            "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": false, "referenced_by": []}],
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": false
+        });
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
+        assert!(!out.contains("a stock emulator is running"), "{out}");
     }
 
     #[test]
@@ -2070,7 +2086,7 @@ mod tests {
 
     #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
-        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
+        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true, "unidentified_emulators_running": true});
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");

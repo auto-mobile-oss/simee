@@ -1593,6 +1593,28 @@ impl Backend for Guard {
                     if let Some(rows) = result.get_mut("devices").and_then(Value::as_array_mut) {
                         rows.retain(|r| self.visible(r, "udid"));
                     }
+                    // The host's note names every asked-for device that isn't running: it would tell
+                    // a client whether a device it may not touch runs. Say it again for its own only.
+                    if let Some(out) = result.as_object_mut() {
+                        out.remove("note");
+                    }
+                    let shown: Vec<String> = result["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|r| r["udid"].as_str().map(str::to_uppercase))
+                        .collect();
+                    let missing: Vec<String> = params["devices"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_uppercase)
+                        .filter(|u| !shown.contains(u) && self.visible(&json!({"udid": u}), "udid"))
+                        .collect();
+                    if !missing.is_empty() {
+                        result["note"] = json!(format!("not running, or no such simulator: {}", missing.join(", ")));
+                    }
                 }
                 "recordings" => {
                     if let Some(rows) = result.get_mut("recordings").and_then(Value::as_array_mut) {

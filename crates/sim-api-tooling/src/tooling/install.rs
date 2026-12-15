@@ -62,9 +62,9 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
         Some(other) => return Err(format!("`api` is an API level such as 36 (a number or a string), not {other}")),
     };
     if let Some(a) = &api
-        && (!a.starts_with(|c: char| c.is_ascii_digit()) || !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'))
+        && !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     {
-        return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17), not '{a}'"));
+        return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17) or a preview codename such as Baklava, not '{a}'"));
     }
     let tag = word(p, "tag", DEFAULT_TAG)?;
     let abi = word(p, "abi", host_abi())?;

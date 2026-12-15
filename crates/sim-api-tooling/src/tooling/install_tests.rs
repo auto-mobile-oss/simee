@@ -75,7 +75,9 @@ fn a_bad_call_is_refused_before_it_touches_anything() {
     assert!(options(&json!({"items": ["system-image"]})).expect_err("refused").contains("needs `api`"));
     assert!(options(&json!({"items": ["emulator"]})).expect_err("refused").contains("sdkmanager"));
     assert!(options(&json!({"platform": "ios"})).expect_err("refused").contains("tooling_stage"));
-    assert!(options(&json!({"api": "banana"})).expect_err("refused before any network work").contains("API level"));
+    assert_eq!(opts(json!({"api": "android-Baklava"})).api.as_deref(), Some("Baklava"));
+    assert_eq!(opts(json!({"api": "Baklava"})).api.as_deref(), Some("Baklava"));
+    assert!(options(&json!({"api": "bak lava"})).expect_err("refused").contains("API level"));
     assert_eq!(opts(json!({"api": "android-36.1"})).api.as_deref(), Some("36.1"));
     assert!(options(&json!({"api": "36/../x"})).expect_err("refused").contains("API level"));
     assert!(options(&json!({"channel": "nightly"})).is_err());
