@@ -7,7 +7,6 @@ on:
   # The merge queue (docs/development.md "What a pull request runs"): a group runs what its pull
   # requests would, scoped by the group's base and head, and reports `ci-ok`, the required check.
   merge_group:
-  workflow_dispatch:
   # `ci-dispatch.yml` runs any of this workflow's jobs at any commit by calling it, so the run's
   # checks are named `dispatch-ci / <job>` and never replace a pull request's required `ci-ok`.
   workflow_call:

@@ -1228,16 +1228,19 @@ commit (default: the workflow's ref). The run summary names the workflow, jobs a
   inputs `jobs` and `ref`) instead of triggering it, so every check is named for its caller:
   `dispatch-ci / linux`, `dispatch-ci / ci-ok`. A dispatch can therefore run any subset, at any
   ref, on a pull request's branch or on main, without replacing that commit's real `ci-ok` (a
-  skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has no
-  dispatch trigger but the plain "Run workflow" (everything, at the branch's own commit).
+  skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has
+  no `workflow_dispatch` or `repository_dispatch` trigger (a plain "Run workflow" on it would write
+  `ci-ok` on the branch's head); `jobs=all` here is its "Run workflow".
 - **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
   (the others read their outputs).
 - **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
   job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
   unknown job id (it lists the known ones) and a run that matched no job.
 - A dispatched run has a group of its own (`ci-<run id>`), so it never cancels or waits for main's
-  run, and it saves no cache. `dispatch-ci` holds `actions: write` only because a called job can't
-  ask for more than its caller (`cache-usage` has it, and runs on pushes alone).
+  run, and it saves no cache. `dispatch-ci` holds `actions: write` and `issues: write` only because a
+  called job can't ask for more than its caller, and GitHub checks that statically (`cache-usage` and
+  `nightly-red` have them, and run on pushes and the schedule alone); `test-dispatch.sh` checks that
+  its permissions cover every called job's.
 - A dispatch runs the default branch's workflow files on the ref's tree, so a commit older than a
   script one of them calls fails at that step. For those, push a branch at the commit and use the
   workflow's own "Run workflow" with that branch selected: it runs the branch's workflow file.

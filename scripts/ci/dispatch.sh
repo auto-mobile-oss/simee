@@ -10,7 +10,7 @@
 #             post-merge-kvm-x86 or post-merge-mediamtx: the event type the workflow listens for
 #   jobs      comma-separated job ids without spaces (ci: checks, linux, linux-tls-off,
 #             linux-coverage, ondevice-android, kvm-arm64-smoke, mac-cross-lint, lint-test,
-#             lint-intel, emu-release, mac-runner-queue; windows: windows, windows-openh264,
+#             lint-intel, emu-release; windows: windows, windows-openh264,
 #             from-source), or "all"
 #   ref       branch, tag or commit; default: main. A short or local commit is expanded to its full SHA.
 #

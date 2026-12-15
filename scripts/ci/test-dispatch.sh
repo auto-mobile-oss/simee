@@ -118,12 +118,15 @@ ci=$(cat "$wfs/ci.yml")
 dispatch=$(cat "$wfs/ci-dispatch.yml")
 # The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and plan always run).
 wf=$(grep -o "',[a-z0-9-]*,'))" "$wfs/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
+# `mac-runner-queue` tests `jobs` too, but `ci-ok` doesn't wait for it, so it isn't a known id.
+wf=$(tr ' ' '\n' <<<"$wf" | grep -vxe mac-runner-queue -e '' | tr '\n' ' ')
 list=$(sed -n 's/^known="\(.*\)"$/\1/p' "$here/dispatch-verdict.sh" | tr ' ' '\n' | sort | tr '\n' ' ')
 check "the known job ids are the jobs ci.yml filters on" "$([ "$wf" = "$list" ] && echo ok || echo "$wf != $list")"
-# ci.yml is not itself triggered by repository_dispatch, and its workflow_dispatch takes no inputs
-# a run could use to write `ci-ok` on a chosen commit: a dispatch calls it from ci-dispatch.yml.
+# A run triggered on ci.yml itself writes the required `ci-ok` on its head: a dispatch calls it from
+# ci-dispatch.yml instead, so ci.yml has no dispatch trigger of its own.
 on_block=$(sed -n '/^on:/,/^concurrency:/p' "$wfs/ci.yml")
 check "ci.yml has no repository_dispatch trigger" "$([[ $on_block != *repository_dispatch:* ]] && echo ok)"
+check "ci.yml has no workflow_dispatch trigger" "$([[ $on_block != *workflow_dispatch:* ]] && echo ok)"
 check "ci.yml is callable" "$(has "$on_block" 'workflow_call:')"
 check "ci-dispatch.yml calls ci.yml" "$(has "$dispatch" 'uses: ./.github/workflows/ci.yml')"
 # No job of ci-dispatch.yml is named `ci-ok`, nor sets a `name:` that could collide: a called job's
@@ -132,6 +135,54 @@ check "no job of ci-dispatch.yml is called ci-ok" "$([[ $(grep -E '^  [a-z0-9-]+
 check "no job of ci-dispatch.yml sets a name" "$(! grep -qE '^    name:' "$wfs/ci-dispatch.yml" && echo ok)"
 check "ci-ok runs the dispatch verdict on a dispatch" "$(has "$ci" 'bash scripts/ci/dispatch-verdict.sh')"
 check "ci-ok's lint-test wanted check is off for a dispatch" "$(has "$ci" "MAC_WANTED: \${{ github.event_name != 'push' && !contains(fromJSON('[\"workflow_dispatch\",\"repository_dispatch\"]'), github.event_name)")"
+# GitHub checks a called job's permissions statically: a caller that grants less than any job of the
+# called workflow (or its top level) asks for fails every dispatch at startup.
+perms=$(
+  python3 -I - "$wfs" <<'PY'
+import re, sys
+wfs = sys.argv[1]
+rank = {"none": 0, "read": 1, "write": 2}
+
+def grants(lines):
+    # `scope: level` lines of every `permissions:` block in a workflow file.
+    out, indent = [], None
+    for line in lines:
+        m = re.match(r"^(\s*)permissions:\s*$", line)
+        if m:
+            indent = len(m.group(1))
+            continue
+        if indent is not None:
+            m = re.match(r"^(\s+)([a-z-]+):\s*([a-z]+)", line)
+            if m and len(m.group(1)) > indent:
+                out.append((m.group(2), m.group(3)))
+                continue
+            indent = None
+    return out
+
+disp = open(wfs + "/ci-dispatch.yml").read().split("\n")
+job = None
+caller = {}
+for line in disp:
+    m = re.match(r"^  ([a-z0-9-]+):\s*$", line)
+    if m:
+        job = m.group(1)
+    m = re.match(r"^    uses: \./\.github/workflows/(.+\.yml)$", line)
+    if m and job:
+        caller[m.group(1)] = job
+for wf, job in caller.items():
+    start = disp.index("  %s:" % job)
+    block = []
+    for line in disp[start + 1:]:
+        if re.match(r"^  [a-z0-9-]+:\s*$", line):
+            break
+        block.append(line)
+    have = dict(grants(block))
+    for scope, level in grants(open(wfs + "/" + wf).read().split("\n")):
+        if rank[have.get(scope, "none")] < rank[level]:
+            print("%s: %s asks for %s: %s, which %s doesn't grant" % (wf, wf, scope, level, job))
+PY
+)
+check "ci-dispatch.yml's caller jobs grant every permission the called jobs ask for" "$([ -z "$perms" ] && echo ok || echo "$perms")"
 # Every event type dispatch.sh accepts is one ci-dispatch.yml listens for, and a choice it offers.
 for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mediamtx; do
   check "ci-dispatch.yml handles $w" "$(has "$dispatch" "- $w")$(has "$dispatch" "== '$w'" | sed 's/^ok$//')"

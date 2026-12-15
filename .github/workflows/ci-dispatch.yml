@@ -58,14 +58,16 @@ jobs:
             echo "- Ref: \`$REF\`"
           } >>"$GITHUB_STEP_SUMMARY"
 
-  # `actions: write` is `ci.yml`'s `cache-usage`, which only runs on main's pushes: a called job can't
-  # ask for more than its caller.
+  # `actions: write` is `ci.yml`'s `cache-usage` and `issues: write` its `nightly-red`; they run only on
+  # main's pushes and the schedule. GitHub checks a called job's permissions statically, and a called
+  # job can't ask for more than its caller, so a caller without them fails at startup.
   dispatch-ci:
     if: (inputs.workflow || github.event.action) == 'ci'
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
       actions: write
+      issues: write
     secrets: inherit
     with:
       jobs: ${{ inputs.jobs || github.event.client_payload.jobs || 'all' }}
