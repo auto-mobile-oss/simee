@@ -416,6 +416,20 @@ pub fn parse_stat(text: &str) -> Option<Stat> {
     Some(Stat { pid, name, ppid: i32::try_from(field(4)?).ok()?, cpu_ticks: field(14)?.checked_add(field(15)?)?, start_ticks: field(22)? })
 }
 
+/// Whether pid 2 is the kernel's `kthreadd`, the parent of every kernel thread. Only the root PID
+/// namespace has it at pid 2: inside a sandbox's own namespace the first child is pid 2, an ordinary
+/// process, and its children aren't kernel threads.
+#[cfg(target_os = "linux")]
+fn kthreadd_is_pid_two() -> bool {
+    std::fs::read_to_string("/proc/2/stat").ok().and_then(|t| parse_stat(&t)).is_some_and(|s| s.name == "kthreadd")
+}
+
+/// Whether a process is a kernel thread: `kthreadd` itself, or one of its children.
+#[cfg(target_os = "linux")]
+fn is_kernel_thread(pid: i32, ppid: i32, kthreadd: bool) -> bool {
+    kthreadd && (pid == 2 || ppid == 2)
+}
+
 /// Reads the host's processes without forking.
 #[derive(Default)]
 pub struct Reader {
@@ -436,13 +450,14 @@ impl Reader {
         let at_ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let wall_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let hz = rustix::param::clock_ticks_per_second().max(1);
+        let kthreadd = kthreadd_is_pid_two();
         let mut rows = Vec::new();
         for e in std::fs::read_dir("/proc").ok()?.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
             // A process that exited since the listing is skipped.
             let Some(st) = std::fs::read_to_string(e.path().join("stat")).ok().and_then(|t| parse_stat(&t)) else { continue };
             // Kernel threads (children of kthreadd) belong to no one simee could ask.
-            if st.pid == 2 || st.ppid == 2 {
+            if is_kernel_thread(st.pid, st.ppid, kthreadd) {
                 continue;
             }
             let argv = if usage::wants_argv(&st.name) {
@@ -746,6 +761,18 @@ mod tests {
         let t = Reader::default().read().expect("/proc or libproc");
         let me = std::process::id() as i32;
         assert!(t.rows().iter().any(|r| r.proc.pid == me), "this test process is a host process");
+    }
+
+    /// A sandbox's PID namespace has an ordinary process at pid 2 (the first child there), and its
+    /// children must stay in the table: they are kernel threads only when pid 2 is `kthreadd`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_of_pid_two_is_a_kernel_thread_only_when_pid_two_is_kthreadd() {
+        assert!(is_kernel_thread(2, 0, true));
+        assert!(is_kernel_thread(40, 2, true));
+        assert!(!is_kernel_thread(2, 1, false));
+        assert!(!is_kernel_thread(4321, 2, false));
+        assert!(!is_kernel_thread(40, 1, true));
     }
 
     /// `cargo test -p simee-host --release -- --ignored --nocapture hogs_read_cost`

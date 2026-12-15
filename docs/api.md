@@ -386,6 +386,8 @@ The declarations are `sim_api::backend::DECLARED`; the rules are `sim_core::back
 | `perf_record` | Android, iOS | yes | id | One performance record's manifest |
 | `perf_record_open` | Android, iOS | yes | id | Open a performance record's artifact in its tool on the host |
 | `perf_record_delete` | Android, iOS | yes | id | Delete a performance record |
+| `perf_record_query` | Android, iOS | yes | id, query?(top\|tree\|hangs\|window\|frames), from_ms?, to_ms?, limit?, depth?, hang_ms?, refresh_hz? | Ask a stored trace record a question, without recording again: top (the functions with the most own time or samples), tree (the call tree), hangs (the longest main-thread stalls with the stack that ran in each), window (one stretch: its busiest functions, threads and hangs) or frames (Android: late frames with what took their time, FrameTimeline's reasons, the garbage collector's share; each part says `unavailable` and why where the trace has none). Reads a Perfetto trace or an Instruments recording (a Mac with xctrace) by `id`; from_ms/to_ms count from the trace's start; limit is 20 rows by default and at most 100, depth 6 (at most 24), hang_ms 100, refresh_hz 60; answers are bounded (20 children a node, 256 MiB of trace). One path (the stored file): no stock tool reads one, so `backend` does not apply |
+| `perf_record_compare` | Android, iOS | yes | id, other, from_ms?, to_ms?, limit? | Compare two stored trace records, `other` against `id`: each function's share of own time in both, the biggest moves first (`delta_pct` is positive where `other` spends more), and each side's hangs. Shares, so traces of different lengths compare. One path (the stored files): no stock tool compares them, so `backend` does not apply |
 | `mem_artifacts` | Android, iOS | yes | device?, bundle_id?, kind? | List the heap dumps and reports the memory tools kept (an Android hprof, an iOS memgraph, a report's text), newest first: each with its device, app, kind, tool, time (Unix ms), size and host path, and the total against the budget (`SIMEE_MEM_ARTIFACTS_GB`, 4: the oldest go first). kind is hprof, memgraph or mem_report |
 | `mem_artifact` | Android, iOS | yes | id, content?, max_bytes? | One kept memory artifact: its manifest and host path, and with content (the default) its text (a report, at most max_bytes, 1 MiB by default) or its bytes as `base64` (a dump within max_bytes), else a note to read `path` |
 | `mem_artifact_delete` | Android, iOS | yes | id | Delete a kept memory artifact and its file |
@@ -2966,6 +2968,39 @@ until then the store answers empty. The format, and what it costs, is
 → {"method": "perf_series", "params": {"device": "Pixel_9", "metrics": ["cpu.pct"], "last_s": 3600, "step_s": 10}}
 ← {"id":null,"ok":true,"result":{"device":"Pixel_9","from":…,"to":…,"series":[{"metric":"cpu.pct","unit":"% of a core",
     "tier":"mid","step_ms":10000,"raw":false,"points":[{"t":…,"min":…,"max":…,"mean":…,"p95":…,"count":10},…]}],"records":[]}}
+```
+
+### Questions about a stored trace (`perf_record_query`, `perf_record_compare`)
+
+A trace record answers more than its manifest (#4120): `perf_record_query {id, query}` reads the
+stored file, never a path the caller supplies (the record's own artifact, one plain file name in its
+directory of the store), and `perf_record_compare {id, other}` sets two records side by side.
+
+| `query` | answers |
+| --- | --- |
+| `top` (default) | the functions with the most own time (a Perfetto trace's slices or CPU samples; an Instruments `time-profile`, else the SwiftUI view bodies): own and inclusive weight, shares, `self_ms` where the weight is time |
+| `tree` | the call tree, heaviest first, to `depth` (6, at most 24) with at most 20 children a node; `omitted` counts what was left out |
+| `hangs` | the longest main-thread stalls (a main-thread slice of `hang_ms`, 100, or more; an Instruments `potential-hangs` row) with the stack that ran in each: the busiest of the CPU samples inside it, else the slice's heaviest chain |
+| `window` | one stretch (`from_ms`, `to_ms` from the trace's start): samples, threads, hangs and the busiest functions |
+| `frames` | Android: the frames over the refresh budget (`refresh_hz`, 60) with what took their time (the garbage collector when it ran for a quarter of the frame, else the slice with the most own time), FrameTimeline's jank masks where the trace has them, and the garbage collector's share of the trace |
+
+A part the trace can't answer says `unavailable` and why (no FrameTimeline events: the emulator's
+images record none; no slices to find a collection in; no stall that long). `limit` is at most 100
+rows. A trace, or one table of an Instruments export, over 256 MiB is refused (it is read whole), and a trace with more than two million
+samples or slices is read up to that and says `truncated`. An Instruments `.trace` bundle (an iOS
+`ui_updates` record kept with `keep_trace`) is read through `xctrace export`, so it needs Xcode on
+a Mac; a Perfetto trace is read in-process.
+
+`perf_record_compare` gives each function's share of own weight in both records (shares, so traces
+of different lengths compare) and the biggest moves first: `delta_pct` is positive where `other`
+spends more of its time in the function. Both have one path, the host's stored files, so `backend`
+does not apply.
+
+```text
+→ {"method": "perf_record_query", "params": {"id": "trace-1764000000000-ab12cd", "limit": 1}}
+← {"id":null,"ok":true,"result":{"id":"trace-…","query":"top","source":"perfetto","basis":"slices","unit":"nanos",
+    "total_weight":28011585,"samples":302,"functions":[{"function":"Vulkan finish frame","self_weight":14725625,
+    "self_pct":52.57,"total_weight":15092833,"total_pct":53.88,"self_ms":14.726}],"omitted":82}}
 ```
 
 ### Budgets and regression checks (`perf_check`)
