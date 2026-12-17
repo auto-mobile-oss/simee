@@ -41,7 +41,10 @@ fn setup(tag: &str, files: &[(&str, String)]) -> (crate::PrivateStateDir, PathBu
 }
 
 fn suite(f: &mut Fake, state: &Path, dir: &Path, extra: Value) -> Result<Value, String> {
-    let mut p = json!({"dir": dir, "suite": "ci"});
+    // Run ids are process-wide: threads of one test binary each need a suite of their own.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut p = json!({"dir": dir, "suite": format!("ci{n}")});
     p.as_object_mut().expect("ok").extend(extra.as_object().cloned().unwrap_or_default());
     let req = parse_request(&p)?;
     run_suite(f, state, None, "A1", &json!({"device": "A1"}), None, req)
@@ -64,7 +67,10 @@ fn all_passing_or_skipped_is_a_pass_with_a_record_per_plan() {
         (Some(3), Some(2), Some(1), Some(0))
     );
     let first = &r["results"][0];
-    assert_eq!((first["plan"].as_str(), first["name"].as_str(), first["run"].as_str()), (Some("a.yaml"), Some("a"), Some("ci_001")));
+    assert_eq!(
+        (first["plan"].as_str(), first["name"].as_str(), first["run"].as_str()),
+        (Some("a.yaml"), Some("a"), Some(format!("{}_001", r["suite"].as_str().expect("suite")).as_str()))
+    );
     assert!(first["duration_ms"].is_u64());
     // The record path names a file `plan_status` reads.
     let record = Path::new(first["record"].as_str().expect("ok"));
@@ -139,7 +145,7 @@ fn the_report_is_json_lines_in_the_state_dir_and_at_the_path_asked() {
     assert_eq!((lines[1]["status"].as_str(), lines[1]["rerun"].is_string()), (Some("failed"), true));
     assert_eq!((lines[2]["summary"].as_bool(), lines[2]["status"].as_str()), (Some(true), Some("failed")));
     assert!(lines[2].get("results").is_none());
-    let kept = state.path().join("broker/plan-suites/ci/report.json");
+    let kept = state.path().join("broker/plan-suites").join(r["suite"].as_str().expect("suite")).join("report.json");
     let doc: Value = serde_json::from_slice(&std::fs::read(kept).expect("kept")).expect("ok");
     assert_eq!(doc["total"], r["total"]);
 }
