@@ -783,6 +783,33 @@ before and 91 s after, one run each, which is inside what this VM varies by; the
 step 2's, as planned. The clean `--workspace` critical path was not remeasured: the VM's 11 GB of disk does
 not fit a whole-workspace test build.
 
+#### Clean build, median of 3 (#3380)
+
+The same command, three clean runs per commit (each in a fresh target dir, dependencies fetched
+first, `scripts/low-disk.sh env`, one run after the other), on a 4-CPU, 3.8 GB Linux VM,
+2026-12-17, load about 1.7 before each run (a shared cloud VM: a development log, not the
+quiet-host protocol). "Before" is `ffdec9e0`, the parent of #3407; "after" is #3407 (`b41efe3f`);
+"now" is `54af005a`, which has steps 2a to 2d as well. Only `-p simee-api` was measured: the
+whole workspace's test build does not fit this VM, so the `--workspace` critical path is still
+open (needs a host with the disk).
+
+| Measurement (`cargo test --no-run -p simee-api --timings -j 4`) | Before | After #3407 | Now |
+|---|---|---|---|
+| Clean build, wall, 3 runs (median) | 266, 250, 269 s (**266 s**) | 244, 241, 250 s (**244 s**) | 264, 273, 272 s (**272 s**) |
+| `simee-api` lib unit (median) | 32.9, 30.6, 32.4 s (**32.4 s**) | 31.2, 27.7, 29.2 s (**29.2 s**) | 30.5, 26.6, 29.2 s (**29.2 s**) |
+| `simee-api` test unit (median) | 79.4, 77.1, 81.0 s (**79.4 s**) | 66.3, 67.7, 71.2 s (**67.7 s**) | 62.3, 58.5, 64.9 s (**62.3 s**) |
+| `simee-api-core` lib unit | | 1.0 s | |
+
+#3407 lowers the test unit by 11.7 s (15%) and the clean build by 22 s (8%), so the step is not a
+regression; the wall time includes the other crates' builds, which did not change, and the 3-run
+spread is 19 s. "Now" is slower on the wall than "after"; this run did not look into why (the workspace gained
+`simee-api-tooling`, 6.5 s, and other code since), and the 3-run spread is 19 s. The test unit
+keeps falling as leaves leave: 79.4 s, 67.7 s, 62.3 s.
+
+The next piece to move below it is `record` with `scene_record`, `scene_play` and `transcode`:
+about 20,400 lines with their tests, 17% of `sim-api`'s 117,700 (by line count; the share of the
+62 s is an estimate of about 10 s, not a measurement). It is tracked in #4336.
+
 ### Split step 2a: `sim-api-camera` (#3423)
 
 `camera` and `camera_device` (4,763 lines with their tests) moved to a crate below `sim-api`
