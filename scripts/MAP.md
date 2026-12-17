@@ -37,7 +37,9 @@
 - `brand.sh` (redraws `assets/brand/` from `sim_body::mark`)
 - `cargo-recover.sh` (narrow recovery from a corrupted cargo target dir, #1770: on a known corruption signature removes only what it names and retries once; `--from-log` and `--classify` work from a saved log)
 - `check-devtools-absent.sh` (proves a release desktop binary has none of the DevTools host, #3862: scans for the host's own strings, or builds the release desktop first with `--build`; `--present` is the other way round, for a `--features devtools` build)
+- `cargo-timings-chain.py`: the critical chain, the idle CPUs beside it and the slowest units and build-script runs of a `cargo --timings` report (#4293)
 - `capture-fixture.py` (captures `adb shell` output as a fixture directory: scrubs serials, emails, account names and host user names, keeps JSON parsing, writes `provenance.jsonc`; `--scrub` filters stdin) (#4111)
+- `check-feature-unification.py`: fails a registry dependency that the commands CI runs in turn (clippy, the codec-feature clippy, doc) build with different features, which rebuilds it and every crate above it (#4293); reads `cargo --unit-graph`, compiles nothing
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
 - `check-broker-lease.sh` (TLC over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `--quick` skips the liveness run; not in PR CI, #2792)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
@@ -101,6 +103,7 @@
 - `test-tlc-fetch.sh`: `tlc-fetch.sh` against a mirror serving a wrong jar (refused, nothing cached)
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-capture-fixture.sh`: `capture-fixture.py` with a fake adb (scrubbing, JSON still parses, the record) and `check-fixture-provenance.py` on a fixture tree
+- `test-check-feature-unification.sh`: `check-feature-unification.py` on unit graphs written by the test
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-check-tear.sh`: the `fmt (tear)` and `tear lockfile` commands read out of `check.sh`, run on a fixture workspace: pass when clean, fail on an unformatted model and on a stale lock
 - `test-quality-gate.sh`: `media/quality-gate.sh` on synthetic FFV1 and H.264 videos (identical frames pass, one altered frame, a different frame count and a low SSIM fail, the summary file and `GITHUB_STEP_SUMMARY`); skips with a message when ffmpeg is absent (#3847)

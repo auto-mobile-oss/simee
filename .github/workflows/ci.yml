@@ -147,6 +147,9 @@ jobs:
       # toolchain versions that must agree, every installed tool pinned (#4004). About 2 s.
       - run: scripts/test-repo-rules.sh
       - run: scripts/repo-rules.sh
+      # No dependency is built with other features by the commands the Linux jobs run in turn (#4293).
+      - run: scripts/test-check-feature-unification.sh
+      - run: python3 -I scripts/check-feature-unification.py
       - run: python3 scripts/check-porting-map.py
       - run: python3 -I scripts/check-fixture-provenance.py
       # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
