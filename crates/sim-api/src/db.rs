@@ -709,8 +709,9 @@ fn read_row(text: &str) -> Result<Option<(Vec<Value>, &str)>, String> {
     loop {
         let Some(&first) = bytes.get(at) else { return Ok(None) };
         let unistr = text[at..].starts_with(UNISTR);
-        let (value, end) = if first == b'\'' || unistr || (first == b'X' && bytes.get(at + 1) == Some(&b'\'')) {
-            let blob = first == b'X';
+        let (value, end) = if first == b'\'' || unistr || (matches!(first, b'X' | b'x') && bytes.get(at + 1) == Some(&b'\'')) {
+            // SQLite prints a blob as `X'…'`; some builds (CI's macOS runner) print `x'…'` (#4288).
+            let blob = matches!(first, b'X' | b'x');
             let start = at
                 + if blob {
                     2
