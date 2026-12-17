@@ -337,7 +337,7 @@ fn tool_names(text: &str, setting: &str) -> Result<Vec<&'static str>, String> {
 }
 
 /// Every tool's name: the method table's, then the view.
-fn all_tools() -> impl Iterator<Item = &'static str> {
+pub fn all_tools() -> impl Iterator<Item = &'static str> {
     METHODS.iter().map(|(method, ..)| *method).chain([VIEW_TOOL])
 }
 
@@ -644,6 +644,11 @@ pub fn unknown_arguments(tool: &str, args: &Value) -> Option<String> {
                 && !matches!(k.as_str(), "confirm" | "limit" | "cursor" | "set" | "owner" | sim_api::PASSIVE | sim_api::RECORDING_HINT)
         })
         .cloned()
+}
+
+/// Whether `tool` takes a `device` argument.
+pub fn takes_device(tool: &str) -> bool {
+    input(tool)["properties"].get("device").is_some()
 }
 
 /// What a tool's `structuredContent` is, before the client's revision has its say: the method's

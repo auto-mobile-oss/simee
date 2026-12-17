@@ -103,6 +103,21 @@ fn session_open_reuses_an_idle_booted_device_and_returns_a_receipt() {
 }
 
 #[test]
+fn session_open_refuses_an_mcp_endpoint_the_front_cannot_serve_before_taking_a_device() {
+    let dir = state_dir("mcp-refused");
+    let mut t = Fake::new(&[("emulator-5554", "Booted")]);
+    let mut params = want();
+    params["mcp"] = json!({"toolsets": ["core"]});
+    let err = open(&mut t, &dir, &params, 1_000).expect_err("refused");
+    assert!(err.starts_with("invalid_requirement") && err.contains("simee mcp --http"), "{err}");
+    assert!(t.leases.is_empty() && t.called("boot").is_empty(), "no device was taken");
+    // A null `mcp` asks for nothing.
+    params["mcp"] = Value::Null;
+    assert!(open(&mut t, &dir, &params, 1_000).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn session_open_boots_a_device_when_none_is_running() {
     let dir = state_dir("boot");
     let mut t = Fake::new(&[("Pixel", "Shutdown")]);

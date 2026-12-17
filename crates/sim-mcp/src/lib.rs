@@ -38,6 +38,7 @@ pub mod prototype_guide;
 pub mod resources;
 pub mod rpc;
 pub mod safety;
+pub mod scope;
 pub mod server;
 pub mod tasks;
 pub mod tools;
