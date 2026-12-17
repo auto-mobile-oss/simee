@@ -210,6 +210,8 @@ jobs:
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-nightly-red-issue.sh
       - run: bash scripts/ci/test-main-red-issue.sh
+      - run: bash scripts/ci/test-audit.sh
+      - run: bash scripts/ci/test-audit-issue.sh
       - run: bash scripts/ci/test-push-mac-scope.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
@@ -231,6 +233,7 @@ jobs:
       - run: bash scripts/test-qemu-build.sh
       # The install line (#3672) against fixture archives; release.yml installs the real ones.
       - run: bash scripts/release/test-install.sh
+      - run: bash scripts/release/test-check-glibc.sh
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0

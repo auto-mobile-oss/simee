@@ -2297,6 +2297,21 @@ mod tests {
         if cfg!(target_arch = "aarch64") { "x86_64" } else { "arm64-v8a" }
     }
 
+    /// Whether this host runs some Android image, so a refusal names the `emu -provision` that
+    /// fetches one: Apple silicon and arm64 Linux (arm64 guests), x86_64 Linux (x86_64 guests). An
+    /// Intel Mac runs none, so its refusal has no fix to name (#4312).
+    fn host_runs_an_image() -> bool {
+        cfg!(any(
+            all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64")
+        ))
+    }
+
+    /// `err` refuses the foreign image, and names the fix where this host has one.
+    fn refuses(err: &str, what: &str, fix: &str) -> bool {
+        err.contains(what) && (!host_runs_an_image() || err.contains(fix))
+    }
+
     #[test]
     fn create_and_boot_refuse_an_image_this_host_cant_run_before_starting_emu() {
         let root = sim_core::scratch::Scratch::short("sa-foreign");
@@ -2310,20 +2325,20 @@ mod tests {
         s.android.check_guest = true;
         let id = format!("system-images;android-36;google_apis;{abi}");
         let err = call(&mut s, "create", &json!({"platform": "android", "name": "foreign", "system_image": id})).expect_err("refused");
-        assert!(err.contains("can't boot on this host") && err.contains("emu -provision 36 -tag google_apis -abi"), "{err}");
+        assert!(refuses(&err, "can't boot on this host", "emu -provision 36 -tag google_apis -abi"), "{err}");
         assert!(android.device("foreign").is_err(), "nothing was created");
         // An AVD that exists anyway (made by another tool) is refused at boot, before emu starts.
         android.create("foreign", &id, None).expect("made directly");
         let err = call(&mut s, "boot", &json!({"platform": "android", "device": "foreign"})).expect_err("refused");
-        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{err}");
+        assert!(refuses(&err, "foreign can't boot on this host", "emu -provision 36"), "{err}");
         // `devices` (simee list) marks it unbootable here, with the same reason.
         let listed = call(&mut s, "devices", &json!({"platform": "android"})).expect("devices");
         let why = listed[0]["boot_blocker"].as_str().unwrap_or_default();
-        assert!(why.contains("emu -provision 36 -tag google_apis -abi"), "{listed}");
+        assert!(if host_runs_an_image() { why.contains("emu -provision 36 -tag google_apis -abi") } else { !why.is_empty() }, "{listed}");
         // boot_many refuses it the same way, as that device's error, without launching emu.
         let out = call(&mut s, "boot_many", &json!({"platform": "android", "devices": ["foreign"], "settle": false})).expect("boot_many");
         let err = out["devices"][0]["error"].as_str().unwrap_or_default();
-        assert!(err.contains("foreign can't boot on this host") && err.contains("emu -provision 36"), "{out}");
+        assert!(refuses(err, "foreign can't boot on this host", "emu -provision 36"), "{out}");
         assert_eq!(out["failed"], 1, "{out}");
     }
 

@@ -823,10 +823,19 @@ Each lockfile is `clean`, `advisories` (it names each ID and crate) or `not chec
 failed without naming an advisory (a bad `deny.toml`, no network for the advisory database). A
 broken run never reads as an advisory. The exit status is the worst result: 0 clean, 1 advisories,
 2 not checked. It fetches the advisory database, so it needs the network and isn't in
-`scripts/check.sh`. The daily workflow and the pull-request run (only when a lockfile or `deny.toml`
-changes; not in `ci-ok`) are the workflows owner's.
+`scripts/check.sh`.
 
-When it reports an advisory: update the crate (`cargo update -p <crate>` in that lockfile's
+`.github/workflows/audit.yml` runs it with a pinned cargo-deny (release tarball, sha256 checked):
+daily on main (05:17 UTC), on `workflow_dispatch`, and on a pull request that changes a
+`Cargo.lock`, `deny.toml`, `audit.sh` or the workflow. A run with advisories or a lockfile it could
+not check fails; it is not in `ci-ok`, so only a pull request that touches a lockfile sees it. Only
+a schedule or dispatch run on `main` writes an issue (`scripts/ci/audit-issue.sh`): one issue titled
+"RustSec advisories in the lockfiles" (label `advisories`) with the advisory IDs and crates in its
+body, and a comment on it for each later failing run. Nothing closes it: the owner does, once the
+audit is clean. A dispatch on a branch (`gh workflow run audit.yml --ref <branch>`) only fails and
+names the advisory in the run's summary.
+
+When the issue opens, or it reports an advisory: update the crate (`cargo update -p <crate>` in that lockfile's
 workspace, then `scripts/ci/audit.sh`). With no fix, add the ID to `deny.toml`'s `ignore` with a
 reason and what pulls the crate in; an ignore without both doesn't merge. When it reports `not
 checked`, run `cargo deny` by hand on that lockfile (see the script header for the flags) and fix the config or the network.
