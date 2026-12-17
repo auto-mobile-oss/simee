@@ -3,6 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `acpi.rs` (the SSDT that describes the pipe to x86 guests)
+- `audio/` (host audio for the virtio-snd card: PCM to and from stereo `f32` and rate conversion in `mod.rs`; `host.rs` the one thread owning the host's streams, `inject.rs` gRPC `injectAudio` into capture, `tap.rs` a copy of playback to a file or stream, `tee.rs` the ring-file tee for recorders (#1058))
 - `board.rs` (DT)
 - `boot.rs`
 - `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)
@@ -12,15 +13,19 @@
 - `disk.rs`
 - `display.rs` (`FrameStore`)
 - `gdb/` (the GDB stub's backend-free half, #2569: `gdbstub`'s `Target` over the `Debuggee` trait a hypervisor backend implements, the VM-wide software breakpoint table, ESR decoding of debug exits, hardware breakpoint and watchpoint encodings (DBGBCR/DBGWCR) with the slot table (#3497), and a fake backend for tests; `docs/research/gdb-stub.md`)
+- `guest_ram.rs` (the running guest's main RAM registered for the console's `memory`: how much of it the host holds resident, from `mincore` (#1004))
 - `hv/` (the hypervisor seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and wakers; `whpx.rs` the x86 machine's backend on the Windows Hypervisor Platform: one vCPU in long mode, port I/O and MMIO through `vcpu.rs`, the IOAPIC's messages as `WHvRequestInterrupt`, EOIs back to it)
+- `irq.rs` (interrupt lines from devices to the interrupt controller: level and edge wires, and message-signaled interrupts (address and data))
 - `launch.rs` (`-verbose`'s launch timeline: `emu: launch +N ms: <stage>` from the process's start; `scripts/bench/android-boot-timeline.py` reads it) (#2724)
 - `layout.rs`
 - `machine.rs` (`run`)
 - `modem/`
+- `net/` (the user-mode NAT behind virtio-net on 10.0.2.0/24: `engine.rs` the net thread, `host.rs` host sockets and resolver, `packet.rs` Ethernet/ARP/IPv4/UDP/ICMP framing, `redirect.rs` inbound port forwarding (#3149), `segment.rs` the second NIC between linked emu processes (#539), `shape.rs` rate and delay shaping, `wifi/` the mac80211_hwsim AP and DHCP)
 - `notify.rs` (`Waker`/`Wakeup`: the pollable wakeup a thread asleep in `poll` is woken by; a socket pair on unix, loopback TCP on Windows)
 - `pipe/` (adb bridge, qemud services incl. `car.rs`, the vehicle HAL, and `xr.rs`, Android XR's `xr_service`)
 - `profile/` (the whole-system profiler's guest-memory half, #186: the stage-1 page-table walk, the frame-pointer unwind, the sampler's schedule, overhead and budget behind the `VcpuRegs` trait a backend implements)
 - `soft.rs` (software mode: QEMU's command line for stock's x86 board, the device set it serves, QEMU's supervision); `examples/soft_devices.rs` serves the whole software-mode device set. Everything but `machine.rs`, `hv/` and `virtio/gpu.rs` builds and tests on Linux: put device logic there, not behind the hypervisor.
+- `telephony.rs` (the modem behind the guest's `modem` virtio-console port or `qemud:gsm` pipe, shared with the console's `sms` and `gsm` commands)
 - `vcpu.rs` (what every backend shares: stop protocol, exit counters, MMIO dispatch, x86 port I/O dispatch onto `x86::pio::PioBus`, syndrome decoding)
 - `vfio_user.rs` (serves a PCI function over vfio-user: the goldfish address space, and the goldfish pipe's carrier)
 - `vhost_user.rs` (serves a device to QEMU over vhost-user, for software mode on Linux; `examples/vhost_user_vsock.rs`)
