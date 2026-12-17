@@ -508,6 +508,16 @@ carries `remote`. One address is one device: a second open of it is `device_cap`
 hosted devices, a provider that reserves several, `bind`, and Google's device streaming (not part
 of this).
 
+As built (#4283, first slice): `session_open {artifacts: {dir, capture?}}` names an absolute folder
+(created at open; a relative or `..` one is `invalid_requirement` before anything is leased). The
+session's record keeps it, and `session_close` writes `manifest.json` there: `{version: 1, session,
+device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}],
+incidents}`, with paths relative to `dir`, symlinks never listed or followed, and fields only ever
+added (`sim_core::broker::artifacts`, which also has `resolve`, the `..`/symlink refusal the
+per-call defaults will use). Not yet: `screenshot`, `record_*`, `recording_export`, `crash_reports`
+and log captures defaulting their `path` into `dir`; oversized replies spilling to a file there;
+`capture` starting anything (`failures_watch`, logs, a recording) and filling `incidents`.
+
 ### Pools (#2466)
 
 | Method | Effect | Parameters | Result |

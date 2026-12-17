@@ -181,6 +181,38 @@ fn session_close_resets_and_releases_the_lease() {
 }
 
 #[test]
+fn session_artifacts_land_in_one_folder_and_close_writes_the_manifest() {
+    let dir = state_dir("artifacts");
+    let art = dir.join("out");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let mut params = want();
+    params["artifacts"] = json!({"dir": art, "capture": ["crashes"]});
+    let opened = open(&mut t, &dir, &params, 1_000).expect("opens");
+    assert_eq!(opened["artifacts"]["capture"], json!(["crashes"]));
+    assert!(art.is_dir(), "the folder exists from open");
+    std::fs::write(art.join("shot.png"), b"abc").expect("writes");
+    let id = opened["session"].as_str().expect("session").to_owned();
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    assert_eq!(out["artifacts"]["files"], 1);
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(art.join("manifest.json")).expect("manifest")).expect("json");
+    assert_eq!(manifest["version"], 1);
+    assert_eq!(manifest["session"], id);
+    assert_eq!(manifest["device"], "a");
+    assert_eq!(manifest["files"][0]["path"], "shot.png");
+    assert_eq!(manifest["files"][0]["kind"], "screenshot");
+}
+
+#[test]
+fn a_bad_artifact_directory_opens_nothing() {
+    let dir = state_dir("artifacts-bad");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let mut params = want();
+    params["artifacts"] = json!({"dir": "relative/dir"});
+    assert!(open(&mut t, &dir, &params, 1_000).expect_err("refused").contains("absolute"));
+    assert!(t.called("device_lease").is_empty());
+}
+
+#[test]
 fn session_close_a_failed_reset_still_releases_and_says_pending() {
     let dir = state_dir("reset-fails");
     let mut t = Fake::new(&[("a", "Booted")]);
