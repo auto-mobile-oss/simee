@@ -3,12 +3,16 @@
 # family), so the two agree. null for a key no family covers (golden images prune themselves).
 #   v0-rust-<shared-key>-<environment hash>-<lockfile hash>        -> v0-rust-<shared-key>
 #   rustup-<channel>-<host>-<hash>                                 -> rustup-<host>
+#   toolchain-<OS>-<arch>[-<name>]-<hash>[-again]                  -> toolchain-<OS>-<arch>[-<name>]   (ci-setup, #4251)
+#   deps-<OS>-<arch>-<name>-<hash>-<hash>-<hash>[-again]                -> deps-<OS>-<arch>-<name>          (ci-setup)
 #   chrome-<OS>-<arch>-<version>                                   -> chrome-<OS>-<arch>
 #   ondevice-gradle-<hash>                                         -> ondevice-gradle
 #   windows-sysimg-android-<api>-<tag>-<abi>-v<N>                  -> windows-sysimg-<tag>-<abi>
 #   qemu-<version>-<arch>-<OS>-v<N>                                -> qemu-<arch>-<OS>
 def prefix:
   if test("^v0-rust-.+-[0-9a-f]+-[0-9a-f]+$") then sub("-[0-9a-f]+-[0-9a-f]+$"; "")
+  elif test("^toolchain-.+-[0-9a-f]{16,}(-again)?$") then sub("-[0-9a-f]{16,}(-again)?$"; "")
+  elif test("^deps-.+(-[0-9a-f]{16,}){2,3}(-again)?$") then sub("(-[0-9a-f]{16,}){2,3}(-again)?$"; "")
   elif test("^rustup-.+-[^-]+-[^-]+-[^-]+-[0-9a-f]+$") then
     "rustup-" + capture("-(?<host>[^-]+-[^-]+-[^-]+)-[0-9a-f]+$").host
   elif test("^chrome-[^-]+-[^-]+-.+$") then capture("^(?<p>chrome-[^-]+-[^-]+)-").p

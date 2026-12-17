@@ -2077,6 +2077,39 @@ mod events_hook {
         }
     }
 
+    /// Every input method that acts has a track (#4189): one the catalog's input group gains without
+    /// a mapping here would vanish from recordings, plans and replays.
+    #[test]
+    fn every_input_method_that_acts_has_a_track() {
+        use crate::catalog::{Effect, Group, effect, group};
+        let missing: Vec<&str> = crate::METHODS
+            .iter()
+            .map(|(m, ..)| *m)
+            .filter(|m| group(m) == Some(Group::Input) && effect(m) != Some(Effect::Read) && track_of(m).is_none())
+            .collect();
+        assert!(missing.is_empty(), "input methods with no events track: {missing:?}");
+        for method in ["scroll", "pinch", "multi_touch", "drag_path", "drag_and_drop", "act", "global_action"] {
+            assert_eq!(track_of(method), Some("input"), "{method}");
+        }
+        // A read in the input group stays out.
+        assert_eq!(track_of("clipboard_get"), None);
+    }
+
+    #[test]
+    fn a_gesture_is_a_row_and_a_read_through_an_input_method_is_not() {
+        let rig = Rig::new();
+        let id = id_of(&rig.start(json!({})));
+        call(&rig, "scroll", json!({"device": "pixel", "direction": "down", "set": "/Users/zelda/set"}), true, Duration::ZERO).unwrap();
+        call(&rig, "keyboard", json!({"device": "pixel"}), true, Duration::ZERO).unwrap();
+        call(&rig, "keyboard", json!({"device": "pixel", "hide": true}), true, Duration::ZERO).unwrap();
+        call(&rig, "pinch", json!({"device": "pixel", "direction": "out"}), true, Duration::ZERO).unwrap();
+        rig.call("record_stop", json!({"id": id})).unwrap();
+        let rows = rows(&rig, &id);
+        let seen: Vec<&str> = rows.iter().map(|r| r["type"].as_str().unwrap()).collect();
+        assert_eq!(seen, ["scroll", "keyboard", "pinch"], "the keyboard read isn't an event");
+        assert_eq!(rows[0]["args"], json!({"device": "pixel", "direction": "down"}), "the device set is how it was found, not what it did");
+    }
+
     #[test]
     fn input_calls_on_a_recorded_device_become_rows_with_their_span_and_outcome() {
         let rig = Rig::new();

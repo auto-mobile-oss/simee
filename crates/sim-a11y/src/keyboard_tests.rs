@@ -47,6 +47,20 @@ fn an_ios_frame_with_the_keyboard_up_says_shown_its_layout_and_return_key() {
     assert_eq!(Frame::new(&v).expect("held").keyboard(), k);
 }
 
+/// #4198: the captured keyboard's keys start at 1770 px, its predictions bar at 1638 px; the
+/// keyboard window covers the whole screen, so its own box says nothing.
+#[test]
+fn an_ios_keyboards_top_is_its_assistant_bar_over_its_keys() {
+    assert_eq!(top(&ios_frame(KEYBOARD)), Some(1638));
+    assert_eq!(top(&ios_frame(ALERT)), None, "no keyboard");
+    let mut v = ios_keys(&[("Q", None)]);
+    v["windows"][0]["root"]["children"][0]["bounds"] = json!({"x": 0, "y": 1700, "width": 1206, "height": 922});
+    assert_eq!(top(&v), Some(1700), "no assistant bar: the keyboard's own top");
+    v["windows"][0]["root"]["children"][0]["bounds"] = json!({"x": 0, "y": 2754, "width": 1206, "height": 678});
+    assert_eq!(top(&v), None, "hidden below the screen");
+    assert_eq!(top(&android(Some(1), Some(ime_box()))), ime_box()["y"].as_i64(), "Android: the IME window's top");
+}
+
 #[test]
 fn an_ios_frame_without_a_keyboard_says_hidden_and_nothing_else() {
     let v = ios_frame(ALERT);

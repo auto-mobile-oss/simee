@@ -510,21 +510,27 @@ impl Shared {
         {
             (flow.pid, flow.process) = (Some(pid), Some(process));
         }
-        flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let flow_seq = flow.seq;
         flow.proxy_id = self.id;
         // Asked and copied before the log's lock: the observer may look up an owner. The copy leaves the
         // bodies out (they would be copied under no lock either, and no observer reads them).
-        let seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
+        let mut seen = self.observer.lock().ok().and_then(|o| o.clone()).filter(|o| o.wanted()).map(|o| {
             let bodies = (flow.request_body.take(), flow.response_body.take());
             let mut light = flow.clone();
             light.drop_ws_payloads();
             (flow.request_body, flow.response_body) = bodies;
             (o, light)
         });
+        let mut flow_seq = 0;
         if let Ok(mut log) = self.log.lock() {
             if generation.is_some_and(|g| g != self.generation()) {
                 return None;
+            }
+            // Taken under the log's lock and only for a flow that is logged, so a seq is never
+            // skipped and `Proxy::window` and `read_flows` see the counter and the log agree.
+            flow.seq = self.flow_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            flow_seq = flow.seq;
+            if let Some((_, light)) = seen.as_mut() {
+                light.seq = flow_seq;
             }
             if log.flows.len() >= MAX_FLOWS
                 && let Some(old) = log.flows.pop_front()
@@ -545,7 +551,7 @@ impl Shared {
         if let Some((observer, flow)) = seen {
             observer.flow(&flow);
         }
-        Some(flow_seq)
+        (flow_seq != 0).then_some(flow_seq)
     }
 
     /// Frees logged bodies, oldest first, until the budget has `need` bytes of room, and then
@@ -781,6 +787,27 @@ impl Proxy {
     /// The most recent flows, oldest first, without their bodies.
     pub fn flows(&self) -> Vec<Flow> {
         self.flows_since(0, false)
+    }
+
+    /// The seqs the log holds now: where it starts and the seq the next flow takes.
+    pub fn window(&self) -> crate::flowpage::Window {
+        let Ok(log) = self.shared.log.lock() else { return crate::flowpage::Window { first: 1, next: 1 } };
+        self.window_of(&log)
+    }
+
+    fn window_of(&self, log: &Log) -> crate::flowpage::Window {
+        let next = self.shared.flow_seq.load(Ordering::Relaxed) + 1;
+        crate::flowpage::Window { first: log.flows.front().map_or(next, |f| f.seq), next }
+    }
+
+    /// The flows a `network_flows` read lists and the window they were read in, under one lock so
+    /// no listed flow has a seq at or past the window's `next`: the one flow `seq` names (empty
+    /// when the log doesn't hold it) or every flow after `since`, with bodies when `bodies`.
+    pub fn read_flows(&self, seq: Option<u64>, since: u64, bodies: bool) -> (crate::flowpage::Window, Vec<Flow>) {
+        let Ok(log) = self.shared.log.lock() else { return (crate::flowpage::Window { first: 1, next: 1 }, Vec::new()) };
+        let keep = |f: &&Flow| seq.map_or(f.seq > since, |n| f.seq == n);
+        let flows = log.flows.iter().filter(keep).map(|f| if bodies { f.clone() } else { f.without_bodies() }).collect();
+        (self.window_of(&log), flows)
     }
 
     /// The flows logged after `seq` (all of them for 0), oldest first, with their bodies when
@@ -2111,6 +2138,11 @@ mod tests {
         late.inspect = Some("decrypted".into());
         proxy.shared.record_at(late, Some(before));
         assert_eq!(proxy.flows_since(0, false).len(), 1);
+        // It took no seq: the next flow follows the last logged one, and none counts as dropped.
+        assert_eq!(proxy.shared.record_at(Flow::connection("GET", "a.test", 443), None), Some(2));
+        let (window, flows) = proxy.read_flows(None, 0, false);
+        assert_eq!((window.first, window.next, window.dropped_since(0)), (1, 3, 0));
+        assert_eq!(flows.iter().map(|f| f.seq).collect::<Vec<_>>(), [1, 2]);
         std::fs::remove_dir_all(dir).ok();
     }
 

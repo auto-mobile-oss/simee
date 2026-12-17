@@ -10,7 +10,7 @@
 //! the reading of their output are `sim_core::app_ops`'s and `sim_core::notification_policy`'s;
 //! every caller value reaches the stock shell single quoted.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -52,31 +52,49 @@ pub(crate) struct AgentGuest<'a, A: Agent> {
     agent: &'a A,
     acted: Cell<bool>,
     refused: Cell<bool>,
+    /// The commands that changed something and were answered with exit 0, in order.
+    applied: RefCell<Vec<String>>,
 }
 
 impl<A: Agent> Guest for AgentGuest<'_, A> {
     fn run(&self, cmd: &Command) -> Result<(String, bool), String> {
         let sent = self.agent.request(&cmd.agent_request());
-        let denied = matches!(&sent, Err(e) if e.contains("java.lang.SecurityException"));
+        let denied = matches!(&sent, Err(e) if e.contains("java.lang.SecurityException") || sim_android::settings_agent::nothing_ran(e));
         if denied && !self.acted.get() {
             self.refused.set(true);
         } else if cmd.changes() {
             // Sent, and not refused: it may have run, whatever came back.
             self.acted.set(true);
         }
-        cmd.agent_output(&sent?)
+        let out = cmd.agent_output(&sent?)?;
+        if cmd.changes() && out.1 {
+            self.applied.borrow_mut().push(cmd.shell_line());
+        }
+        Ok(out)
     }
 }
 
-/// Runs `procedure` on the agent: its result, with an error that the agent's refusal ended while
-/// nothing had changed marked refused, so `backend: auto` runs stock for that call. A failure after
-/// a change was sent (a SecurityException included) is never marked: stock would run it again.
+/// Runs `procedure` on the agent: its result, with an error that the agent's refusal (or a dead
+/// agent that couldn't be brought back, #4183) ended while nothing had changed marked refused, so
+/// `backend: auto` runs stock for that call. A failure after a change was sent (a SecurityException
+/// included) is never marked: stock would run it again. It names what had already changed, so a
+/// caller sees a partial change rather than a bare error.
 pub(crate) fn run_native<A: Agent>(
     agent: &A,
     procedure: impl FnOnce(&AgentGuest<'_, A>) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let g = AgentGuest { agent, acted: Cell::new(false), refused: Cell::new(false) };
-    procedure(&g).map_err(|e| if g.refused.get() && !g.acted.get() { sim_core::backend::refused(e) } else { e })
+    let g = AgentGuest { agent, acted: Cell::new(false), refused: Cell::new(false), applied: RefCell::default() };
+    procedure(&g).map_err(|e| {
+        let applied = g.applied.borrow();
+        if g.refused.get() && !g.acted.get() {
+            sim_core::backend::refused(e)
+        } else if applied.is_empty() {
+            e
+        } else {
+            let ran: Vec<String> = applied.iter().map(|l| format!("`{l}`")).collect();
+            format!("{e} (partly applied: {} had already run)", ran.join(", "))
+        }
+    })
 }
 
 /// The native path's check: the request reads, the device has adb, and this host can supply the
@@ -255,7 +273,7 @@ pub(crate) fn policy_request(p: &Value) -> Result<PolicyRequest, String> {
         package: package(p)?,
         enabled: opt_bool(p, "enabled")?,
         dnd_access: opt_bool(p, "dnd_access")?,
-        listener: str_param(p, "listener").map(|c| np::component(c).map(str::to_owned)).transpose()?,
+        listener: str_param(p, "listener").map(|c| np::component(c).map(np::expand_component)).transpose()?,
         listener_access: opt_bool(p, "listener_access")?,
     };
     if (req.enabled.is_some() || req.dnd_access.is_some()) && req.package.is_none() {
@@ -398,6 +416,26 @@ mod tests {
 
     const DENIED: &str = "the settings agent: cmd appops get: java.lang.SecurityException: Permission Denial";
 
+    /// The service files a post after `cmd` returns: the first dump still lists the post it
+    /// replaces under the same tag, and the read waits for the new one (#4183, seen on android-36).
+    #[test]
+    fn a_post_is_read_back_once_the_service_lists_it_not_the_one_it_replaced() {
+        let dump = |text: &str| {
+            format!(
+                "  Notification List:\n    NotificationRecord(0x1: pkg=com.android.shell user=UserHandle{{0}} id=2020 tag=ci importance=3 key=0|com.android.shell|2020|ci|2000: Notification(channel=shell_cmd flags=0x0))\n      extras={{\n        android.text=String ({text})\n      }}\n"
+            )
+        };
+        let req = post_request(&json!({"text": "second", "tag": "ci"})).expect("req");
+        let agent = Scripted::new(vec![out(""), out(&dump("first")), out(&dump("first")), out(&dump("second"))]);
+        let got = run_native(&agent, |g| post_run(g, &req)).expect("posted");
+        assert_eq!(got["notification"]["text"], "second", "{got}");
+        assert_eq!(agent.asked.borrow().len(), 4, "the post, then three reads");
+        // Never listed: an error that says the post ran.
+        let agent = Scripted::new((0..=POST_READS).map(|i| if i == 0 { out("") } else { out(&dump("first")) }).collect());
+        let e = run_native(&agent, |g| post_run(g, &req)).expect_err("not listed");
+        assert!(e.contains("lists no notification tagged ci with its text"), "{e}");
+    }
+
     #[test]
     fn only_a_security_exception_before_any_change_is_a_refusal() {
         let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
@@ -412,7 +450,8 @@ mod tests {
         // The same exception after the set was sent: it may have run, so it is never retried.
         let agent = Scripted::new(vec![out("No operations.\n"), out(""), Err(DENIED.into())]);
         let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("read back denied");
-        assert_eq!(e, DENIED, "not marked refused");
+        assert!(e.starts_with(DENIED) && !e.starts_with('\u{0}'), "not marked refused: {e:?}");
+        assert!(e.contains("partly applied") && e.contains("appops set"), "{e}");
         // Any other failure, before or after, is never a refusal.
         let agent = Scripted::new(vec![Err("the settings agent: cmd appops get: java.lang.IllegalStateException: busy".into())]);
         let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("busy");
@@ -426,6 +465,21 @@ mod tests {
             asked[1],
             json!({"op": "svc", "call": "shell", "service": "appops", "args": ["set", "com.example.app", "WRITE_SETTINGS", "allow"]})
         );
+    }
+
+    /// A dead agent that stayed dead after its restart ran nothing: refused, so `auto` runs stock.
+    /// One that died after a change was applied reports that change instead of a bare error (#4183).
+    #[test]
+    fn a_dead_agent_is_a_refusal_before_a_change_and_a_partial_change_after_one() {
+        let dead = format!("{}the settings agent: cmd appops get: DeadObjectException", sim_android::settings_agent::STALE);
+        let set = ops_request(&json!({"bundle_id": "com.example.app", "op": "WRITE_SETTINGS", "mode": "allow"})).expect("ok");
+        let agent = Scripted::new(vec![Err(dead.clone())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("dead");
+        assert_eq!(e, sim_core::backend::refused(&dead));
+        let agent = Scripted::new(vec![out("No operations.\n"), out(""), Err(dead.clone())]);
+        let e = run_native(&agent, |g| app_ops_run(g, &set)).expect_err("died after the set");
+        assert!(!e.starts_with('\u{0}'), "stock would set it again: {e:?}");
+        assert!(e.contains("DeadObjectException") && e.contains("partly applied") && e.contains("appops set"), "{e}");
     }
 
     /// Below API 33 enabling an app's posting puts its POST_NOTIFICATION op back to the default
@@ -456,7 +510,9 @@ mod tests {
         let denied = "the settings agent: get: java.lang.SecurityException: no";
         let agent = Scripted::new(vec![out(""), Err(denied.into())]);
         let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("read back denied");
-        assert_eq!(e, denied);
+        // Not marked refused, and it names the change that did run (#4183).
+        assert!(e.starts_with(denied) && !e.starts_with('\u{0}'), "{e:?}");
+        assert!(e.contains("partly applied") && e.contains("allow_dnd"), "{e}");
         // A non-zero result code is the command's failure, named by its stock line.
         let agent = Scripted::new(vec![Ok(json!({"ok": true, "output": "boom\n", "code": 255}))]);
         let e = run_native(&agent, |g| policy_run(g, &req, Some(36))).expect_err("exit");
@@ -482,7 +538,8 @@ mod tests {
         assert!(policy_request(&json!({"listener": "com.example.app/.S"})).is_err());
         assert!(policy_request(&json!({"listener_access": true})).is_err());
         assert!(policy_request(&json!({"listener": "com.example.app/.S;reboot", "listener_access": true})).is_err());
-        assert!(policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).is_ok());
+        let short = policy_request(&json!({"listener": "com.example.app/.S", "listener_access": true})).expect("short name");
+        assert_eq!(short.listener.as_deref(), Some("com.example.app/com.example.app.S"), "a short class name is expanded");
     }
 }
 
@@ -527,9 +584,23 @@ pub(crate) fn post_request(p: &Value) -> Result<PostRequest, String> {
 pub(crate) fn post_run(g: &impl Guest, req: &PostRequest) -> Result<Value, String> {
     let post = Command::Post { tag: req.tag.clone(), title: req.title.clone(), text: req.text.clone() };
     run(g, &post, np::refusal)?;
-    let found = active(g)?.into_iter().find(|n| n.tag.as_deref() == Some(req.tag.as_str()) && n.package == "com.android.shell");
-    let Some(n) = found else {
-        return Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {}", post.shell_line(), req.tag));
-    };
-    Ok(json!({"tag": req.tag, "notification": n.to_json()}))
+    // The service files the post a moment after `cmd` returns: read the dump until it lists this
+    // one, not the one it replaced under the same tag (#4183).
+    for tries_left in (0..POST_READS).rev() {
+        let active = active(g)?;
+        if let Some(n) = notes::posted(&active, &req.tag, req.title.as_deref(), &req.text) {
+            return Ok(json!({"tag": req.tag, "notification": n.to_json()}));
+        }
+        if tries_left > 0 {
+            std::thread::sleep(POST_WAIT);
+        }
+    }
+    Err(format!("`{}` ran, but `dumpsys notification` lists no notification tagged {} with its text", post.shell_line(), req.tag))
 }
+
+/// How many times `notification_post` reads the dump for its post, and the wait between reads.
+const POST_READS: u32 = 20;
+#[cfg(not(test))]
+const POST_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+#[cfg(test)]
+const POST_WAIT: std::time::Duration = std::time::Duration::from_millis(1);

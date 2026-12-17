@@ -13,6 +13,7 @@ mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod fast_args;
+mod generic_cli;
 mod license_cli;
 mod mcp_install;
 mod mcp_safety;
@@ -39,7 +40,7 @@ use sim_core::screenshot::Format;
 struct Cli {
     /// Run the command in this process even when a server is listening on the default socket
     /// (also `SIMEE_IN_PROCESS=1`).
-    #[arg(long)]
+    #[arg(long, global = true)]
     in_process: bool,
     /// When no server answers on the socket, start `simee serve` there (detached, recorded in the
     /// state directory) and send this and later commands to it (also `SIMEE_AUTOSTART=1`). See
@@ -340,9 +341,10 @@ enum Cmd {
         /// Inject the network shaper into every process; shape later with `network_shape`.
         #[arg(long)]
         shaped: bool,
-        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls included.
-        #[arg(long, default_value_t = 120)]
-        timeout: u64,
+        /// Seconds the boot may take until the first frame; on iOS the simulator service's own calls
+        /// included (default 120; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: also wait until the device is quiet (its processes' foreground CPU under 10 % of a
         /// core for 10 s) and print the timings. A device booted but not settled in time prints
         /// "booted, not settled" and still exits 0.
@@ -422,9 +424,9 @@ enum Cmd {
         /// Boots in flight at once (default: a quarter of the host's CPUs, at least 2).
         #[arg(short = 'j', long)]
         concurrency: Option<u64>,
-        /// Seconds each device's boot may take.
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
+        /// Seconds each device's boot may take (default 300; 900 for Android in software mode).
+        #[arg(long)]
+        timeout: Option<u64>,
         /// iOS: wait until each device is quiet (the default; kept for older scripts).
         #[arg(long, hide = true, conflicts_with = "no_settle")]
         settle: bool,
@@ -964,6 +966,10 @@ enum Cmd {
         /// iOS: insert the SwiftUI tracer, so `ui_updates` can count the app's view body evaluations.
         #[arg(long)]
         ui_trace: bool,
+        /// iOS simulator: insert the navigation reader, which appends each screen the app shows to
+        /// a file, printed on the line after the pid (docs/research/ios-screen-identity.md).
+        #[arg(long)]
+        nav_reader: bool,
         /// Record allocation stacks, so the `mem_leaks` method reports each leak's stack
         /// (Android: a userdebug image, root).
         #[arg(long)]
@@ -1378,7 +1384,7 @@ enum Cmd {
     },
     /// Android's settings provider: `settings <device> get global airplane_mode_on`, `put secure
     /// <key> <value>`, `delete system <key>`, `list global`. get prints the value (`null`: no such
-    /// key), list prints `key=value` lines, put and delete print nothing once read back.
+    /// key), list prints `key=value` lines, put and delete say what they did once read back.
     #[command(allow_negative_numbers = true)]
     Settings {
         device: String,
@@ -1848,7 +1854,7 @@ enum Cmd {
         json: bool,
     },
     /// Device cameras: the host's camera sources, and which one feeds each device camera (saved
-    /// with the device, so links come back on every boot). Android now; iOS with #322.
+    /// with the device, so links come back on every boot). Android through emu, iOS through the capture shim.
     Camera {
         #[command(subcommand)]
         command: CameraCmd,
@@ -1919,7 +1925,8 @@ enum Cmd {
     ObserveStop(observe_cli::StopArgs),
     /// Run an accessibility action on one node, addressed by its window id and key from observe
     /// (`click`, `scroll_forward`, `set_text --text ...`, `clear_text`, `custom:<label>`...); a key
-    /// that is gone is refused as `stale`. Both platforms; iOS's names in docs/observe.md "Actions"
+    /// that is gone is refused as `stale`. Exits 1 when the result says `accepted: false` (printed first).
+    /// Both platforms; iOS's names in docs/observe.md "Actions"
     Act(observe_cli::ActArgs),
     /// Run a global action through the UI reader: back, home, recents, notifications,
     /// quick_settings, power_dialog, lock_screen...; iOS: home
@@ -2087,6 +2094,10 @@ enum Cmd {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
     },
+    /// Any other API method by its hyphenated name, its parameters as flags: `simee status-bar --device
+    /// booted --time 9:41` calls `status_bar`; `simee <method> --help` lists them.
+    #[command(external_subcommand)]
+    External(Vec<String>),
     /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
     #[command(hide = true)]
     TranscodeWorker,
@@ -2095,7 +2106,7 @@ enum Cmd {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
     },
-    /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`.
+    /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
         method: String,
         /// JSON parameters.
@@ -2504,6 +2515,45 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
     args
 }
 
+/// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
+/// succeeded or the device didn't report how it ended.
+fn exec_exit_code(result: &Value) -> Option<i32> {
+    let code = match (result["exit_code"].as_i64(), result["signal"].as_i64()) {
+        (Some(c), _) => c,
+        (None, Some(s)) => 128 + s,
+        (None, None) => return None,
+    };
+    // An exit code is 0 to 255; a result outside it can't be the process's own.
+    (code != 0).then(|| i32::try_from(code).unwrap_or(1).clamp(1, 255))
+}
+
+#[cfg(test)]
+mod exec_exit_tests {
+    use super::exec_exit_code;
+    use serde_json::json;
+
+    #[test]
+    fn the_programs_failure_is_the_commands() {
+        assert_eq!(exec_exit_code(&json!({"exit_code": 1})), Some(1));
+        assert_eq!(exec_exit_code(&json!({"exit_code": 0})), None);
+        assert_eq!(exec_exit_code(&json!({"exit_code": null, "signal": 9})), Some(137));
+        assert_eq!(exec_exit_code(&json!({"exit_code": null})), None);
+        assert_eq!(exec_exit_code(&json!({"stdout": ""})), None);
+    }
+}
+
+/// `simee exec` ends with the program's own exit code, without an error message of its own.
+#[derive(Debug)]
+struct ProgramExit(i32);
+
+impl std::fmt::Display for ProgramExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the program exited with {}", self.0)
+    }
+}
+
+impl std::error::Error for ProgramExit {}
+
 fn main() -> Result<()> {
     let args = help_for_exec(std::env::args_os());
     // The hot commands in their plain form skip building clap's whole tree (#3017).
@@ -2568,13 +2618,19 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Cmd::Call { method, params, socket } => {
-            let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
-            let result = sim_api::call(&path, method, with_owner(with_set(params, set.as_deref()), cli.owner.as_deref()));
+            let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
+            // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
+            let result = if cli.in_process || flag("SIMEE_IN_PROCESS") {
+                sim_api::call_method(&mut sim_api::Session::default(), method, &params)
+            } else {
+                sim_api::call(&socket.clone().unwrap_or_else(sim_api::default_socket), method, params)
+            };
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
             println!("{}", serde_json::to_string_pretty(&result)?);
-            return Ok(());
+            // The call worked but its goal wasn't met (#4119): the result is printed, the exit is nonzero.
+            return result["failure"].as_str().map_or(Ok(()), |why| Err(CallFailed(why.to_owned()).into()));
         }
         _ => {}
     }
@@ -2588,7 +2644,13 @@ fn main() -> Result<()> {
     transport.set = set;
     transport.owner = cli.owner.clone();
     let ran = with_std_streams(|out, err| run(cli.command, &mut transport, out, err));
+    // A result that says its goal wasn't met (`failure`) ends the command nonzero, after its output (#4119).
+    let ran = ran.and_then(|()| transport.failure.take().map_or(Ok(()), |why| Err(CallFailed(why).into())));
     // `simee perf check` ends with its own code (1 failed, 3 nothing evaluated) for CI gates.
+    let ran = ran.map_err(|e| match e.downcast::<ProgramExit>() {
+        Ok(exit) => std::process::exit(exit.0),
+        Err(e) => e,
+    });
     match ran.map_err(|e| e.downcast::<perf_cli::CheckExit>()) {
         Err(Ok(exit)) => {
             eprintln!("{exit}");
@@ -2598,6 +2660,18 @@ fn main() -> Result<()> {
         Ok(()) => Ok(()),
     }
 }
+
+/// A call that worked but whose goal wasn't met: the result's `failure`. The command has printed the result already.
+#[derive(Debug)]
+struct CallFailed(String);
+
+impl std::fmt::Display for CallFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for CallFailed {}
 
 /// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
 /// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
@@ -2719,6 +2793,9 @@ struct Transport {
     start_failed: bool,
     /// How long the handshake waits for an answer (a test sets a short one).
     handshake: Duration,
+    /// The first result's `failure` (#4119): the call worked but its goal wasn't met. The command
+    /// ends nonzero with it once it has printed its result.
+    failure: Option<String>,
 }
 
 impl Transport {
@@ -2735,6 +2812,7 @@ impl Transport {
             autostart: None,
             start_failed: false,
             handshake: sim_api::HANDSHAKE_TIMEOUT,
+            failure: None,
         }
     }
 
@@ -2787,7 +2865,17 @@ impl Transport {
         let session = self.local.get_or_insert_with(Box::default);
         let result = sim_api::call_method(session, method, &params);
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        self.noting_failure(result.map_err(anyhow::Error::msg))
+    }
+
+    /// `result`, its `failure` (the call worked, its goal wasn't met) kept for [`Transport::failure`].
+    fn noting_failure(&mut self, result: Result<Value>) -> Result<Value> {
+        if let Ok(v) = &result
+            && let Some(why) = v["failure"].as_str()
+        {
+            self.failure.get_or_insert_with(|| why.to_owned());
+        }
+        result
     }
 
     /// [`Transport::call`] that always goes to the server (after `connected` said one answers).
@@ -2796,7 +2884,7 @@ impl Transport {
         let Some(client) = self.server.as_mut() else { anyhow::bail!("no server answered") };
         let result = client.call(method, &params);
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        self.noting_failure(result.map_err(anyhow::Error::msg))
     }
 
     fn call_binary(&mut self, method: &str, params: Value) -> Result<(Value, Option<Vec<u8>>)> {
@@ -2834,7 +2922,11 @@ impl Transport {
             }
         };
         warn_deprecated(method);
-        result.map_err(anyhow::Error::msg)
+        let result = result.map_err(anyhow::Error::msg);
+        if let Ok((v, _)) = &result {
+            self.noting_failure(Ok(v.clone()))?;
+        }
+        result
     }
 
     /// HID messages are delivered asynchronously: a command that ran in this process waits (up to
@@ -2962,15 +3054,26 @@ fn check_shot_reply(ask: &ShotAsk, reply: &Value) -> Result<()> {
 
 /// Runs one device command and prints its result to `out` (and an in-device program's stderr to
 /// `err`).
+/// `boot`'s `timeout_s`: the flag when given; else 120 s, except in software mode, where nothing is sent
+/// and the API's 900 s default applies.
+fn boot_timeout(flag: Option<u64>, software: bool) -> Option<u64> {
+    flag.or(if software { None } else { Some(120) })
+}
+
 fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
+    let set = transport.set.clone();
     let mut call = |method: &str, params: Value| transport.call(method, params);
     let mut input = false;
+    let mut program_exit = None;
     match command {
         Cmd::List { json, booted, platform, form_factor } => {
             let devices = call("devices", json!({"booted": booted, "platform": platform, "form_factor": form_factor}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&devices)?)?;
             } else {
+                if items(&devices).is_empty() {
+                    writeln!(out, "no devices")?;
+                }
                 write!(out, "{}", list_text(&devices)?)?;
             }
         }
@@ -3106,6 +3209,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for id in r["unlinked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 writeln!(err, "unlinked {id}")?;
             }
+            writeln!(out, "deleted {device}")?;
         }
         Cmd::Boot {
             device,
@@ -3133,7 +3237,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         } => {
             let env: serde_json::Map<String, Value> =
                 env.iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_owned(), Value::from(v))).collect();
-            let mut params = json!({"device": device, "timeout_s": timeout, "env": env, "shaped": shaped});
+            let mut params = json!({"device": device, "env": env, "shaped": shaped});
+            if let Some(t) = boot_timeout(timeout, sim_android::software_mode()) {
+                params["timeout_s"] = json!(t);
+            }
             // Only when asked, so `boot` sends what it always has to an Android device (which
             // rejects these with the reason).
             if settle {
@@ -3196,6 +3303,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     writeln!(err, "simee: {}: booted, UI not readable ({why})", text(&timed["device"]))?;
                     anyhow::bail!("the device booted but its UI wasn't readable");
                 }
+            } else {
+                writeln!(out, "booted {device}")?;
             }
         }
         Cmd::BootMany {
@@ -3217,7 +3326,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             admission_timeout,
             json,
         } => {
-            let mut params = json!({"concurrency": concurrency, "timeout_s": timeout});
+            let mut params = json!({"concurrency": concurrency});
+            if let Some(t) = timeout {
+                params["timeout_s"] = json!(t);
+            }
             match &clone_from {
                 Some(golden) => {
                     params["clone_from"] = json!(golden);
@@ -3503,7 +3615,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "stopped {swept} leftover processes of the device's tree ({killed} with SIGKILL)")?;
             }
         }
-        Cmd::Erase { device } => drop(call("erase", json!({"device": device}))?),
+        Cmd::Erase { device } => {
+            call("erase", json!({"device": device}))?;
+            writeln!(out, "erased {device}")?;
+        }
         Cmd::Reset { device, action, keep, no_keep_driver } => {
             let keep_driver = no_keep_driver.then_some(false);
             let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
@@ -3553,6 +3668,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 if let Some(note) = note {
                     writeln!(err, "simee: {note}")?;
                 }
+                writeln!(out, "wrote {path}")?;
             }
         }
         Cmd::SafeArea { device, json } => {
@@ -3695,15 +3811,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
         Cmd::Install { device, path, if_changed: false, reset_data: false } => {
-            drop(call("install", json!({"device": device, "path": absolute(&path)}))?)
+            let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
+            match r["bundle_id"].as_str() {
+                Some(id) => writeln!(out, "installed {id} on {device}")?,
+                None => writeln!(out, "installed {path} on {device}")?,
+            }
         }
         Cmd::Install { device, path, if_changed, reset_data } => {
             let p = json!({"device": device, "path": absolute(&path), "if_changed": if_changed, "reset_data": reset_data});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
-        Cmd::Uninstall { device, bundle_id } => drop(call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?),
-        Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, activity, wait_foreground, extras, flags, user, backend } => {
-            let mut params = launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging);
+        Cmd::Uninstall { device, bundle_id } => {
+            call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
+            writeln!(out, "uninstalled {bundle_id} from {device}")?;
+        }
+        Cmd::Launch {
+            device,
+            bundle_id,
+            ui_trace,
+            nav_reader,
+            malloc_stack_logging,
+            activity,
+            wait_foreground,
+            extras,
+            flags,
+            user,
+            backend,
+        } => {
+            let mut params = launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging);
             let android = LaunchAndroid {
                 activity: activity.as_deref(),
                 wait_foreground,
@@ -3716,7 +3851,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             for (k, v) in more {
                 params[k] = v;
             }
-            writeln!(out, "{}", call("launch", params)?["pid"])?
+            let launched = call("launch", params)?;
+            writeln!(out, "{}", launched["pid"])?;
+            // `--nav-reader`: where the reader writes, on a line of its own after the pid.
+            if let Some(report) = launched.get("nav_report").and_then(Value::as_str) {
+                writeln!(out, "{report}")?;
+            }
         }
         Cmd::Terminate { device, bundle_id } => drop(call("terminate", json!({"device": device, "bundle_id": bundle_id}))?),
         Cmd::StartupTime { device, bundle_id, kind, runs } => {
@@ -3836,7 +3976,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Apps { device, all } => {
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
-            lines(out, &call("apps", params)?)?
+            let apps = call("apps", params)?;
+            if items(&apps).is_empty() {
+                writeln!(out, "no apps")?;
+            }
+            lines(out, &apps)?
         }
         Cmd::Finish { device, finish, body, bodies, platform, form_factor, json } => {
             let r = call("device_finish", finish_params(device, finish, body, bodies, platform, form_factor))?;
@@ -3926,7 +4070,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 params["face"] = json!(true);
             }
             let r = call("biometric", params)?;
-            if !r.is_null() {
+            if r.is_null() {
+                writeln!(out, "{action} ok")?;
+            } else {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }
         }
@@ -3951,6 +4097,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("privacy", params)?;
             if action == "read" {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                writeln!(out, "{action} {service}")?;
             }
         }
         Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
@@ -3964,6 +4112,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             } else if action == "get" {
                 writeln!(out, "{}", r["value"].as_str().unwrap_or("null"))?;
+            } else {
+                writeln!(out, "{action} {namespace} {}", key.as_deref().unwrap_or(""))?;
             }
         }
         Cmd::Widgets { device, action, package, provider, name, id, backend } => {
@@ -4286,7 +4436,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let status = watched.then(|| std::rc::Rc::new(std::cell::RefCell::new(std::io::stderr())) as storage_cli::Status);
             storage_cli::storage(a, &mut call, out, status)?
         }
-        Cmd::Reclaim(a) => storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?,
+        Cmd::Reclaim(mut a) => {
+            a.default_set_over_env =
+                storage_cli::overrides_env_set(set.as_deref(), std::env::var(sim_core::device::DEVICE_SET_ENV).ok().as_deref());
+            storage_cli::reclaim(a, &mut call, out, &mut std::io::stderr(), &mut ask_a_person)?
+        }
         Cmd::StorageMark(a) => storage_cli::mark(a, &mut call, out)?,
         Cmd::Prefs(a) => prefs_cli::run(a, &mut call, out, err)?,
         Cmd::Observe(a) => observe_cli::observe(a, &mut call, out)?,
@@ -4344,6 +4498,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Recordings(args) => record_cli::list(&mut RecordApi(transport), args, out)?,
         Cmd::Recording { command } => record_cli::recording(command, &mut RecordApi(transport), out)?,
         Cmd::Console { device, command } => lines(out, &call("console", json!({"device": device, "command": command.join(" ")}))?)?,
+        Cmd::External(words) => {
+            let (name, rest) = words.split_first().context("no command given")?;
+            let Some(method) = generic_cli::method_for(name) else {
+                let near = generic_cli::near(name);
+                let hint = if near.is_empty() { String::new() } else { format!(" (did you mean `{}`?)", near.join("`, `")) };
+                anyhow::bail!("`{name}` is neither a command nor an API method{hint}; `simee --help` lists the commands");
+            };
+            if rest.iter().any(|a| a == "--help" || a == "-h") {
+                write!(out, "{}", generic_cli::help(method))?;
+                return Ok(());
+            }
+            let params = generic_cli::params(method, rest).map_err(anyhow::Error::msg)?;
+            match call(method, params)? {
+                Value::Null => writeln!(out, "ok")?,
+                Value::String(s) => writeln!(out, "{s}")?,
+                r => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
+            }
+        }
         Cmd::Serve { .. } | Cmd::TranscodeWorker | Cmd::Call { .. } | Cmd::Mcp { .. } | Cmd::McpAudit(_) | Cmd::Ui(_) => {
             anyhow::bail!("`serve`, `call`, `mcp`, `mcp-audit` and `ui` don't run through a transport")
         }
@@ -4357,12 +4529,14 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let result = call("exec", params)?;
             write!(out, "{}", text(&result["stdout"]))?;
             write!(err, "{}", text(&result["stderr"]))?;
+            // The program's own failure is the command's (#4195): its exit code, 128 + signal when a signal ended it.
+            program_exit = exec_exit_code(&result);
         }
     }
     if input {
         transport.flush();
     }
-    Ok(())
+    program_exit.map_or(Ok(()), |code| Err(ProgramExit(code).into()))
 }
 
 /// `simee demo list` and `render`: the clips, one line each (or as JSON), or a clip rendered; relative paths are the shell's.
@@ -4717,6 +4891,9 @@ fn links_cmd(command: Cmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>, o
             }
             for l in items(&r) {
                 link_row(out, l)?;
+            }
+            if items(&r).is_empty() {
+                writeln!(out, "no links")?;
             }
         }
         Cmd::LinkStatus(args) => {
@@ -5550,9 +5727,9 @@ fn prototype_launch_params(device: &str, bundle_id: &str, env: &[String], backen
 }
 
 /// `simee launch`'s parameters for the `launch` method: only the flags given.
-fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, malloc_stack_logging: bool) -> Value {
+fn launch_params(device: &str, bundle_id: &str, ui_trace: bool, nav_reader: bool, malloc_stack_logging: bool) -> Value {
     let mut params = json!({"device": device, "bundle_id": bundle_id});
-    for (key, on) in [("ui_trace", ui_trace), ("malloc_stack_logging", malloc_stack_logging)] {
+    for (key, on) in [("ui_trace", ui_trace), ("nav_reader", nav_reader), ("malloc_stack_logging", malloc_stack_logging)] {
         if on {
             params[key] = json!(true);
         }
@@ -5668,6 +5845,14 @@ fn runtime_text(r: &Value) -> String {
 mod tests {
     #![allow(clippy::unwrap_used)]
     #[test]
+    fn boot_waits_120_s_unless_given_or_in_software_mode() {
+        assert_eq!(super::boot_timeout(None, false), Some(120));
+        assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
+        assert_eq!(super::boot_timeout(Some(30), false), Some(30));
+        assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    }
+
+    #[test]
     fn plan_run_exits_zero_for_passed_and_skipped_and_fails_otherwise() {
         use serde_json::json;
         assert_eq!(super::plan_run_exit(&json!({"status": "passed"})).unwrap(), None);
@@ -5677,6 +5862,92 @@ mod tests {
             let e = super::plan_run_exit(&json!({"status": status})).unwrap_err();
             assert_eq!(e.to_string(), format!("the plan {status}"));
         }
+    }
+
+    /// The keys at the top level of the `json!({..})` literal that starts at `body` (just past `json!({`).
+    fn literal_keys(body: &str) -> Vec<String> {
+        let (mut depth, mut keys) = (0, Vec::new());
+        let mut chars = body.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '{' | '[' | '(' => depth += 1,
+                '}' | ']' | ')' if depth == 0 => break,
+                '}' | ']' | ')' => depth -= 1,
+                '"' => {
+                    let key: String = chars.by_ref().take_while(|c| *c != '"').collect();
+                    if depth == 0 && chars.clone().find(|c| !c.is_whitespace()) == Some(':') {
+                        keys.push(key);
+                    }
+                }
+                _ => {}
+            }
+        }
+        keys
+    }
+
+    /// Every `json!({"key": ..})` the CLI sends to a method, written in the call or in a `params`/`p`
+    /// binding the next call uses, names only keys the method's spec has (a front end that sends one
+    /// the method lacks fails every run, #4204). Checked by the dispatcher's own `check_known`, each
+    /// key given a value; keys added later (`params["k"] = ..`) are not seen.
+    #[test]
+    fn every_cli_call_sends_only_keys_its_method_takes() {
+        let sources = [
+            include_str!("main.rs"),
+            include_str!("a11y_cli.rs"),
+            include_str!("create_cli.rs"),
+            include_str!("desktop_cli.rs"),
+            include_str!("memory_cli.rs"),
+            include_str!("observe_cli.rs"),
+            include_str!("perf_cli.rs"),
+            include_str!("prefs_cli.rs"),
+            include_str!("record_cli.rs"),
+            include_str!("storage_cli.rs"),
+            include_str!("stream_cli.rs"),
+            include_str!("tooling_cli.rs"),
+        ];
+        // Cut at the `tests` module only: another `#[cfg(test)]` item above the calls (main.rs on main
+        // has `exec_exit_tests`) must not hide them.
+        let sources = sources.map(|s| s.split("#[cfg(test)]\nmod tests {").next().unwrap_or(s));
+        let method_after = |text: &str, bound: bool| -> Option<String> {
+            let rest = text[text.find("call(")? + 5..].trim_start().strip_prefix('"')?;
+            let (name, args) = rest.split_once('"')?;
+            let var = args.trim_start().strip_prefix(',')?.trim_start().trim_start_matches('&');
+            (!bound || ["params", "p"].iter().any(|v| var.starts_with(v))).then(|| name.to_owned())
+        };
+        let (mut checked, mut bad) = (0, Vec::new());
+        for src in sources {
+            for (at, _) in src.match_indices("json!({") {
+                let before = src[..at].trim_end();
+                let after = &src[at + 7..];
+                // `call("m", json!({..` names its method just before; `let params = json!({..` just after.
+                let method = if before.ends_with(',') && before[..before.len() - 1].trim_end().ends_with('"') {
+                    before.rfind("call(").filter(|i| !before[*i + 5..].contains(['(', ';'])).and_then(|i| method_after(&before[i..], false))
+                } else if before.ends_with('=') && ["params", "p"].iter().any(|v| before[..before.len() - 1].trim_end().ends_with(v)) {
+                    // The binding's own call comes before the next literal, arm or function.
+                    let end = ["json!({", "Cmd::", "\nfn ", "\n    fn "].iter().filter_map(|m| after.find(m)).min().unwrap_or(after.len());
+                    method_after(&after[..end], true)
+                } else {
+                    None
+                };
+                let Some(method) = method else { continue };
+                let mut given = serde_json::Map::new();
+                for k in literal_keys(after) {
+                    given.insert(k, Value::Bool(true));
+                }
+                checked += 1;
+                if let Err(e) = sim_api::check_known(&method, &Value::Object(given)) {
+                    bad.push(e);
+                }
+            }
+        }
+        assert!(checked > 80, "the scan found only {checked} calls: a `#[cfg(test)]` item above the calls hides them from it");
+        assert!(bad.is_empty(), "CLI calls send keys their method lacks:\n{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn simee_widgets_sends_params_the_method_takes() {
+        let p = serde_json::json!({"device": "d", "action": null, "package": null, "provider": null, "name": null, "id": null, "backend": null});
+        sim_api::check_known("widgets", &p).expect("widgets params");
     }
 
     #[test]
@@ -6253,21 +6524,32 @@ mod tests {
     #[test]
     fn launch_sends_malloc_stack_logging_only_when_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) =
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
             parse(&["launch", "Pixel", "com.example", "--malloc-stack-logging"])
         else {
             panic!("launch --malloc-stack-logging didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example", "malloc_stack_logging": true})
         );
-        let Ok(Cmd::Launch { device, bundle_id, ui_trace, malloc_stack_logging, .. }) = parse(&["launch", "Pixel", "com.example"]) else {
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "Pixel", "com.example"])
+        else {
             panic!("launch didn't parse");
         };
         assert_eq!(
-            launch_params(&device, &bundle_id, ui_trace, malloc_stack_logging),
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "Pixel", "bundle_id": "com.example"})
+        );
+        let Ok(Cmd::Launch { device, bundle_id, ui_trace, nav_reader, malloc_stack_logging, .. }) =
+            parse(&["launch", "iPhone", "com.example", "--nav-reader"])
+        else {
+            panic!("launch --nav-reader didn't parse");
+        };
+        assert_eq!(
+            launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
+            json!({"device": "iPhone", "bundle_id": "com.example", "nav_reader": true})
         );
     }
 
@@ -6680,6 +6962,30 @@ mod tests {
         (String::from_utf8(out).expect("utf-8"), String::from_utf8(err).expect("utf-8"), result.err().map(|e| e.to_string()))
     }
 
+    /// #4204: a method with no subcommand of its own runs by its hyphenated name, its flags typed by
+    /// the schema; a wrong name or flag says what was meant, and `--help` needs no device.
+    #[test]
+    fn a_method_without_a_subcommand_runs_by_its_hyphenated_name() {
+        let mut transport = Transport::local();
+        let (out, _, err) = outputs(&mut transport, &["status-bar", "--help"]);
+        assert!(out.starts_with("simee status-bar (API method `status_bar`)") && err.is_none(), "{out} {err:?}");
+        let (_, _, err) = outputs(&mut transport, &["status-bar", "pixel", "--timee", "9:41"]);
+        assert!(err.is_some_and(|e| e.contains("no `--timee` (did you mean `--time`?)")));
+        let (_, _, err) = outputs(&mut transport, &["bot", "pixel"]);
+        assert!(err.is_some_and(|e| e.contains("neither a command nor an API method") && e.contains("did you mean `boot`")));
+    }
+
+    /// #4204: a command that did its work and has nothing to show still says so.
+    #[test]
+    fn a_command_with_nothing_to_show_says_what_it_did() {
+        // Android on an SDK with no AVD: the host's own simulators and emulators are not listed here.
+        let root = android_root("nothing-to-show");
+        let mut transport = Transport { local: Some(Box::new(android_session(&root))), ..Transport::local() };
+        let (out, _, err) = outputs(&mut transport, &["list", "--platform", "android"]);
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!((out.as_str(), err), ("no devices\n", None), "an empty list says so");
+    }
+
     /// #1567: `finish --body` lists a body's colors with no device, `--bodies` the types it takes,
     /// and an unknown type says where to find them; a finish still needs a device.
     #[test]
@@ -6815,7 +7121,10 @@ mod tests {
         android.running_dir = Some(root.join("running"));
         let _emulator = sim_android::testing::fake_emulator(&android, "pixel");
         let file = root.join("shot.png");
-        assert_eq!(outputs(&mut local, &["screenshot", "pixel", file.to_str().expect("path")]), (String::new(), String::new(), None));
+        assert_eq!(
+            outputs(&mut local, &["screenshot", "pixel", file.to_str().expect("path")]),
+            (format!("wrote {}\n", file.display()), String::new(), None)
+        );
         let png = std::fs::read(&file).expect("the file");
         assert!(png.starts_with(b"\x89PNG"), "{png:?}");
         let mut server = Transport::open(&socket);
@@ -6824,7 +7133,10 @@ mod tests {
         assert!(server.server.is_some(), "it was forwarded");
         // A file is still written by whichever process runs the method, the server here.
         std::fs::remove_file(&file).ok();
-        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]), (Vec::new(), None));
+        assert_eq!(
+            output_bytes(&mut server, &["screenshot", "pixel", file.to_str().expect("path")]),
+            (format!("wrote {}\n", file.display()).into_bytes(), None)
+        );
         assert_eq!(std::fs::read(&file).ok(), Some(png.clone()));
         // Scaled and as JPEG (#200), here and on the server; a .jpg path is JPEG by itself.
         let (full_w, _) = sim_core::frame::png_size(&png).expect("size");
@@ -6837,17 +7149,23 @@ mod tests {
             assert_eq!(sim_core::frame::png_size(&small).map(|(w, h)| w.max(h)), Some(1), "full width {full_w}");
         }
         let jpg = root.join("shot.JPG");
-        assert_eq!(output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]), (Vec::new(), None));
+        assert_eq!(
+            output_bytes(&mut server, &["screenshot", "pixel", jpg.to_str().expect("path")]),
+            (format!("wrote {}\n", jpg.display()).into_bytes(), None)
+        );
         assert!(std::fs::read(&jpg).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
         let (_, failed) = output_bytes(&mut local, &["screenshot", "pixel", "-", "--format", "webp"]);
         assert!(failed.expect("refused").contains("WebP"));
         // A format that disagrees with the extension is written as asked, with a note (#801);
-        // one that agrees, or a path without an image extension, says nothing.
+        // one that agrees, or a path without an image extension, adds no note.
         let png_path = root.join("odd.png");
         let shown = png_path.display();
         for transport in [&mut local, &mut server] {
             let (out, note, failed) = outputs(transport, &["screenshot", "pixel", png_path.to_str().expect("path"), "--format", "jpeg"]);
-            assert_eq!((out.as_str(), note, failed), ("", format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None));
+            assert_eq!(
+                (out.as_str(), note, failed),
+                (format!("wrote {shown}\n").as_str(), format!("simee: writing JPEG to {shown}, whose extension says PNG\n"), None)
+            );
             assert!(std::fs::read(&png_path).expect("written").starts_with(&[0xff, 0xd8, 0xff]));
             let (_, note, _) = outputs(transport, &["screenshot", "pixel", jpg.to_str().expect("path"), "--format", "png"]);
             assert!(note.contains("writing PNG to") && note.contains("whose extension says JPEG"), "{note}");
@@ -7519,6 +7837,18 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[test]
+    fn a_result_with_failure_is_kept_for_the_exit_and_one_without_is_not() {
+        let mut transport = Transport::local();
+        assert!(transport.noting_failure(Ok(json!({"matched": true}))).is_ok());
+        assert_eq!(transport.failure, None);
+        assert!(transport.noting_failure(Err(anyhow::anyhow!("no"))).is_err());
+        assert_eq!(transport.failure, None, "an error is its own exit");
+        transport.noting_failure(Ok(json!({"matched": false, "failure": "first"}))).expect("ok");
+        transport.noting_failure(Ok(json!({"failure": "second"}))).expect("ok");
+        assert_eq!(transport.failure.as_deref(), Some("first"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_server_that_never_answers_runs_the_command_here() {
@@ -7743,12 +8073,12 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         );
         assert_eq!(saved(), "back=qr:hello\nfront=webcam:OBS-1\n", "the failed link changed nothing");
         assert_eq!(outputs(&mut local, &["camera", "links"]).0, out, "every device's links");
-        // Running: relinked live through the console, then unlinked back to the AVD's own (none).
+        // Running: relinked live through the console, then unlinked back to the AVD's own (no keys: stock's emulated back camera).
         let emulator = sim_android::testing::fake_emulator(&android_backend(&root), "pixel");
         let (out, _, e) = outputs(&mut local, &["camera", "link", "pixel", "--both", "emulated"]);
         assert_eq!(e, None);
         assert_eq!(out, "pixel back: pattern:testcard (linked)\npixel front: pattern:testcard (linked)\n");
-        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: none (unlinked)\n");
+        assert_eq!(outputs(&mut local, &["camera", "unlink", "pixel", "--back"]).0, "pixel back: emulated (unlinked)\n");
         // The boot links first (stopped after that by an iOS-only flag: no boot wait on the fake).
         let (_, _, e) = outputs(&mut local, &["boot", "pixel", "--camera-front", "solid:orange", "--settle"]);
         assert!(e.expect("settle is iOS's").contains("for iOS devices only"));
@@ -7759,7 +8089,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
             [
                 "camera link back pattern:testcard",
                 "camera link front pattern:testcard",
-                "camera link back none",
+                "camera link back pattern:testcard",
                 "camera link front solid:orange"
             ]
         );

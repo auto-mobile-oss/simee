@@ -11,7 +11,7 @@
 use serde_json::Value;
 use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::{Android, Device};
-use sim_core::debug;
+use sim_core::{debug, input_check};
 
 use crate::params::{need_bool, str_param};
 
@@ -76,7 +76,9 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
             None => Ok(None),
         }
     };
-    let bars = |key: &str| p.get(key).and_then(Value::as_u64).unwrap_or(3);
+    let wifi_bars = input_check::bounded(p, "wifi_bars", 3, 3)?;
+    let cellular_bars = input_check::bounded(p, "cellular_bars", 4, 3)?;
+    let battery_level = input_check::bounded(p, "battery_level", 100, 100)?;
     if str_param(p, "operator").is_some_and(|o| !o.is_empty()) {
         return Err("`status_bar` takes `operator` for iOS devices only (Android's demo-mode status bar shows no carrier name)".into());
     }
@@ -94,8 +96,8 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
         _ => Radio::Down,
     };
     let wifi_mode = pick("wifi_mode", debug::RADIO_MODES)?;
-    let mut wifi = wifi_mode.map(|m| radio(m, wifi_level(bars("wifi_bars"))));
-    let mobile = pick("cellular_mode", debug::RADIO_MODES)?.map(|m| radio(m, bars("cellular_bars").min(4) as u8));
+    let mut wifi = wifi_mode.map(|m| radio(m, wifi_level(wifi_bars)));
+    let mobile = pick("cellular_mode", debug::RADIO_MODES)?.map(|m| radio(m, cellular_bars as u8));
     // debug::DATA_NETWORKS, in order: what demo mode's `datatype` shows for each.
     let datatype = match pick("data_network", debug::DATA_NETWORKS)? {
         None => None,
@@ -107,8 +109,7 @@ fn demo_status_bar(p: &Value) -> Result<DemoStatusBar, String> {
         Some(n) => Some(["none", "", "3g", "4g", "lte", "lte+", "lte+", "5g", "5g+", "5g+", "5g+"][n as usize]),
     };
     // debug::BATTERY_STATES: charging, charged, discharging.
-    let battery = pick("battery_state", debug::BATTERY_STATES)?
-        .map(|state| (p.get("battery_level").and_then(Value::as_u64).unwrap_or(100).min(100) as u8, state != 2));
+    let battery = pick("battery_state", debug::BATTERY_STATES)?.map(|state| (battery_level as u8, state != 2));
     Ok(DemoStatusBar { clock, wifi, mobile, datatype, battery })
 }
 
@@ -221,8 +222,11 @@ mod tests {
         assert_eq!((wifi.wifi, wifi.datatype), (Some(Radio::Up(4)), None));
         let hidden = demo_status_bar(&json!({"data_network": "wifi", "wifi_mode": "not-supported"})).expect("hidden");
         assert_eq!(hidden.wifi, Some(Radio::Hidden));
-        // Bars past iOS's range are its maximum.
-        assert_eq!(demo_status_bar(&json!({"wifi_mode": "active", "wifi_bars": 9})).map(|b| b.wifi), Ok(Some(Radio::Up(4))));
+        // Bars and a level past iOS's range are refused, not clamped (#4191).
+        let e = demo_status_bar(&json!({"wifi_mode": "active", "wifi_bars": 9})).expect_err("bars");
+        assert!(e.contains("`wifi_bars` must be a whole number from 0 to 3"), "{e}");
+        let e = demo_status_bar(&json!({"battery_state": "charged", "battery_level": 150})).expect_err("level");
+        assert!(e.contains("`battery_level` must be a whole number from 0 to 100"), "{e}");
         // Bars without their mode are ignored, as on iOS.
         assert_eq!(demo_status_bar(&json!({"wifi_bars": 1, "cellular_bars": 1})), Ok(DemoStatusBar::default()));
     }

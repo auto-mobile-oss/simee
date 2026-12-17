@@ -38,7 +38,7 @@ to use fewer resources.
 | TV | New AVDs: 2 GB, `hw.mainKeys=yes`, `hw.dPad=yes`. The D-pad keys, center included, reach the guest through `qwerty2.kl`; not yet checked on a running TV image |
 | Hardware keys | `qemu.hw.mainkeys` follows the AVD's `hw.mainKeys` (stock's default yes hides the navigation bar); phone, tablet, foldable and automotive AVDs created by simee write `no` |
 | AutoMobile | API 37: 38 of 44 harness tools pass; open: network shaping, gRPC audio, VM snapshots. The console now accepts `network` and answers `avd snapshot` the way stock does when it can't snapshot; the harness hasn't been re-run since |
-| Desktop app | simee's window (`desktop/`), shared with iOS devices: AVD list, start/stop, live guest console, live screen with touch and form-factor controls (Back/Home/Recents/Power, rotate, hinge, rotary, D-pad) over `<avd>/simee/display.sock` (on Windows an owner-only named pipe, `\\.\pipe\simee-display-<hash>`) |
+| Desktop app | simee's window (`desktop/`), shared with iOS devices: AVD list, start/stop, live guest console, live screen with touch and form-factor controls (Back/Home/Recents/Power, rotate, hinge, rotary, D-pad) over `<avd>/simee/display.sock` (on Windows an owner-only named pipe, `\\.\pipe\simee-display-<hash>`; under an AVD home deep enough that this path passes a Unix socket's limit, 103 bytes on macOS and 107 on Linux, emu serves `/tmp/simee-<uid>/<hash>.sock` instead, the hash being the AVD directory's canonical path, so every client computes the same name) |
 
 ## Quick start
 
@@ -379,8 +379,26 @@ the valid ones. Every mode renders through gfxstream; what differs is the Vulkan
 SwiftShader doesn't work on macOS hosts: the renderer aborts at init with "Failed to find memory
 type for ColorBuffers" (6 of 6 boots on API 30 and 36, M3 Max, 2026-11-27, #397). So `emu -gpu
 swiftshader` (or `swiftshader_indirect`) is refused up front with "use -gpu lavapipe", and an AVD
-whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice. Linux hosts are
-unchanged.
+whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice.
+
+On Linux hosts the flag and `hw.gpu.mode` resolve through the same table (`emu_avd::gpu::resolve`),
+but only the modes that name a software driver mean it:
+
+| Mode (flag or `hw.gpu.mode`) | Runs on, Linux | Notice |
+|---|---|---|
+| `lavapipe` | the SDK's lavapipe | none (it can crash `emu` late in boot, #4033) |
+| `swiftshader`, `swiftshader_indirect`, `auto`, unset | SwiftShader | none |
+| `host` | SwiftShader: there is no host GPU backend on Linux yet | yes |
+| `software`, `swangle`, `angle_indirect`, `guest`, `off`, `none` | SwiftShader, not lavapipe, until #4033 is fixed | yes |
+
+`emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
+`/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
+`VK_ICD_FILENAMES`, and `ANDROID_EMU_VK_ICD` is unset so gfxstream uses the manifest it is given.
+A manifest named `lvp_icd*.json` keeps `ANDROID_EMU_VK_ICD=lavapipe`, because gfxstream special-cases
+lavapipe (and then loads the renderer's own `lib64/vulkan/lvp_icd.json`, not the named file).
+`ANDROID_EMU_VK_SELECT_GPU` passes through to gfxstream, which picks a device by index or name.
+Not done yet (#4031): the one-line "rendering on ..." report, and boots on a KVM runner that
+check each driver.
 
 ### Which images get the Vulkan-only renderer
 
@@ -795,7 +813,8 @@ without a VM: `cargo run -p simee-emu-gfxstream --example renderer_caps -- [-vul
 ### The fork's renderer release (#3098)
 
 simee releases `libgfxstream_backend` from its own fork, [auto-mobile-oss/gfxstream](https://github.com/auto-mobile-oss/gfxstream)
-(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64).
+(first tag `simee-2026.12.12`: upstream's pin, unpatched; macOS arm64, Linux x86_64 and arm64;
+since `simee-2026.12.14` also macOS x86_64, Windows x86_64 and Windows arm64, #4248).
 `crates/emu-sdk/renderer-pin.txt` pins the tag and, per host, the archive's size and SHA-256
 (the values are the release's `SHA256SUMS`, checked against `sha256sum` of the downloaded
 assets); `emu_sdk::fork` installs it with the verified download (a differing archive is deleted,
@@ -807,9 +826,37 @@ directory's names are SDK revisions, and a fork tag would be ignored or win by n
 newest two tags are kept; `Sdk::prune` removes older ones.
 
 Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
-Linux (Google ships none), which defaults to the fork. A preferred source that isn't installed
+Linux and arm64 Windows (Google ships none for either; the overlay holds the backend alone), which
+default to the fork. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
+The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
+exports without a leading underscore, `uint64_t` as `unsigned long long`), the name
+`emu-gfxstream` opens on Windows; `emu_sdk::renderer::file_arch` reads the PE machine of x86_64
+and arm64 DLLs. `emu-gfxstream`'s `FrameBuffer` lookups use the same names on Windows as on
+macOS, read from the release's DLLs; they are untested on a Windows host (no Windows run yet).
+
+#### lavapipe in the overlay (#4158)
+
+Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
+so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
+statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer), released from
+the same fork under its own tag, `lavapipe-26.2.8-1`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
+the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
+Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
+(the Mesa and LLVM notices are in `THIRD_PARTY_NOTICES.md`); the SDK's `emulator` directory is
+never written, and the overlay's files replace links, never write through them.
+The two are released separately, so each is fetched only when no installed overlay holds that
+archive's digest: a new lavapipe tag keeps the installed backend, a new renderer tag keeps the
+installed lavapipe. A lavapipe-only update replaces the overlay of the same renderer tag in place;
+retention still counts overlays (`KEEP`). The history records the renderer as
+`simee;renderer-fork` and lavapipe as `simee;lavapipe`; `SIMEE_GFXSTREAM_BASE_URL` serves both.
+The overlay (not a separate `VK_DRIVER_FILES` directory, which needs the driver choice of #4031)
+is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: with
+`SIMEE_RENDERER_SOURCE=fork` there, and by default on arm64 Linux. The default stays Google's
+prebuilt on x86_64 until #4160 changes it. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
+`lib64` that loads when `ANDROID_EMU_VK_ICD=lavapipe`.
 `emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
@@ -1694,6 +1741,23 @@ Not yet verified on a device (#187's checks, which need a Mac):
 
 Android's network time (NITZ from the modem, NTP when automatic time is on) can still set the
 guest's wall clock back to the host's.
+
+## Device locales (#4183)
+
+`locale` (`language`, `locale`) stores the list in the `system_locales` setting, sets
+`persist.sys.locale` to its first tag as root, and restarts the framework when the configuration
+in force differs. The settings provider answers `settings put` from memory and writes
+`/data/system/users/0/settings_system.xml` about 200 ms later (AOSP's `SettingsState`: 200 ms,
+at most 2 s). A framework restart inside that window loses the change, and the restarted
+framework takes the list from the file's old `system_locales` before `persist.sys.locale`.
+Measured on android-36 google_apis arm64 under emu, 2026-12-15: `settings put system
+system_locales it-IT,en-US; su 0 setprop ctl.restart zygote` comes back with the old list; from
+`fr-FR,en-US`, `locale` with `de-DE,en-US` waited 90 s and failed reading `fr-FR,en-US`, and a
+reset left the file's list in place. A single tag seemed to work only because the file held no
+list, so `persist.sys.locale` won. `locale` now reads the file's write time (`stat`, as root)
+before the change and waits until it moves, or 2.5 s without root, before it restarts. After that
+change, the same sequence (lists, a single tag, resets) stuck every time and each read back from
+`am get-config`, with `restart_ms` about 1.9 s (1.7 s before).
 
 ## Performance notes
 

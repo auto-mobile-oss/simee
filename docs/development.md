@@ -98,7 +98,9 @@ cargo check -p simee-core --target wasm32-unknown-unknown
 ```
 
 Without the target they print a `skipped:` line saying to add it. On a failure they print a `fix:`
-line naming the gate. CI's website `build` job builds the whole site.
+line naming the gate. A pull request that can reach `simee-core` or `simee-body` runs the same check
+in CI's `wasm` job (#3918), so a break fails before the merge; the website's `build` job builds the
+whole site.
 
 ## Stale `desktop/` and `website/` lock files
 
@@ -770,6 +772,9 @@ attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so
 drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
 after the rebase and commits the result.
 
+`cargo xtask docs` also regenerates the clients' files (`clients/methods.json`, the Python wrappers;
+[Client libraries](clients.md)), which `generated_clients_are_current` checks the same way.
+
 ## Linters
 
 Scripts, docs and workflows have their own linters, each configured by a file at the root.
@@ -1012,6 +1017,64 @@ every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
 that passes is luck, not a pass.
 
+## Test order (#4251)
+
+nextest starts tests in list order unless an override gives one a `priority` (-100 to 100, higher
+first), so a 12 s test that happens to sit late in a binary starts last and the job waits on it.
+`.config/nextest.toml` gives the tests that are slow in every one of several green runs of main's
+`linux` job a priority: 100 for a median over 5 s, 50 over 2 s. They are `simee-api` tests, plus a
+few in `simee-encode`, `simee` and its CLI. The overrides are in the default profile, so every
+profile has them.
+
+Regenerate the list when the slow set has moved (a test that got slow, or one that was fixed):
+
+```bash
+d=$(mktemp -d)
+for run in $(gh run list --branch main --workflow CI --status success --limit 3 --json databaseId -q '.[].databaseId'); do
+  job=$(gh run view "$run" --json jobs -q '.jobs[] | select(.name=="linux") | .databaseId')
+  gh api "repos/auto-mobile-oss/simee/actions/jobs/$job/logs" --allow-escape-sequences >"$d/$run.log"
+done
+python3 -I scripts/ci/nextest-priority.py "$d"/*.log   # the TOML block to replace in .config/nextest.toml
+```
+
+The script reads job logs or nextest JUnit reports (`target/nextest/ci/junit.xml`), keeps the tests
+that every input has, takes each one's median and prints one override per tier (`--tiers 5:100,2:50`
+is the default). `scripts/ci/test-nextest-priority.sh` tests it on fixtures.
+
+## one-unit for agent lanes (#4251)
+
+[tinkworks/one-unit](https://github.com/tinkworks/one-unit) runs one test, or checks what a change
+touched, without the rest of the workspace. Use it in a lane for the loop after a CI failure; it is
+not a replacement for `cargo t`. It ignores `.config/nextest.toml`: no test groups, no slow-timeout
+overrides, no retries, no priorities. The device tests (`e2e`, `e2e_android`, `parity_backend`,
+the `device` group) and `simee-emu-whpx` (the `whpx` group) rely on those groups to run one at a
+time, so they stay on `cargo nextest run`.
+
+Install a pinned release (0.3.0 here; this is Linux x86_64, other hosts have their own archive) and
+check its digest:
+
+```bash
+v=0.3.0; t=x86_64-unknown-linux-musl; d=$(mktemp -d); cd "$d"
+gh release download "v$v" --repo tinkworks/one-unit -p "one-unit-$t-v$v.tar.gz*"
+sha256sum -c "one-unit-$t-v$v.tar.gz.sha256" && tar xzf "one-unit-$t-v$v.tar.gz"
+install one-unit ~/.cargo/bin/        # or: cargo install --locked one-unit --version "$v"
+```
+
+- **One failing test.** Name it as nextest prints it in the CI log: `one-unit test <binary id>
+  <test>`, for a library test `one-unit test simee-hostclock tests::mono_ns_advances_with_real_time`
+  (a test target is `crate::target`, a binary `crate::bin/name`). It runs that test only and exits
+  0 if it passed, 1 if it failed, 125 if it can't tell (no test has that name).
+- **The first bad commit.** Add `--range <good>..<bad>`, for example `--range HEAD~3..HEAD`: it runs
+  the test at each first-parent commit, oldest first, in a worktree of its own in the temporary
+  directory (your checkout isn't touched, hooks don't run), and stops at the first failure. It
+  builds into `one-unit-range` in the target directory, so the first run is cold; `cargo clean`
+  removes that.
+- **Before a push.** `one-unit affected origin/main` runs clippy (`-D warnings`) and the tests of the
+  crates the change touched and the crates that use them, and nothing else. A changed file that
+  belongs to no crate (a script, a doc) is never a pass: the answer is 125 and names the file;
+  `--ignore scripts --ignore docs` says those can't affect a crate. It is a quick check, not
+  `scripts/check.sh`: that still runs before pushing.
+
 ## What a pull request runs
 
 `ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
@@ -1049,7 +1112,12 @@ Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wi
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
-Nothing runs on macOS for a push to main. The nightly run (`schedule`, 09:23 UTC) is the full
+A push to main runs `lint-test` too when its change reaches the Mac (`plan`'s `push_mac`,
+`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the last
+successful push run of CI, so a merge whose run a newer push replaced or cancelled is still diffed;
+anything it can't read runs the job). It runs on a hosted `macos-26`, never the
+owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly. The
+nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
 online). So a macOS-only regression can sit on main for up to a day. When the nightly `lint-test`
@@ -1080,9 +1148,9 @@ macOS-only crates, a dispatch point such as `simee-api`, a crate listed only thr
 other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
 `.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
-compiles and lints it for macOS, and the `linux` job tests it. Pushes to main run no macOS job and the
+compiles and lints it for macOS, and the `linux` job tests it. A push to main runs the macOS job only when `push_mac` says its change reaches the Mac, and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
-when `plan` wanted it (`MAC_WANTED`, the same four scopes and `event != push`), so a skip passes only when
+when `plan` wanted it (`MAC_WANTED`: the same four scopes, or `push_mac` on a push), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
 
 The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
@@ -1201,9 +1269,63 @@ failing test (a libtest `test NAME ... FAILED` or nextest `FAIL [ ... ] NAME` li
 failed job's log, else the first failing step) and lists the commits and pull requests since the
 last green run of that workflow, because a coalesced run covers several merges. While the issue is
 open, a later red run comments only when its first failing test differs from the last one recorded
-there. Nothing closes the issue when main turns green: whoever fixes main closes it. The script and
-its stub-`gh` test (`scripts/ci/test-main-red-issue.sh`, in `scripts/check.sh` and `cargo xtask
-check`) are in; the `workflow_run` workflow that calls it is the remaining step of #3866.
+there. Nothing closes the issue when main turns green: whoever fixes main closes it. The `Main red` workflow
+([`main-red.yml`](../.github/workflows/main-red.yml), `workflow_run` on CI, Windows, Website and the
+post-merge workflows, main only) calls the script for a failed run, with `issues: write` on that job
+alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
+(`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
+
+### A red pull request when main was red the same way
+
+When a pull request's CI goes red, `stale-base.yml` compares its failed jobs with main's CI at the
+PR's merge base and at main's head (the same job; and a test both name, where both name some). On a
+match the PR gets one comment, updated in place, naming main's run and the open `Main is red: CI`
+issue, and the `red-from-main` label (created if missing). When main's CI goes green,
+`ci-refresh.yml` comments "main is green again; update this branch" on each labeled PR, oldest first,
+at most ten per run, and removes the label. It doesn't update the branch itself: a push made with the
+workflow's token starts no CI, and the repository has no App token. Both run
+`scripts/ci/stale_base.py` (`python3 -I`), tested by `scripts/ci/test-stale-base.sh` (#4217).
+
+## Running one job at a commit
+
+Bisecting a red main needs one job at one commit, without a push. `ci-dispatch.yml` runs any job
+of `ci.yml`, `windows.yml` or a `post-merge-*.yml` workflow that way, by `repository_dispatch`
+(Contents write, which an agent session has) or its "Run workflow" button (`workflow`, `jobs`, `ref`):
+
+```bash
+scripts/ci/dispatch.sh ci linux <sha>            # only `linux`, at <sha>
+scripts/ci/dispatch.sh windows windows <branch>
+scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
+```
+
+`jobs` is a comma list of job ids, no spaces (empty or `all`: every job); `ref` is a branch, tag or
+commit (default: the workflow's ref). The run summary names the workflow, jobs and ref.
+
+- **It never writes the required `ci-ok`.** `ci-dispatch.yml` calls the workflow (`workflow_call`,
+  inputs `jobs` and `ref`) instead of triggering it, so every check is named for its caller:
+  `dispatch-ci / linux`, `dispatch-ci / ci-ok`. A dispatch can therefore run any subset, at any
+  ref, on a pull request's branch or on main, without replacing that commit's real `ci-ok` (a
+  skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has
+  no `workflow_dispatch` or `repository_dispatch` trigger (a plain "Run workflow" on it would write
+  `ci-ok` on the branch's head); `jobs=all` here is its "Run workflow".
+- **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
+  (the others read their outputs).
+- **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
+  job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
+  unknown job id (it lists the known ones) and a run that matched no job.
+- A dispatched run has a group of its own (`ci-<run id>`), so it never cancels or waits for main's
+  run, and it saves no cache. `dispatch-ci` holds `actions: write` and `issues: write` only because a
+  called job can't ask for more than its caller, and GitHub checks that statically (`cache-usage` and
+  `nightly-red` have them, and run on pushes and the schedule alone); `test-dispatch.sh` checks that
+  its permissions cover every called job's.
+- A dispatch runs the default branch's workflow files on the ref's tree, so a commit older than a
+  script one of them calls fails at that step. For those, push a branch at the commit and use the
+  workflow's own "Run workflow" with that branch selected: it runs the branch's workflow file.
+- Pull-request, merge-queue, push and nightly runs are unchanged: the filters are true for them.
+- On a push to main, `ci-ok`'s summary (`scripts/ci/main-range.sh`) lists the merges the run
+  covers (the previous finished main run's SHA to this one, a coalesced run covers several), that
+  run's verdict, any earlier run still going or cancelled, and the `dispatch.sh` commands that
+  bisect it. It is advisory and never changes `ci-ok`'s result.
 
 ## CI cache
 
@@ -1211,7 +1333,7 @@ The repository's Actions cache is capped at 10 GB; at the cap GitHub evicts the 
 entries, and a pull request then restores an older `rust-cache` entry or none and rebuilds its
 dependencies (#1768). The rules:
 
-- One job saves each `shared-key`, and only on main (`save-if`). Every other job that reads the key
+- One job saves each `shared-key`, and only on main (`save-if`; never a dispatched run). Every other job that reads the key
   sets `save-if: false`. `software-mode.yml` builds the same crates in two matrix legs, so only
   the `kvm` leg saves.
 - rust-cache's key ends in two hashes, of the environment and of the lockfile and manifests, so a
@@ -1280,7 +1402,7 @@ dependencies (#1768). The rules:
 
 ## Self-hosted macOS runners
 
-A pull request runs one macOS job, `lint-test` (a push to main runs none; the nightly run adds
+A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted; the nightly run adds
 `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,

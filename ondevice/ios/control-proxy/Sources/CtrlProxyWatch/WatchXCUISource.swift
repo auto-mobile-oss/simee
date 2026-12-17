@@ -37,7 +37,13 @@ final class WatchXCUISource: WatchSnapshotSource, WatchGesturePerformer, WatchAp
         let children: [SdkViewNode]?
         if app.state == .runningForeground {
             root = try app.snapshot()
-            children = alerts.isEmpty ? nil : alerts.map { node($0) } + root.children.map { node($0) }
+            let frame = root.frame
+            let screen = SdkBounds(
+                left: Int(frame.minX), top: Int(frame.minY), right: Int(frame.maxX), bottom: Int(frame.maxY)
+            )
+            children = alerts.isEmpty ? nil : watchForegroundChildren(
+                app: root.children.map { node($0) }, alerts: alerts.map { node($0) }, screen: screen
+            )
         } else {
             // XCTest can retain the host tree after Home. Only system alerts are valid then.
             guard !alerts.isEmpty, let systemRoot = try? system.snapshot() else {

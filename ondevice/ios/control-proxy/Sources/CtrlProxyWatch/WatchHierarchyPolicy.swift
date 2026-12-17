@@ -388,3 +388,35 @@ func watchSystemAlerts<Element>(in trees: [WatchAlertTree<Element>]) -> [Element
 func watchSystemAlerts<Element>(in tree: WatchAlertTree<Element>) -> [Element] {
     watchSystemAlerts(in: [tree])
 }
+
+/// The foreground app's children with the system alerts over them (#4104). Alerts come last, as
+/// later siblings are drawn on top, and an app node whose on-screen part lies wholly inside an
+/// alert is marked occluded: a permission alert takes every touch, so the rows behind it are not
+/// tappable. A node entirely off `screen` is left as it is.
+func watchForegroundChildren(app: [SdkViewNode], alerts: [SdkViewNode], screen: SdkBounds) -> [SdkViewNode] {
+    guard !alerts.isEmpty else { return app }
+    let covers = alerts.map(\.bounds)
+    return app.map { watchOccluded($0, by: covers, screen: screen) } + alerts
+}
+
+private func watchOccluded(_ node: SdkViewNode, by covers: [SdkBounds], screen: SdkBounds) -> SdkViewNode {
+    let bounds = node.bounds
+    let left = max(bounds.left, screen.left), top = max(bounds.top, screen.top)
+    let right = min(bounds.right, screen.right), bottom = min(bounds.bottom, screen.bottom)
+    let onScreen = left <= right && top <= bottom
+    let covered = onScreen && covers.contains { cover in
+        left >= cover.left && top >= cover.top && right <= cover.right && bottom <= cover.bottom
+    }
+    return SdkViewNode(
+        className: node.className, bounds: bounds, accessibilityLabel: node.accessibilityLabel,
+        accessibilityIdentifier: node.accessibilityIdentifier, isAccessibilityElement: node.isAccessibilityElement,
+        isAccessibilityFocused: node.isAccessibilityFocused,
+        accessibilityElementsHidden: node.accessibilityElementsHidden,
+        accessibilityTraits: node.accessibilityTraits, accessibilityCustomActions: node.accessibilityCustomActions,
+        gestureRecognizers: node.gestureRecognizers, alpha: node.alpha, backgroundColor: node.backgroundColor,
+        cornerRadius: node.cornerRadius, borderColor: node.borderColor, borderWidth: node.borderWidth,
+        isLayerNode: node.isLayerNode, isHidden: node.isHidden, isUserInteractionEnabled: node.isUserInteractionEnabled,
+        hasTapTarget: node.hasTapTarget, isOccluded: node.isOccluded || covered, semanticLinks: node.semanticLinks,
+        children: node.children?.map { watchOccluded($0, by: covers, screen: screen) }
+    )
+}

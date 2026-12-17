@@ -126,9 +126,9 @@ mod tests {
             run(&mut f, "containers", json!({})),
             Ok(json!([
                 {"bundle_id": "com.example.app", "data": "data/user/0/com.example.app", "bundle": "data/app/~~Ab==/com.example.app-Cd==",
-                    "data_bytes": 0, "bundle_bytes": 0},
+                    "data_bytes": null, "bundle_bytes": null},
                 {"bundle_id": "com.example.release", "data": "data/user/0/com.example.release",
-                    "bundle": "data/app/~~Ef==/com.example.release-Gh==", "data_bytes": 0, "bundle_bytes": 0},
+                    "bundle": "data/app/~~Ef==/com.example.release-Gh==", "data_bytes": null, "bundle_bytes": null},
             ]))
         );
         let files = "data/user/0/com.example.app/files";

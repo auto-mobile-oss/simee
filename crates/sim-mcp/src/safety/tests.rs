@@ -241,7 +241,7 @@ impl Backend for TwoSets {
                 Ok(json!({"device": {"udid": udid, "name": q, "state": "Shutdown"}}))
             }
             "links" => Ok(json!([])),
-            "memory_sample" => Ok(json!({"available": true, "host_bytes": 3,
+            "memory_sample" => Ok(json!({"available": true, "host_bytes": 3, "note": "not running, or no such simulator: U-C-PHONE",
                 "devices": [{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}, {"udid": "U-B-PHONE", "footprint_bytes": 2, "processes": 1}]})),
             "farm_status" => {
                 Ok(json!({"running": 2, "devices": [{"id": "U-A-PHONE", "name": "phone"}, {"id": "U-B-PHONE", "name": "phone"}],
@@ -316,6 +316,18 @@ fn memory_sample_shows_a_restricted_client_only_its_devices() {
     let m = guarded.call("memory_sample", &json!({})).expect("sample");
     assert_eq!(m["devices"], json!([{"udid": "U-A-PHONE", "footprint_bytes": 1, "processes": 1}]));
     assert!(tools::read_only("memory_sample"));
+}
+
+/// The host's `note` on `memory_sample` names the devices asked for that aren't running; a
+/// restricted client never learns that of a device it may not touch.
+#[test]
+fn memory_sample_note_names_no_hidden_device() {
+    let policy = Policy::parse(r#"{"default": {"devices": ["U-A-PHONE"]}}"#).expect("policy");
+    let guarded = Arc::new(Safety::new(policy, None)).guard(Arc::new(TwoSets), "agent");
+    let m = guarded.call("memory_sample", &json!({"devices": ["U-C-PHONE", "u-a-phone"]})).expect("sample");
+    assert!(m.get("note").is_none(), "{m}");
+    let m = guarded.call("memory_sample", &json!({"devices": ["U-A-GONE"]}));
+    assert!(m.is_err() || m.expect("sample").get("note").is_none());
 }
 
 /// `logs` reads, but `stop_stream: true` stops the device's kept stream, so a read-only policy refuses it (#2150).

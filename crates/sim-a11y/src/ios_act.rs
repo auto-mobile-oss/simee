@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 use super::ios_ax::{Observation, Screen, WindowKind};
 use super::ios_wire::{self, window_ids};
-use super::{A11yNode, Bounds, Role};
+use super::{A11yNode, Bounds, Role, clips};
 
 /// UIKit's accessibility action numbers this module sends.
 pub mod ax {
@@ -398,6 +398,9 @@ impl Blocked {
 /// node's box) away on each side, so a sliver showing past a bar isn't pressed. The center is tried first, then points spread over the
 /// visible part of the box, nearest the center first.
 ///
+/// The node's box is first clipped to the scroll views and lists that hold it ([`clips`]); a
+/// node scrolled wholly out of one (`visible: false`) is off the screen.
+///
 /// On top means, in this read: no window above the node's (`ios_wire`'s order: alerts, the
 /// keyboard, then apps' windows; over an app's node, SpringBoard's windows too) draws there, and in
 /// the node's window no later overlapping element holds the point. An alert window draws everywhere
@@ -421,11 +424,16 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
         return Err(Blocked::OffScreen);
     };
     let mut lineage = Vec::new();
-    if !ancestors(&own.root, target, &mut lineage) {
+    if !target.visible || !ancestors(&own.root, target, &mut lineage) {
         return Err(Blocked::OffScreen);
     }
     if remote(&own.root, &lineage) {
         return Err(Blocked::Remote);
+    }
+    // Only the part inside the scroll views and lists that hold the node shows (#4190).
+    let mut visible = visible;
+    for clip in lineage[..lineage.len() - 1].iter().filter(|n| clips(n)).filter_map(|n| n.bounds) {
+        visible = intersect(visible, clip).ok_or(Blocked::OffScreen)?;
     }
     let mut first_cover = None;
     let whole = target.bounds.unwrap_or(visible);
@@ -591,13 +599,14 @@ fn host(n: &A11yNode, window: Bounds, node: Bounds) -> bool {
 /// overlapping siblings on top, and an element `passes` names claiming the point only through a
 /// child that draws there. Children are searched even where their parent's box doesn't hold the
 /// point: an accessibility box isn't clipped to its parent's (a floating bar's search field sits
-/// under a group of no size).
+/// under a group of no size). An element scrolled out of sight (`visible: false`) claims nothing.
 fn top<'a>(n: &'a A11yNode, x: i32, y: i32, passes: &dyn Fn(&A11yNode) -> bool, path: &mut Vec<&'a A11yNode>) -> bool {
     path.push(n);
     if n.children.iter().rev().any(|c| top(c, x, y, passes, path)) {
         return true;
     }
-    if n.bounds.is_none_or(|b| !b.contains(x, y)) || passes(n) {
+    // A row scrolled out of its list (`visible: false`) draws nothing where its box says (#4190).
+    if !n.visible || n.bounds.is_none_or(|b| !b.contains(x, y)) || passes(n) {
         path.pop();
         return false;
     }

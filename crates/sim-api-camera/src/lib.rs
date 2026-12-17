@@ -191,17 +191,16 @@ impl Session {
         let permission = if authorized { Authorization::Authorized } else { Authorization::Denied };
         Session { host: Some(Box::new(Fixed { cameras, permission })), ..Session::default() }
     }
-
-    fn host(&mut self) -> &dyn Host {
-        &**self.host.get_or_insert_with(|| Box::new(HostCameras))
-    }
 }
 
 /// Dispatches one camera method.
 pub fn call(s: &mut dyn Ctx, method: &str, p: &Value) -> Result<Value, String> {
     resume_feeds(s);
     match method {
-        "camera_sources" => sources(s.camera().host(), str_param(p, "kind")),
+        "camera_sources" => {
+            let kind = str_param(p, "kind");
+            with_env(s, |host, env| sources(host, env, kind))
+        }
         "camera_links" => match str_param(p, "device") {
             None => {
                 let android = s.android().clone();
@@ -387,7 +386,7 @@ fn facings(facing: Option<&str>) -> Result<Vec<&'static str>, String> {
 }
 
 /// `camera_sources`: every source a camera can link to, and the host's camera permission.
-fn sources(host: &dyn Host, kind: Option<&str>) -> Result<Value, String> {
+fn sources(host: &dyn Host, env: &Env, kind: Option<&str>) -> Result<Value, String> {
     let (want_host, want_virtual_only, want_synthetic) = match kind {
         None => (true, false, true),
         Some("host") => (true, false, false),
@@ -415,7 +414,18 @@ fn sources(host: &dyn Host, kind: Option<&str>) -> Result<Value, String> {
         }));
     }
     out["sources"] = Value::Array(list);
+    out["ready"] = ready_json(&*env.shim);
     Ok(out)
+}
+
+/// Whether each platform can link a camera from this process: Android always (emu serves its own
+/// camera), iOS when the capture shim is built and insertable (`error` says what is missing).
+fn ready_json(shim: &Shim) -> Value {
+    let ios = match shim() {
+        Ok(path) => json!({"ready": true, "shim": path.display().to_string()}),
+        Err(e) => json!({"ready": false, "error": e}),
+    };
+    json!({"android": {"ready": true}, "ios": ios})
 }
 
 /// The host's camera permission: its status, the fix when it blocks a capture, what the person
@@ -493,7 +503,7 @@ fn resolve_source(host: &dyn Host, source: &str, target: &[&str]) -> Result<Reso
         // A file the device's emulator opens later, from its own working directory: an absolute
         // path to a file that exists now.
         SourceSpec::Image(path) | SourceSpec::Video(path) if !path.is_absolute() => {
-            Err(format!("{}:{}: give an absolute path (the device's emulator opens it, not this shell)", spec.kind(), path.display()))
+            Err(format!("{}:{}: give an absolute path (the device opens it, not this shell)", spec.kind(), path.display()))
         }
         SourceSpec::Image(path) | SourceSpec::Video(path) if !path.is_file() => {
             Err(format!("{}:{}: no such file", spec.kind(), path.display()))
@@ -609,8 +619,14 @@ fn feed_key(d: &Device, facing: &str) -> String {
 #[cfg(unix)]
 fn feed_socket(d: &Device, facing: &str) -> Result<PathBuf, String> {
     let avd = d.avd.as_ref().ok_or_else(|| format!("{}: its config.ini or system image can't be read", d.info.name))?;
-    let boot = sim_android::camera_feed_socket(&avd.dir, facing);
-    let state = sim_android::display::socket(&avd.dir).parent().map(Path::to_path_buf).unwrap_or_default();
+    feed_socket_for(&avd.dir, facing)
+}
+
+/// [`feed_socket`] for the AVD in `avd_dir`.
+#[cfg(unix)]
+fn feed_socket_for(avd_dir: &Path, facing: &str) -> Result<PathBuf, String> {
+    let boot = sim_android::camera_feed_socket(avd_dir, facing);
+    let state = sim_android::state_dir(avd_dir);
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let served = sim_camera::feed::socket_path_in(&state, &format!("cam-{facing}.sock")).map_err(|e| e.to_string())?;
     if served != boot {
@@ -794,10 +810,17 @@ fn link(host: &dyn Host, env: &Env, d: &Device, facings: &[&str], source: &str) 
 }
 
 /// What camera `facing` is without a link: the AVD's own `hw.camera.<facing>`, as emu reads it
-/// (none or absent: no camera; a source id as it is; any other stock value: the test card).
+/// (`none` or empty: no camera; a source id as it is; any other stock value: the test card; an
+/// absent key: stock's default, `emulated` for the back camera and `none` for the front).
 fn avd_default(d: &Device, facing: &str) -> String {
-    match d.avd.as_ref().and_then(|a| a.get(&format!("hw.camera.{facing}"))).map(str::trim) {
-        None | Some("" | "none") => "none".into(),
+    avd_camera(d.avd.as_ref().and_then(|a| a.get(&format!("hw.camera.{facing}"))), facing)
+}
+
+/// [`avd_default`] for a config value (`None`: the key is absent).
+fn avd_camera(value: Option<&str>, facing: &str) -> String {
+    match value.map(str::trim) {
+        None => if facing == "back" { "emulated" } else { "none" }.into(),
+        Some("" | "none") => "none".into(),
         Some(v) if v.contains(':') => v.into(),
         Some(_) => "emulated".into(),
     }
@@ -827,7 +850,7 @@ fn unlink(host: &dyn Host, env: &Env, d: &Device, facings: &[&str]) -> Result<Va
     for facing in facings {
         let default = avd_default(d, facing);
         if running {
-            relink(d, facing, &default)?;
+            relink(d, facing, &default_link(d, facing))?;
         }
         now.push(json!({"facing": facing, "source": default}));
     }

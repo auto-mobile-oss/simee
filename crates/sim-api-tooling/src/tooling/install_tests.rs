@@ -75,6 +75,10 @@ fn a_bad_call_is_refused_before_it_touches_anything() {
     assert!(options(&json!({"items": ["system-image"]})).expect_err("refused").contains("needs `api`"));
     assert!(options(&json!({"items": ["emulator"]})).expect_err("refused").contains("sdkmanager"));
     assert!(options(&json!({"platform": "ios"})).expect_err("refused").contains("tooling_stage"));
+    assert_eq!(opts(json!({"api": "android-Baklava"})).api.as_deref(), Some("Baklava"));
+    assert_eq!(opts(json!({"api": "Baklava"})).api.as_deref(), Some("Baklava"));
+    assert!(options(&json!({"api": "bak lava"})).expect_err("refused").contains("API level"));
+    assert_eq!(opts(json!({"api": "android-36.1"})).api.as_deref(), Some("36.1"));
     assert!(options(&json!({"api": "36/../x"})).expect_err("refused").contains("API level"));
     assert!(options(&json!({"channel": "nightly"})).is_err());
 }
@@ -122,6 +126,21 @@ fn a_dry_run_names_what_it_would_fetch_and_a_missing_archive_is_skipped() {
     assert_eq!(status(&out, 0), "would_install");
     assert_eq!(status(&out, 1), "skipped");
     assert_eq!(out["done"], 0);
+}
+
+#[test]
+fn a_dry_run_says_what_a_real_run_would_ask() {
+    let dir = Tmp::new();
+    let sdk = Sdk::new(dir.path().join("sdk")).expect("sdk");
+    let resolve = |_: &str, _: &InstallOptions| Ok(Some((download(PLATFORM_TOOLS, 10), How::Package)));
+    let v = view(&sdk, dir.path(), &|_| Some(u64::MAX), &|_, _| None, &resolve);
+    let out = run(&v, &opts(json!({"items": ["platform-tools"], "dry_run": true}))).expect("run");
+    assert_eq!(status(&out, 0), "would_install");
+    assert_eq!(out["needs_confirmation"], true, "the default policy asks before a download");
+    assert_eq!(out["needs_license"], true, "no license is accepted yet");
+    let yes = run(&v, &opts(json!({"items": ["platform-tools"], "dry_run": true, "confirm": true, "accept_android_sdk_license": true})))
+        .expect("run");
+    assert_eq!((yes["needs_confirmation"].clone(), yes["needs_license"].clone()), (json!(false), json!(false)));
 }
 
 #[test]

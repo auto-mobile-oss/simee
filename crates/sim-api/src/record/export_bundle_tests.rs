@@ -467,3 +467,69 @@ fn a_file_swapped_for_a_link_after_the_walk_is_not_followed() {
     assert!(err.contains("attachments/app.trace/corpus/run-1/data"), "{err}");
     assert!(!out.exists());
 }
+
+/// A redacted bundle names no home directory and no user (#4189): the host's home in an argument
+/// (the CLI's iOS device set, an install's path), a log line, a flow's URL, a perf metric and the
+/// manifest's warnings and label all leave as `~`; the attachments it can't redact are named.
+#[test]
+fn a_redacted_bundle_holds_no_home_directory_and_no_user_name_in_any_file() {
+    let home = std::env::var("HOME").ok().filter(|h| h.len() > 1).unwrap_or_else(|| "/Users/zelda".into());
+    let user = std::env::var("USER").ok().filter(|u| u.len() >= 3).unwrap_or_else(|| "zelda".into());
+    let rig = Rig::new();
+    let (id, dir) = fixture(&rig);
+    // The baseline: what the fixture says with no home in it (a short user name may be a word in it).
+    let plain = rig.root.join("plain.tar");
+    export(&rig, &id, &plain, json!({})).unwrap();
+    let user_in_baseline = files(&plain, &id).iter().any(|(_, data)| contains(data, &user));
+    let set = format!("{home}/Library/Developer/simee/ios-set");
+    write_track(
+        &dir.join("events.jsonl"),
+        &[
+            event(ms(1), "tap", json!({"device": "pixel", "x": 1, "y": 2, "set": set})),
+            event(ms(2), "install", json!({"device": "pixel", "path": format!("{home}/apps/x.apk")})),
+            event(ms(3), "launch", json!({"device": "pixel", "bundle_id": "com.app", "env": {"DIR": format!("/Users/{user}/tmp")}})),
+            event(ms(4), "key", json!({"device": "pixel", "usage": 4, "set": format!("/home/{user}/set")})),
+            event(ms(5), "open_url", json!({"device": "pixel", "url": format!("file://{home}/page.html")})),
+        ],
+    );
+    let log = json!({"t": ms(1), "lvl": "I", "tag": "Net", "pid": 7, "msg": format!("cache at {home}/Caches and /Users/{user}/tmp")});
+    write_track(&dir.join("logs/logcat.jsonl"), &[log]);
+    write_track(
+        &dir.join("network/flows.jsonl"),
+        &[json!({"t": ms(1), "end": ms(2), "method": "GET", "url": format!("file://{home}/x.json"), "status": 200, "headers": {}})],
+    );
+    write_track(&dir.join("perf/samples.jsonl"), &[json!({"t": ms(1), "m": format!("disk:{home}"), "v": 1.0})]);
+    rig.rec
+        .store
+        .update("pixel", &id, |m| {
+            m.warnings.push(format!("error: logs: {home}/simee/logs.jsonl: denied"));
+            m.label = Some(format!("demo in {home}"));
+        })
+        .unwrap();
+    let out = rig.root.join("out.tar");
+    let answer = export(&rig, &id, &out, json!({})).unwrap();
+    assert!(
+        answer["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("attachments_omitted: 1 attachment")),
+        "the attachment left out is said: {answer}"
+    );
+    assert_eq!(answer["omitted"], json!(["attachments/app.perfetto-trace"]));
+    let files = files(&out, &id);
+    assert!(files.len() >= 8, "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    for (name, data) in &files {
+        for path in [home.as_str(), "/Users/", "/home/"] {
+            assert!(!contains(data, path), "{name} holds `{path}`: {}", String::from_utf8_lossy(data));
+        }
+        assert!(user_in_baseline || !contains(data, &user), "{name} names the user: {}", String::from_utf8_lossy(data));
+    }
+    // The fixture's own rows are there too (a track is appended to): these are the ones with a home.
+    let events = rows(file(&files, "events.jsonl"));
+    let of = |kind: &str, arg: &str| events.iter().filter(|r| r["type"] == kind).find_map(|r| r["args"].get(arg).cloned());
+    assert_eq!(of("tap", "set"), Some(json!("~/Library/Developer/simee/ios-set")), "what follows the home stays");
+    assert_eq!(of("install", "path"), Some(json!("~/apps/x.apk")));
+    let m: Manifest = serde_json::from_slice(file(&files, "manifest.json")).unwrap();
+    assert_eq!(m.label.as_deref(), Some("demo in ~"));
+    // With reveal the rows are as recorded.
+    let raw = rig.root.join("raw.tar");
+    export(&rig, &id, &raw, json!({"reveal": true})).unwrap();
+    assert!(contains(file(&self::files(&raw, &id), "events.jsonl"), &set));
+}

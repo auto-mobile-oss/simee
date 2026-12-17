@@ -40,7 +40,7 @@ use rune::{Color, El, LineCap, Shape, Tx, canvas, col, el, memo, row, text};
 use serde_json::{Value, json};
 use sim_api::Session;
 use sim_core::form_factor::FormFactor;
-use sim_core::perf::budget::{Against, Document, Limit, Rule, Severity};
+use sim_core::perf::budget::{Against, Document, Limit, MIN_SAMPLES, Rule, Severity};
 use sim_core::perf::live::Head;
 use sim_core::perf::stats::Stat;
 use sim_core::platform::Platform;
@@ -214,6 +214,8 @@ pub struct Chart {
     pub limits: Vec<(f32, Severity)>,
     pub bands: Vec<Band>,
     pub records: Vec<Mark>,
+    /// Why this chart has no series to draw at all: nothing on this device can read the metric.
+    pub unreadable: Option<String>,
 }
 
 /// What the pane shows for one device, built on the worker.
@@ -257,6 +259,31 @@ fn judged(o: &Value) -> String {
     }
 }
 
+/// Whether a rule's result is held back only for want of samples (`perf_check`'s `min_samples`).
+fn too_few(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.starts_with("too few samples"))
+}
+
+/// Whether a rule is unjudged because nothing recorded its metric (the pane's sampler records
+/// frames only, so CPU has no samples here).
+fn unsampled(o: &Value) -> bool {
+    o["verdict"] == "not_evaluated" && o["reason"].as_str().is_some_and(|r| r.contains("nothing recorded it"))
+}
+
+/// Why `metric` has nothing to draw, when the check says it can't be read here: the platform
+/// doesn't record it, or the frame sampler is running (`sampled`: a `frames.` chart has points)
+/// and this `frames.` metric never shows up. A metric the pane doesn't sample (CPU) is not
+/// unreadable, only unrecorded; before any sample at all everything is only not recorded yet.
+fn unreadable(check: &Result<Value, String>, metric: &str, sampled: bool) -> Option<String> {
+    let v = check.as_ref().ok()?;
+    let o = v["results"].as_array()?.iter().find(|o| o["metric"] == metric && o["verdict"] == "not_evaluated" && !too_few(o))?;
+    let why = o["reason"].as_str()?;
+    if why.contains("-only metric") {
+        return Some(why.trim_start_matches(&format!("`{metric}`: ")).to_owned());
+    }
+    (sampled && metric.starts_with("frames.")).then(|| "this device reports no samples of it".to_owned())
+}
+
 /// The line from a `perf_check` answer asked with `fail_on: "never"`, judged as `fail_on: error`.
 pub fn line(check: &Result<Value, String>) -> Line {
     let v = match check {
@@ -279,8 +306,14 @@ pub fn line(check: &Result<Value, String>) -> Line {
         let bad: Vec<String> = with("fail").map(judged).collect();
         (Verdict::Fail, format!("Fail · {}{unjudged_note}", bad.join(", ")))
     } else if unjudged == results.len() {
-        let why = results.iter().find_map(|o| o["reason"].as_str()).unwrap_or("the budget has no rules");
-        (Verdict::NotEvaluated, format!("Not evaluated · {why}"))
+        if results.iter().any(too_few) && results.iter().all(|o| too_few(o) || unsampled(o)) {
+            // A sampler that just started: say how far it is, not that nothing was judged.
+            let n = results.iter().filter_map(|o| o["samples"].as_u64()).max().unwrap_or(0);
+            (Verdict::NotEvaluated, format!("Collecting… {n} of {MIN_SAMPLES} samples before the budget is judged"))
+        } else {
+            let why = results.iter().find_map(|o| o["reason"].as_str()).unwrap_or("the budget has no rules");
+            (Verdict::NotEvaluated, format!("Not evaluated · {why}"))
+        }
     } else if warns > 0 {
         let bad: Vec<String> = with("warn").map(judged).collect();
         let n = if warns == 1 { "1 warning".to_owned() } else { format!("{warns} warnings") };
@@ -454,8 +487,13 @@ impl Snapshot {
                 limits: limits.iter().map(|&(l, sev)| (y(l), sev)).collect(),
                 bands: Vec::new(),
                 records: Vec::new(),
+                unreadable: None,
                 metric,
             });
+        }
+        let sampled = charts.iter().any(|c| c.metric.starts_with("frames.") && !c.points.is_empty());
+        for c in charts.iter_mut().filter(|c| c.last.is_none()) {
+            c.unreadable = unreadable(&answers.check, &c.metric, sampled);
         }
         let at = Against::new(platform, now);
         for span in head.breaches(rules, WINDOW_S * 1000, STEP_MS, at) {
@@ -479,7 +517,10 @@ impl Snapshot {
         let mut markers: Vec<Marker> = series["records"].as_array().into_iter().flatten().filter_map(|r| marker(r, from, to)).collect();
         markers.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.x1.total_cmp(&b.x1)));
         // Nothing sampled yet (the pane's own sampler is starting): say so, not "not evaluated".
-        let line = if line.verdict == Verdict::NotEvaluated && series_error.is_none() && charts.iter().all(|c| c.points.is_empty()) {
+        let line = if line.verdict == Verdict::NotEvaluated
+            && series_error.is_none()
+            && charts.iter().all(|c| c.points.is_empty() && c.unreadable.is_none())
+        {
             Line { text: "Collecting…".to_owned(), ..line }
         } else {
             line
@@ -950,9 +991,10 @@ fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
     for m in &c.records {
         shape = shape.line([m.x * w, 0.0], [m.x * w, h], 1.5, LineCap::Butt, severity_color(Severity::Error));
     }
-    let heading = match c.last {
-        Some(v) => format!("{} · {}", c.metric, with_unit(v, c.unit.as_deref())),
-        None => format!("{} · no samples in {}", c.metric, range.words()),
+    let heading = match (c.last, &c.unreadable) {
+        (_, Some(why)) => format!("{} · can't read on this device: {why}", c.metric),
+        (Some(v), _) => format!("{} · {}", c.metric, with_unit(v, c.unit.as_deref())),
+        (None, None) => format!("{} · no samples in {}", c.metric, range.words()),
     };
     let mut help = format!("{}: {} to {} over {}", c.metric, fmt_num(c.lo), fmt_num(c.hi), range.words());
     if !range.raw() {
@@ -998,7 +1040,7 @@ fn chart(c: &Chart, range: Range, w: f32, t: Theme) -> El {
 /// The pane's body in the main window.
 pub fn body(s: &State, t: Theme) -> El {
     if let Some(why) = crate::sidebar::why_empty(s, PaneId::Performance) {
-        return crate::sidebar::no_device(PaneId::Performance, &why, t);
+        return crate::sidebar::no_device_for(s, PaneId::Performance, &why, t);
     }
     let range = s.perf.range;
     let mut c =

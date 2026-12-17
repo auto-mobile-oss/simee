@@ -179,7 +179,7 @@
     {"method": "background_app", "phase": "act", "params": {"device": "{device}", "bundle_id": "{app}"}, "after": [{"method": "launch", "params": {"device": "{device}", "bundle_id": "{app}"}}]},
     {"method": "crash_app", "phase": "act", "params": {"device": "{device}", "bundle_id": "{fixture_id}", "timeout_ms": 60000}, "timeout": 120, "after": [{"method": "launch", "params": {"device": "{device}", "bundle_id": "{app}"}}], "before": [{"method": "launch", "params": {"device": "{device}", "bundle_id": "{fixture_id}"}, "timeout": 120}]},
     {"method": "terminate", "phase": "act", "params": {"device": "{device}", "bundle_id": "{app}"}},
-    {"method": "exec", "phase": "act", "smoke": true, "params": {"device": "{device}", "program": "/usr/bin/true"}, "android": {"params": {"program": "/system/bin/echo", "args": ["simee"]}}},
+    {"method": "exec", "phase": "act", "smoke": true, "params": {"device": "{device}", "program": "defaults", "args": ["read", "-g", "AppleLocale"]}, "android": {"params": {"program": "/system/bin/echo", "args": ["simee"]}}},
     {"method": "write", "phase": "act", "params": {"device": "{device}", "text": "simee e2e"}, "ios": {"params": {"path": "tmp/simee-e2e.txt"}}, "android": {"params": {"path": "data/data/{fixture_id}/cache/simee-e2e.txt"}}},
     {"method": "read", "phase": "act", "params": {"device": "{device}"}, "ios": {"params": {"path": "tmp/simee-e2e.txt"}}, "android": {"params": {"path": "data/data/{fixture_id}/cache/simee-e2e.txt"}}},
     {"method": "rm", "phase": "act", "params": {"device": "{device}"}, "ios": {"params": {"path": "tmp/simee-e2e.txt"}}, "android": {"params": {"path": "data/data/{fixture_id}/cache/simee-e2e.txt"}}},

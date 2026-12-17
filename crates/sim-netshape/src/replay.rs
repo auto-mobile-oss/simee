@@ -66,8 +66,8 @@ impl Request {
         let seq = f.seq;
         let Some(url) = f.url.as_deref() else {
             return Err(format!(
-                "flow {seq} has no captured request: it is a {} tunnel inspection didn't decode (turn on network_inspect and make \
-                 the request again)",
+                "flow {seq} has no captured request: it is a {} tunnel inspection didn't decode (network_inspect {{on: true}} decodes it, unless the host pins its certificate or passes \
+                 through; make the request again)",
                 f.method
             ));
         };

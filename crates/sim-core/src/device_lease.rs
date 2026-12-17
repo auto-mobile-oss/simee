@@ -71,7 +71,7 @@ impl Refusal {
         match self {
             Refusal::Owned { holder, expires_in_ms } => format!(
                 "device_owned_by_other: {device} is leased by `{holder}` (expires in {}s); wait for it to end, or take it over with \
-                 `device_lease {{action: \"force\"}}`",
+                 `simee device-lease <device> force` (API: `device_lease` with action `force`)",
                 expires_in_ms.div_ceil(1000)
             ),
             Refusal::Observer { holder, expires_in_ms } => format!(

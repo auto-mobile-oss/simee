@@ -276,3 +276,59 @@ fn a_backends_watch_starts_without_holding_the_feeds_lock() {
     assert!(!late.is_open(), "the second start's sink is closed");
     assert!(kept.is_some_and(|s| s.is_open()), "the kept feed's isn't");
 }
+
+fn fake_with(store: &Store, key: &str) -> Fake {
+    Fake::default().with_store(store.clone(), [(key.to_owned(), PrefValue::Int(1))].into())
+}
+
+#[test]
+fn a_delete_says_whether_the_key_was_there() {
+    let store = Store::new(StoreKind::AppDomain, "com.example", "com.example");
+    let mut fake = fake_with(&store, "there");
+    let del = |fake: &mut Fake, key: &str| {
+        call(fake, Platform::Ios, "D", "prefs_delete", &json!({"bundle_id": "com.example", "store": "com.example", "key": key}))
+            .expect("delete")
+    };
+    assert_eq!(del(&mut fake, "there")["existed"], json!(true));
+    assert_eq!(del(&mut fake, "there")["existed"], json!(false), "the second delete finds nothing");
+    assert_eq!(del(&mut fake, "never")["existed"], json!(false));
+    // A store that can't be read: the key's presence is unknown, and the delete still goes through.
+    fake.unreadable(&store);
+    assert_eq!(del(&mut fake, "k")["existed"], Value::Null);
+}
+
+#[test]
+fn a_store_that_is_not_there_is_not_read_as_empty() {
+    /// iOS's file read: a domain with no file reads as no keys.
+    struct Files;
+    impl Backend for Files {
+        fn stores(&mut self, _: &str, app: &str) -> Result<Vec<Store>, String> {
+            Ok(vec![Store::new(StoreKind::AppDomain, app, app)])
+        }
+        fn read(&mut self, _: &str, _: &Store) -> Result<Entries, String> {
+            Ok(Entries::new())
+        }
+        fn write_batch(&mut self, _: &str, _: &Store, _: &[Op]) -> Result<WriteResult, String> {
+            Err("no".into())
+        }
+        fn watch(&mut self, _: &str, _: &str, _: Option<&Store>, _: Sink) -> Result<(), String> {
+            Err("no".into())
+        }
+    }
+    let read = |id: &str| call(&mut Files, Platform::Ios, "D", "prefs_read", &json!({"bundle_id": "com.example", "store": id}));
+    // Listed, and empty: the app's domain before it has written anything.
+    assert_eq!(read("com.example").expect("listed")[0]["values"], json!({}));
+    for unknown in ["group.com.example.nope", "com.example.other"] {
+        let err = read(unknown).expect_err(unknown);
+        assert!(err.contains(&format!("`{unknown}` isn't one of com.example's preferences stores")), "{err}");
+    }
+}
+
+#[test]
+fn a_malformed_watch_cursor_is_refused_not_restarted() {
+    let mut fake = fake_with(&Store::new(StoreKind::AppDomain, "com.example", "com.example"), "k");
+    for bad in ["garbage", "1", "a:b", "1:", ":2"] {
+        let err = call(&mut fake, Platform::Ios, "D", "prefs_watch", &json!({"bundle_id": "com.example", "cursor": bad})).expect_err(bad);
+        assert!(err.contains(&format!("`cursor` `{bad}` isn't a prefs_watch cursor")), "{err}");
+    }
+}

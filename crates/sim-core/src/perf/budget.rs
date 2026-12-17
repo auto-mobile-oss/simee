@@ -179,9 +179,9 @@ impl fmt::Display for Rule {
 }
 
 /// The unit a metric is recorded in, when it is known: the shared metrics' ([`super::unit`]), then
-/// by name (`_ms`, `_s`, `_pct`, `startup.` in ms).
+/// by name (`_ms`, a signpost's `.ms`, `_s`, `_pct`, `startup.` in ms).
 pub fn metric_unit(metric: &str) -> Option<&'static str> {
-    super::unit(metric).or(if metric.ends_with("_ms") || metric.starts_with("startup.") {
+    super::unit(metric).or(if metric.ends_with("_ms") || metric.ends_with(".ms") || metric.starts_with("startup.") {
         Some("ms")
     } else if metric.ends_with("_s") {
         Some("s")
@@ -199,7 +199,12 @@ pub fn lower_is_better(metric: &str) -> Option<bool> {
         "frames.fps" => Some(false),
         "frames.idle_s" => None,
         m if m.starts_with("native.") => None,
-        m if ["frames.", "cpu.", "mem.", "energy.", "startup."].iter().any(|p| m.starts_with(p)) || m.ends_with("_ms") => Some(true),
+        m if ["frames.", "cpu.", "mem.", "energy.", "startup."].iter().any(|p| m.starts_with(p))
+            || m.ends_with("_ms")
+            || m.ends_with(".ms") =>
+        {
+            Some(true)
+        }
         _ => None,
     }
 }
@@ -506,6 +511,12 @@ pub fn regression_rules(baseline: &Baseline, tolerance: f64) -> Vec<Rule> {
     rules
 }
 
+/// Whether `simee serve`'s sampler (`SIMEE_PERF_SAMPLE`) is what records `metric`: not a signpost
+/// collection's intervals, a startup or an app's own metrics.
+fn sampler_metric(metric: &str) -> bool {
+    ["frames.", "cpu.", "mem.", "energy.", "host."].iter().any(|p| metric.starts_with(p))
+}
+
 /// `v` to 6 significant decimals, for text.
 fn round(v: f64) -> f64 {
     (v * 1e6).round() / 1e6
@@ -681,6 +692,11 @@ pub fn evaluate(rule: &Rule, series: &Series, at: Against<'_>) -> Outcome {
         o.reason = Some(match gap(at.platform, &rule.metric) {
             Some(why) => format!("`{}`: {why}", rule.metric),
             None if w.samples() > 0 => format!("`{} {}` has no value here (growth from 0)", rule.metric, rule.stat),
+            None if sampler_metric(&rule.metric) => format!(
+                "no `{}` samples in the window: nothing recorded it. `simee serve` records the series only when it starts with \
+                 SIMEE_PERF_SAMPLE=on (off by default); perf_metrics lists what was recorded",
+                rule.metric
+            ),
             None => format!("no `{}` samples in the window: nothing recorded it; perf_metrics lists what was", rule.metric),
         });
         return o;

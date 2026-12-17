@@ -65,8 +65,29 @@ naming them. On Linux and Windows the MP4 needs a build with the `openh264` feat
 
 A `scene` step's `action` is a change a `scene_play` step makes (`yaw`, `spin`, `focus`, `flip`,
 `zoom`, `view`, ...); its `with` gives `duration_ms` and `ease`, and the change's value as `value`
-(`degrees` for `spin`, `target` for `focus`, default `screen`; `flip` and `reset` default to true).
+(`degrees` for `yaw` and `spin`; a `spin` is in-plane and turns in quarters, so its degrees must be a multiple of 90; `target` for `focus`, default `screen`; `flip` and `reset` default to true).
 Window steps and the camera rig are not drawn yet.
+
+## Rendering off macOS
+
+A take is the desktop's headless `--scene-script` run with `--video` (`desktop/src/video_sink.rs`):
+it draws the 3D scene on the host's GPU, or on a CPU adapter (Mesa's lavapipe, WARP), and encodes
+H.264 in process with OpenH264 (Linux needs the desktop's `openh264` feature). A take never steps
+the scene down for a CPU adapter: it renders at its scripted detail and quality
+(`SIMEE_SCENE_TAKE=1` makes any other run one; `docs/desktop.md`).
+
+`.github/workflows/demo-render.yml` renders `scripts/media/demo-render-clip.json` (a yaw and a
+pause, 11 frames at 10 fps, 480x360 points) on `ubuntu-latest` (lavapipe) and `windows-latest`
+(WARP) when a file that affects rendering changes. `scripts/media/check-clip.py` checks each clip
+with ffprobe (H.264, yuv420p, the frame count) and one pinned frame: frame 5 shrunk to 8x8 and
+compared with `scripts/media/pins/demo-render-<host>.json` within a tolerance, since the two
+software rasterizers don't agree to the pixel. A pin holds for that host family only. To re-pin
+after a rendering change, run the job: a mismatch prints this run's values; or write one with
+`check-clip.py --write-pin FILE`. ffmpeg is the pinned BtbN build `scripts/ci/ffmpeg-fetch.sh`
+fetches on Linux; Windows uses gyan.dev's versioned 9.1 release (a release tag that isn't deleted), both checked against a SHA-256. The pin's tolerance is a mean difference of 10 and a largest of 48 (of 255) over the 8x8 frame's 192 values.
+
+HEVC Main 10 has no encoder off macOS yet: the host refuses it and names the encoder it lacks
+(`crates/sim-encode/src/offline.rs`).
 
 ## Action checks
 
@@ -74,7 +95,35 @@ The catalog checks each step's `action`: a `device` step names a method of the A
 (`simee help`), a `scene` step a `scene_play` change. A `window` step's verb belongs to the desktop
 and has no table to check against yet, so it is not checked.
 
+## Render-speed quality gate
+
+A faster render only counts if it looks the same (#3847). `scripts/media/quality-gate.sh` compares a
+new render with the previous master and prints per-stage times as a Markdown table, to
+`$GITHUB_STEP_SUMMARY` when set, else to `--summary FILE`, and always to stdout.
+
+```bash
+scripts/media/quality-gate.sh master.mp4 new.mp4                  # frames must be identical
+scripts/media/quality-gate.sh --mode encoder master.mp4 new.mp4   # the encoder changed
+```
+
+- `identical` (the default) decodes both videos with `ffmpeg -f framemd5` and fails on a different
+  frame count or any frame whose MD5 differs, naming how many differ and the first index. Use it for
+  changes that must not alter a pixel: parallel clips, a cached build, skipped duplicate frames.
+- `encoder` is for changed encoder settings: the candidate's SSIM against the reference must be at
+  least 0.995 (`--ssim-floor`), and its VMAF at least 98 (`--vmaf-floor`) where ffmpeg has `libvmaf`.
+  Without it the summary says VMAF was skipped, never passed. Both videos must be the same size.
+
+Exit status is 0 on a pass, 1 when the gate fails, 2 for a usage error or no ffmpeg.
+`scripts/test-quality-gate.sh` tests it (and skips when ffmpeg is missing). The gate times its own
+stages only; per-stage times for the build, render, encode and upload, the baseline and the target
+total are not recorded yet, and the gate is not wired into CI.
+
 ## Not built yet
+
+- An Android-replay clip rendered off macOS (it needs a recording made on a device lane), `needs`
+  routing of Android and synthetic clips to Linux workers (#3658), render seconds per output second
+  on lavapipe, WARP and a Mac GPU, and an HEVC Main 10 encoder off macOS (Media Foundation, VA-API
+  or ffmpeg).
 
 - Live takes and replay from a take cached by the hash of the clip's setup and steps, so a clip
   that needs a device or macOS can't render yet; `--camera` presets and the camera rig (#3601).

@@ -160,10 +160,19 @@ expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'tr
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
 scopes_of = lambda t: sorted(set(re.findall(r"needs\.plan\.outputs\.(\w+)", t)))
-expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice: %s" % run_if,
-       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"])
+# A push to main starts it on `push_mac` alone (scripts/ci/push-mac-scope.sh: the same four scopes
+# against the push's before commit), never on the scopes a push sets to everything.
+expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, or push_mac on a push: %s" % run_if,
+       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "push_mac", "streaming_mac"]
+       and "github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'" in run_if)
 wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
-expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted)
+expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted
+       and "github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'" in wanted)
+# The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
+wasm_job = cs.ci_blocks(ci_text)["wasm"]
+expect("wasm runs when the change reaches simee-core or simee-body", all(t in wasm_job for t in ("outputs.tests == 'all'", "' simee-core '", "' simee-body '")))
+expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown" in wasm_job)
+expect("ci-ok waits for wasm", " wasm," in next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("needs:")))
 expect("ci-ok fails a skipped lint-test that was wanted", 'MAC_RESULT" = skipped' in cs.ci_blocks(ci_text)["ci-ok"])
 
 # `mac-filter`: the nextest filterset that keeps, on a pull request's macOS run, the tests that can

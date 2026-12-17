@@ -229,6 +229,24 @@ fn reclaim_refuses_a_key_it_doesnt_know() {
     assert!(e.contains("every device set") && e.contains("/farm"), "{e}");
 }
 
+#[test]
+fn reclaim_checks_every_parameter_before_it_refuses_a_set_and_only_an_ios_rule_is_refused() {
+    // A set is refused only for a rule that could select iOS devices (#4186).
+    let set = "/farm";
+    assert!(reclaim_options(&json!({"platform": "android", "orphaned": true, "set": set})).is_ok());
+    assert!(reclaim_options(&json!({"items": ["pixel"], "set": set})).is_ok(), "named items alone");
+    assert!(reclaim_options(&json!({"items": ["pixel"], "unused_days": 3, "set": set})).is_err(), "a rule beside the names");
+    assert!(reclaim_options(&json!({"platform": "ios", "orphaned": true, "set": set})).is_err());
+    assert!(reclaim_options(&json!({"orphaned": true, "set": set})).is_err(), "no platform could be iOS too");
+    // A bad parameter is named first, not the set.
+    let e = reclaim_options(&json!({"orphan": true, "set": set})).expect_err("unknown key");
+    assert!(e.contains("`orphan`"), "{e}");
+    let e = reclaim_options(&json!({"unused_days": "x", "set": set})).expect_err("bad days");
+    assert!(e.contains("unused_days"), "{e}");
+    let e = reclaim_options(&json!({"set": set})).expect_err("nothing selected");
+    assert!(e.contains("nothing selected"), "{e}");
+}
+
 /// Items for which every suggestion selects something, and each would select more without its
 /// `kinds`: old images and runtimes, a recording, a device whose image is gone.
 fn suggested_world() -> Vec<Item> {
@@ -707,4 +725,28 @@ fn a_pinned_runtime_is_used_and_not_reclaimable_and_a_broken_pin_file_pins_all()
     let mut avd = vec![item("avd", "pixel", 1)];
     pin_runtimes(&mut avd, &raw, &Err("x".into()));
     assert!(avd[0].used_by.is_empty(), "only runtimes");
+}
+
+/// #4172: the default set's devices are listed by its path; `links` is asked of it once, with no
+/// `set`, which would record it as a custom set.
+#[test]
+fn links_are_asked_of_the_default_set_once_and_never_by_its_path() {
+    let home = Path::new("/Users/me");
+    let default = "/Users/me/Library/Developer/CoreSimulator/Devices".to_owned();
+    let farm = "/farm/sims".to_owned();
+    let queries = link_queries(&[default.clone(), farm.clone()], Some(home));
+    assert_eq!(queries, [json!({}), json!({"set": farm})]);
+    assert_eq!(link_queries(&[default], Some(home)), [json!({})]);
+    assert_eq!(link_queries(&[], None), [json!({})]);
+}
+
+#[test]
+fn a_home_scanned_only_for_protection_has_no_stubs_removed() {
+    let inv = json!({"avd_homes": [
+        {"path": "/env", "sources": ["env"], "exists": true, "reference_only": false},
+        {"path": "/default", "sources": ["default"], "exists": true, "reference_only": true},
+        {"path": "/gone", "sources": ["registry"], "exists": false, "reference_only": false},
+        {"path": "/reg", "sources": ["registry"], "exists": true},
+    ]});
+    assert_eq!(stub_homes(&inv), ["/env", "/reg"]);
 }

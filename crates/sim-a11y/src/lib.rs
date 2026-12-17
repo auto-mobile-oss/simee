@@ -70,6 +70,15 @@ impl Bounds {
     pub fn area(&self) -> i64 {
         i64::from(self.width) * i64::from(self.height)
     }
+
+    /// The part of this box inside `other`: an empty box (no width or height) where they don't overlap.
+    pub fn intersection(&self, other: &Bounds) -> Bounds {
+        let right = |b: &Bounds| i64::from(b.x) + i64::from(b.width);
+        let bottom = |b: &Bounds| i64::from(b.y) + i64::from(b.height);
+        let (left, top) = (self.x.max(other.x), self.y.max(other.y));
+        let clamp = |v: i64| i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX });
+        Bounds::from_corners(left, top, clamp(right(self).min(right(other))), clamp(bottom(self).min(bottom(other))))
+    }
 }
 
 /// What an element is, in terms both platforms share.
@@ -153,6 +162,11 @@ pub struct A11yNode {
     pub actions: Vec<String>,
     /// Position in reading order, from 0 over the whole tree.
     pub order: u32,
+    /// Whether any of the element's box shows: `false` (the only value sent) for an iOS element
+    /// scrolled wholly out of a scroll view or list that holds it ([`mark_clipped`]). Android's
+    /// readers give such a row an empty box instead.
+    #[serde(default = "shown", skip_serializing_if = "is_shown")]
+    pub visible: bool,
     /// The platform's own fields (class, resource-id, package, AX role and subrole...).
     #[serde(default)]
     pub native: BTreeMap<String, Value>,
@@ -179,6 +193,7 @@ impl A11yNode {
             heading: None,
             actions: Vec::new(),
             order: 0,
+            visible: true,
             native: BTreeMap::new(),
             children: Vec::new(),
         }
@@ -198,6 +213,51 @@ impl A11yNode {
     pub fn count(&self) -> usize {
         1 + self.children.iter().map(A11yNode::count).sum::<usize>()
     }
+}
+
+fn shown() -> bool {
+    true
+}
+
+fn is_shown(visible: &bool) -> bool {
+    *visible
+}
+
+/// Whether a node clips what it holds to its box: a scroll view or a list (UIKit's tables and
+/// collection views are scroll views) with a box that has an area.
+pub fn clips(node: &A11yNode) -> bool {
+    matches!(node.role, Role::ScrollView | Role::List) && node.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+}
+
+/// Marks `visible: false` each node whose box lies wholly outside a clipping ancestor's ([`clips`],
+/// each clip within the one around it), such as a row scrolled out of its list (#4190): iOS reads
+/// every row a list has loaded, at the place it would be drawn, so a row scrolled up past the list's
+/// top sits over whatever is above the list. A node with no box or an empty one is left as it is,
+/// and a node partly inside stays visible. Another process's view hung in the tree (an iOS node
+/// whose `native.window_context` differs from its parent's: the share sheet) starts unclipped, as
+/// its boxes may be in its own space. Android's trees don't need it: their readers give such a row
+/// an empty box.
+pub fn mark_clipped(root: &mut A11yNode) {
+    fn walk(node: &mut A11yNode, clip: Option<Bounds>, context: Option<u64>) {
+        let own = node.native.get("window_context").and_then(Value::as_u64);
+        let clip = if own.is_some() && context.is_some() && own != context { None } else { clip };
+        if let (Some(c), Some(b)) = (clip, node.bounds)
+            && b.width > 0
+            && b.height > 0
+            && !c.intersects(&b)
+        {
+            node.visible = false;
+        }
+        let inner = match (clips(node), node.bounds) {
+            (true, Some(b)) => Some(clip.map_or(b, |c| c.intersection(&b))),
+            _ => clip,
+        };
+        let context = own.or(context);
+        for child in &mut node.children {
+            walk(child, inner, context);
+        }
+    }
+    walk(root, None, None);
 }
 
 /// Puts a freshly read tree in reading order and numbers it.
@@ -250,7 +310,8 @@ fn number(node: &mut A11yNode, id: String, next: &mut u32) {
 /// alone doesn't count, Safari names its screen-sized `CapsuleViewController`) with
 /// nothing under the pixel lets the pixel through to the siblings below it (#2746: iOS lays
 /// screen-sized containers over the content). Where nothing but bare containers holds the pixel,
-/// the topmost deepest one answers. `None` when the pixel is outside the root.
+/// the topmost deepest one answers. A node scrolled out of sight (`visible: false`) never answers.
+/// `None` when the pixel is outside the root.
 pub fn hit(root: &A11yNode, x: i32, y: i32) -> Option<Vec<&A11yNode>> {
     let mut path = Vec::new();
     // Only the root itself: no element below it took the pixel, so the bare containers answer.
@@ -268,8 +329,9 @@ fn bare(node: &A11yNode) -> bool {
 }
 
 fn descend<'a>(node: &'a A11yNode, x: i32, y: i32, path: &mut Vec<&'a A11yNode>, pass_bare: bool) -> bool {
-    // A node without a box (a grouping container) neither claims the pixel nor hides its children.
-    let inside = node.bounds.is_none_or(|b| b.contains(x, y));
+    // A node without a box (a grouping container) neither claims the pixel nor hides its children,
+    // nor does one scrolled out of sight ([`mark_clipped`]).
+    let inside = !node.visible || node.bounds.is_none_or(|b| b.contains(x, y));
     if !inside {
         return false;
     }
@@ -281,7 +343,7 @@ fn descend<'a>(node: &'a A11yNode, x: i32, y: i32, path: &mut Vec<&'a A11yNode>,
     }
     // A box-less node with no hit below doesn't count as the answer, nor (when passing bare
     // containers through) a bare one.
-    if node.bounds.is_none() || (pass_bare && bare(node)) {
+    if node.bounds.is_none() || !node.visible || (pass_bare && bare(node)) {
         path.pop();
         return false;
     }

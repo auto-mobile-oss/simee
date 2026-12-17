@@ -15,7 +15,7 @@ fn scene_steps_become_a_script_that_runs_the_clips_duration() {
     assert_eq!(
         script["steps"],
         json!([
-            {"at_ms": 500, "spin": 90, "duration_ms": 3000, "ease": "in_out_cubic"},
+            {"at_ms": 500, "spin": 1, "duration_ms": 3000, "ease": "in_out_cubic"},
             {"at_ms": 4000, "focus": "screen", "duration_ms": 1000},
             {"at_ms": 5000, "flip": true},
             {"at_ms": 6000, "wait_ms": 0},
@@ -25,6 +25,42 @@ fn scene_steps_become_a_script_that_runs_the_clips_duration() {
     assert_eq!(plan.total_ms, 6000, "the pause at the end holds the picture to duration_s");
     let e = script_of(&clip(&SPIN.replace("action: flip", "action: zoom"))).unwrap_err();
     assert!(e.contains("step 3") && e.contains("`zoom` needs a `value`"), "{e}");
+}
+
+/// The quarter turns and yaw degrees the plan's actions set, in order.
+fn turns(script: &Value) -> (Vec<i64>, Vec<f64>) {
+    let plan = timeline::plan(&timeline::parse(script).unwrap(), Some(DEVICE)).unwrap();
+    let get = |k: &str| plan.actions.iter().filter_map(|a| a.params.get(k)).collect::<Vec<_>>();
+    (get("spin").iter().map(|v| v.as_i64().unwrap()).collect(), get("yaw").iter().map(|v| v.as_f64().unwrap()).collect())
+}
+
+#[test]
+fn a_spin_in_degrees_turns_that_many_degrees_not_that_many_quarters() {
+    for (deg, quarters) in [(90, 1), (180, 2), (360, 4), (-90, -1), (0, 0)] {
+        let y = SPIN.replace("degrees: 90", &format!("degrees: {deg}"));
+        let (spins, _) = turns(&script_of(&clip(&y)).unwrap());
+        assert_eq!(spins, [quarters], "{deg} degrees");
+        assert_eq!(spins[0] * 90, deg, "the total rotation is the clip's degrees");
+    }
+    for bad in ["45", "100", "90.5"] {
+        let e = script_of(&clip(&SPIN.replace("degrees: 90", &format!("degrees: {bad}")))).unwrap_err();
+        assert!(e.contains("step 1") && e.contains("turns in quarters") && e.contains("multiple of 90"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn a_yaw_in_degrees_is_passed_through() {
+    let (spins, yaws) = turns(&script_of(&clip(&SPIN.replace("action: spin", "action: yaw"))).unwrap());
+    assert!(spins.is_empty());
+    assert_eq!(yaws, [90.0]);
+}
+
+#[test]
+fn the_shipped_spin_clip_turns_the_body_ninety_degrees() {
+    let text = std::fs::read_to_string(format!("{}/../../demos/scene/spin.yaml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let (spins, yaws) = turns(&script_of(&clip(&text)).unwrap());
+    assert!(spins.is_empty(), "the clip turns the body in the 3D view, not the screen in its plane");
+    assert_eq!(yaws, [90.0]);
 }
 
 #[test]

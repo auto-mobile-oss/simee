@@ -108,28 +108,40 @@ final class StoreKitSessionStore: StoreKitSessionProviding {
         }
     }
 
-    /// The two shapes iOS 26+ storekitd gives purchases and expiries the runner starts:
-    /// SKInternalErrorDomain 3 when it rejects the runner as "not installed for development"
-    /// (runners without embedded entitlements), and SKServiceErrorDomain 2 when it cannot read
-    /// the entitlements of the runner's target app (-10814, the target app is not installed).
-    private static let iosTwentySixRejections: Set<StoreKitErrorShape> = [
-        StoreKitErrorShape(domain: "SKInternalErrorDomain", code: 3),
-        StoreKitErrorShape(domain: "SKServiceErrorDomain", code: 2),
-    ]
+    /// SKInternalErrorDomain 3: iOS 26+ storekitd rejects the runner as "not installed for
+    /// development" (a runner built without embedded entitlements, #18644).
+    static let runnerRejection = StoreKitErrorShape(domain: "SKInternalErrorDomain", code: 3)
+    /// SKServiceErrorDomain 2: storekitd cannot read the entitlements of the runner's target app,
+    /// AutoMobileTest (-10814: it is not installed). Checked on iOS 27.2: the request's bundleId
+    /// plays no part, and installing AutoMobileTest.app makes the same buy succeed (#4104).
+    static let targetAppRejection = StoreKitErrorShape(domain: "SKServiceErrorDomain", code: 2)
 
+    /// Purchases and expiries the runner starts on iOS 26+ fail in one of two shapes, each with
+    /// its own cause and fix (#4104).
     private func actionable(_ error: any Error, action: String) -> any Error {
         let nsError = error as NSError
         let shape = StoreKitErrorShape(domain: nsError.domain, code: nsError.code)
-        guard osMajorVersion >= 26, action == "buy" || action == "expire",
-              Self.iosTwentySixRejections.contains(shape)
-        else { return error }
-        return VerbatimLocalizedError(
-            message: "unsupported: StoreKit Testing cannot \(action) on this iOS \(osMajorVersion) simulator: "
-                + "the system rejected the runner's StoreKit request (\(shape.domain) \(shape.code)) "
-                + "because the runner host app (AutoMobileTest) is not installed for development. "
-                + "Restart the daemon to reinstall it if it is missing from the simulator, or rebuild the runner "
-                + "if its build lacks the simulated get-task-allow entitlement."
-        )
+        guard osMajorVersion >= 26, action == "buy" || action == "expire" else { return error }
+        let prefix = "unsupported: StoreKit Testing cannot \(action) on this iOS \(osMajorVersion) simulator: "
+            + "the system rejected the runner's StoreKit request (\(shape.domain) \(shape.code)) "
+        switch shape {
+        case Self.runnerRejection:
+            return VerbatimLocalizedError(
+                message: prefix
+                    + "because the runner is not installed for development: its build lacks the simulated "
+                    + "get-task-allow entitlement. Rebuild the runner (scripts/ondevice-build.sh ios:iphone) "
+                    + "and install it again."
+            )
+        case Self.targetAppRejection:
+            return VerbatimLocalizedError(
+                message: prefix
+                    + "because the runner's target app (AutoMobileTest, dev.jasonpearson.automobile.ctrlproxy) "
+                    + "is not installed on this simulator. Install it with ctrlproxy install (start installs "
+                    + "what is missing), then retry."
+            )
+        default:
+            return error
+        }
     }
 
     private func perform(_ request: RequestStoreKit, session: any StoreKitTestSessioning) async throws

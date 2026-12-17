@@ -195,13 +195,20 @@ pub fn set_software(on: bool) {
 
 /// Whether the process is rendering a take (a frame-exact clip, not real time): it draws at its
 /// scripted detail and quality whatever the adapter costs, so a CPU adapter's step-down is off.
-/// Set by `SIMEE_SCENE_TAKE=1`, read once (#3658); a unit test is never one.
+/// A headless `--scene-script` run is one (`type_ramp::is_take`, the headless `demo render`
+/// path, #3658), and `SIMEE_SCENE_TAKE=1` makes any run one, read once; a unit test is never one.
 fn take() -> bool {
     if cfg!(test) {
         return false;
     }
-    static TAKE: LazyLock<bool> = LazyLock::new(|| std::env::var("SIMEE_SCENE_TAKE").is_ok_and(|v| matches!(v.trim(), "1" | "true")));
+    static TAKE: LazyLock<bool> =
+        LazyLock::new(|| take_asked(std::env::var("SIMEE_SCENE_TAKE").ok().as_deref(), crate::type_ramp::is_take()));
     *TAKE
+}
+
+/// [`take`] with its inputs: the variable's value and whether the arguments are a scripted run.
+fn take_asked(var: Option<&str>, scripted: bool) -> bool {
+    scripted || var.is_some_and(|v| matches!(v.trim(), "1" | "true"))
 }
 
 /// Whether the scene steps down for a CPU adapter: it is on one and no take is rendering.
@@ -1614,6 +1621,13 @@ mod tests {
     }
 
     /// A take renders at its scripted quality on lavapipe and WARP: no software step-down (#3658).
+    #[test]
+    fn a_scripted_run_or_the_variable_is_a_take() {
+        assert!(take_asked(None, true));
+        assert!(take_asked(Some(" 1 "), false) && take_asked(Some("true"), false));
+        assert!(!take_asked(None, false) && !take_asked(Some("0"), false) && !take_asked(Some(""), false));
+    }
+
     #[test]
     fn a_take_never_steps_down_for_a_cpu_adapter() {
         assert!(steps_down(true, false));

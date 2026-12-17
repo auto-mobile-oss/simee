@@ -42,6 +42,112 @@ final class LetterChordUsageTests: XCTestCase {
     }
 }
 
+final class HIDKeyUsageTests: XCTestCase {
+    func testEscapeUsesTheHIDRouteWithOrWithoutModifiers() throws {
+        XCTAssertEqual(try GesturePerformer.hidKeyUsages(key: "escape", modifiers: []), [0x29])
+        XCTAssertEqual(try GesturePerformer.hidKeyUsages(key: "Escape", modifiers: ["meta", "meta"]), [0xE3, 0x29])
+        XCTAssertThrowsError(try GesturePerformer.hidKeyUsages(key: "escape", modifiers: ["hyper"]))
+    }
+
+    func testLetterChordsKeepTheirUsagesAndOtherKeysStayOnXCUI() throws {
+        XCTAssertEqual(try GesturePerformer.hidKeyUsages(key: "h", modifiers: ["meta"]), [0xE3, 0x0B])
+        XCTAssertNil(try GesturePerformer.hidKeyUsages(key: "h", modifiers: []))
+        XCTAssertNil(try GesturePerformer.hidKeyUsages(key: "enter", modifiers: ["meta"]))
+        XCTAssertNil(try GesturePerformer.hidKeyUsages(key: "tab", modifiers: []))
+    }
+}
+
+/// `pressHIDChord` with a scripted event sink: what went down, what came up, and when it fails.
+@MainActor
+final class HIDChordReleaseTests: XCTestCase {
+    private struct Injected: Error {}
+
+    private final class Recorder {
+        var events: [(UInt32, Bool)] = []
+        var failAtEvent: Int?
+        var cancelAtPause: Int?
+        var pauses = 0
+
+        func pause() throws {
+            pauses += 1
+            if pauses == cancelAtPause { throw CancellationError() }
+        }
+
+        func post(_ usage: UInt32, _ down: Bool) throws {
+            if events.count == failAtEvent {
+                failAtEvent = nil
+                throw Injected()
+            }
+            events.append((usage, down))
+        }
+
+        var held: Set<UInt32> {
+            var held: Set<UInt32> = []
+            for (usage, down) in events {
+                if down { held.insert(usage) } else { held.remove(usage) }
+            }
+            return held
+        }
+
+        var trace: [String] { events.map { "\($0.1 ? "+" : "-")\(String($0.0, radix: 16))" } }
+    }
+
+    private func press(_ recorder: Recorder, _ usages: [UInt32] = [0xE3, 0xE2, 0x07]) async throws {
+        try await GesturePerformer.pressHIDChord(
+            usages: usages, pause: { try recorder.pause() }, post: { try recorder.post($0, $1) }
+        )
+    }
+
+    func testAChordGoesDownInOrderAndUpInReverse() async throws {
+        let recorder = Recorder()
+        try await press(recorder)
+        XCTAssertEqual(recorder.trace, ["+e3", "+e2", "+7", "-7", "-e2", "-e3"])
+        XCTAssertEqual(recorder.pauses, 5)
+    }
+
+    func testAFailedEventMidChordReleasesEveryHeldKey() async {
+        // The third event (the letter's key down) fails with Cmd and Opt held.
+        let recorder = Recorder()
+        recorder.failAtEvent = 2
+        do {
+            try await press(recorder)
+            XCTFail("expected the injected failure")
+        } catch {
+            XCTAssertTrue(error is Injected)
+        }
+        XCTAssertEqual(recorder.trace, ["+e3", "+e2", "-e2", "-e3"])
+        XCTAssertEqual(recorder.held, [])
+    }
+
+    func testACancelledPauseMidChordReleasesEveryHeldKey() async {
+        // Cancelled after Cmd went down and before Opt.
+        let recorder = Recorder()
+        recorder.cancelAtPause = 1
+        do {
+            try await press(recorder)
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(recorder.trace, ["+e3", "-e3"])
+        XCTAssertEqual(recorder.held, [])
+    }
+
+    func testAFailedKeyUpIsRetriedWithTheKeysStillHeld() async {
+        // The letter's key up fails: it and both modifiers are released on the way out.
+        let recorder = Recorder()
+        recorder.failAtEvent = 3
+        do {
+            try await press(recorder)
+            XCTFail("expected the injected failure")
+        } catch {
+            XCTAssertTrue(error is Injected)
+        }
+        XCTAssertEqual(recorder.trace, ["+e3", "+e2", "+7", "-7", "-e2", "-e3"])
+        XCTAssertEqual(recorder.held, [])
+    }
+}
+
 final class ImeActionKeySelectionTests: XCTestCase {
     private let actions = ["send", "done", "go", "search", "next"]
 
