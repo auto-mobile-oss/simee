@@ -1321,6 +1321,21 @@ post-merge workflows, main only) calls the script for a failed run, with `issues
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 
+### Rerunning an infrastructure failure
+
+A red run whose failed jobs all failed for the runner's sake is rerun once, without anyone clicking.
+`rerun-infra.yml` (`workflow_run` on CI, Windows and the other post-merge workflows, run from the
+default branch's copy; `actions: write` only) calls `scripts/ci/rerun-infra.sh`, which calls a failed
+job the runner's when it ran no step or none failed, when its annotations say the runner shut down or
+lost its connection, or when every step that failed is a setup step of ours (checkout, toolchain,
+cache restore, mold, install-action) and its log shows a network-shaped error. `ci-ok` follows the
+jobs it needs. One job whose test, lint or build step failed makes the run real and nothing is rerun,
+and only attempt 1 is rerun, so no run is rerun twice. Every decision is one `rerun-infra:` line in the
+job summary: run, job, runner name and labels, queue wait, the reason. Count them per label for the
+infra-failure rate of each runner (#2877, #3232, #3952). The "Run workflow" button takes a run ID and
+is a dry run unless told otherwise. The stub-`gh` test (`scripts/ci/test-rerun-infra.sh`) runs in
+`scripts/check.sh` and `cargo xtask check`.
+
 ### A red pull request when main was red the same way
 
 When a pull request's CI goes red, `stale-base.yml` compares its failed jobs with main's CI at the
