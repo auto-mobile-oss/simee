@@ -1002,7 +1002,7 @@ jobs:
   # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
   # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
   # after the merge (`windows`). Same flags as AGENTS.md and scripts/check.sh. The cross target lives
-  # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) is fetched each run, not cached.
+  # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
     runs-on: ubuntu-latest
@@ -1035,10 +1035,19 @@ jobs:
         with:
           tool: cargo-xwin@0.25.0
       # cc-rs looks for `llvm-ar` (blake3's C build script) and cargo-xwin for `clang-cl`; the
-      # runner has clang but not the unversioned LLVM tools.
+      # runner has clang but not the unversioned LLVM tools. aws-lc-sys assembles with nasm.
       - if: steps.scope.outputs.run == 'true'
-        run: scripts/ci/apt-install.sh llvm clang lld
+        run: scripts/ci/apt-install.sh llvm clang lld nasm
         timeout-minutes: 10
+      # The MSVC sysroot cargo-xwin unpacks (1.1 GB; the download took 9 m 46 s on a runner, 80 s
+      # elsewhere), kept under a key of its own: it doesn't change with the lockfile, so the deps
+      # entry would save 1.1 GB per lockfile change. Saved after a miss by any run that isn't dispatched.
+      - id: xwin
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sysroot-0.25.0
       - name: Workspace crates' mtimes
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
@@ -1050,6 +1059,11 @@ jobs:
           --target x86_64-pc-windows-msvc --profile ci -- -D warnings
         env:
           XWIN_ACCEPT_LICENSE: "1"
+      - if: steps.scope.outputs.run == 'true' && steps.xwin.outputs.cache-hit != 'true' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sysroot-0.25.0
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
