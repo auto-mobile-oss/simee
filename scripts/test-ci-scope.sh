@@ -155,8 +155,8 @@ for wide in ("desktop", "streaming"):
 fetch = mac_job.split("- name: MediaMTX", 1)[1].split("run:", 1)[0]
 expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'true'" in fetch)
 
-# `lint-test` starts on `mac` (not `lint`) or a narrow Mac scope, and `ci-ok` fails a skipped
-# `lint-test` exactly when those same four scopes say a macOS job was needed.
+# `lint-test` starts on `mac` (not `lint`) or a narrow Mac scope, and `ci-ok`'s plan wants
+# it exactly when those same four scopes say a macOS job was needed.
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
 scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+)", t)))
@@ -165,9 +165,7 @@ scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+
 expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, or push_mac on a push: %s" % run_if,
        scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "push_mac", "streaming_mac"]
        and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in run_if)
-wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
-expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted
-       and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in wanted)
+# ci-ok wants lint-test for the same scopes through the plan (scripts/ci/ci-plan.sh, tested by scripts/ci/test-ci-plan.sh).
 # The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
 wasm_job = cs.ci_blocks(ci_text)["wasm"]
 # The rule is in scripts/ci/job-scope.sh (tested by scripts/ci/test-job-scope.sh): wasm's first step runs it.
@@ -176,7 +174,7 @@ js = open(os.path.join(cs.ROOT, "scripts/ci/job-scope.sh"), encoding="utf-8").re
 expect("wasm runs when the change reaches simee-core or simee-body", all(t in js for t in ("reaches simee-core", "reaches simee-body", '$tests == all')))
 expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown" in wasm_job)
 expect("ci-ok waits for wasm", " wasm," in next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("needs:")))
-expect("ci-ok fails a skipped lint-test that was wanted", 'MAC_RESULT" = skipped' in cs.ci_blocks(ci_text)["ci-ok"])
+expect("ci-ok judges the jobs against runner-scope's plan", "ci-verdict" in cs.ci_blocks(ci_text)["ci-ok"] and "outputs.plan" in cs.ci_blocks(ci_text)["ci-ok"])
 
 # `mac-filter`: the nextest filterset that keeps, on a pull request's macOS run, the tests that can
 # behave differently there. Over a synthetic workspace: one crate with a macOS-only module, one

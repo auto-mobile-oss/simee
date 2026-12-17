@@ -70,7 +70,7 @@ jobs:
   # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
   # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
   # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
-  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `runner-scope` wanted it.
+  # `lint-test`; `ci-ok` fails a skipped job `runner-scope`'s plan wanted (scripts/ci/ci-plan.sh).
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
@@ -98,6 +98,8 @@ jobs:
       linux: ${{ steps.scope.outputs.linux }}
       push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
+      # What `ci-ok` expects of every job it needs (scripts/ci/ci-plan.sh, #4116).
+      plan: ${{ steps.plan.outputs.plan }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
       sha: ${{ steps.scope.outputs.sha }}
     steps:
@@ -123,6 +125,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/push-mac-scope.sh
+      # What `ci-ok` expects of each job: a planned job that was skipped is red there.
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
+          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }} ${{ toJSON(steps.push-mac.outputs) }}
+        run: bash scripts/ci/ci-plan.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
@@ -1411,19 +1420,21 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
-      # A skipped `lint-test` passes only when `runner-scope` said no macOS job was needed: a push to
-      # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
-      # these four scopes is set.
+      # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
+      # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or
+      # missing, so a typo in a job's `if:` can't pass as green. The release and its checksum are pinned;
+      # a failed download or a plan it can't read fails this job.
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') || github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true' }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.runner-scope.outputs.plan }}
+          CI_VERDICT_VERSION: v0.4.3
+          CI_VERDICT_SHA256: 015bd6df4d63a185173693a54735a956e0881c05ee582c73b54a185570d916ff
         run: |
-          echo "$RESULTS"
-          if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
-            echo "::error::lint-test was skipped but ci-scope said the change reaches the Mac"
-            exit 1
-          fi
-          for r in $RESULTS; do
-            case $r in success | skipped) ;; *) exit 1 ;; esac
-          done
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/ci-verdict.tar.gz"
+          curl -sSfL --retry 3 -o "$tgz" "https://github.com/kaeawc/ci-verdict/releases/download/$CI_VERDICT_VERSION/ci-verdict-x86_64-unknown-linux-musl-$CI_VERDICT_VERSION.tar.gz"
+          echo "$CI_VERDICT_SHA256  $tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/ci-verdict" && tar -xzf "$tgz" -C "$RUNNER_TEMP/ci-verdict"
+          printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
+          printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
+          "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
