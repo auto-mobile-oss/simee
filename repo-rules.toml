@@ -104,7 +104,6 @@ id = "cargo-nextest"
 why = "every workflow and the cloud setup run one cargo-nextest"
 at = [
   { file = ".github/workflows/ci.yml", pattern = 'cargo-nextest@([\d.]+)' },
-  { file = ".github/workflows/windows.yml", pattern = 'cargo-nextest@([\d.]+)' },
   { file = ".github/workflows/post-merge-mediamtx.yml", pattern = 'cargo-nextest@([\d.]+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^NEXTEST_V=(.+)' },
 ]
