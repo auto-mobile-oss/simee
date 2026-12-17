@@ -238,9 +238,11 @@ fn a_stale_method_file_and_an_orphan_are_named_and_blessing_repairs_them() {
 /// generated page of a method is a file of its own.
 #[test]
 fn two_branches_that_each_add_a_method_merge_in_either_order() {
+    // A host whose git sets core.autocrlf (Windows' default install does) rewrites the merged pages
+    // to CRLF, and they are compared byte for byte: this scratch repo keeps the bytes it wrote.
     let git = |dir: &Path, args: &[&str]| {
         let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
             .args(args)
             .current_dir(dir)
             .output()
