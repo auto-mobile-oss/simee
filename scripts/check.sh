@@ -100,7 +100,7 @@ finish() {
 # lock); the linters, the scripts' stub tests and the python scope checks are lanes: background
 # subshells that run beside them, each with its own output file, printed whole when it is
 # joined. What CI's own scoping says the change reaches (`scripts/ci-scope.py changes`, as CI's
-# plan job runs it) is worked out in the background too, and the first step that needs it waits.
+# `runner-scope` job and every scoped job's first step run it) is worked out in the background too, and the first step that needs it waits.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/simee-check.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"; kill $(jobs -p) 2>/dev/null' EXIT
 lane_names=()
