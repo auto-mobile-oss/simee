@@ -27,6 +27,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "autostart long=autostart default=false num_args=0 action=SetTrue",
             "verbose long=verbose default=false num_args=0 action=SetTrue global=true",
             "set long=set num_args=1 action=Set global=true",
+            "namespace long=namespace num_args=1 action=Set global=true",
+            "allow_shared long=allow-shared default=false num_args=0 action=SetTrue global=true",
             "owner long=owner env=SIMEE_LEASE_OWNER num_args=1 action=Set global=true",
             "help long=help short=h num_args=0 action=Help",
             "version long=version short=V num_args=0 action=Version",
@@ -203,7 +205,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         ["terminate", device, bundle_id] => Cmd::Terminate { device: s(device), bundle_id: s(bundle_id) },
         _ => return None,
     };
-    Some(Cli { in_process: false, autostart: false, verbose: false, set: None, owner, command })
+    Some(Cli { in_process: false, autostart: false, verbose: false, set: None, namespace: None, allow_shared: false, owner, command })
 }
 
 #[cfg(test)]

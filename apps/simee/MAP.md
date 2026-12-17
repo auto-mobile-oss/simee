@@ -15,6 +15,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `mcp_install.rs` (`simee mcp install <client>` and `simee mcp config <client>`: the stdio entry merged into (or printed for) each client's config file)
 - `mcp_safety.rs` (`simee mcp`'s safety flags that become a `Policy` and an audit log, and `simee mcp-audit` reading it back (docs/mcp-safety.md))
 - `memory_cli.rs` (`simee memory-watch`, #3085: `memory_sample` on a fixed interval, one JSON line per sample with each simulator's footprint now and its peak so far, until `--count` or Ctrl+C)
+- `namespace.rs` (`SIMEE_NAMESPACE` / `--namespace`, #4243: reads the name from the flags or environment, claims the namespace's console-port block as a file, runs the command again with the derived environment, and the shared-server guard; the derivation is `sim-core`'s `namespace.rs`)
 - `observe_cli.rs` (`simee observe` and `simee watch`, #2121, and `simee act`, `global-action` and `hit-test`, #2115: the UI reader's observe frame as one JSON line, and the `watch` cursor long poll as JSON lines, the whole frame then each diff, until the feed ends or `--count`; `simee observe-stop`, #2173: stops the reader and gives UiAutomation back)
 - `perf_cli.rs` (`simee perf ...` over the `perf_*` methods, including `perf check`, the CI gate (#670))
 - `prefs_cli.rs` (`simee prefs` (#180) over the `prefs_*` methods: read, `--write`, `--delete`, `--stores` and `--follow`)

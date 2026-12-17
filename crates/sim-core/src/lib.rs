@@ -201,6 +201,7 @@ pub mod media_session;
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
 pub mod multitouch;
+pub mod namespace;
 pub mod native_bridge;
 pub mod nav_graph;
 pub mod net;
