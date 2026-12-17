@@ -204,35 +204,29 @@ pub(crate) fn park_in(
         })?;
         checked = settled.get("settle_s").cloned();
     }
-    // Inflated while it still runs: frozen, the guest can't fill the balloon.
+    let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| format!("{} is {e}", d.info.name))?;
+    let lock = records.lock(&avd).map_err(|e| format!("{} wasn't parked: another park or unpark holds it: {e}", d.info.name))?;
+    // Another process may have parked it while this one settled: checked again under the lock.
+    if already_parked(records, d, &avd, pid)? {
+        return Ok(already_parked_answer(&avd));
+    }
+    // Inflated while it still runs (frozen, the guest can't fill the balloon) and under the lock: an
+    // unpark gives the balloon its prior target back while it holds the lock, so a park that read
+    // the target before then would record the last park's inflation as the target to restore, and
+    // undo its own inflation with the unpark's (Tear's android-park, #4295).
     let inflated = match balloon_mib {
         Some(mib) => {
             Some(inflate(android, d, mib).map_err(|e| format!("{} wasn't parked: its balloon couldn't be inflated: {e}", d.info.name))?)
         }
         None => None,
     };
-    // A park that fails or loses the race after inflating gives the prior target back, best effort.
-    let release_balloon = || {
+    // A park that fails after inflating gives the prior target back, best effort.
+    let deflate = |why: String| -> String {
         if let Some((before, _)) = &inflated {
             let _ = d.memory(android, Some(*before));
         }
-    };
-    let deflate = |why: String| -> String {
-        release_balloon();
         why
     };
-    let _parking = BOARD.begin_park(|f| names(android, f, &avd)).map_err(|e| deflate(format!("{} is {e}", d.info.name)))?;
-    let lock = records.lock(&avd).map_err(|e| deflate(format!("{} wasn't parked: another park or unpark holds it: {e}", d.info.name)))?;
-    // Another process may have parked it while this one settled: checked again under the lock.
-    match already_parked(records, d, &avd, pid) {
-        Ok(false) => {}
-        // Parked by the other call, which holds its own balloon: this one's inflation is undone.
-        Ok(true) => {
-            release_balloon();
-            return Ok(already_parked_answer(&avd));
-        }
-        Err(e) => return Err(deflate(e)),
-    }
     // Read under the lock: an unpark holds it until it has stepped the clock, so this never
     // records the lag of the freeze it is undoing (#3685).
     let wall_skew_ms = guest_skew_ms(android, d);
@@ -645,11 +639,11 @@ mod tests {
         }
     }
 
-    /// A park that loses the race (another process parked the device while this one settled) gives
-    /// back the balloon target it inflated, as a park that fails after inflating does.
+    /// A park that loses the race (another process parked the device while this one settled)
+    /// inflates nothing: it checks again under the lock before it touches the balloon.
     #[test]
     #[cfg(unix)]
-    fn a_park_that_loses_the_race_gives_the_balloon_back() {
+    fn a_park_that_loses_the_race_inflates_nothing() {
         let (android, _root, records) = rig("lost");
         let n = "pk-lost";
         let emu = fake_emulator(&android, n);
@@ -677,7 +671,7 @@ mod tests {
         assert_eq!(r["note"], json!("already parked"), "{r}");
         let console = emu.console.lock().expect("console").clone();
         let targets: Vec<&str> = console.iter().filter(|c| c.starts_with("memory target")).map(String::as_str).collect();
-        assert_eq!(targets, ["memory target 512", "memory target 0"], "inflated, then given back: {console:?}");
+        assert!(targets.is_empty(), "nothing inflated: {console:?}");
     }
 
     #[test]
