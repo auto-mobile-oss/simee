@@ -905,6 +905,27 @@ simee call farm_status                     # the ceiling, devices running, the q
   allows is a device measurement still to run; until then the numbers above (K) are the measured
   ones.
 
+## Metrics (`--metrics`)
+
+`simee serve --metrics [ADDR]` and `simee mcp --metrics [ADDR]` (with or without `--http`) serve
+OpenMetrics text on `GET /metrics`. It is off by default. ADDR must be a loopback `HOST:PORT`
+(a bare `--metrics` is `127.0.0.1:9464`); any other address is refused. Labels are the API method and
+the error code, never a device or app id; a method name the table doesn't have is `unknown`.
+
+| Family | Type | Labels | Status |
+|---|---|---|---|
+| `simee_up` | gauge | none | served |
+| `simee_calls_total` | counter | `method`, `code` (`ok`, or the `error_detail` code, #4279) | served |
+| `simee_call_seconds` | histogram | `method` | served |
+| `simee_devices` | gauge | `platform`, `state` | not yet |
+| `simee_boot_seconds` | histogram | `platform`, `kind` (cold, warm, clone, unpark) | not yet |
+| `simee_leases_active`, `simee_sessions`, `simee_pool_warm` | gauge | `state`, `pool` | not yet |
+| `simee_ceiling`, `simee_admission_refusals_total` | gauge, counter | `platform`, `code` | not yet |
+| `simee_host_cpu_busy`, `simee_host_mem_free_bytes` | gauge | none | not yet |
+
+Calls are counted from the moment the endpoint starts, in the process that runs them: a `simee call`
+that forwards to `simee serve` counts in the server.
+
 ## Mapping AutoMobile's daemon settings
 
 How each AutoMobile daemon environment variable, the isolation suffix and the token file map to simee,
