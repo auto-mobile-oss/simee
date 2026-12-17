@@ -33,8 +33,9 @@ class Saved:
 
     def jobs(self, run_id, failed):
         jobs = [{"id": self.job([]), "name": "ci-ok", "conclusion": "failure" if failed else "success"}]
-        for name, tests in failed:
-            jobs.append({"id": self.job(tests), "name": name, "conclusion": "failure"})
+        for name, tests, *step in failed:
+            steps = [{"name": step[0], "conclusion": "failure"}] if step else []
+            jobs.append({"id": self.job(tests), "name": name, "conclusion": "failure", "steps": steps})
         jobs.append({"id": self.job([]), "name": "checks", "conclusion": "success"})
         self.a[f"{P}/actions/runs/{run_id}/jobs?per_page=100"] = {"jobs": jobs}
 
@@ -139,6 +140,30 @@ class Explain(unittest.TestCase):
         self.assertIn("unrelated", out)
         self.assertEqual(writes, [])
 
+    def test_same_job_failing_in_another_step_is_unrelated(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux", [EXPORT], "cargo nextest run")])
+        s.pr_run([("linux", [], "cargo clippy")])
+        out, writes = explain(s)
+        self.assertIn("unrelated", out)
+        self.assertEqual(writes, [])
+
+    def test_same_job_and_step_matches(self):
+        s = Saved()
+        s.main_run(101, 4, "failure", [("linux", [EXPORT], "cargo nextest run")])
+        s.pr_run([("linux", [], "cargo nextest run")])
+        self.assertIn("red-from-main", explain(s)[0])
+
+    def test_backticks_in_a_test_name_stay_in_the_code_span(self):
+        s = main_red_at_base()
+        s.pr_run([("linux", [EXPORT])])
+        s.main_runs.clear()
+        s.main_run(101, 4, "failure", [("linux", ["a`b @someone"])])
+        s.pr_run([("linux", ["a`b @someone"])])
+        body = explain(s)[1][0][2]["body"]
+        self.assertIn("`a'b @someone`", body)
+        self.assertEqual(sb.code("x`\ny"), "`x' y`")
+
     def test_no_main_run_is_unrelated(self):
         s = Saved()
         s.pr_run([("linux", [])])
@@ -189,6 +214,34 @@ class Explain(unittest.TestCase):
         s.pr_run([("linux", [])])
         s.a[f"{P}/actions/runs/9"]["event"] = "push"
         self.assertIn("skip", explain(s)[0])
+
+
+class Pagination(unittest.TestCase):
+    def test_history_runs_and_comments_are_read_past_the_first_page(self):
+        s = Saved()
+        old = [f"o{i}".ljust(40, "0") for i in range(sb.PER_PAGE)]
+        # main's head page is full, the merge base is on page 2
+        page1 = [f"n{i}".ljust(40, "0") for i in range(sb.PER_PAGE)]
+        s.a[f"{P}/commits?sha=main&per_page=100"] = [{"sha": c} for c in page1]
+        s.a[f"{P}/commits?sha=main&per_page=100&page=2"] = [{"sha": c} for c in old[:3]]
+        run = {"id": 200, "head_sha": old[1], "conclusion": "failure", "html_url": "https://x/runs/200"}
+        s.jobs(200, [("linux", [])])
+        s.a[f"{P}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100"] = {
+            "workflow_runs": [dict(run, id=i, head_sha=page1[i], conclusion="cancelled") for i in range(sb.PER_PAGE)]
+        }
+        s.a[f"{P}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100&page=2"] = {
+            "workflow_runs": [run]
+        }
+        s.pr_run([("linux", [])], base=0)
+        s.a[f"{P}/compare/main...{HEAD}"] = {"merge_base_commit": {"sha": old[2]}}
+        s.a[f"{P}/issues/7/comments?per_page=100"] = [{"id": i, "body": "x"} for i in range(sb.PER_PAGE)]
+        s.a[f"{P}/issues/7/comments?per_page=100&page=2"] = [{"id": 500, "body": sb.STICKY}]
+        gh = sb.GitHub(R)
+        gh.saved = s.a
+        out = sb.explain(gh, {"RUN_ID": "9"})
+        self.assertIn("at this PR's merge base", out)
+        self.assertIn("comment updated", out)
+        self.assertEqual(gh.writes[0][:2], ("PATCH", "issues/comments/500"))
 
 
 class Refresh(unittest.TestCase):
@@ -257,10 +310,13 @@ class Refresh(unittest.TestCase):
 
 class Matching(unittest.TestCase):
     def test_shared(self):
-        self.assertEqual(sb.shared({"a": {"t"}}, {"a": {"t", "u"}}), {"a": {"t"}})
-        self.assertEqual(sb.shared({"a": {"t"}}, {"a": {"u"}}), {})
-        self.assertEqual(sb.shared({"a": set()}, {"a": {"u"}}), {"a": set()})
-        self.assertEqual(sb.shared({"a": set()}, {"b": set()}), {})
+        F = sb.Failure
+        self.assertEqual(sb.shared({"a": F((), {"t"})}, {"a": F((), {"t", "u"})}), {"a": {"t"}})
+        self.assertEqual(sb.shared({"a": F((), {"t"})}, {"a": F((), {"u"})}), {})
+        self.assertEqual(sb.shared({"a": F()}, {"a": F((), {"u"})}), {"a": set()})
+        self.assertEqual(sb.shared({"a": F()}, {"b": F()}), {})
+        self.assertEqual(sb.shared({"a": F({"clippy"})}, {"a": F({"test"})}), {})
+        self.assertEqual(sb.shared({"a": F({"test"})}, {"a": F({"test"})}), {"a": set()})
 
 
 unittest.main(verbosity=1)

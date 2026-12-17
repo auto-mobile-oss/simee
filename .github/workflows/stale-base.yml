@@ -30,4 +30,6 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I scripts/ci/stale_base.py explain | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          python3 -I scripts/ci/stale_base.py explain | tee -a "$GITHUB_STEP_SUMMARY"

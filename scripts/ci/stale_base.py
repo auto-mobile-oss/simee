@@ -13,7 +13,8 @@ failure it didn't cause, and "Re-run failed jobs" tests the same broken base aga
                           branch" once per green commit and take the label off. A push made with
                           the workflow's token starts no CI, so the branch is not updated here.
 
-The unit compared is a job name without its matrix values. Where both runs have `failed test`
+The unit compared is a job name without its matrix values, plus the steps that failed in it (a
+clippy step failing in `linux` is not main's failing test step). Where both runs have `failed test`
 annotations the failures must also share a test. Main's state at a commit is the verdict of main's
 first finished run that included that commit (runs are coalesced).
 
@@ -34,7 +35,8 @@ LABEL_DESCRIPTION = "Red because main was red at its base; refreshed when main r
 STICKY = "<!-- stale-base -->"
 MAIN_RED_TITLE = "Main is red: CI"
 MAX_PER_RUN = 10
-HISTORY = 100
+PER_PAGE = 100
+MAX_PAGES = 10  # a listing is read this many pages deep: 1000 commits, runs or comments
 VERDICTS = ("success", "failure")
 FAILED = ("failure", "timed_out")
 AGGREGATE = "ci-ok"  # the job that reports the others; never compared
@@ -67,6 +69,21 @@ class GitHub:
             raise RuntimeError(f"GET {path}: {done.stderr.strip()}")
         return json.loads(done.stdout)
 
+    def get_all(self, path, key=None):
+        """Every item of a listing, page by page (`key` names the list inside an object answer).
+        With saved answers page 1 is `path` and page N is `path&page=N`; a missing page ends it."""
+        items = []
+        for page in range(1, MAX_PAGES + 1):
+            where = path if page == 1 else f"{path}&page={page}"
+            if self.saved is not None and page > 1 and self.path(where) not in self.saved:
+                break
+            answer = self.get(where)
+            got = answer[key] if key else answer
+            items += got
+            if len(got) < PER_PAGE:
+                break
+        return items
+
     def write(self, method, path, fields):
         """True when GitHub took it. With saved answers it is recorded, never sent."""
         self.writes.append((method, path, fields))
@@ -85,11 +102,14 @@ class Main:
     """Main's recent history and the verdicts of its finished runs of one workflow."""
 
     def __init__(self, gh, workflow):
-        commits = gh.get(f"commits?sha=main&per_page={HISTORY}")
+        commits = gh.get_all(f"commits?sha=main&per_page={PER_PAGE}")
         self.index = {c["sha"]: i for i, c in enumerate(commits)}  # 0 is main's head
-        runs = gh.get(f"actions/workflows/{workflow}/runs?branch=main&event=push&status=completed&per_page=100")
+        runs = gh.get_all(
+            f"actions/workflows/{workflow}/runs?branch=main&event=push&status=completed&per_page={PER_PAGE}",
+            "workflow_runs",
+        )
         # Only runs with a verdict (a cancelled one was superseded), on known commits, newest first.
-        self.runs = [r for r in runs["workflow_runs"] if r["conclusion"] in VERDICTS and r["head_sha"] in self.index]
+        self.runs = [r for r in runs if r["conclusion"] in VERDICTS and r["head_sha"] in self.index]
         self.runs.sort(key=lambda r: self.index[r["head_sha"]])
 
     def at(self, sha):
@@ -109,31 +129,45 @@ def base_name(job):
     return job.split(" (", 1)[0]
 
 
+class Failure:
+    def __init__(self, steps=(), tests=()):
+        self.steps = set(steps)
+        self.tests = set(tests)
+
+    def __eq__(self, other):
+        return (self.steps, self.tests) == (other.steps, other.tests)
+
+
 def failures(gh, run_id):
-    """{job: set of failed test names (empty when the job named none)} of a run's failed jobs."""
-    jobs = gh.get(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
+    """{job: Failure(steps, tests)} of a run's failed jobs: the names of its failed steps and of its
+    failed tests (each empty when the run named none)."""
+    jobs = gh.get_all(f"actions/runs/{run_id}/jobs?per_page={PER_PAGE}", "jobs")
     out = {}
     for job in jobs:
         name = base_name(job["name"])
         if name == AGGREGATE or job.get("conclusion") not in FAILED:
             continue
-        tests = out.setdefault(name, set())
-        for note in gh.get(f"check-runs/{job['id']}/annotations?per_page=100"):
+        failure = out.setdefault(name, Failure())
+        failure.steps |= {s["name"] for s in job.get("steps") or [] if s.get("conclusion") in FAILED}
+        for note in gh.get_all(f"check-runs/{job['id']}/annotations?per_page={PER_PAGE}"):
             if note.get("title") == "failed test":
-                tests.add(note["message"].strip())
+                failure.tests.add(note["message"].strip())
     return out
 
 
 def shared(mine, theirs):
-    """The failures of `mine` that `theirs` has too: {job: tests in both}. A job matches when
-    either side named no tests; otherwise only through a test both name."""
+    """The failures of `mine` that `theirs` has too: {job: tests in both}. A job matches only
+    through evidence: a failed step both name, and a failed test both name. Where either side
+    names no steps (or no tests) that evidence is missing and the job name alone decides."""
     out = {}
-    for job, tests in mine.items():
-        if job not in theirs:
+    for job, a in mine.items():
+        b = theirs.get(job)
+        if b is None:
             continue
-        other = theirs[job]
-        if tests and other:
-            both = tests & other
+        if a.steps and b.steps and not a.steps & b.steps:
+            continue
+        if a.tests and b.tests:
+            both = a.tests & b.tests
             if both:
                 out[job] = both
         else:
@@ -141,9 +175,14 @@ def shared(mine, theirs):
     return out
 
 
+def code(text):
+    """`text` safe inside a markdown code span: a backtick would end it, a newline split it."""
+    return "`" + " ".join(str(text).replace("`", "'").split()) + "`"
+
+
 def describe(job, tests):
-    named = ", ".join(f"`{t}`" for t in sorted(tests))
-    return f"`{job}`" + (f" ({named})" if named else "")
+    named = ", ".join(code(t) for t in sorted(tests))
+    return code(job) + (f" ({named})" if named else "")
 
 
 def matches(gh, mine, run):
@@ -179,7 +218,7 @@ def sticky_body(found, issue):
 
 def upsert_comment(gh, number, body, marker):
     """Update the PR's comment carrying `marker`, or add one. Returns what was done."""
-    comments = gh.get(f"issues/{number}/comments?per_page=100")
+    comments = gh.get_all(f"issues/{number}/comments?per_page={PER_PAGE}")
     mine = next((c for c in comments if marker in c.get("body", "")), None)
     if mine is None:
         return "commented" if gh.write("POST", f"issues/{number}/comments", {"body": body}) else "comment failed"
