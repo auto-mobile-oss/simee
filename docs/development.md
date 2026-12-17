@@ -1178,11 +1178,18 @@ Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wi
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
-A push to main runs `lint-test` too when its change reaches the Mac (`plan`'s `push_mac`,
-`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the last
-successful push run of CI, so a merge whose run a newer push replaced or cancelled is still diffed;
-anything it can't read runs the job). It runs on a hosted `macos-26`, never the
-owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly. The
+A push to main runs the macOS `lint-test` in its own workflow, `post-merge-mac.yml` (#4289), not in
+`ci.yml`: on a cold hosted `macos-26` it took up to 45 minutes, and in CI's concurrency group it held
+main's Linux verdict (6-10 minutes) behind it for 80+. Its group never cancels, so a burst of merges
+coalesces into one pending run, and `ci-ok` on main reports the Linux jobs alone. Its `scope` job
+(`scripts/ci/push-mac-scope.sh`) diffs from the head of the workflow's last successful run, so a
+merge whose run was replaced is still covered, and scopes the run like a pull request: the four Mac
+scopes, the crates the range reaches (`tests`) and `ci-scope.py mac-filter`'s selection of their tests;
+anything it can't read runs everything. It runs on a hosted `macos-26`, never the
+owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly, and it
+saves the `macos` and `desktop` rust-cache entries. Times of the cold and warm run: not yet measured
+(`docs/benchmarks-pending.md`); the done-when targets are under 20 minutes warm and a main `ci-ok`
+median under 12 minutes. The
 nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
@@ -1214,9 +1221,9 @@ macOS-only crates, a dispatch point such as `simee-api`, a crate listed only thr
 other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
 `.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
-compiles and lints it for macOS, and the `linux` job tests it. A push to main runs the macOS job only when `push_mac` says its change reaches the Mac, and the
+compiles and lints it for macOS, and the `linux` job tests it. A push to main runs it in `post-merge-mac.yml` (above), and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
-when `plan` wanted it (`MAC_WANTED`: the same four scopes, or `push_mac` on a push), so a skip passes only when
+when `plan` wanted it (`MAC_WANTED`: the same four scopes; a push never wants it here), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
 
 The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
@@ -1286,6 +1293,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | Workflow | Job | Pull request record | Runs on |
 |---|---|---|---|
 | `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
+| `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | new (#4289), hosted `macos-26` | push to main |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
 | `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
@@ -1487,7 +1495,7 @@ arm64 leg builds cold and `demo-render.yml` restores the x86_64 entry without sa
 
 ## Self-hosted macOS runners
 
-A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted; the nightly run adds
+A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted in `post-merge-mac.yml`; the nightly run adds
 `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
