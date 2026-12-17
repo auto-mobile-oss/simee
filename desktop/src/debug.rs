@@ -4311,6 +4311,13 @@ mod tests {
     // ----- the app panes follow the app in front (#4021) -----------------------------------------
 
     static FOLLOW_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    /// Held by every test that reads FOLLOW_CALLS: one clearing it while another reads it lost
+    /// `mem_vmmap` on CI (#4354).
+    static FOLLOW_TESTS: Mutex<()> = Mutex::new(());
+
+    fn follow_tests() -> std::sync::MutexGuard<'static, ()> {
+        FOLLOW_TESTS.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     /// `a` has a preference, `b` has none; every other call answers an empty list.
     fn follow_call(_: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -4335,6 +4342,7 @@ mod tests {
 
     #[test]
     fn preferences_open_on_the_app_in_front_and_follow_it() {
+        let _one = follow_tests();
         let mut d = followed(PaneId::Preferences);
         assert!(d.front_changed(Some("a")), "the front app is read with no press");
         wait_idle(&mut d);
@@ -4353,6 +4361,7 @@ mod tests {
 
     #[test]
     fn a_pinned_app_stays_when_the_front_app_changes_until_follow_is_pressed() {
+        let _one = follow_tests();
         let mut d = followed(PaneId::Preferences);
         d.front_changed(Some("a"));
         d.perform("A", DebugAction::PickApp("c".into()));
@@ -4367,6 +4376,7 @@ mod tests {
 
     #[test]
     fn database_and_memory_follow_the_same_choice_per_device() {
+        let _one = follow_tests();
         let mut d = followed(PaneId::Database);
         d.front_changed(Some("a"));
         wait_idle(&mut d);
@@ -4389,6 +4399,7 @@ mod tests {
     }
     #[test]
     fn the_stock_android_launcher_in_front_keeps_the_pane_on_its_app() {
+        let _one = follow_tests();
         FOLLOW_CALLS.lock().expect("calls").clear();
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), follow_call);
@@ -4404,6 +4415,7 @@ mod tests {
 
     #[test]
     fn an_edit_or_a_typed_query_holds_the_pane_on_its_app_until_it_is_done() {
+        let _one = follow_tests();
         let mut d = followed(PaneId::Preferences);
         d.front_changed(Some("a"));
         wait_idle(&mut d);
@@ -4429,6 +4441,7 @@ mod tests {
 
     #[test]
     fn a_late_memory_answer_for_another_app_or_tool_is_dropped() {
+        let _one = follow_tests();
         let mut d = followed(PaneId::Memory);
         d.front_changed(Some("a"));
         wait_idle(&mut d);

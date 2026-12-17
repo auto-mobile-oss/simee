@@ -269,10 +269,11 @@ mod tests {
         std::fs::remove_dir_all(app.parent().unwrap()).unwrap();
     }
 
-    /// Every Xcode installed under /Applications whose pkg exists gives a dotted version.
+    /// Every Xcode installed under /Applications whose pkg exists gives a numeric version: dotted
+    /// (`1174.21`) or a bare build number (Xcode 26.0.1 installs CoreSimulator `1048`, #4340).
     #[cfg(target_os = "macos")]
     #[test]
-    fn installed_xcodes_pkgs_give_a_dotted_version() {
+    fn installed_xcodes_pkgs_give_a_numeric_version() {
         let apps: Vec<PathBuf> = std::fs::read_dir("/Applications")
             .into_iter()
             .flatten()
@@ -288,11 +289,7 @@ mod tests {
         }
         for app in apps {
             let v = core_simulator(&app).unwrap_or_else(|e| panic!("{}: {e}", app.display()));
-            assert!(
-                v.split('.').count() >= 2 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
-                "{}: {v}",
-                app.display()
-            );
+            assert!(v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())), "{}: {v}", app.display());
         }
     }
 }
