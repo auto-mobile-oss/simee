@@ -37,6 +37,18 @@ use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
 use sim_core::screenshot::Format;
 
+/// What a bare `--metrics` binds.
+const DEFAULT_METRICS_ADDR: &str = "127.0.0.1:9464";
+
+/// Starts the metrics endpoint when `--metrics` asked for it; says where, on stderr (stdout is MCP's).
+fn start_metrics(addr: Option<&str>) -> Result<()> {
+    if let Some(addr) = addr {
+        let bound = sim_api::metrics::start(addr).map_err(anyhow::Error::msg)?;
+        sim_core::serve_log::info("simee", &format!("simee metrics on http://{bound}/metrics"));
+    }
+    Ok(())
+}
+
 #[derive(Parser)]
 #[command(name = "simee", version, about = "Create, boot and drive iOS simulator and Android emulator devices")]
 struct Cli {
@@ -2164,6 +2176,9 @@ enum Cmd {
         socket: Option<std::path::PathBuf>,
         #[command(flatten)]
         log: log_cli::LogArgs,
+        /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
+        #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
+        metrics: Option<String>,
     },
     /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
@@ -2202,6 +2217,9 @@ enum Cmd {
         /// so use a trusted network or a TLS proxy. Not needed with TLS.
         #[arg(long, alias = "insecure", requires = "http")]
         insecure_remote: bool,
+        /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
+        #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
+        metrics: Option<String>,
         #[command(flatten)]
         // Boxed: these two make `mcp` the enum's one large variant (more so where a path is wider, as on Windows).
         safety: Box<mcp_safety::McpSafety>,
@@ -2674,8 +2692,9 @@ fn main() -> Result<()> {
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket, log } => {
+        Cmd::Serve { socket, log, metrics } => {
             log.install("serve")?;
+            start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
@@ -2700,8 +2719,9 @@ fn main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, tools, log, .. } => {
+        Cmd::Mcp { http: None, safety, tools, log, metrics, .. } => {
             log.install("mcp")?;
+            start_metrics(metrics.as_deref())?;
             safety.install()?;
             let toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
@@ -2714,8 +2734,9 @@ fn main() -> Result<()> {
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, metrics, .. } => {
             log.install("mcp")?;
+            start_metrics(metrics.as_deref())?;
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
@@ -7629,6 +7650,7 @@ mod tests {
             token_file: None,
             no_auth: false,
             insecure_remote: false,
+            metrics: None,
             tls: Box::default(),
             oauth: Box::default(),
             safety: Default::default(),

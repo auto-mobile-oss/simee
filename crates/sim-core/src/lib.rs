@@ -139,6 +139,7 @@ pub mod form_factor;
 pub mod frame;
 pub mod framebuffer;
 pub mod gym;
+pub mod metrics;
 pub use sim_trace::frames;
 pub mod fully_drawn;
 pub mod fuzzy;

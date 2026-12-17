@@ -146,6 +146,7 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+pub mod metrics;
 mod perf_query;
 #[cfg(test)]
 mod prefs_tests;

@@ -4165,12 +4165,18 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
-/// (`call_trace`).
+/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    let Some(trace) = crate::call_trace::path() else { return call_untraced(s, method, p) };
+    let trace = crate::call_trace::path();
+    if trace.is_none() && !crate::metrics::enabled() {
+        return call_untraced(s, method, p);
+    }
     let started = std::time::Instant::now();
     let result = call_untraced(s, method, p);
-    crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
+    if let Some(trace) = trace {
+        crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
+    }
+    crate::metrics::record_call(method, started.elapsed(), &result);
     result
 }
 
