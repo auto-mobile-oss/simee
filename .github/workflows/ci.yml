@@ -95,6 +95,8 @@ jobs:
       tests: ${{ steps.scope.outputs.tests }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
       sha: ${{ steps.head.outputs.sha }}
+      # Whether a pull request changes one of the four lockfiles: the `lock-rules` job runs only then.
+      locks: ${{ steps.locks.outputs.locks }}
     steps:
       # `ci-scope.py range` names the change: a pull request's checkout is its merge commit, whose
       # first parent is the base branch; a merge group's checkout is its head, and its base
@@ -132,6 +134,15 @@ jobs:
       # skip them. No change list (a push, the nightly run, a dispatch) runs them.
       - id: windows
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
+      # The checkout is the pull request's merge commit, so HEAD^1 is the base it merges into.
+      - id: locks
+        run: |
+          locks=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            [ -n "$(git diff --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock)" ]; then
+            locks=true
+          fi
+          echo "locks=$locks" >> "$GITHUB_OUTPUT"
       # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
       - id: push-mac
         env:
@@ -1155,6 +1166,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
 
+  # What a pull request does to the four Cargo.lock files (#4105), from lock-rules, which reads two
+  # lockfiles and compiles nothing: a changed checksum under an unchanged version fails; a crate in
+  # more versions or from a new source warns; every crate that came, went or changed version is
+  # listed. `stale` fails when desktop/Cargo.lock no longer matches what the root crates need.
+  # Pull requests only, and only when `plan` saw a lockfile change.
+  lock-rules:
+    needs: plan
+    if: github.event_name == 'pull_request' && needs.plan.outputs.locks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit, and the main it was merged into
+      # The release tarball, checked against the release's SHA-256 (its `.sha256` asset).
+      - name: lock-rules
+        env:
+          VERSION: 0.5.1
+          SHA256: ca8f4272f9975f0fc5211da7e0541620d40ee366d385a8897f75157799539d74
+        run: |
+          archive="lock-rules-x86_64-unknown-linux-musl-v$VERSION.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/tinkworks/lock-rules/releases/download/v$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" lock-rules
+          "$RUNNER_TEMP/lock-rules" --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          "$RUNNER_TEMP/lock-rules" stale --lock desktop/Cargo.lock --with Cargo.lock --github
+
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
   # canceled (a failed `plan` fails it too, though the jobs after it show as skipped). It also runs
@@ -1165,7 +1204,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [plan, mac-route, checks, lock-rules, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
