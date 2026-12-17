@@ -1109,7 +1109,7 @@ fn response_lines_are_pinned_byte_for_byte() {
     let mut expected = vec![
         format!(r#"{{"error":{{"code":-32700,"message":"parse error: {parse_error}"}},"id":null,"jsonrpc":"2.0"}}"#),
         format!(
-            r#"{{"id":"b","jsonrpc":"2.0","result":{{{info},"content":[{{"text":"no device matches `nope`","type":"text"}}],"isError":true,"resultType":"complete"}}}}"#
+            r#"{{"id":"b","jsonrpc":"2.0","result":{{{info},"content":[{{"text":"no device matches `nope`","type":"text"}}],"isError":true,"resultType":"complete","structuredContent":{{"error":"no device matches `nope`","error_detail":{{"class":"request","code":"device_not_found","retry_after_ms":null,"retryable":false,"same_device":true}}}}}}}}"#
         ),
         format!(
             r#"{{"id":1,"jsonrpc":"2.0","result":{{{info},"content":[{{"text":"{{\"height\":1,\"width\":2}}","type":"text"}}],"resultType":"complete","structuredContent":{{"height":1,"width":2}}}}}}"#
