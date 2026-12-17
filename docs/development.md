@@ -1105,7 +1105,7 @@ On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `c
 `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `windows`, `windows-openh264`, `mac-cross-lint`,
 `ondevice-android`, the macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
-(the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #2789 moves them in next). `windows` and
+(the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #4318 moves them in). `windows` and
 `windows-openh264` start only after `checks` and `linux` pass (a failed core never starts a
 Windows runner), and `plan`'s `windows` scope (`scripts/ci/windows-scope.sh`) skips them for a change
 of only `docs/`, `website/`, `desktop/` and Markdown, as `windows.yml`'s `paths-ignore` did. `ci-ok`
@@ -1116,7 +1116,7 @@ pull request jobs: a second workflow, path-filtered on its own, that started bes
 hosted Windows runners even when `ci.yml`'s core failed. They are `ci.yml` jobs now, `needs: [plan,
 checks, linux]`, so a pull request that fails the format checks or `linux` never starts one (the
 others, `adb-arm64.yml`, `website-media.yml` and the `windows-*.yml` probes, still start their own
-workflows: #2789 stays open for them). The cost of the gate is that Windows starts after `linux`
+workflows: #4318 moves them). The cost of the gate is that Windows starts after `linux`
 (median 5 min 42 s), not at once. Measured 2026-12-17 on GitHub-hosted runners, not a quiet host:
 
 | Pull request runs, before the move | Value |
@@ -1130,7 +1130,7 @@ After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 4
 so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
 (the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
 pull requests that never started a Windows runner because the core failed) are recorded here once
-about 30 runs of the new workflow exist; see the follow-up issue linked from the pull request.
+about 30 runs of the new workflow exist; tracked in #4318.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
