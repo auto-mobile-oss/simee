@@ -1150,11 +1150,12 @@ REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 
 # Paths no job here reads: docs, the rest of .github (other workflows, templates, configs: only
 # its actions and this workflow run here, and the linters that read them all run on every
-# change), the website (its own workspace and workflow, website.yml), local tooling, the script
+# change), the website (its own workspace and workflow, website.yml), tear/ (no pull request job
+# builds it: the models run nightly, `checks` runs its fmt and lockfile), local tooling, the script
 # and docs linters' configs, and scripts nothing below names.
 NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
-                  r"|lychee\.toml$|_typos\.toml$|ondevice/)|\.md$|^scripts/")
+                  r"|lychee\.toml$|_typos\.toml$|ondevice/|tear/)|\.md$|^scripts/")
 # Scripts only the `checks` job (the linters) runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
