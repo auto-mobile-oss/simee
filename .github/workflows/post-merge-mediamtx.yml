@@ -99,7 +99,7 @@ jobs:
       - uses: ./.github/actions/chrome
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --features openh264 --hide-progress-bar
         env:
           SIMEE_REQUIRE_CHROME: "1"

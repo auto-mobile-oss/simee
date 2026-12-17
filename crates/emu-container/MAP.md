@@ -4,6 +4,7 @@
 
 the container backend's host side, safe Rust (Android's userspace in a container on the host's kernel, #210): `probe.rs` (binderfs, memfd, cgroups v2, user namespaces, overlayfs, each missing piece with its fix, over an injectable `/proc` and `/sys` view)
 
+- `bin/` (`simee-container-helper.rs`, the launcher's helper (`helper.rs`) as an executable for tests and for packaging next to `emu`)
 - `helper.rs` (`pivot_root`, `become-root` and parent-death, via rustix's safe wrappers). Tests use fake trees; `SIMEE_E2E_CONTAINER=1` runs the launcher against the host's kernel.
 - `image.rs` (the official Redroid image pinned by SHA-256; a download only on request)
 - `launch.rs` (the namespaces, id maps, mounts and `/init` arguments as data, run through `unshare(1)`; container root is a subordinate id, never the user's uid or root's)

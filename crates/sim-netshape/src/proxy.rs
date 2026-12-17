@@ -1995,8 +1995,7 @@ mod tests {
                 self.0.lock().expect("flows").push(flow.clone());
             }
         }
-        let dir = std::env::temp_dir().join(format!("sim-netshape-wsclose-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
+        let dir = sim_core::scratch::Scratch::new("sim-netshape-wsclose");
         let proxy = Proxy::start(dir.join("p.conf")).expect("proxy");
         let seen = Arc::new(Closed(Mutex::new(Vec::new()), AtomicBool::new(true)));
         proxy.set_observer(Some(seen.clone()));

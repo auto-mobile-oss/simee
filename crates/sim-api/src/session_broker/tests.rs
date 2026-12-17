@@ -81,10 +81,8 @@ impl Methods for Fake {
     }
 }
 
-fn state_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("simee-sessions-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn state_dir(name: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("simee-sessions-{name}"))
 }
 
 fn want() -> Value {

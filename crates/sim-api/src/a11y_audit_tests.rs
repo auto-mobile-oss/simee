@@ -52,10 +52,8 @@ fn ios() -> Fake {
     }
 }
 
-fn dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("simee-a11y-audit-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    d
+fn dir(tag: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("simee-a11y-audit-{tag}"))
 }
 
 fn nodes(r: &Value, key: &str) -> Vec<String> {

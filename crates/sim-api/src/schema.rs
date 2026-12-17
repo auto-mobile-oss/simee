@@ -12,8 +12,9 @@
 //! ```
 //!
 //! [`input_schema`] reads that grammar, so a new method (or a new parameter on one) is described
-//! the moment it is in the table. A parameter's type comes from [`param_type`], which knows each
-//! parameter name; a name it doesn't know has no `type` (anything goes) until one is added there.
+//! the moment it is in the table. A parameter's type is written beside it (`points:objects`,
+//! `hold_ms?:int`; see [`declared_type`]), else comes from [`param_type`], which knows each older
+//! parameter name; a name neither knows has no `type` (anything goes) until one is given.
 
 use serde_json::{Map, Value, json};
 
@@ -578,6 +579,24 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
     })
 }
 
+/// The type a method's grammar writes beside a parameter (`points:objects`), so a type is declared
+/// by the method that introduces it and not in [`param_type`]'s one list (#4292).
+fn declared_type(word: &str) -> Option<Ty> {
+    Some(match word {
+        "str" => Ty::Str,
+        "num" => Ty::Num,
+        "int" => Ty::Int,
+        "bool" => Ty::Bool,
+        "map" => Ty::StrMap,
+        "obj" => Ty::Obj,
+        "objects" => Ty::Objects,
+        "strings" => Ty::Strings,
+        "numbers" => Ty::Numbers,
+        "doc" => Ty::Doc,
+        _ => return None,
+    })
+}
+
 /// One parameter read from a method's grammar.
 struct Param {
     name: String,
@@ -592,6 +611,8 @@ struct Param {
     note: Option<String>,
     /// `iOS` or `Android`, from the section it was written in.
     only: Option<&'static str>,
+    /// The type written beside the name, `name?:int`: it beats `param_type`.
+    declared: Option<Ty>,
 }
 
 /// Splits `s` at every `sep` that isn't inside brackets, braces, parentheses or quotes.
@@ -644,7 +665,12 @@ fn parse_atom(atom: &str, only: Option<&'static str>) -> Option<Param> {
     let mut rest = atom[name_end..].trim_start();
     let optional = rest.starts_with('?');
     rest = rest.trim_start_matches('?').trim_start();
-    let mut param = Param { name: name.to_owned(), optional, choices: Vec::new(), range: None, default: None, note: None, only };
+    let declared = rest.strip_prefix(':').and_then(|r| {
+        let word = &r[..r.find(|c: char| !c.is_ascii_lowercase()).unwrap_or(r.len())];
+        rest = &r[word.len()..];
+        declared_type(word)
+    });
+    let mut param = Param { name: name.to_owned(), optional, choices: Vec::new(), range: None, default: None, note: None, only, declared };
     if let Some(inner) = rest.strip_prefix('(').and_then(|r| r.rfind(')').map(|end| &r[..end])) {
         // `(a|b|c; iOS)`: the choices, then a note on where they apply.
         let (body, tail) = inner.split_once(';').map_or((inner, None), |(b, t)| (b, Some(t.trim())));
@@ -742,8 +768,16 @@ pub fn input_schema(method: &str) -> Option<Value> {
     let (mut params, groups) = parse(spec);
     for name in IRREGULAR.iter().filter(|(m, _)| *m == method).flat_map(|(_, names)| names.iter()) {
         if !params.iter().any(|(p, _)| p.name == *name) {
-            let param =
-                Param { name: (*name).to_owned(), optional: true, choices: vec![], range: None, default: None, note: None, only: None };
+            let param = Param {
+                name: (*name).to_owned(),
+                optional: true,
+                choices: vec![],
+                range: None,
+                default: None,
+                note: None,
+                only: None,
+                declared: None,
+            };
             params.push((param, false));
         }
     }
@@ -937,7 +971,7 @@ fn scene_output() -> Value {
 
 /// The schema of one parameter.
 fn property(method: &str, param: &Param) -> Value {
-    let ty = param_type(method, &param.name);
+    let ty = param.declared.or_else(|| param_type(method, &param.name));
     let mut prop = object(match ty {
         Some(Ty::Str) => json!({"type": "string"}),
         Some(Ty::Num) => json!({"type": "number"}),
@@ -1408,8 +1442,26 @@ mod tests {
                 }
             }
         }
-        assert!(untyped.is_empty(), "add these parameters to `param_type` in schema.rs: {untyped:?}");
+        assert!(
+            untyped.is_empty(),
+            "type these parameters beside the method's row (`name?:int`) or in `param_type` in schema.rs: {untyped:?}"
+        );
         assert_eq!(input_schema("nope"), None);
+    }
+
+    #[test]
+    fn a_type_written_beside_a_parameter_is_its_type_and_beats_the_name_table() {
+        let (params, _) = parse("device, brand_new_list?:strings, hold_ms?:int(5), x:str");
+        let ty = |n: &str| params.iter().find(|(p, _)| p.name == n).map(|(p, req)| (p.declared, p.optional, *req));
+        assert_eq!(ty("brand_new_list"), Some((Some(Ty::Strings), true, false)));
+        assert_eq!(ty("hold_ms").map(|t| t.0), Some(Some(Ty::Int)));
+        assert_eq!(ty("device"), Some((None, false, true)));
+        // `x` is a number by name; the method's own word wins.
+        assert_eq!(ty("x"), Some((Some(Ty::Str), false, true)));
+        assert_eq!(property("m", &params[1].0)["type"], "array");
+        assert_eq!(property("m", &params[3].0)["type"], "string");
+        // An unknown word is no type, and the name is still read.
+        assert_eq!(parse("a?:wat").0[0].0.declared, None);
     }
 
     #[test]

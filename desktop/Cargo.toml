@@ -119,6 +119,9 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "afd6ec07e892747bbc90e
 [lints.rust]
 unsafe_code = "deny"
 
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
 [profile.dev]
 debug = "line-tables-only"
 

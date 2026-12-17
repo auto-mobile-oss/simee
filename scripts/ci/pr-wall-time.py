@@ -28,7 +28,7 @@ REPO = "auto-mobile-oss/simee"
 WORKFLOW = "ci.yml"
 FINAL_JOB = "ci-ok"
 # Jobs that are a few seconds of bookkeeping, never "the job that took longest".
-TINY = ("plan", "mac-route", "checks", "ci-ok")
+TINY = ("plan", "runner-scope", "mac-route", "checks", "ci-ok")
 TINY_PREFIXES = ("mac-runner-",)
 
 

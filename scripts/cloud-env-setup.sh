@@ -41,6 +41,9 @@ export DEBIAN_FRONTEND=noninteractive
 SHELLCHECK_V=0.12.0
 SHFMT_V=3.14.1
 TYPOS_V=1.52.2
+# The same two CI installs (ci.yml's `tool:` lines; repo-rules.toml's nextest and llvm-cov rules keep them equal).
+NEXTEST_V=0.9.152
+LLVM_COV_V=0.9.2
 ACTIONLINT_V=1.7.12
 # SHA-256 of the release tarballs (amd64 is ci.yml's `Install actionlint` value).
 ACTIONLINT_SHA_AMD64=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
@@ -117,8 +120,8 @@ binstall() {
   fi
   cargo install --locked "$1" >/dev/null 2>&1
 }
-binstall cargo-nextest || warn "cargo-nextest install failed"
-binstall cargo-llvm-cov || warn "cargo-llvm-cov install failed"
+binstall "cargo-nextest@$NEXTEST_V" || warn "cargo-nextest install failed"
+binstall "cargo-llvm-cov@$LLVM_COV_V" || warn "cargo-llvm-cov install failed"
 binstall "typos-cli@$TYPOS_V" || warn "typos install failed"
 
 step "linker: mold"

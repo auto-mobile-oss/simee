@@ -12,9 +12,11 @@ the MCP server behind `simee mcp` (stdio, and Streamable HTTP in `http.rs`; no F
 - `docs_gen.rs` (the generated blocks of `docs/api.md` and `docs/mcp.md`, #1764: the method table, the toolsets and the tasks, printed from `METHODS`, the catalog and `tools::LONG_RUNNING`; `cargo xtask docs` rewrites them and a test fails when one is stale)
 - `drain.rs` (stop taking calls on SIGINT/SIGTERM and wait for those in flight). Parameter schemas come from `sim-api`'s `schema.rs`. `tests/conformance.rs` pins the protocol revisions and checks negotiation on both transports (the `MCP conformance` workflow; docs/mcp.md "Conformance"). Docs: `docs/mcp.md`
 - `policy.rs`
+- `prompts/` (the MCP prompts and their tests (`prompts.rs`, with the argument variants each is rendered with))
 - `prototype_guide.rs` (the prototype authoring guide printed from `sim-prototype`'s contract, and the starter specs in `prototype_starters/`, copies of reference concepts a test keeps equal; resources, outside `tools/list`, #4062)
 - `resources.rs` (`simee://` URIs)
 - `server.rs` (which request does what; the current revision statelessly, `initialize` for older clients)
+- `snapshots/` (`tools-list-core.json`, the pinned `tools/list` the tools test compares against (`SIMEE_MCP_UPDATE_SNAPSHOT=1` rewrites it))
 - `tasks.rs` (the Tasks extension)
 - `tools.rs` (one tool per `METHODS` entry, annotations, results, which methods are tasks)
 - `viewer.rs` (its `/stream.avcc` over HTTP, #1175: tickets that name a device and carry the client's guarded backend, the pump, backpressure)

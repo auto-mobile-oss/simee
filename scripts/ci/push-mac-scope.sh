@@ -5,10 +5,10 @@
 # with cold caches), so on a push it runs only when the change since the last successful push run
 # of CI sets one of the scopes `lint-test` reads (mac, desktop_mac, streaming_mac, ondevice). Anything
 # this can't read (no last successful run, a commit that isn't fetchable, ci-scope failing) is
-# `true`: scoping fails safe, as `plan` does. Any other event prints `false`: the job's own
+# `true`: scoping fails safe, as `job-scope.sh` does. Any other event prints `false`: the job's own
 # condition reads the pull request scopes there.
 #
-# Needs `actions: read` on the token. Run by CI's `plan` job from the repository root, after the checkout (depth 2).
+# Needs `actions: read` on the token. Run by CI's `runner-scope` job from the repository root, after the checkout (depth 2).
 #
 # Usage: bash scripts/ci/push-mac-scope.sh
 # Env:   GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GH_TOKEN (actions: read), GITHUB_OUTPUT (default: stdout

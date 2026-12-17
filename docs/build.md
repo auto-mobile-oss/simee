@@ -128,6 +128,60 @@ The slowest `linux` (519 s, run 48116972237) spent 124 s in `apt-install.sh` on 
 against 18-19 s in the other two, which #2631 takes off the path. `desktop-linux` (395-425 s on
 `ubuntu-latest`) is now the longest Linux job for a change that reaches the desktop.
 
+## Lints and tests in separate jobs; coverage shards that did not pay (#4291)
+
+`linux` ran clippy (68-78 s), rustdoc (55-58 s), clippy with the off-by-default features (64-73 s)
+and the feature test run (157-175 s) one after another on one 4-CPU runner: 5.6 min median, the
+longest job of most pull requests. The nextest, cargo-llvm-cov and `ci-setup` documentation all
+describe the same two levers (nexte.st "Archiving and reusing builds" and "Partitioning test
+runs", the `--partition` option of `cargo llvm-cov nextest`): run independent work in parallel
+jobs, and split one test run with `--partition hash:k/N`.
+
+- **Kept: `linux-lint`.** clippy, rustdoc and the feature clippy are their own job, with its own
+  `ci-setup` entry (`-lint-`: clippy's check metadata shares only build scripts and proc macros
+  with a test build). `linux` keeps its id, its entry and the feature test run, so `linux-tls-off`,
+  the scope table and the dispatch ids need no rename; `ci-ok` needs both, and the Windows jobs
+  wait for both, as they waited for the lints before. No required check changes name: the ruleset
+  requires `ci-ok` only.
+- **Tried and undone: three coverage shards on pull requests.** Pull requests run the instrumented
+  tests with no report, so three jobs with `--partition hash:k/3` had nothing to merge. Run
+  50123491791 (the shards beside the split): the `cargo llvm-cov nextest` step took 309 s, 297 s
+  and 187 s against 5.8 min median for the one job over the 10 runs below; the longest shard job
+  was 5.9 min and the runner-minutes were 15.0 against 5.8 for one job. Each shard builds the
+  whole instrumented workspace, which is the larger part of the step, and hash partitioning left
+  the shards uneven. It saved under the 60 s the issue asks for, so it is gone. Sharding the
+  tests of `linux` (an archive built once, `--archive-file` in N jobs) was not tried: `linux` is now
+  3.1 min, below coverage's 5.8, so it would not move the longest job.
+
+Before (the 10 latest successful pull-request runs of `ci.yml` on 2026-12-17,
+`python3 -I scripts/ci/pr-wall-time.py --runs 10`; GitHub runners, not quiet-host): median wall
+time to `ci-ok` 7m20s (p90 7m49s); `linux` 5m46s median, `linux-coverage` 5m50s. Runner-minutes
+per run (the sum of every job's `completedAt - startedAt` from `gh run view <id> --json jobs`,
+the nine runs that were not the Windows-gated one): median 29.8 [27.6-33.1].
+
+| Run | Wall | Last job |
+|---|---|---|
+| 50117588659 | 7m28s | linux |
+| 50116149660 | 7m22s | linux |
+| 50115828184 | 20m31s | windows |
+| 50112578921 | 6m21s | kvm-arm64-smoke |
+| 50112171273 | 7m49s | linux |
+| 50108813091 | 7m36s | linux-coverage |
+| 50108471903 | 7m18s | linux-coverage |
+| 50107025126 | 7m01s | kvm-arm64-smoke |
+| 50106287738 | 6m20s | linux |
+| 50104873834 | 6m22s | linux-coverage |
+
+After, this pull request's run 50129178342 (one run, and a change to `ci.yml` reaches every job, so
+it is not a typical pull request; the ten-run after table is the open follow-up, which needs ten
+runs of main's workflow): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
+`linux` is no longer the last Linux job and coverage is. Wall time to `ci-ok` was 15m54s, set by
+`windows` (11.3 min, starting after `linux-lint` and `linux`); the one comparable earlier run that
+reached Windows, 50115828184, took 20m31s. Runner-minutes without the two Windows jobs: 35.1
+against a median of 29.8 before, about 5 more, the lint job's checkout, toolchain restore and
+cold dependency build (its cache entry is first saved by main). The floor is now `linux-coverage`, whose time is the
+instrumented build, and sharding it did not help (follow-up: a faster coverage build).
+
 ## Install, a third Linux job and hosted macOS threads (2026-12-08)
 
 - **ffmpeg** (#2631): `apt-get install ffmpeg` was 88 packages, 40-48 s per Linux job, of which
@@ -247,7 +301,7 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
-- **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that `plan`
+- **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
   save mode is main with `deps != 'hit'`.
@@ -346,7 +400,39 @@ gh api "$R/compare/main...<head sha>" --jq '.files[].filename'
 gh api "$R/actions/jobs/<cache-usage job>/logs" | sed 's/\x1b\[[0-9;]*m//g' | grep -A12 'Actions cache:'
 ```
 
+## Scoping in each job's first step (#4218)
+
+Every job used to wait for `plan` (`needs: plan`), the job that ran `ci-scope.py`: 17 s of work
+(median over the last 20 pull-request runs), plus the pickup of a runner for it and again for each
+job behind it, ahead of any test. A `needs:` puts a whole job on the critical path; a step does not.
+
+Now each scoped Linux job (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`,
+`mac-cross-lint`, `ondevice-android`, `wasm`) checks out the change (depth 2) and runs
+`scripts/ci/job-scope.sh <job>` as its first steps. The script runs the same `ci-scope.py` calls
+`plan` did and prints `run=true|false` by the rules the job's `if` carried; every later step has
+`if: steps.scope.outputs.run == 'true'`. A job that has nothing to do ends after those two steps.
+`lint-test` stays behind a job, `runner-scope` (the old `plan`), because a skipped job must not take a
+Mac runner: a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
+already waited for `mac-route` beside it. `lint-intel` and `emu-release` (nightly and manual runs
+only, which scope everything) no longer read the scopes. `scripts/ci/test-job-scope.sh` checks the
+decisions against the old conditions for a table of changed-file lists, the fail-safe (anything it
+can't read runs the job), and that every scoped job runs the script first and gates every later step.
+
+Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparing a CI change";
+`python3 -I scripts/ci/pr-wall-time.py --runs 20` for the wall time):
+
+| | before (5 runs, 2026-12-17) | after (this change's run 50129331393, same day) |
+|---|---|---|
+| `linux` starts, after the run is created | +19 to +39 s, median +23 s (`plan` 2 to 22 s, then a second pickup) | +3 s |
+| the scoping, as a step | `plan` job, 17 s median over 20 runs | 5 to 10 s, in each job's first steps (checkout included) |
+| PR time to `ci-ok`, median over 20 runs | 7 min 25 s (p90 13 min 8 s) | one run is no median: the run took 21 min because `windows` (14 min) now waits for `linux` (#2789); re-measure with 20 runs after merge |
+
+So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
+set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
+
 ## Folding the small jobs into `plan` (#2790)
+
+(Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)
 
 `ci.yml` had `changes`, `mac-route`, `fmt`, `docs-scripts` and `mac-runner-lost` as jobs of 4 to 90
 seconds, each with its own wait for a hosted runner, and `changes` then `mac-route` then `lint-test`
@@ -782,6 +868,33 @@ The bar for this step is no regression, and it holds. The lib and test units tog
 before and 91 s after, one run each, which is inside what this VM varies by; the payoff is
 step 2's, as planned. The clean `--workspace` critical path was not remeasured: the VM's 11 GB of disk does
 not fit a whole-workspace test build.
+
+#### Clean build, median of 3 (#3380)
+
+The same command, three clean runs per commit (each in a fresh target dir, dependencies fetched
+first, `scripts/low-disk.sh env`, one run after the other), on a 4-CPU, 3.8 GB Linux VM,
+2026-12-17, load about 1.7 before each run (a shared cloud VM: a development log, not the
+quiet-host protocol). "Before" is `ffdec9e0`, the parent of #3407; "after" is #3407 (`b41efe3f`);
+"now" is `54af005a`, which has steps 2a to 2d as well. Only `-p simee-api` was measured: the
+whole workspace's test build does not fit this VM, so the `--workspace` critical path is still
+open (needs a host with the disk).
+
+| Measurement (`cargo test --no-run -p simee-api --timings -j 4`) | Before | After #3407 | Now |
+|---|---|---|---|
+| Clean build, wall, 3 runs (median) | 266, 250, 269 s (**266 s**) | 244, 241, 250 s (**244 s**) | 264, 273, 272 s (**272 s**) |
+| `simee-api` lib unit (median) | 32.9, 30.6, 32.4 s (**32.4 s**) | 31.2, 27.7, 29.2 s (**29.2 s**) | 30.5, 26.6, 29.2 s (**29.2 s**) |
+| `simee-api` test unit (median) | 79.4, 77.1, 81.0 s (**79.4 s**) | 66.3, 67.7, 71.2 s (**67.7 s**) | 62.3, 58.5, 64.9 s (**62.3 s**) |
+| `simee-api-core` lib unit | | 1.0 s | |
+
+#3407 lowers the test unit by 11.7 s (15%) and the clean build by 22 s (8%), so the step is not a
+regression; the wall time includes the other crates' builds, which did not change, and the 3-run
+spread is 19 s. "Now" is slower on the wall than "after"; this run did not look into why (the workspace gained
+`simee-api-tooling`, 6.5 s, and other code since), and the 3-run spread is 19 s. The test unit
+keeps falling as leaves leave: 79.4 s, 67.7 s, 62.3 s.
+
+The next piece to move below it is `record` with `scene_record`, `scene_play` and `transcode`:
+about 20,400 lines with their tests, 17% of `sim-api`'s 117,700 (by line count; the share of the
+62 s is an estimate of about 10 s, not a measurement). It is tracked in #4336.
 
 ### Split step 2a: `sim-api-camera` (#3423)
 

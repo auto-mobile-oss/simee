@@ -10,7 +10,7 @@
 set -uo pipefail
 # The job ids of ci.yml that take part in `jobs` and are in `ci-ok`'s needs (scripts/ci/test-dispatch.sh
 # checks the list against the workflow).
-known="checks linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke windows windows-openh264 mac-cross-lint wasm lint-test lint-intel emu-release"
+known="checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke windows windows-openh264 mac-cross-lint wasm lint-test lint-intel emu-release"
 jobs=${DISPATCH_JOBS:-all}
 [[ $jobs == all ]] || jobs=${jobs// /}
 
@@ -24,8 +24,8 @@ if [[ $jobs != all ]]; then
   done
 fi
 needs=${NEEDS_JSON:-\{\}}
-# plan and mac-route always run, so they don't show that a job was asked for.
-ran=$(jq -r '[to_entries[] | select(.key != "plan" and .key != "mac-route" and .value.result != "skipped")] | length' <<<"$needs")
+# runner-scope and mac-route always run, so they don't show that a job was asked for.
+ran=$(jq -r '[to_entries[] | select(.key != "runner-scope" and .key != "mac-route" and .value.result != "skipped")] | length' <<<"$needs")
 if [[ $ran = 0 ]]; then
   echo "::error::the dispatch (jobs: $jobs) ran no job: the ones it names were skipped"
   exit 1

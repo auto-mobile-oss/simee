@@ -5,6 +5,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 runner=$here/script-tests.sh
+# CI sets it for the real run; these cases choose it themselves.
+unset SCRIPT_TESTS_STRICT
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-script-tests.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fails=0

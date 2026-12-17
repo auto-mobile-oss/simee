@@ -139,7 +139,27 @@ impl Request {
 
 /// `xcode`: a release number (`26.4`, `26.4.1`); betas aren't planned.
 pub fn parse_xcode(text: &str) -> Result<Version, String> {
-    Version::parse(text).ok_or_else(|| format!("`xcode` is a release number such as 26.4, not '{text}' (betas aren't set up here)"))
+    let v =
+        Version::parse(text).ok_or_else(|| format!("`xcode` is a release number such as 26.4, not '{text}' (betas aren't set up here)"))?;
+    check_xcode_major(v, host_year())?;
+    Ok(v)
+}
+
+/// Xcode's major version is the year since 1999 (Xcode 26 shipped in 2025, 27 in 2026), so a
+/// major past this year's can't be a release: refused without a lookup, where `xcodes` would plan
+/// the download, the license and a `sudo` for a version that doesn't exist.
+fn check_xcode_major(v: Version, year: u64) -> Result<(), String> {
+    let newest = year.saturating_sub(1999);
+    if u64::from(v.major) > newest {
+        return Err(format!("`xcode` {} isn't a release: the newest Xcode major in {year} is {newest}", version_text(v)));
+    }
+    Ok(())
+}
+
+/// The calendar year of the host's clock (365.2425 days a year; exact to the day is not needed).
+fn host_year() -> u64 {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    1970 + secs / 31_556_952
 }
 
 /// `runtimes`: `iOS`, `watchOS`, `tvOS`, `visionOS` (any case).

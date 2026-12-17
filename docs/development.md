@@ -245,7 +245,11 @@ and website lockfile checks: they come out the same on every host, ci.yml's `che
 on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
 path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
 workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). The two trials that sat behind `windows.yml`'s `workflow_dispatch` inputs
+after the desktop's). On pull requests it also sets `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the
+workspace's clippy (63 to 101 s, run before the tests) and prints why: `windows-openh264` runs `cargo clippy
+--locked --all-targets -- -D warnings` there instead, and finishes minutes earlier than `windows`. Main's
+`windows` keeps clippy: `windows-openh264` restores its cache entry and saves none, and an entry saved
+without clippy would lack the dependencies' check builds. A local run keeps clippy. The two trials that sat behind `windows.yml`'s `workflow_dispatch` inputs
 (`nextest`: the tests through cargo-nextest with the `ci` profile; `lld`: link with rust-lld,
 [build.md](build.md#ci-linker)) went when the job moved into `ci.yml` (#2789): a trial now is a
 branch that sets them in the job.
@@ -760,17 +764,36 @@ binary signature and pool slot, not a PID.
 
 ## Generated docs
 
-The method table in docs/api.md, the toolset lists in docs/mcp.md and the list of tools that run
-as tasks are printed from `METHODS`, `sim_api::catalog` and `tools::LONG_RUNNING`, between
-`<!-- generated:NAME -->` and `<!-- /generated -->` markers (#1764). Don't edit between them: change
-the table, then run `cargo xtask docs`. A test (`simee-mcp`'s `generated_docs_are_current`, part of
-`cargo t`) fails when a block is stale. After a rebase or a merge conflict inside a block, take
-either side and run `cargo xtask docs`; never merge the lines by hand. The generator is
-`crates/sim-mcp/src/docs_gen.rs` and the marker splice is `sim_core::generated`. Each tool is on
-its own line, so adding two to one toolset can't conflict.
+The method table is one file per method, `docs/api/methods/<name>.md`, and the toolset names and
+`core`'s tools are a block in docs/mcp.md, between `<!-- generated:NAME -->` and `<!-- /generated -->`
+markers (#1764, #4292). They are printed from `METHODS`, `sim_api::catalog` and `tools::LONG_RUNNING`.
+Don't edit them: change the table, then run `cargo xtask docs`. A test (`simee-mcp`'s
+`generated_docs_are_current`, part of `cargo t`) fails when one is stale, names the files, and says
+how to fix them. The generator is `crates/sim-mcp/src/docs_gen.rs` and the marker splice is
+`sim_core::generated`.
 
-`.gitattributes` has no `merge=ours` or `linguist-generated` entry for these files: git applies
-attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so `merge=ours` would
+**Merging.** A method is its own file, so two PRs that each add a method change different files and
+merge in either order. When a merge or rebase conflicts only in generated files (a block of
+docs/mcp.md, `docs/api/methods/`, `clients/`), take either side and run `cargo xtask docs` on the
+result: that is the whole resolution; never merge the lines by hand.
+
+**Parameter types.** A parameter's JSON Schema type comes from `param_type` in
+`crates/sim-api/src/schema.rs`, or from the method's own row: write `name:type` (`str`, `num`,
+`int`, `bool`, `map`, `obj`, `objects`, `strings`, `numbers`, `doc`) in its parameter grammar
+(`points:objects, hold_ms?:int`), and the type travels with the method that introduces it, so a new
+method doesn't edit `param_type`. A name in neither is listed by
+`every_method_has_a_schema_and_every_parameter_a_type`.
+
+**Measuring merge conflicts.** Over the last 300 merged PRs (`gh pr list --state merged --limit 300
+--json number,commits`), count those with a commit that merges the base branch in (two parents:
+`git log --merges <pr-head>` with the base's first-parent history removed), and for each such merge
+the files git reports in `git show --diff-merges=cc <merge>` or that `git merge-tree` marks
+conflicted when re-run on its parents. Rank the files by PRs. The files that top the list are the
+ones to split; re-measure after a change that should help. The count that prompted #4292: in ten
+days `docs/api.md` changed in 22% of main's commits, `docs/mcp.md` and `schema.rs` in about 10%.
+
+`.gitattributes` has no `merge=ours` or `linguist-generated` entry for docs/mcp.md: git applies
+attributes to a whole file, and it is mostly prose, so `merge=ours` would
 drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
 after the rebase and commits the result.
 
@@ -796,12 +819,20 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [typos](https://github.com/crate-ci/typos) | misspellings in code, docs and file names (`typos -w` fixes them) | `_typos.toml` |
 | [actionlint](https://github.com/rhysd/actionlint) | the workflows, with shellcheck over their `run:` blocks | none |
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
+| [repo-rules](https://github.com/tinkworks/repo-rules) (`scripts/repo-rules.sh`) | `repo-rules.toml`: `unsafe` only in the places its `unsafe` rule lists, no crate with its own lint table outside `own-lints`, the toolchain, Rune `rev`s, and shellcheck, shfmt, actionlint, typos, cargo-nextest and cargo-llvm-cov versions equal in `ci.yml`, the other workflows and `scripts/cloud-env-setup.sh`, every `tool:` CI installs with a `@version`; about a second, nothing compiled | `repo-rules.toml` |
 | provenance (`scripts/check-fixture-provenance.py`) | every directory under a `testdata/` or `fixtures/` has a `provenance.jsonc` (device, OS, command, date) here or above it, except those in `scripts/check-fixture-provenance-baseline.txt`, which only shrinks; `scripts/capture-fixture.py --device <serial> --dest <dir> -- '<adb shell command>'` captures a new fixture with its record, scrubbing serials, emails, account names and host user names | the baseline |
 
 On macOS: `brew install shellcheck shfmt lychee typos-cli actionlint yamllint`. CI installs pinned
 versions in `.github/workflows/ci.yml`'s `checks` job; bump them there. shellcheck is 0.12.0
 (its release tarball, SHA-256 checked, the version Homebrew ships; `scripts/cloud-env-setup.sh` installs the
 same one). 0.12 added SC2337, so an older local shellcheck won't flag what CI does.
+
+repo-rules is a pinned binary (version and per-platform SHA-256 in `scripts/repo-rules.sh`, downloaded
+once into `target/tools/`), not a package: it has Linux and Apple silicon builds, none for Windows, where
+`cargo xtask check` skips the step and says so. Not yet: `brew install xcodegen` in the on-device iOS job is
+unpinned (Homebrew can't pin one; it runs only when the Mac lacks it), a crate with no `[lints]` table at all
+isn't seen (the rules read text, not the manifest's meaning), and the 85% coverage floor has no `ratchet` rule yet.
+"Every crate has a MAP.md" stays with `scripts/check-map.py`: repo-rules has no rule that a file exists.
 
 Fix what a linter reports rather than silencing it. A word spelled that way on purpose goes in
 `_typos.toml` with the reason; a shellcheck finding that is wrong for one line gets a
@@ -1088,20 +1119,20 @@ install one-unit ~/.cargo/bin/        # or: cargo install --locked one-unit --ve
 
 ## What a pull request runs
 
-`ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
-and prints one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
+Each scoped job of `ci.yml` reads the pull request's changed paths as its first step (`scripts/ci/job-scope.sh`, which runs `scripts/ci-scope.py changes`; the `runner-scope` job runs it for `lint-test`, whose skip must not take a Mac runner)
+and gets one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
 `streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
 Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
 lockfile and `.config/`). Two more, `desktop_mac` and `streaming_mac`, are the narrow reads of
 `desktop` and `streaming` for the Mac (below). Docs, other workflows, `.github/` files other than `ci.yml` and the
-actions, and scripts no job runs reach none of them, so a docs-only pull request runs `plan`,
-`mac-route`, `checks` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+actions, and scripts no job runs reach none of them, so a docs-only pull request runs `runner-scope`,
+`mac-route`, `checks` and `ci-ok`, and each scoped job starts, finds nothing to do and ends after its first step; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
-`plan`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
+`runner-scope`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
 
-On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
+On a pull request (and a merge queue group) the jobs are `runner-scope`, `mac-route`, `checks`, `linux`,
 `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `windows`, `windows-openh264`, `mac-cross-lint`,
 `ondevice-android`, the macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
@@ -1167,7 +1198,7 @@ as `scripts/target` did that from late November to 2026-12-08).
 A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
 (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
 jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
-permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+permissions), `runner-scope`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
@@ -1220,7 +1251,7 @@ one.
 
 **Merge queue.** `ci.yml` also runs on `merge_group`, so main can require `ci-ok` through a
 ruleset with the merge queue on. A group runs what its pull requests would: `ci-scope.py range`
-gives the `plan` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
+gives the scoping the group's `merge_group.base_sha` and `head_sha` (the base fetched when
 pull requests queued ahead put it more than a commit back), and the macOS `lint-test` runs as on a
 pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
 group's payload names no author to check). A group's run is never canceled by a newer one (the
@@ -1241,10 +1272,9 @@ line saying so, on a host without the tool; `SCRIPT_TESTS_STRICT=1` runs it anyw
 coverage tests (`linux` job), `test-windows-matrix-summary.sh` (`windows-matrix.yml`), `test-renderer-compare.sh`
 (`renderer-compare.yml`), `test-linux-history.sh` (`bench-linux.yml`) and `test-x86-boot-stage.sh` (`windows-x86-boot.yml`).
 
-CI is not there yet: `ci.yml`'s `checks` job still names its script tests one by one, so 24 of the 54 script tests
-(on a5a24b5f1) ran in no workflow, and a new test runs there only when someone adds its line. Replacing those lines
-with one `bash scripts/script-tests.sh` is the workflows owner's half of #4027. Until then, `scripts/check.sh` (and the
-pre-push hook) is where every script test runs.
+CI's `checks` job runs the same step on every change (not scoped like `linux`: a fragment-only change still
+needs `test-release-changelog.sh`), with `SCRIPT_TESTS_STRICT=1` so a missing tool fails, and prints the step's
+seconds in the job summary.
 
 ## What runs after a merge
 
@@ -1310,6 +1340,21 @@ post-merge workflows, main only) calls the script for a failed run, with `issues
 alone; its "Run workflow" button takes a run ID and is a dry run unless told otherwise. The script's stub-`gh` test
 (`scripts/ci/test-main-red-issue.sh`) runs in `scripts/check.sh`, `cargo xtask check` and the `checks` job.
 
+### Rerunning an infrastructure failure
+
+A red run whose failed jobs all failed for the runner's sake is rerun once, without anyone clicking.
+`rerun-infra.yml` (`workflow_run` on CI, Windows and the other post-merge workflows, run from the
+default branch's copy; `actions: write` only) calls `scripts/ci/rerun-infra.sh`, which calls a failed
+job the runner's when it ran no step or none failed, when its annotations say the runner shut down or
+lost its connection, or when every step that failed is a setup step of ours (checkout, toolchain,
+cache restore, mold, install-action) and its log shows a network-shaped error. `ci-ok` follows the
+jobs it needs. One job whose test, lint or build step failed makes the run real and nothing is rerun,
+and only attempt 1 is rerun, so no run is rerun twice. Every decision is one `rerun-infra:` line in the
+job summary: run, job, runner name and labels, queue wait, the reason. Count them per label for the
+infra-failure rate of each runner (#2877, #3232, #3952). The "Run workflow" button takes a run ID and
+is a dry run unless told otherwise. The stub-`gh` test (`scripts/ci/test-rerun-infra.sh`) runs in
+`scripts/check.sh` and `cargo xtask check`.
+
 ### A red pull request when main was red the same way
 
 When a pull request's CI goes red, `stale-base.yml` compares its failed jobs with main's CI at the
@@ -1343,8 +1388,8 @@ commit (default: the workflow's ref). The run summary names the workflow, jobs a
   skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has
   no `workflow_dispatch` or `repository_dispatch` trigger (a plain "Run workflow" on it would write
   `ci-ok` on the branch's head); `jobs=all` here is its "Run workflow".
-- **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
-  (the others read their outputs).
+- **Every job has an `if:`** that skips it when it isn't listed. `runner-scope` and `mac-route` always run
+  (`lint-test` reads their outputs).
 - **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
   job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
   unknown job id (it lists the known ones) and a run that matched no job.
@@ -1472,9 +1517,9 @@ The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
 and it is the only step that gets the token. That job runs none of the pull request's code: it
 checks out only that script, from the base commit. The pull request's scope script
-(`scripts/ci-scope.py`) runs in the `plan` job, on another runner that never sees the token,
+(`scripts/ci-scope.py`) runs in the `runner-scope` job and the jobs' first steps, on other runners that never see the token,
 so it can't read the token from the runner's memory either. That is why `mac-route` is
-not a step of `plan`, which runs the pull request's scripts; it needs nothing from `plan`, so the two
+not a step of `runner-scope`, which runs the pull request's scripts; it needs nothing from `runner-scope`, so the two
 run side by side and `lint-test` waits for both. `mac-route`'s `mac_lint_test`
 output, which `lint-test`'s `runs-on` reads, applies the expression again and reads only the
 `route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.

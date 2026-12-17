@@ -18,6 +18,7 @@ mod license_cli;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
+mod namespace;
 mod observe_cli;
 mod perf_cli;
 mod prefs_cli;
@@ -58,6 +59,15 @@ struct Cli {
     /// `SIMEE_IOS_DEVICE_SET` instead.
     #[arg(long, global = true, value_name = "DIR")]
     set: Option<String>,
+    /// Isolate this job's simee under one name (also `SIMEE_NAMESPACE`): a private socket, state
+    /// directory, iOS device set and console-port block, each still overridden by its own
+    /// variable. See docs/farm.md "Namespaces".
+    #[arg(long, global = true, value_name = "NAME")]
+    namespace: Option<String>,
+    /// With a namespace or `SIMEE_STATE_DIR` set, still reach the default server at
+    /// `$TMPDIR/simee.sock`, which other jobs share (also `SIMEE_ALLOW_SHARED=1`).
+    #[arg(long, global = true)]
+    allow_shared: bool,
     /// Act as this lease owner (`device-lease`): a device another owner has leased refuses this
     /// command's mutating calls unless it names that owner. Also `SIMEE_LEASE_OWNER`.
     #[arg(long, global = true, value_name = "NAME", env = "SIMEE_LEASE_OWNER")]
@@ -253,6 +263,7 @@ enum Cmd {
     },
     /// List device types.
     DeviceTypes {
+        /// Print the device types as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -2515,6 +2526,20 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
     args
 }
 
+/// `simee help status_bar` (or `status-bar`) for an API method with no subcommand of its own is
+/// `simee status-bar --help`: the generic help, which names the hyphenated command (#4204).
+fn help_for_method<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    use clap::CommandFactory;
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    let [_, help, name] = args.as_slice() else { return args };
+    let Some(name) = name.to_str().filter(|_| help == "help") else { return args };
+    let Some(method) = generic_cli::method_for(name) else { return args };
+    if Cli::command().find_subcommand(name).is_some() {
+        return args;
+    }
+    vec![args[0].clone(), generic_cli::cli_name(method).into(), "--help".into()]
+}
+
 /// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
 /// succeeded or the device didn't report how it ended.
 fn exec_exit_code(result: &Value) -> Option<i32> {
@@ -2525,6 +2550,29 @@ fn exec_exit_code(result: &Value) -> Option<i32> {
     };
     // An exit code is 0 to 255; a result outside it can't be the process's own.
     (code != 0).then(|| i32::try_from(code).unwrap_or(1).clamp(1, 255))
+}
+
+#[cfg(test)]
+mod help_for_method_tests {
+    use super::help_for_method;
+    use std::ffi::OsString;
+
+    fn words(w: &[&str]) -> Vec<OsString> {
+        w.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn help_of_a_method_without_a_subcommand_is_its_hyphenated_help() {
+        assert_eq!(help_for_method(words(&["simee", "help", "status_bar"])), words(&["simee", "status-bar", "--help"]));
+        assert_eq!(help_for_method(words(&["simee", "help", "status-bar"])), words(&["simee", "status-bar", "--help"]));
+    }
+
+    #[test]
+    fn help_of_a_subcommand_or_anything_else_is_left_to_clap() {
+        for w in [&["simee", "help", "exec"][..], &["simee", "help", "nope"], &["simee", "help"], &["simee", "status-bar"]] {
+            assert_eq!(help_for_method(words(w)), words(w));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2555,7 +2603,15 @@ impl std::fmt::Display for ProgramExit {
 impl std::error::Error for ProgramExit {}
 
 fn main() -> Result<()> {
-    let args = help_for_exec(std::env::args_os());
+    let args = help_for_method(help_for_exec(std::env::args_os()));
+    let argv: Vec<_> = args.clone().into_iter().collect();
+    let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));
+    if let Some(name) = namespace.as_deref().filter(|_| std::env::var_os(sim_core::namespace::APPLIED_ENV).is_none()) {
+        let ports_set = std::env::var_os("SIMEE_EMU_PORTS").is_some_and(|v| !v.is_empty());
+        let derived = namespace::resolve(name, ports_set)?;
+        match namespace::rerun(name, &derived)? {}
+    }
+    let allow_shared = namespace::allow_shared(&argv, std::env::var_os(sim_core::namespace::ALLOW_SHARED_ENV));
     // The hot commands in their plain form skip building clap's whole tree (#3017).
     let cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
         Some(cli) => cli,
@@ -2565,9 +2621,12 @@ fn main() -> Result<()> {
     if cli.set.is_some() && matches!(cli.command, Cmd::Serve { .. } | Cmd::Mcp { .. }) {
         anyhow::bail!("--set names the device set of one command; start a server on a set with SIMEE_IOS_DEVICE_SET=<dir>");
     }
+    let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
+    let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
         Cmd::Serve { socket } => {
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
+            namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
             eprintln!("simee API on {}", path.display());
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
             let code = sim_api::serve(&path)?;
@@ -2621,10 +2680,12 @@ fn main() -> Result<()> {
             let params: Value = serde_json::from_str(params).context("params must be JSON")?;
             let params = with_owner(with_set(params, set.as_deref()), cli.owner.as_deref());
             // `--in-process` runs the method here, with no server (#4204); `--socket` names the one to ask.
-            let result = if cli.in_process || flag("SIMEE_IN_PROCESS") {
+            let result = if in_process {
                 sim_api::call_method(&mut sim_api::Session::default(), method, &params)
             } else {
-                sim_api::call(&socket.clone().unwrap_or_else(sim_api::default_socket), method, params)
+                let socket = socket.clone().unwrap_or_else(sim_api::default_socket);
+                namespace::guard(&socket, namespace.as_deref(), allow_shared, false)?;
+                sim_api::call(&socket, method, params)
             };
             warn_deprecated(method);
             let result = result.map_err(anyhow::Error::msg)?;
@@ -2634,7 +2695,9 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
+    if !in_process {
+        namespace::guard(&sim_api::default_socket(), namespace.as_deref(), allow_shared, autostart_wanted)?;
+    }
     let mut transport = if in_process { Transport::local() } else { Transport::open(&sim_api::default_socket()) };
     transport.verbose = cli.verbose || flag("SIMEE_VERBOSE");
     transport.require = flag("SIMEE_REQUIRE_SERVER");
@@ -3088,6 +3151,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
+                if let Some(name) = std::env::var_os(sim_core::namespace::ENV).filter(|n| !n.is_empty()) {
+                    for (k, v) in namespace::describe(&name.to_string_lossy()) {
+                        writeln!(out, "{:<16}{v}", format!("{k}:"))?;
+                    }
+                }
                 write!(out, "{}", doctor::text(&r))?;
             }
         }

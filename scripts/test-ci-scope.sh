@@ -138,7 +138,7 @@ got = ci_edit(in_block("kvm-arm64-smoke", "runs-on:", "# edited\n    runs-on:"))
 expect("a kvm-arm64-smoke edit sets only arm64, got %s" % got, got == {"arm64"})
 expect("a lint-test edit: everything", ci_edit(in_block("lint-test", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a mac-route edit: everything", ci_edit(in_block("mac-route", "runs-on:", "# edited\n    runs-on:")) is None)
-expect("a plan edit: everything", ci_edit(in_block("plan", "runs-on:", "# edited\n    runs-on:")) is None)
+expect("a runner-scope edit: everything", ci_edit(in_block("runner-scope", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a ci-ok edit: everything", ci_edit(in_block("ci-ok", "runs-on:", "# edited\n    runs-on:")) is None)
 expect("a workflow-level env edit: everything", ci_edit(lambda t: t.replace("RUST_BACKTRACE: short", "RUST_BACKTRACE: full", 1)) is None)
 expect("a YAML anchor in a Linux job: everything",
@@ -159,18 +159,21 @@ expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'tr
 # `lint-test` exactly when those same four scopes say a macOS job was needed.
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
-scopes_of = lambda t: sorted(set(re.findall(r"needs\.plan\.outputs\.(\w+)", t)))
+scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+)", t)))
 # A push to main starts it on `push_mac` alone (scripts/ci/push-mac-scope.sh: the same four scopes
 # against the push's before commit), never on the scopes a push sets to everything.
 expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, or push_mac on a push: %s" % run_if,
        scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "push_mac", "streaming_mac"]
-       and "github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'" in run_if)
+       and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in run_if)
 wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
 expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted
-       and "github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'" in wanted)
+       and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in wanted)
 # The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
 wasm_job = cs.ci_blocks(ci_text)["wasm"]
-expect("wasm runs when the change reaches simee-core or simee-body", all(t in wasm_job for t in ("outputs.tests == 'all'", "' simee-core '", "' simee-body '")))
+# The rule is in scripts/ci/job-scope.sh (tested by scripts/ci/test-job-scope.sh): wasm's first step runs it.
+expect("wasm decides in its first step, by job-scope.sh", "job-scope.sh wasm" in wasm_job)
+js = open(os.path.join(cs.ROOT, "scripts/ci/job-scope.sh"), encoding="utf-8").read()
+expect("wasm runs when the change reaches simee-core or simee-body", all(t in js for t in ("reaches simee-core", "reaches simee-body", '$tests == all')))
 expect("wasm checks the website's target", "cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown" in wasm_job)
 expect("ci-ok waits for wasm", " wasm," in next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("needs:")))
 expect("ci-ok fails a skipped lint-test that was wanted", 'MAC_RESULT" = skipped' in cs.ci_blocks(ci_text)["ci-ok"])

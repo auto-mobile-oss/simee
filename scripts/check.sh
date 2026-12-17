@@ -10,7 +10,7 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's checks job requires every
-# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job names its script tests one by one until #4027's workflow half lands:
+# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job runs them on every change:
 # docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is
@@ -100,7 +100,7 @@ finish() {
 # lock); the linters, the scripts' stub tests and the python scope checks are lanes: background
 # subshells that run beside them, each with its own output file, printed whole when it is
 # joined. What CI's own scoping says the change reaches (`scripts/ci-scope.py changes`, as CI's
-# plan job runs it) is worked out in the background too, and the first step that needs it waits.
+# `runner-scope` job and every scoped job's first step run it) is worked out in the background too, and the first step that needs it waits.
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/simee-check.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"; kill $(jobs -p) 2>/dev/null' EXIT
 lane_names=()
@@ -259,6 +259,9 @@ py_lane() {
   step "macOS test list" python3 scripts/ci-scope.py check
   # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
   step "crate maps" python3 scripts/check-map.py
+  # AGENTS.md's machine-checkable rules: where `unsafe` may live, versions that must agree (#4004).
+  # No Windows build of repo-rules: `cargo xtask check` skips it there.
+  step "repo rules" scripts/repo-rules.sh
   # Every fixture directory has a provenance.jsonc, bar the baseline's (#4111).
   step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
   # The Python client against its fake server (#4126).

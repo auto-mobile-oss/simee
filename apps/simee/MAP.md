@@ -4,10 +4,21 @@
 
 CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cli.rs`: `record`, `recordings` and `recording`, the foreground `record start` being the owner of its take); `tests/e2e.rs` runs against a booted iOS device when `SIMEE_E2E_UDID` is set, `tests/e2e_android.rs` against a running AVD when `SIMEE_E2E_AVD` is; `tests/parity_backend.rs` is the two-backend parity harness (#2428): a method run with `backend` native then stock in process, results compared (`--ignored` on a device named by `SIMEE_E2E_AVD` or `SIMEE_E2E_UDID`); `tests/mcp.rs` runs `simee mcp` as a subprocess against a fake emulator.
 
+- `a11y_cli.rs` (`simee a11y` (#671) over `a11y_tree` and `a11y_element`, and `audit` (#672) over `a11y_audit`)
+- `autostart.rs` (`SIMEE_AUTOSTART` (#116): starting `simee serve` when a command finds no server, under a lock and one deadline)
 - `create_cli.rs` (`simee create --install` and `--boot`, #2374: Android asks once for the missing system image and repeats `create` with `confirm`; an iOS create that lacks a runtime runs `tooling setup` for its OS, then creates again)
 - `desktop_cli.rs` (`simee ui`, `desktop` a hidden alias, #2082: runs the desktop beside simee, in its package's prefix, in Applications on macOS (noting another version) or fetched into the state directory, else downloads the release's build with the host's curl through the tooling policy's download class, checks its SHA-256, unpacks it with tar in a temporary folder and renames it into place, a concurrent fetch's copy winning; launches it detached)
+- `doctor.rs` (`simee doctor`: the `doctor` method's report as text, and `--fix` for the fixes that need no sudo or Apple ID)
 - `fast_args.rs` (#3017: the hot automation commands, `screenshot`, `tap`, `swipe`, `button`, `type`, `key`, `open-url`, `launch` and `terminate`, in their plain positional form parsed without building clap's whole tree, the same `Cli` clap gives; anything else goes to clap)
 - `generic_cli.rs` (#4204: every API method without a subcommand of its own, by its hyphenated name with its parameters as typed flags; `simee <method> --help`; a test names the methods no CLI name reaches)
 - `license_cli.rs` (the Android SDK license, #3029: a `needs_license` reply is shown, asked once on a terminal and repeated with `accept_android_sdk_license`, or refused naming `--accept-android-sdk-license`; `--yes` accepts no license)
+- `mcp_install.rs` (`simee mcp install <client>` and `simee mcp config <client>`: the stdio entry merged into (or printed for) each client's config file)
+- `mcp_safety.rs` (`simee mcp`'s safety flags that become a `Policy` and an audit log, and `simee mcp-audit` reading it back (docs/mcp-safety.md))
 - `memory_cli.rs` (`simee memory-watch`, #3085: `memory_sample` on a fixed interval, one JSON line per sample with each simulator's footprint now and its peak so far, until `--count` or Ctrl+C)
+- `namespace.rs` (`SIMEE_NAMESPACE` / `--namespace`, #4243: reads the name from the flags or environment, claims the namespace's console-port block as a file, runs the command again with the derived environment, and the shared-server guard; the derivation is `sim-core`'s `namespace.rs`)
 - `observe_cli.rs` (`simee observe` and `simee watch`, #2121, and `simee act`, `global-action` and `hit-test`, #2115: the UI reader's observe frame as one JSON line, and the `watch` cursor long poll as JSON lines, the whole frame then each diff, until the feed ends or `--count`; `simee observe-stop`, #2173: stops the reader and gives UiAutomation back)
+- `perf_cli.rs` (`simee perf ...` over the `perf_*` methods, including `perf check`, the CI gate (#670))
+- `prefs_cli.rs` (`simee prefs` (#180) over the `prefs_*` methods: read, `--write`, `--delete`, `--stores` and `--follow`)
+- `storage_cli.rs` (`simee storage`, `reclaim` and `storage-mark` (#1495) over the `storage`, `reclaim` and `storage_mark` methods)
+- `stream_cli.rs` (`simee stream ...` (#266): start, inspect, keep alive and stop device streams over the `stream_*` methods, always via a running server)
+- `tooling_cli.rs` (`simee tooling ...` (#834) over the `tooling_*` methods: list, check, setup, install, stage, apply, cleanup)

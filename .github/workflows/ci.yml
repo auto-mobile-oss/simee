@@ -50,6 +50,11 @@ env:
   NEXTEST_PROFILE: ci
 
 jobs:
+  # `runner-scope` decides for the jobs on a scarce or slow runner (`lint-test` on a Mac, `windows`
+  # and `windows-openh264`) alone: a skipped job must not take one. Every other scoped job runs
+  # scripts/ci/job-scope.sh as its first step and gates its other steps on `run` (#4218), so none
+  # waits on a job for its scope: a `needs:` put a whole job (20-40 s and a runner pickup) ahead of
+  # every test.
   # What a pull request can reach (scripts/ci-scope.py): macOS runners are the scarce ones, so a
   # change that touches only docs, Linux-only code or other workflows skips `lint-test`, and one
   # that can't reach the desktop skips its desktop steps.
@@ -61,18 +66,18 @@ jobs:
   # two KVM jobs' crates: `kvm-x86` (post-merge-kvm-x86.yml) builds simee-emu-kvm's tests, and
   # `kvm-arm64-smoke` covers the crates whose Linux build depends on the architecture (the x86_64
   # `linux` job covers the rest on every change). `streaming` and `kvm` gate no job here any more;
-  # `plan` still prints them (scripts/ci-scope.py `check` wants every scope passed on).
+  # `runner-scope` still prints them (scripts/ci-scope.py `check` wants every scope passed on).
   # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
   # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
   # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
-  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `plan` wanted it.
+  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `runner-scope` wanted it.
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
   # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
   # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
   # same four scopes a pull request reads): macOS runners are the scarce ones.
-  plan:
+  runner-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -94,40 +99,21 @@ jobs:
       push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
-      sha: ${{ steps.head.outputs.sha }}
+      sha: ${{ steps.scope.outputs.sha }}
     steps:
-      # `ci-scope.py range` names the change: a pull request's checkout is its merge commit, whose
-      # first parent is the base branch; a merge group's checkout is its head, and its base
-      # (main, or the group ahead of it) can be several commits back, so that one is fetched. A
-      # rename lists both paths (--no-renames), and each path is judged in both trees (--base):
-      # moving a file CI uses away, or gating one off macOS, counts by what it was. Scoping fails
-      # safe: whatever ci-scope.py can't read, and the script failing outright, run everything.
+      # scripts/ci/job-scope.sh is the scoping every other job runs as its first step (#4218):
+      # `ci-scope.py range` names the change, and whatever it can't read runs everything. This job
+      # stays only because a skipped `lint-test` must not take a Mac runner, so its decision is a
+      # job-level condition that needs the scopes before the job starts.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
-      - id: head
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: scope
-        run: |
-          set -o pipefail
-          range=$(python3 scripts/ci-scope.py range) || range=
-          if [ -n "$range" ]; then
-            read -r base head <<<"$range"
-            scope() {
-              { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; } &&
-                git diff --no-renames --name-only "$base" "$head" >"$RUNNER_TEMP/changed.txt" &&
-                python3 scripts/ci-scope.py changes --base "$base" <"$RUNNER_TEMP/changed.txt"
-            }
-          else
-            scope() { python3 scripts/ci-scope.py changes --all; }
-          fi
-          if ! scope > scope.txt; then
-            echo "::warning::ci-scope.py failed: running every job"
-            printf '%s\n' lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
-          fi
-          cat scope.txt >> "$GITHUB_OUTPUT"
+        env:
+          CHANGED_FILE: ${{ runner.temp }}/changed.txt
+        run: bash scripts/ci/job-scope.sh
       # The Windows jobs' scope (scripts/ci/windows-scope.sh): docs, website, desktop and Markdown
       # skip them. No change list (a push, the nightly run, a dispatch) runs them.
       - id: windows
@@ -141,8 +127,7 @@ jobs:
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
   # scripts, typos over code and docs, actionlint and yamllint over the workflows, lychee over the
-  # Markdown's links, offline). Beside `plan`, not in it: every job waits for `plan`, and these
-  # take about 2 minutes, so putting them there delayed every test by that much (docs/build.md
+  # Markdown's links, offline). Not part of scoping: they take about 2 minutes, so a job every test waited for would have delayed every test by that much (docs/build.md
   # "Folding the small jobs"). `ci-ok` waits for them.
   checks:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,'))
@@ -157,23 +142,15 @@ jobs:
       # The macOS test list names every crate with macOS-specific code, and Software mode's
       # push paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
-      # Its path scoping on this tree: docs skip every scoped job, macOS-only files skip `linux`.
-      - run: bash scripts/test-ci-scope.sh
-      # Every module is named in its crate's MAP.md (#1763).
-      - run: scripts/test-check-map.sh
-      # A push from a linked worktree never commits or sets core.bare (#3971).
-      - run: bash scripts/test-pre-push.sh
-      # What the Windows jobs skip (#2789).
-      - run: bash scripts/ci/test-windows-scope.sh
       - run: python3 scripts/check-map.py
+      # AGENTS.md's machine-checkable rules (repo-rules.toml): where `unsafe` may live, tool and
+      # toolchain versions that must agree, every installed tool pinned (#4004). About 2 s.
+      - run: scripts/test-repo-rules.sh
+      - run: scripts/repo-rules.sh
       - run: python3 scripts/check-porting-map.py
-      # Every test fixture directory has a provenance.jsonc, bar the baseline's (#4111).
-      - run: scripts/test-capture-fixture.sh
       - run: python3 -I scripts/check-fixture-provenance.py
       # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
       - run: python3 -I -m unittest discover -s clients/python/tests
-      # The sim-core module coupling scan (#2634), on a fixture tree.
-      - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
       # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the
@@ -188,60 +165,45 @@ jobs:
       # release's SHA-256, so CI and contributors lint with the same one (#2929).
       - name: Install shellcheck
         env:
-          VERSION: 0.12.0
-          SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          SHELLCHECK_VERSION: 0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
         run: |
           txz="$RUNNER_TEMP/shellcheck.tar.xz"
-          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$VERSION/shellcheck-v$VERSION.linux.x86_64.tar.xz"
-          echo "$SHA256  $txz" | sha256sum -c -
+          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $txz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
-          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$VERSION/shellcheck"
+          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # actionlint ships no install action: its release tarball, checked against the release's
       # SHA-256.
       - name: Install actionlint
         env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           tgz="$RUNNER_TEMP/actionlint.tar.gz"
-          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  $tgz" | sha256sum -c -
+          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" actionlint
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
-      - run: bash scripts/test-xcode-env.sh
-      - run: bash scripts/test-cargo-recover.sh
-      - run: bash scripts/test-hive-repair.sh
-      - run: bash scripts/ci/test-mac-pool.sh
-      - run: bash scripts/ci/test-nightly-red-issue.sh
-      - run: bash scripts/ci/test-main-red-issue.sh
-      - run: bash scripts/ci/test-audit.sh
-      - run: bash scripts/ci/test-audit-issue.sh
-      - run: bash scripts/ci/test-push-mac-scope.sh
-      - run: bash scripts/ci/test-golden-complete.sh
-      - run: bash scripts/ci/test-apt-install.sh
-      - run: bash scripts/ci/test-cache-usage.sh
-      - run: bash scripts/ci/test-cache-prune.sh
-      - run: bash scripts/ci/test-cache-mtimes.sh
-      - run: bash scripts/ci/test-dispatch.sh
-      - run: bash scripts/test-tear.sh
-      - run: bash scripts/test-desktop-app.sh
-      - run: bash scripts/bench/test-environment.sh
-      - run: bash scripts/bench/test-checkpoint.sh
-      # The cargo-free script tests run here, on every change, not in `linux`, which ci-scope.py
-      # scopes: test-release-changelog.sh also lints the tree's changelog.d fragments, and a
-      # fragment-only PR must not go unchecked.
-      - run: bash scripts/test-release-changelog.sh
-      - run: bash scripts/test-ios-safe-areas.sh
-      - run: bash scripts/test-farm-bench-ios.sh
-      - run: bash scripts/test-android-bench-summary.sh
-      - run: bash scripts/test-qemu-build.sh
-      # The install line (#3672) against fixture archives; release.yml installs the real ones.
-      - run: bash scripts/release/test-install.sh
-      - run: bash scripts/release/test-check-glibc.sh
+      # Every scripts/**/test-*.sh, several at once (scripts/script-tests.sh, #4027): a new one runs
+      # here with no line added. It runs on every change, not scoped like `linux`:
+      # test-release-changelog.sh also lints the tree's changelog.d fragments, and a fragment-only
+      # PR must not go unchecked. STRICT: a test whose tool is missing fails, not skips. Tests that
+      # run in another job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
+      - name: Script tests
+        env:
+          SCRIPT_TESTS_STRICT: "1"
+          SCRIPT_TESTS_JOBS: "4"
+        run: |
+          start=$(date +%s)
+          rc=0
+          bash scripts/script-tests.sh || rc=$?
+          echo "script tests: $(($(date +%s) - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -261,10 +223,10 @@ jobs:
   # `route` step runs the base branch's scripts/ci/mac-pool-routing.sh, the only step given the
   # runner-listing secret. This job runs none of the pull request's code: it checks out only
   # that script, from the base commit, and so the token never reaches a job that does (the PR's
-  # scope script runs in `plan`, on another runner). The `mac_lint_test` output reads only this
-  # job's route. It needs nothing from `plan`, so it runs beside it, and `lint-test` waits for
+  # scope script runs in `runner-scope`, on another runner). The `mac_lint_test` output reads only this
+  # job's route. It needs nothing from `runner-scope`, so it runs beside it, and `lint-test` waits for
   # both: one wait for a runner, not two in series. It stays its own job so the runner-listing
-  # secret never reaches a job that runs the pull request's code (`plan` runs its scripts).
+  # secret never reaches a job that runs the pull request's code (`runner-scope` runs its scripts).
   mac-route:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -301,45 +263,44 @@ jobs:
   # build time"); split, each is about half that. A change that can't reach a Linux build (docs,
   # other workflows, the desktop, macOS-only files, scripts it doesn't run: ci-scope.py's `linux`)
   # skips both; main, the nightly and manual runs always run them.
-  linux:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,')) && (needs.plan.outputs.linux == 'true')
+  # `linux` was split again (#4291): this job is its lints (clippy, rustdoc, clippy with the
+  # off-by-default features: check metadata), `linux` below is the tests, and they run at the same
+  # time. Its own cache entry (`-lint-`): clippy's metadata and the test build share only build
+  # scripts and proc macros.
+  linux-lint:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
     runs-on: ubuntu-latest
-    # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
-    env:
-      SIMEE_REQUIRE_FFMPEG: "1"
     steps:
       # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
       # (#4251). The release is pinned by tag and by commit, and the action checks its binary against
       # the SHA-256 the commit pins. It only restores: `ci-setup-save` saves, on main, as the last step.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh linux-lint
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         id: setup
         with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
-          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-lint-
           deps-path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
             ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
       - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
-      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
-      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
-      - name: ffmpeg
-        timeout-minutes: 10
-        run: |
-          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
-            dirname "$bin" >> "$GITHUB_PATH"
-          else
-            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
-            scripts/ci/apt-install.sh ffmpeg
-          fi
+        if: steps.scope.outputs.run == 'true'
       - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
       # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
       # half-built one stays half built until the key next changes. The workspace crates are in it,
@@ -352,11 +313,14 @@ jobs:
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+        if: steps.scope.outputs.run == 'true'
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+        if: steps.scope.outputs.run == 'true'
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
       # default built them all again in target/debug, which rust-cache saved too (#1977).
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
+        if: steps.scope.outputs.run == 'true'
       # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
       # them; the off-by-default features, all on at once: one lint over the workspace's package
       # selection (only what a feature reaches is checked again) and one test run of the crates
@@ -381,26 +345,13 @@ jobs:
       # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
       # before the job's.
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
-      # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
-      # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
-      # (.config/nextest.toml's `compute` group).
-      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-      - if: ${{ !cancelled() }}
-        run: scripts/ci/flaky-report.sh
-      - run: scripts/test-coverage-prune.sh
-      - run: scripts/test-coverage-report.sh
-      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
-      - run: scripts/test-check-new-crates.sh
+        if: steps.scope.outputs.run == 'true'
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -409,10 +360,137 @@ jobs:
           cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
           RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
           cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
+          "$bin" prune --profile-dir target/ci "$m".?.json
+          du -sm target | sed 's/^/target after the trim, MB: /'
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        uses: ./.github/actions/ci-setup-save
+        with:
+          # The toolchain is `linux`'s to save.
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
+
+  # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
+  # change, under those features, and the repository's test-script checks.
+  linux:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,'))
+    runs-on: ubuntu-latest
+    # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
+    timeout-minutes: 25
+    env:
+      SIMEE_REQUIRE_FFMPEG: "1"
+    steps:
+      # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
+      # (#4251). The release is pinned by tag and by commit, and the action checks its binary against
+      # the SHA-256 the commit pins. It only restores: `ci-setup-save` saves, on main, as the last step.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh linux
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
+      # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
+      # OpenH264's (the download is bounded by the script, #1716).
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
+      # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
+      # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
+      - name: ffmpeg
+        timeout-minutes: 10
+        run: |
+          if bin=$(scripts/ci/ffmpeg-fetch.sh "$RUNNER_TEMP/ffmpeg"); then
+            dirname "$bin" >> "$GITHUB_PATH"
+          else
+            echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
+            scripts/ci/apt-install.sh ffmpeg
+          fi
+        if: steps.scope.outputs.run == 'true'
+      - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
+      # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
+      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
+      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
+      # restoring the `linux` entry names the same paths, since they are part of its version).
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+        if: steps.scope.outputs.run == 'true'
+      # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
+      # them; the off-by-default features, all on at once: one lint over the workspace's package
+      # selection (only what a feature reaches is checked again) and one test run of the crates
+      # they change. One selection, not one per feature: each `-p` selection resolves its
+      # dependencies' features its own way, so each compiled its own copy of the crates it
+      # shares with the others (57 s of this job). The coverage run below has every feature
+      # off, so it runs the tests that exist only without one.
+      # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
+      #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
+      #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
+      #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
+      #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
+      #   without it).
+      # - `hevc`, `vp9`, `av1`: `simee-camera`'s pure-Rust HEVC, VP9 and AV1 `video:` decoders
+      #   (#682), forwarded like `openh264`. Off by default (binary size, and HEVC's patents).
+      # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
+      # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
+      #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
+      # ffmpeg (VP9 and Opus included) is what `simee-api`'s WebM tests decode with; SIMEE_REQUIRE_FFMPEG
+      # makes them fail rather than print SKIP when it is missing. The download (67 MB) usually takes
+      # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
+      # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
+      # before the job's.
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+        if: steps.scope.outputs.run == 'true'
+      # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
+      # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
+      # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
+      # (.config/nextest.toml's `compute` group).
+      - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
+        run: scripts/ci/flaky-report.sh
+      - run: scripts/test-coverage-prune.sh
+        if: steps.scope.outputs.run == 'true'
+      - run: scripts/test-coverage-report.sh
+        if: steps.scope.outputs.run == 'true'
+      # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
+      - run: scripts/test-check-new-crates.sh
+        if: steps.scope.outputs.run == 'true'
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      - name: Trim target before the cache saves it
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=ci-setup
+          du -sm target | sed 's/^/target before the trim, MB: /'
           cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
-      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -428,18 +506,24 @@ jobs:
   # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,')) && (needs.plan.outputs.linux == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
       # `linux`'s entry (same prefix and paths), restored and never saved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh linux-tls-off
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         id: setup
         with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
           deps-path: |
             ~/.cargo/registry/index
@@ -447,10 +531,13 @@ jobs:
             ~/.cargo/git/db
             target
             ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
       # `linux`'s linker.
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
       - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -462,6 +549,7 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
+        if: steps.scope.outputs.run == 'true'
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
@@ -469,19 +557,21 @@ jobs:
         env:
           SAVE: "false"
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+        if: steps.scope.outputs.run == 'true'
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
+        if: steps.scope.outputs.run == 'true'
       - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
-      - if: ${{ !cancelled() }}
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
 
   # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
   # directory (target/llvm-cov-target) that shares nothing with the `ci` profile's.
   linux-coverage:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-coverage,')) && (needs.plan.outputs.linux == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-coverage,'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -500,15 +590,25 @@ jobs:
       # the job's cargo commands run again as JSON, and `cargo llvm-cov` has no such mode here, so an
       # entry saved after a partial restore would keep the crates it no longer uses; rust-cache
       # cleans them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh linux-coverage
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           skip: deps
+        if: steps.scope.outputs.run == 'true'
       # Added to the restored toolchain on every run; `linux` is the job that saves the toolchain.
       - run: rustup component add llvm-tools-preview
+        if: steps.scope.outputs.run == 'true'
       # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -520,28 +620,35 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
+        if: steps.scope.outputs.run == 'true'
       - uses: ./.github/actions/mold
+        if: steps.scope.outputs.run == 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: rust-cache
         with:
           shared-key: linux-coverage
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+        if: steps.scope.outputs.run == 'true'
       # Workspace crates aren't cached here (#2629): the instrumented build would push the
       # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-llvm-cov,cargo-nextest
+          tool: cargo-llvm-cov@0.9.2,cargo-nextest@0.9.152
+        if: steps.scope.outputs.run == 'true'
       # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
       - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
-      - if: ${{ !cancelled() }}
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
+        if: steps.scope.outputs.run == 'true'
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-      - if: ${{ !cancelled() }}
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
       # One report: each `cargo llvm-cov report` merges every profile (the job's merge pools, above;
       # 9653 per-process files and about 60 s before them), so the summary table and the floor come
@@ -553,15 +660,14 @@ jobs:
       # Not on pull requests (#2789): the floor and the report failed 0 times in the job's 48
       # failures since 2026-12-08 (all were in the instrumented tests or apt), so they run after
       # the merge, where a drop under the floor is forward-fixed, and PRs save about a minute.
-      - if: github.event_name != 'pull_request'
+      - if: steps.scope.outputs.run == 'true' && (github.event_name != 'pull_request')
         run: scripts/ci/coverage-report.sh target/llvm-cov-target
 
   # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
   # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,')) && (needs.plan.outputs.ondevice == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -570,8 +676,11 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 0
+      - id: scope
+        run: bash scripts/ci/job-scope.sh ondevice-android
       - name: JDK 21
         run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+        if: steps.scope.outputs.run == 'true'
       - id: gradle-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -580,6 +689,7 @@ jobs:
             ~/.gradle/wrapper
           key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
+        if: steps.scope.outputs.run == 'true'
       # A pull request tests the modules it changes (and their dependents); main tests them all.
       - name: Build the debug APKs and run the unit tests
         env:
@@ -589,6 +699,7 @@ jobs:
           since=()
           if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
           scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
+        if: steps.scope.outputs.run == 'true'
       # The fixture and other debug APKs, for the harness and device lanes to install (#2487).
       - name: Upload the APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -597,8 +708,9 @@ jobs:
           path: ${{ runner.temp }}/ondevice/android/*.apk
           if-no-files-found: error
           retention-days: 14
+        if: steps.scope.outputs.run == 'true'
       - name: Save the Gradle cache
-        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        if: steps.scope.outputs.run == 'true' && (steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -610,27 +722,37 @@ jobs:
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,')) && (needs.plan.outputs.arm64 == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh kvm-arm64-smoke
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         id: setup
         with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-kvm-arm64-smoke-
+        if: steps.scope.outputs.run == 'true'
       - run: scripts/ci/apt-install.sh qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
         timeout-minutes: 10
+        if: steps.scope.outputs.run == 'true'
       - run: rustup target add aarch64-unknown-linux-gnu
+        if: steps.scope.outputs.run == 'true'
       - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
+        if: steps.scope.outputs.run == 'true'
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -640,24 +762,25 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
-      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
-      - if: always()
+      - if: steps.scope.outputs.run == 'true' && (always())
         run: |
           log=~/.cache/simee/kvm-smoke/last.log
           [ -f "$log" ] || exit 0
           { echo '### KVM smoke (arm64 KVM in an emulated EL2 machine)'; echo '```text'; grep -E 'kvm-smoke|boot_kernel' "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   windows:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
-    # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
+    needs: [runner-scope, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -695,6 +818,9 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
           SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
+          # Pull requests: `windows-openh264` runs this clippy beside the tests (63-101 s off this
+          # job's serial path, #3981). Main keeps it here: this job's cache entry needs the check builds.
+          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
   # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain, off in the
   # workspace checks (`--no-default-features`), linted and tested here. Beside `windows`, not in
@@ -702,11 +828,11 @@ jobs:
   # Restore-only from `windows`'s entry, so it adds no cache entry (docs/development.md "CI
   # cache"); OpenH264's C++ is not in it and builds each run, well inside `windows`'s time.
   windows-openh264:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
-    # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
+    needs: [runner-scope, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -739,6 +865,12 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
       # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
+      # The workspace's clippy, as `windows` runs it on main: `windows` skips it on pull requests
+      # (SIMEE_CHECK_CLIPPY_ELSEWHERE, #3981), so it is not the last check to finish.
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
         env:
@@ -772,18 +904,24 @@ jobs:
   # the one entry `mac-cross` that only main saves (a pull request restores it, or runs cold):
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,')) && (needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       # The cross target lives in this job's own cached toolchain entry (`-cross-`): added after a
       # miss, saved by main, so a hit has it and no run calls `rustup target add` (#4251; 12 s to 6 s
       # in ci-setup's docs). #4219's Windows cross clippy takes the same steps with its own prefix.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh mac-cross-lint
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         id: setup
         with:
-          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           toolchain-prefix: toolchain-${{ runner.os }}-${{ runner.arch }}-cross-
           deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-mac-cross-
           deps-path: |
@@ -793,7 +931,8 @@ jobs:
             target
             desktop/target
             ${{ runner.temp }}/simee-cache-stamp
-      - if: steps.setup.outputs.toolchain != 'hit'
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (steps.setup.outputs.toolchain != 'hit')
         run: rustup target add aarch64-apple-darwin
       # The workspace crates are in the entry too (#4251): dated by what changed since the commit the
       # entry was built from, as in `linux` (scripts/ci/cache-mtimes.sh; the desktop workspace's
@@ -803,14 +942,15 @@ jobs:
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-apple-darwin target desktop/target
-      - if: needs.plan.outputs.lint == 'true'
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.lint == 'true')
         run: >-
           cargo clippy --locked --target aarch64-apple-darwin --no-default-features
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
           --all-targets --profile ci -- -D warnings
       # The macOS-only crates' docs aren't built by `linux` (#637, #1386); the same flags as the clippy above.
-      - if: needs.plan.outputs.lint == 'true'
+      - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.lint == 'true')
         env:
           RUSTDOCFLAGS: -D warnings
         run: >-
@@ -818,7 +958,7 @@ jobs:
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
           --workspace --no-deps --profile ci
-      - if: needs.plan.outputs.desktop == 'true'
+      - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.desktop == 'true')
         run: >-
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
@@ -830,7 +970,7 @@ jobs:
       # Needs all three commands: a command left out has its crates deleted, so a run that skipped
       # one (a pull request) doesn't trim.
       - name: Trim target before the cache saves it
-        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && steps.scope.outputs.lint == 'true' && steps.scope.outputs.desktop == 'true')
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -843,7 +983,7 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
           "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
           du -sm target desktop/target | sed 's/^/after the trim, MB: /'
-      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
           toolchain: ${{ steps.setup.outputs.toolchain }}
@@ -859,8 +999,7 @@ jobs:
   # runs for a change to sim-core, sim-body or what they build on, and for a toolchain or lockfile
   # change; main, the nightly run and manual runs always run it. No cache: it is a check build.
   wasm:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,')) && (needs.plan.outputs.tests == 'all' || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-core ') || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-body '))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -868,21 +1007,27 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh wasm
       - uses: ./.github/actions/rust-toolchain
+        if: steps.scope.outputs.run == 'true'
       - run: rustup target add wasm32-unknown-unknown
+        if: steps.scope.outputs.run == 'true'
       - run: cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown
-      - if: always()
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (always())
         run: echo "wasm check finished (see the step's duration above)" >> "$GITHUB_STEP_SUMMARY"
 
   lint-test:
-    needs: [plan, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'))
+    needs: [runner-scope, mac-route]
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
       contents: read
     env:
-      TESTS: ${{ format(' {0} ', needs.plan.outputs.tests) }}
+      TESTS: ${{ format(' {0} ', needs.runner-scope.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -894,35 +1039,35 @@ jobs:
           phase: setup
       # A fresh runner's CoreSimulatorService can take longer than a test's 30 s to answer its
       # first connection (#110): start it now, in the background, so it is up by the tests.
-      - if: needs.plan.outputs.lint == 'true' && runner.environment != 'self-hosted'
+      - if: needs.runner-scope.outputs.lint == 'true' && runner.environment != 'self-hosted'
         run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - if: (needs.plan.outputs.lint == 'true' || needs.plan.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
+      - if: (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-      - if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true'
+      - if: needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - name: Wait for the simulator service
-        if: needs.plan.outputs.lint == 'true'
+        if: needs.runner-scope.outputs.lint == 'true'
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null
       # simee-rtc's MediaMTX tests (Apple's DTLS backend; post-merge-mediamtx.yml runs them on Linux):
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
-        if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.streaming_mac == 'true'
+        if: needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true'
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
       - name: Test the crates with macOS-specific code
-        if: needs.plan.outputs.lint == 'true'
+        if: needs.runner-scope.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           EVENT: ${{ github.event_name }}
@@ -972,17 +1117,17 @@ jobs:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list
       # above so another crate's flaky test can't stop them, nor they it.
-      - if: needs.plan.outputs.streaming_mac == 'true'
+      - if: needs.runner-scope.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
-      - if: needs.plan.outputs.streaming_mac == 'true'
+      - if: needs.runner-scope.outputs.streaming_mac == 'true'
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
           SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
-      - if: ${{ !cancelled() && needs.plan.outputs.streaming_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.streaming_mac == 'true' }}
         run: scripts/ci/flaky-report.sh
-      - if: ${{ !cancelled() && needs.plan.outputs.streaming_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.streaming_mac == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whep-macos
@@ -991,24 +1136,24 @@ jobs:
       # The native lints (the `macos-lint` action), about a minute: they run even when a test above
       # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
       # pull request's runs in `mac-cross-lint` on Linux.
-      - if: ${{ !cancelled() && needs.plan.outputs.lint == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
-      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
-      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
-      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
-      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
       # The on-device iOS projects (ondevice/ios, #2453, #2455): xcodegen, then build-for-testing for
       # the simulator: the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
@@ -1017,7 +1162,7 @@ jobs:
       # explicit DEVELOPER_DIR wins). A step of this job, not a job of its own, so a pull request
       # still runs one macOS job; the Android half is the Linux `ondevice-android` job.
       - name: On-device iOS build
-        if: ${{ !cancelled() && needs.plan.outputs.ondevice == 'true' }}
+        if: ${{ !cancelled() && needs.runner-scope.outputs.ondevice == 'true' }}
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
           . scripts/xcode-env.sh
@@ -1058,8 +1203,7 @@ jobs:
   # message and `simee`'s version. Nightly and manual runs only: a pull request's one macOS job is
   # `lint-test`, and Intel-only breakage is rare enough to catch the next morning.
   lint-intel:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-intel,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch') && needs.plan.outputs.lint == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-intel,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'))
     runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
@@ -1079,15 +1223,14 @@ jobs:
       # a device or the hypervisor, so they run here as they are (#240). Not a new macOS job.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
       # The desktop (its own workspace) builds for Intel too; `lint-test` builds it on Apple silicon.
       # Cold too: its entry was 769 MB, enough to push the repository's cache past 8 GB (#1977),
-      # for a build that runs only when a change reaches the desktop (13 min cold, 2 min warm).
-      - if: needs.plan.outputs.desktop == 'true'
-        run: cd desktop && cargo build --locked --profile ci
+      # for a build that runs on every nightly and manual run, which scope everything (13 min cold, 2 min warm).
+      - run: cd desktop && cargo build --locked --profile ci
       - name: The binaries run, and emu says it can't boot here
         run: |
           target/ci/simee --version
@@ -1103,8 +1246,7 @@ jobs:
   # Always hosted, and builds cold: no rust-cache step (release artifacts share nothing with the `ci`
   # profile, 3 of 3 recent nightlies missed the entry, and its save cost about 20 s).
   emu-release:
-    needs: plan
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',emu-release,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch') && needs.plan.outputs.emu == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',emu-release,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'))
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
@@ -1155,9 +1297,46 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
 
+  # What a pull request does to the four Cargo.lock files (#4105), from lock-rules, which reads two
+  # lockfiles and compiles nothing: a changed checksum under an unchanged version fails; a crate in
+  # more versions or from a new source warns; every crate that came, went or changed version is
+  # listed. `stale` fails when desktop/Cargo.lock no longer matches what the root crates need.
+  # Pull requests only, and only when the change touches a lockfile (its first step looks, #4218).
+  lock-rules:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit, and the main it was merged into
+      # The checkout is the pull request's merge commit, so HEAD^1 is the base it merges into.
+      - id: locks
+        run: |
+          locks=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            [ -n "$(git diff --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock)" ]; then
+            locks=true
+          fi
+          echo "locks=$locks" >> "$GITHUB_OUTPUT"
+      # The release tarball, checked against the release's SHA-256 (its `.sha256` asset).
+      - name: lock-rules
+        if: steps.locks.outputs.locks == 'true'
+        env:
+          VERSION: 0.5.1
+          SHA256: ca8f4272f9975f0fc5211da7e0541620d40ee366d385a8897f75157799539d74
+        run: |
+          archive="lock-rules-x86_64-unknown-linux-musl-v$VERSION.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/tinkworks/lock-rules/releases/download/v$VERSION/$archive"
+          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" lock-rules
+          "$RUNNER_TEMP/lock-rules" --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          "$RUNNER_TEMP/lock-rules" stale --lock desktop/Cargo.lock --with Cargo.lock --github
+
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
-  # canceled (a failed `plan` fails it too, though the jobs after it show as skipped). It also runs
+  # canceled (a failed `runner-scope` fails it too, though the jobs after it show as skipped). It also runs
   # the advisory lost-runner check once `lint-test` is done (a job can't check itself, and a
   # `lint-test` step can't run when its runner is the one that went away). The post-merge
   # workflows (post-merge-*.yml, mcp-conformance.yml, software-mode.yml, website.yml:
@@ -1165,7 +1344,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, checks, lock-rules, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1229,13 +1408,13 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
-      # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
+      # A skipped `lint-test` passes only when `runner-scope` said no macOS job was needed: a push to
       # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
       # these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') || github.event_name == 'push' && needs.plan.outputs.push_mac == 'true' }}
+          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') || github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true' }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
