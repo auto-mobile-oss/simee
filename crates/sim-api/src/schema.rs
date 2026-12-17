@@ -257,6 +257,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_s" if method == "session_open" => Int,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
+        // session_open's artifact directory (#4283): {dir, capture?}.
+        "artifacts" if method == "session_open" => Obj,
         "session" if method == "session_close" => Str,
         "all" if method == "sessions" => Bool,
         // sdk_request (#3338): its object payload, a deadline in ms, one of the app's processes.

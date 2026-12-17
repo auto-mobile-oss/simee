@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::admission::Code;
+use sim_core::broker::artifacts;
 use sim_core::broker::pool::{Platform as PoolPlatform, Verdict};
 use sim_core::broker::provider::{Health, Providers, Reservation};
 use sim_core::broker::receipt::{
@@ -88,6 +89,9 @@ struct Record {
     /// Set when a provider hosts the device (#4122); absent in every record written before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remote: Option<Remote>,
+    /// The artifact directory `session_open` named (#4283); absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    artifacts: Option<artifacts::Config>,
 }
 
 /// The provider and reservation behind a hosted device.
@@ -265,6 +269,26 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
 }
 
 fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
+    // The directory is checked before anything is leased: a bad one opens nothing.
+    let config = match p.get("artifacts") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let c = artifacts::Config::from_json(v).map_err(|e| refuse(Code::InvalidRequirement, e))?;
+            std::fs::create_dir_all(&c.dir)
+                .map_err(|e| refuse(Code::InvalidRequirement, format!("can't create {}: {e}", c.dir.display())))?;
+            Some(c)
+        }
+    };
+    let mut out = open_session(t, state, providers, p, now_ms)?;
+    if let Some(c) = config {
+        let session = out["session"].as_str().unwrap_or_default().to_owned();
+        Store::new(state).update(|rs| rs.iter_mut().find(|r| r.session == session).map(|r| r.artifacts = Some(c.clone())))?;
+        out["artifacts"] = json!({"dir": c.dir, "capture": c.capture});
+    }
+    Ok(out)
+}
+
+fn open_session(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let store = Store::new(state);
     recover(t, &store, providers, now_ms)?;
     let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
@@ -341,6 +365,7 @@ fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p
             expires_at_ms: now_ms + ttl_s * 1000,
             receipt,
             remote: None,
+            artifacts: None,
         };
         store.update(|rs| rs.push(record.clone()))?;
         return Ok(record_json(&record));
@@ -413,6 +438,7 @@ fn open_remote(
             release: None,
         },
         remote: Some(Remote { provider: name.to_owned(), reservation, available: true }),
+        artifacts: None,
     };
     store.update(|rs| rs.push(record.clone()))?;
     Ok(record_json(&record))
@@ -513,6 +539,21 @@ fn finish(
     })?;
     let closed = closed.ok_or_else(|| format!("session `{session}` vanished from the store"))?;
     let mut out = record_json(&closed);
+    if let Some(c) = &closed.artifacts {
+        out["artifacts"] = match artifacts::build(
+            &c.dir,
+            session,
+            &closed.device,
+            record.receipt.acquisition.as_ref().map_or(0, |a| a.started_at_ms),
+            now_ms,
+            Vec::new(),
+        )
+        .and_then(|m| artifacts::write(&c.dir, &m).map(|path| (m, path)))
+        {
+            Ok((m, path)) => json!({"dir": c.dir, "manifest": path, "files": m.files.len()}),
+            Err(e) => json!({"dir": c.dir, "error": e}),
+        };
+    }
     out["released"] = json!(released);
     out["reset"] = json!(record.remote.is_none() && reset.is_ok());
     out["close_reason"] = json!(outcome);
