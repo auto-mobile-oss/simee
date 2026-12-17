@@ -286,24 +286,36 @@ pub fn serve(backend: Arc<dyn Backend>, config: Config) -> io::Result<()> {
 pub fn serve_with(backend: Arc<dyn Backend>, config: Config, listening: impl FnOnce(&Running) -> io::Result<()>) -> io::Result<()> {
     let running = start(backend, config)?;
     let scheme = if running.tls_fingerprint().is_some() { "https" } else { "http" };
-    eprintln!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr());
+    sim_core::serve_log::info("sim_mcp", &format!("simee mcp: listening on {scheme}://{}{ENDPOINT}", running.addr()));
     match running.tls_fingerprint() {
         Some(fingerprint) => {
-            eprintln!("simee mcp: Streamable HTTP over TLS 1.3 on https://{}{ENDPOINT}", running.addr());
+            sim_core::serve_log::info(
+                "sim_mcp",
+                &format!("simee mcp: Streamable HTTP over TLS 1.3 on https://{}{ENDPOINT}", running.addr()),
+            );
             if let Some(cert) = running.tls_certificate() {
-                eprintln!("simee mcp: certificate {} (give clients this file, or pin the fingerprint below)", cert.display());
+                sim_core::serve_log::info(
+                    "sim_mcp",
+                    &format!("simee mcp: certificate {} (give clients this file, or pin the fingerprint below)", cert.display()),
+                );
             }
-            eprintln!("simee mcp: certificate SHA-256 fingerprint {fingerprint}");
+            sim_core::serve_log::info("sim_mcp", &format!("simee mcp: certificate SHA-256 fingerprint {fingerprint}"));
         }
-        None => eprintln!("simee mcp: Streamable HTTP on http://{}{ENDPOINT}", running.addr()),
+        None => sim_core::serve_log::info("sim_mcp", &format!("simee mcp: Streamable HTTP on http://{}{ENDPOINT}", running.addr())),
     }
     match running.token_file() {
-        Some(path) => eprintln!("simee mcp: bearer tokens from {} (send `Authorization: Bearer <token>`)", path.display()),
+        Some(path) => sim_core::serve_log::info(
+            "sim_mcp",
+            &format!("simee mcp: bearer tokens from {} (send `Authorization: Bearer <token>`)", path.display()),
+        ),
         None if running.oauth_metadata_url().is_some() => {}
-        None => eprintln!("simee mcp: no authentication (--no-auth): any local user or process can drive the devices"),
+        None => sim_core::serve_log::info(
+            "sim_mcp",
+            "simee mcp: no authentication (--no-auth): any local user or process can drive the devices",
+        ),
     }
     if let Some(url) = running.oauth_metadata_url() {
-        eprintln!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}");
+        sim_core::serve_log::info("sim_mcp", &format!("simee mcp: OAuth access tokens accepted; protected resource metadata at {url}"));
     }
     listening(&running)?;
     running.wait();
@@ -423,7 +435,7 @@ impl Drop for Running {
             let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(500));
         };
         if !stop_accepting(accept, wake, STOP_LIMIT) {
-            eprintln!("simee mcp: the accept loop did not stop within {STOP_LIMIT:?}; leaving it");
+            sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: the accept loop did not stop within {STOP_LIMIT:?}; leaving it"));
         }
     }
 }
@@ -574,7 +586,10 @@ pub fn ensure_token_file(path: &Path) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(path)?;
     file.write_all(format!("{}\n", random_hex(32)?).as_bytes())?;
-    eprintln!("simee mcp: wrote a new bearer token to {} (give it to clients as `Authorization: Bearer <token>`)", path.display());
+    sim_core::serve_log::info(
+        "sim_mcp",
+        &format!("simee mcp: wrote a new bearer token to {} (give it to clients as `Authorization: Bearer <token>`)", path.display()),
+    );
     Ok(())
 }
 
@@ -695,7 +710,7 @@ impl Tokens {
             Err(e) => {
                 let error = e.to_string();
                 if state.error.as_ref() != Some(&error) {
-                    eprintln!("simee mcp: {error}; refusing every request until it is fixed");
+                    sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: {error}; refusing every request until it is fixed"));
                     state.error = Some(error);
                 }
                 Vec::new()
@@ -1272,7 +1287,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
             Ok(stream) => stream,
             Err(e) => {
                 // Out of descriptors, say: don't spin.
-                eprintln!("simee mcp: accept: {e}");
+                sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: accept: {e}"));
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
@@ -1296,7 +1311,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener) {
             drop(slot);
         });
         if let Err(e) = spawned {
-            eprintln!("simee mcp: cannot start a connection thread: {e}");
+            sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: cannot start a connection thread: {e}"));
         }
     }
 }

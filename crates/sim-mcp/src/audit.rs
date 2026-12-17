@@ -185,7 +185,10 @@ impl AuditLog {
         if let Err(e) = writer.append(line.as_bytes()) {
             writer.failures += 1;
             if writer.failures % 100 == 1 {
-                eprintln!("simee mcp: cannot write the audit log {}: {e}", writer.config.path.display());
+                sim_core::serve_log::warn(
+                    "sim_mcp",
+                    &format!("simee mcp: cannot write the audit log {}: {e}", writer.config.path.display()),
+                );
             }
         }
     }

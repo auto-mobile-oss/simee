@@ -4325,7 +4325,7 @@ fn remember_home(s: &mut Session, method: &str, made: &Value, set: &Result<Optio
 /// Says on stderr that a home could not be recorded, so the inventory's missing home has a cause.
 fn note_unrecorded(r: std::io::Result<()>) {
     if let Some(m) = unrecorded_message(&r) {
-        eprintln!("{m}");
+        sim_core::serve_log::warn("sim_api", &m);
     }
 }
 
@@ -4615,7 +4615,7 @@ fn progress(method: &str, step: &Step) {
     if step.started == 0 {
         let line =
             format!("{method}: {} waiting at {} s, admission {}: {}", step.waiting, step.at_s, verdict_name(step.verdict), step.reason);
-        eprintln!("simee: {line}");
+        sim_core::serve_log::info("sim_api", &format!("simee: {line}"));
         call_progress(&line);
     }
 }

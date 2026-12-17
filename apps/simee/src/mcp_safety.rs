@@ -94,8 +94,8 @@ impl McpSafety {
     pub fn install(&self) -> Result<()> {
         let safety = Safety::new(self.policy()?, self.audit()?);
         match safety.audit_path() {
-            Some(path) => eprintln!("simee mcp: audit log {}", path.display()),
-            None => eprintln!("simee mcp: no audit log (--no-audit-log)"),
+            Some(path) => sim_core::serve_log::info("simee::mcp", &format!("simee mcp: audit log {}", path.display())),
+            None => sim_core::serve_log::info("simee::mcp", "simee mcp: no audit log (--no-audit-log)"),
         }
         Safety::install(safety).map_err(anyhow::Error::msg)
     }

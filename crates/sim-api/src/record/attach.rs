@@ -340,7 +340,7 @@ pub(crate) fn auto_attach(perf_root: &Path, m: &perf_record::Manifest) {
         let request =
             Request { kind: kind.to_owned(), name: None, t0: None, t1: None, source: Source::Record(artifact, Box::new(m.clone())) };
         if let Err(e) = attach(&store, &m.device, &rec, request) {
-            eprintln!("simee: attaching record {} to recording {}: {e}", m.id, rec.id);
+            sim_core::serve_log::warn("sim_api", &format!("simee: attaching record {} to recording {}: {e}", m.id, rec.id));
         }
     }
 }
