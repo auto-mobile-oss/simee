@@ -10,14 +10,14 @@ for both is to match the stock tools exactly and then exceed them.
 
 - New dependencies go in root `[workspace.dependencies]` with `default-features = false` and only
   the features used; crates reference them with `{ workspace = true }`.
-- `unsafe` lives only in `crates/sim-coresim` (the Objective-C / IOSurface / VideoToolbox boundary),
-  `crates/emu-hvf` (Hypervisor.framework, guest RAM, shared file maps, and `host`: the host syscalls std and rustix don't wrap, such as thread QoS and `_exit`), `crates/emu-kvm` (Linux KVM), `crates/emu-whpx` (the Windows Hypervisor Platform), `crates/emu-gfxstream` (the renderer), `crates/sim-winpipe` (Windows named-pipe identity and access lists, Ctrl+Break to a child's process group, private directories' access lists, Job Objects),
-  `apps/emu`'s `shutdown_signals` (signal masks) and `host_windows.rs` (the console control handler), `crates/sim-encode`'s `src/openh264.rs` (one OpenH264
-  `SetOption` call: a runtime bitrate change), `crates/sim-hostclock` (on macOS, one call each: `clock_gettime(CLOCK_UPTIME_RAW)` for the uptime clock, `clock_gettime(CLOCK_MONOTONIC_RAW)` for the continuous clock, and `mach_timebase_info`), `crates/emu-sparse`'s `src/macos.rs` (two
-  calls: `fcntl(F_PUNCHHOLE)` and `getattrlist` for a file's private size) and `src/windows.rs` (`DeviceIoControl` and `GetFileInformationByHandleEx`: `FSCTL_SET_SPARSE`, `FSCTL_SET_ZERO_DATA` and `FILE_STANDARD_INFO`'s allocation size; Linux punches holes through rustix's safe `fallocate`), `desktop/src/surface.rs` (the zero-copy
-  bridge), `desktop/src/app_id.rs` (one Windows shell call: the AppUserModelID) and `crates/sim-camera`'s `avf.rs` (AVFoundation capture), `mf.rs` (Windows Media Foundation capture, device notifications and the camera privacy keys: COM and registry calls) and `v4l2.rs` (Linux V4L2
-  ioctls). Every `unsafe` block carries a `// SAFETY:` comment
-  (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it.
+- `unsafe` lives only where `repo-rules.toml`'s `unsafe` rule allows it, each entry with its reason (the Objective-C / IOSurface /
+  VideoToolbox boundary, the hypervisor crates, the renderer, Windows pipes, a few platform syscalls, camera capture). Add a place there, with its reason, never here.
+  Every `unsafe` block carries a `// SAFETY:` comment (`clippy::undocumented_unsafe_blocks` is denied or warned there). Everything else forbids it,
+  and a crate outside the rule's `own-lints` list uses `[lints] workspace = true`.
+- `repo-rules.toml` holds the rules a machine can read: where `unsafe` may live, the toolchain, Rune `rev`s and tool versions that must agree
+  (CI's `cargo-nextest`, `cargo-llvm-cov`, shellcheck, shfmt, actionlint and typos against `scripts/cloud-env-setup.sh`), and that every
+  `tool:` CI installs has a version. `scripts/repo-rules.sh` runs it (pinned binary, SHA-256 checked; CI's `checks` job, `scripts/check.sh` and
+  `cargo xtask check`, which skips it on Windows: no build there). Bump a tool in every place its rule names, in one change.
 - Private service APIs are reached by selector/symbol lookup at runtime and checked with
   `respondsToSelector:` / `dlsym` first, so a missing API is an `Error::Unavailable`, never a crash.
   Objects returned by I/O ports are remote proxies: call them through `rt::send_*` helpers, not

@@ -331,7 +331,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 22] = [
+pub const SHARED_LABELS: [&str; 23] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -345,6 +345,7 @@ pub const SHARED_LABELS: [&str; 22] = [
     "rustdoc (private items)",
     "macOS test list",
     "crate maps",
+    "repo rules",
     "fixture provenance",
     "python client",
     "clippy (transcribe)",
@@ -480,6 +481,13 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("crate maps", "python3", &["scripts/check-map.py"]));
     } else {
         steps.push(skip("crate maps", "python3 not installed"));
+    }
+    if host.os == "windows" {
+        steps.push(skip("repo rules", "repo-rules has no Windows build; CI's checks job runs it"));
+    } else if have.bash {
+        steps.push(step("repo rules", "bash", &["scripts/repo-rules.sh"]));
+    } else {
+        steps.push(skip("repo rules", "bash not installed"));
     }
     if have.python {
         steps.push(step("fixture provenance", "python3", &["-I", "scripts/check-fixture-provenance.py"]));
@@ -1249,6 +1257,18 @@ mod tests {
             let linux = plan(Mode::Quick, &linux(), &have, &[]);
             assert!(!labels(&linux).contains(&"xtask tests"), "only Windows has the extra step");
         }
+    }
+
+    #[test]
+    fn repo_rules_run_where_there_is_a_build_and_say_so_where_there_is_none() {
+        let files = files(&["crates/sim-core/src/lib.rs"]);
+        let ran = |host: &Host, have: &Tools| {
+            plan(Mode::Changed, host, have, &files).into_iter().find(|s| labels(std::slice::from_ref(s)).contains(&"repo rules"))
+        };
+        let steps = ran(&linux(), &all_tools());
+        assert!(matches!(&steps, Some(Planned::Run(s)) if s.program == "bash" && s.args == ["scripts/repo-rules.sh"]));
+        let windows_have = Tools { bash: true, ..all_tools() };
+        assert!(matches!(ran(&windows(), &windows_have), Some(Planned::Skip { why, .. }) if why.contains("no Windows build")));
     }
 
     #[test]
