@@ -226,9 +226,11 @@ mod tests {
 
     #[test]
     fn config_parses_and_dedups() {
-        let c = Config::from_json(&json!({"dir": "/tmp/a", "capture": ["crashes", "logs", "crashes"]})).unwrap();
+        // An absolute path on every host (`/tmp/a` has no drive on Windows).
+        let dir = std::env::temp_dir().join("a");
+        let c = Config::from_json(&json!({"dir": dir, "capture": ["crashes", "logs", "crashes"]})).unwrap();
         assert_eq!(c.capture, [Capture::Crashes, Capture::Logs]);
-        assert_eq!(Config::from_json(&json!({"dir": "/tmp/a"})).unwrap().capture, []);
+        assert_eq!(Config::from_json(&json!({"dir": dir})).unwrap().capture, []);
     }
 
     #[test]
