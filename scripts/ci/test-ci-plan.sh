@@ -18,7 +18,7 @@ check() {
   fi
 }
 # plan EVENT DISPATCH_JOBS OUTPUTS-JSON: the plan's JSON.
-plan() { EVENT=$1 DISPATCH_JOBS=$2 STEP_OUTPUTS=$3 bash "$script" | sed 's/^plan=//'; }
+plan() { GITHUB_OUTPUT= EVENT=$1 DISPATCH_JOBS=$2 STEP_OUTPUTS=$3 bash "$script" | sed 's/^plan=//'; }
 run() { jq -r --arg j "$2" '.checks[$j] | if . == null then "missing" else .run end' <<<"$1"; }
 expect() { # NAME PLAN JOB WANT
   local got
