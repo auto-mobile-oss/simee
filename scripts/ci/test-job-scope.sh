@@ -21,7 +21,7 @@ bad() {
 }
 check() { if [[ $2 == ok ]]; then ok "$1"; else bad "$1: $2"; fi; }
 
-jobs=(linux linux-lint linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint wasm)
+jobs=(linux linux-lint linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm)
 
 # 1. The table: name, then the paths a pull request changed.
 table=(
@@ -53,6 +53,7 @@ old = {  # the conditions the jobs carried while they needed `plan`
     "linux": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
     "ondevice-android": s["ondevice"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
+    "windows-cross-lint": s["lint"] == "true",
     "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t,
 }
 print("run=%s" % str(old[job]).lower())
