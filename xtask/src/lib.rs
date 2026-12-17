@@ -146,10 +146,19 @@ pub struct Host {
     /// [`NEUTRAL_ELSEWHERE_VAR`] is `1`: fmt and both lockfile checks, which come out the same on
     /// every host, run in another job (windows.yml sets it; ci.yml's `checks` runs them).
     pub neutral_elsewhere: bool,
+    /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy runs in another job of the same
+    /// workflow (windows.yml's `windows-openh264` on pull requests).
+    pub clippy_elsewhere: bool,
 }
 
 /// Set to `1` by a CI job whose workflow runs fmt and both lockfile checks in another job.
 pub const NEUTRAL_ELSEWHERE_VAR: &str = "SIMEE_CHECK_NEUTRAL_ELSEWHERE";
+
+/// Set to `1` by a CI job whose workflow runs the workspace's clippy in another job.
+pub const CLIPPY_ELSEWHERE_VAR: &str = "SIMEE_CHECK_CLIPPY_ELSEWHERE";
+
+/// What the skipped clippy step says.
+const CLIPPY_SKIP: &str = "another job of this workflow runs it (SIMEE_CHECK_CLIPPY_ELSEWHERE)";
 
 /// What a skipped platform-neutral step says.
 const NEUTRAL_SKIP: &str = "CI's checks job runs it on every pull request (SIMEE_CHECK_NEUTRAL_ELSEWHERE)";
@@ -160,6 +169,7 @@ impl Host {
             os: std::env::consts::OS.to_owned(),
             is_ci: std::env::var_os("GITHUB_ACTIONS").is_some(),
             neutral_elsewhere: neutral_elsewhere(std::env::var_os(NEUTRAL_ELSEWHERE_VAR)),
+            clippy_elsewhere: neutral_elsewhere(std::env::var_os(CLIPPY_ELSEWHERE_VAR)),
         }
     }
 }
@@ -457,7 +467,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
             steps.push(skip(&label, &format!("rustup target add {WASM_TARGET}")));
         }
     }
-    steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+    if host.clippy_elsewhere {
+        steps.push(skip("clippy", CLIPPY_SKIP));
+    } else {
+        steps.push(step("clippy", "cargo", &["clippy", "--all-targets", "--quiet", "--", "-D", "warnings"]));
+    }
     if host.os == "windows" {
         for label in ["rustdoc", "rustdoc (private items)"] {
             steps.push(skip(label, "CI documents the workspace on Linux; Windows builds Android devices only"));
@@ -960,19 +974,19 @@ mod tests {
     use super::*;
 
     fn linux() -> Host {
-        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
     }
 
     fn windows() -> Host {
-        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
     }
 
     fn mac_host() -> Host {
-        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false }
+        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
     }
 
     fn in_ci(os: &str) -> Host {
-        Host { os: os.into(), is_ci: true, neutral_elsewhere: false }
+        Host { os: os.into(), is_ci: true, neutral_elsewhere: false, clippy_elsewhere: false }
     }
 
     /// #2921: the Windows job's second, cold, unoptimized run of the desktop suite took 44 minutes.
@@ -1035,6 +1049,23 @@ mod tests {
         for label in ["fmt", "desktop lockfile", "website lockfile"] {
             assert!(default_ran.contains(&label), "without the variable {label} runs");
         }
+    }
+
+    /// windows.yml sets SIMEE_CHECK_CLIPPY_ELSEWHERE on pull requests: `windows-openh264` runs the
+    /// workspace's clippy there, so `windows` skips it and says why; the tests still run.
+    #[test]
+    fn clippy_elsewhere_skips_only_clippy() {
+        let elsewhere = Host { clippy_elsewhere: true, ..in_ci("windows") };
+        let steps = plan(Mode::All, &elsewhere, &all_tools(), &[]);
+        let ran: Vec<&str> = steps.iter().filter_map(|s| if let Planned::Run(s) = s { Some(s.label.as_str()) } else { None }).collect();
+        assert!(!ran.contains(&"clippy"), "clippy ran");
+        assert!(
+            steps.iter().any(|s| matches!(s, Planned::Skip { label, why } if label == "clippy" && why.contains("CLIPPY_ELSEWHERE"))),
+            "clippy names why"
+        );
+        assert!(ran.contains(&"tests") && ran.contains(&"fmt"), "the rest still runs");
+        let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
+        assert!(default_steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy")), "default runs clippy");
     }
 
     fn all_tools() -> Tools {

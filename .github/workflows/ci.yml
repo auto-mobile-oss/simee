@@ -706,6 +706,9 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
           SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
+          # Pull requests: `windows-openh264` runs this clippy beside the tests (63-101 s off this
+          # job's serial path, #3981). Main keeps it here: this job's cache entry needs the check builds.
+          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
 
   # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain, off in the
   # workspace checks (`--no-default-features`), linted and tested here. Beside `windows`, not in
@@ -750,6 +753,12 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
       # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
+      # The workspace's clippy, as `windows` runs it on main: `windows` skips it on pull requests
+      # (SIMEE_CHECK_CLIPPY_ELSEWHERE, #3981), so it is not the last check to finish.
+      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
         env:
