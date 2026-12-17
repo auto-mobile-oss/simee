@@ -796,12 +796,20 @@ the merge base; CI still checks them all. Never reformat the tree to a newer shf
 | [typos](https://github.com/crate-ci/typos) | misspellings in code, docs and file names (`typos -w` fixes them) | `_typos.toml` |
 | [actionlint](https://github.com/rhysd/actionlint) | the workflows, with shellcheck over their `run:` blocks | none |
 | [yamllint](https://yamllint.readthedocs.io) | every YAML file | `.yamllint.yml` |
+| [repo-rules](https://github.com/tinkworks/repo-rules) (`scripts/repo-rules.sh`) | `repo-rules.toml`: `unsafe` only in the places its `unsafe` rule lists, no crate with its own lint table outside `own-lints`, the toolchain, Rune `rev`s, and shellcheck, shfmt, actionlint, typos, cargo-nextest and cargo-llvm-cov versions equal in `ci.yml`, the other workflows and `scripts/cloud-env-setup.sh`, every `tool:` CI installs with a `@version`; about a second, nothing compiled | `repo-rules.toml` |
 | provenance (`scripts/check-fixture-provenance.py`) | every directory under a `testdata/` or `fixtures/` has a `provenance.jsonc` (device, OS, command, date) here or above it, except those in `scripts/check-fixture-provenance-baseline.txt`, which only shrinks; `scripts/capture-fixture.py --device <serial> --dest <dir> -- '<adb shell command>'` captures a new fixture with its record, scrubbing serials, emails, account names and host user names | the baseline |
 
 On macOS: `brew install shellcheck shfmt lychee typos-cli actionlint yamllint`. CI installs pinned
 versions in `.github/workflows/ci.yml`'s `checks` job; bump them there. shellcheck is 0.12.0
 (its release tarball, SHA-256 checked, the version Homebrew ships; `scripts/cloud-env-setup.sh` installs the
 same one). 0.12 added SC2337, so an older local shellcheck won't flag what CI does.
+
+repo-rules is a pinned binary (version and per-platform SHA-256 in `scripts/repo-rules.sh`, downloaded
+once into `target/tools/`), not a package: it has Linux and Apple silicon builds, none for Windows, where
+`cargo xtask check` skips the step and says so. Not yet: `brew install xcodegen` in the on-device iOS job is
+unpinned (Homebrew can't pin one; it runs only when the Mac lacks it), a crate with no `[lints]` table at all
+isn't seen (the rules read text, not the manifest's meaning), and the 85% coverage floor has no `ratchet` rule yet.
+"Every crate has a MAP.md" stays with `scripts/check-map.py`: repo-rules has no rule that a file exists.
 
 Fix what a linter reports rather than silencing it. A word spelled that way on purpose goes in
 `_typos.toml` with the reason; a shellcheck finding that is wrong for one line gets a

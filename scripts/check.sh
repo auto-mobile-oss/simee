@@ -259,6 +259,9 @@ py_lane() {
   step "macOS test list" python3 scripts/ci-scope.py check
   # Every module is named in its crate's MAP.md (AGENTS.md's Map is one line per crate, #1763).
   step "crate maps" python3 scripts/check-map.py
+  # AGENTS.md's machine-checkable rules: where `unsafe` may live, versions that must agree (#4004).
+  # No Windows build of repo-rules: `cargo xtask check` skips it there.
+  step "repo rules" scripts/repo-rules.sh
   # Every fixture directory has a provenance.jsonc, bar the baseline's (#4111).
   step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
   # The Python client against its fake server (#4126).

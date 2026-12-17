@@ -166,6 +166,10 @@ jobs:
       # What the Windows jobs skip (#2789).
       - run: bash scripts/ci/test-windows-scope.sh
       - run: python3 scripts/check-map.py
+      # AGENTS.md's machine-checkable rules (repo-rules.toml): where `unsafe` may live, tool and
+      # toolchain versions that must agree, every installed tool pinned (#4004). About 2 s.
+      - run: scripts/test-repo-rules.sh
+      - run: scripts/repo-rules.sh
       - run: python3 scripts/check-porting-map.py
       # Every test fixture directory has a provenance.jsonc, bar the baseline's (#4111).
       - run: scripts/test-capture-fixture.sh
@@ -188,25 +192,25 @@ jobs:
       # release's SHA-256, so CI and contributors lint with the same one (#2929).
       - name: Install shellcheck
         env:
-          VERSION: 0.12.0
-          SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          SHELLCHECK_VERSION: 0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
         run: |
           txz="$RUNNER_TEMP/shellcheck.tar.xz"
-          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$VERSION/shellcheck-v$VERSION.linux.x86_64.tar.xz"
-          echo "$SHA256  $txz" | sha256sum -c -
+          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          echo "$SHELLCHECK_SHA256  $txz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
-          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$VERSION/shellcheck"
+          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       # actionlint ships no install action: its release tarball, checked against the release's
       # SHA-256.
       - name: Install actionlint
         env:
-          VERSION: 1.7.12
-          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           tgz="$RUNNER_TEMP/actionlint.tar.gz"
-          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$VERSION/actionlint_${VERSION}_linux_amd64.tar.gz"
-          echo "$SHA256  $tgz" | sha256sum -c -
+          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" actionlint
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -383,7 +387,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
@@ -471,7 +475,7 @@ jobs:
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
@@ -530,7 +534,7 @@ jobs:
       # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-llvm-cov,cargo-nextest
+          tool: cargo-llvm-cov@0.9.2,cargo-nextest@0.9.152
       # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
@@ -907,7 +911,7 @@ jobs:
       - if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - name: Wait for the simulator service
         if: needs.plan.outputs.lint == 'true'
         timeout-minutes: 5
@@ -1079,7 +1083,7 @@ jobs:
       # a device or the hypervisor, so they run here as they are (#240). Not a new macOS job.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
-          tool: cargo-nextest
+          tool: cargo-nextest@0.9.152
       - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
