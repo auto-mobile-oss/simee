@@ -71,8 +71,15 @@ pub fn start(addr: &str) -> Result<SocketAddr, String> {
 fn answer(mut s: TcpStream) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut buf = [0u8; 2048];
-    let n = s.read(&mut buf)?;
+    // The whole head, so closing never resets a connection with request bytes unread.
+    let mut buf = [0u8; 8192];
+    let mut n = 0;
+    while n < buf.len() && !buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut buf[n..])? {
+            0 => break,
+            m => n += m,
+        }
+    }
     let head = String::from_utf8_lossy(&buf[..n]);
     let mut first = head.lines().next().unwrap_or("").split(' ');
     let (method, path) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
@@ -82,7 +89,9 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
         ("GET", _) => ("404 Not Found", "text/plain", "only /metrics\n".to_string()),
         _ => ("405 Method Not Allowed", "text/plain", "GET only\n".to_string()),
     };
-    write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    write!(s, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
+    s.flush()?;
+    s.shutdown(std::net::Shutdown::Write)
 }
 
 #[cfg(test)]
