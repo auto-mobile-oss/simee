@@ -1023,7 +1023,9 @@ enum Cmd {
         backend: Option<String>,
     },
     /// Run an AutoMobile plan (a file, or `-` for stdin) on a device and print its record as JSON; exits
-    /// non-zero unless it passed. Each step is a call to the method table (docs/plans.md).
+    /// non-zero unless it passed. Each step is a call to the method table (docs/plans.md). Given a
+    /// directory it runs every plan in it, prints one report, a rerun command per failure on stderr, and
+    /// exits 1 if any plan did not pass or skip.
     PlanRun {
         device: String,
         plan: String,
@@ -1036,6 +1038,31 @@ enum Cmd {
         /// Name the run, so `plan-cancel` can stop it from another terminal.
         #[arg(long)]
         run: Option<String>,
+        /// A directory: also run the plans in its subdirectories.
+        #[arg(long)]
+        recursive: bool,
+        /// A directory: only the plans whose path below it contains this text.
+        #[arg(long)]
+        filter: Option<String>,
+        /// A directory: stop at the first plan that fails; the rest are reported `not_run`.
+        #[arg(long)]
+        fail_fast: bool,
+        /// A directory: also write the report as JSON lines to this file (for CI to keep).
+        #[arg(long, value_name = "FILE")]
+        report: Option<String>,
+        /// A directory: name the suite; its plans' runs are `<suite>_001`, `<suite>_002`, ...
+        #[arg(long)]
+        suite: Option<String>,
+    },
+    /// The plans `plan-run <directory>` would run, in order, with each one's name and step count, as JSON.
+    PlanList {
+        dir: String,
+        /// Include the subdirectories.
+        #[arg(long)]
+        recursive: bool,
+        /// Only the plans whose path below the directory contains this text.
+        #[arg(long)]
+        filter: Option<String>,
     },
     /// A plan run's record as JSON: `running`, `passed`, `failed`, `canceled` or `interrupted`.
     PlanStatus { run: String },
@@ -3915,7 +3942,41 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_info", params)?)?)?
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, run } => {
+        Cmd::PlanList { dir, recursive, filter } => {
+            let dir = std::fs::canonicalize(&dir).map_err(|e| anyhow::anyhow!("{dir}: {e}"))?;
+            let p = json!({"dir": dir, "recursive": recursive, "filter": filter});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_list", p)?)?)?
+        }
+        Cmd::PlanRun { device, plan, params, no_screenshots, run, recursive, filter, fail_fast, report, suite }
+            if plan != "-" && std::path::Path::new(&plan).is_dir() =>
+        {
+            if run.is_some() {
+                anyhow::bail!("--run names one plan's run; name a directory's suite with --suite");
+            }
+            let mut values = serde_json::Map::new();
+            for kv in &params {
+                let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
+                values.insert(k.to_owned(), json!(v));
+            }
+            let dir = std::fs::canonicalize(&plan)?;
+            let mut p = json!({"device": device, "dir": dir, "params": values, "recursive": recursive, "fail_fast": fail_fast});
+            if no_screenshots {
+                p["screenshots"] = json!("never");
+            }
+            for (key, v) in [("filter", filter), ("suite", suite)] {
+                if let Some(v) = v {
+                    p[key] = json!(v);
+                }
+            }
+            if let Some(f) = report {
+                // The API takes an absolute path; the call is made from this directory.
+                p["report"] = json!(std::path::absolute(&f).map_err(|e| anyhow::anyhow!("{f}: {e}"))?);
+            }
+            let r = call("plan_suite", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            plan_suite_exit(&r)?;
+        }
+        Cmd::PlanRun { device, plan, params, no_screenshots, run, .. } => {
             let mut values = serde_json::Map::new();
             for kv in &params {
                 let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
@@ -5234,6 +5295,27 @@ fn plan_run_exit(r: &Value) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// How `plan-run <directory>` ends: the rerun command of each plan that didn't pass goes to stderr,
+/// and any failure is an error (exit 1); passed and skipped plans are none.
+fn plan_suite_exit(r: &Value) -> anyhow::Result<()> {
+    let n = |k: &str| r[k].as_u64().unwrap_or(0);
+    for cmd in r["reruns"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        eprintln!("rerun: {cmd}");
+    }
+    if r["status"] == "passed" {
+        eprintln!("{} plans: {} passed, {} skipped", n("total"), n("passed"), n("skipped"));
+        return Ok(());
+    }
+    anyhow::bail!(
+        "{} of {} plans did not pass ({} failed, {} errors, {} not run)",
+        n("total") - n("passed") - n("skipped"),
+        n("total"),
+        n("failed"),
+        n("errors"),
+        n("not_run")
+    )
+}
+
 fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
@@ -5888,6 +5970,16 @@ mod tests {
         assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
         assert_eq!(super::boot_timeout(Some(30), false), Some(30));
         assert_eq!(super::boot_timeout(Some(30), true), Some(30));
+    }
+
+    #[test]
+    fn plan_suite_exits_zero_when_all_pass_or_skip_and_one_when_any_fails() {
+        let ok = json!({"status": "passed", "total": 3, "passed": 2, "skipped": 1});
+        assert!(super::plan_suite_exit(&ok).is_ok());
+        let bad = json!({"status": "failed", "total": 4, "passed": 1, "skipped": 1, "failed": 1, "errors": 0, "not_run": 1,
+            "reruns": ["simee plan-run A1 /p/b.yaml"]});
+        let e = super::plan_suite_exit(&bad).unwrap_err();
+        assert_eq!(e.to_string(), "2 of 4 plans did not pass (1 failed, 0 errors, 1 not run)");
     }
 
     #[test]

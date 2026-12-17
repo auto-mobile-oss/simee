@@ -196,6 +196,8 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "sdk_capabilities",
     // Each step is a call that declares its own support (#3339).
     "plan_run",
+    "plan_suite",
+    "plan_list",
     "plan_status",
     "plan_cancel",
     // Pools hold simulators and emulators only; the pool runner names no physical device (#3435).
@@ -562,6 +564,8 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "screen_compare",
     "gym_check",
     "plan_run",
+    "plan_suite",
+    "plan_list",
     "plan_status",
     "plan_cancel",
     "sdk_capabilities",

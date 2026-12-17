@@ -64,9 +64,15 @@ pub(crate) trait Dispatch {
     }
 }
 
-struct Live<'s> {
+pub(crate) struct Live<'s> {
     session: &'s mut Session,
     device: Value,
+}
+
+impl<'s> Live<'s> {
+    pub(crate) fn new(session: &'s mut Session, device: Value) -> Self {
+        Live { session, device }
+    }
 }
 
 impl Dispatch for Live<'_> {
@@ -122,7 +128,7 @@ impl Clock for SystemClock {
     }
 }
 
-fn wall_ms() -> u64 {
+pub(crate) fn wall_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -143,12 +149,12 @@ fn table() -> MutexGuard<'static, Runs> {
 
 // ---- Names and files --------------------------------------------------------------------------
 
-fn plans_dir(state: &Path) -> PathBuf {
+pub(crate) fn plans_dir(state: &Path) -> PathBuf {
     state.join("broker").join("plans")
 }
 
 /// A run id is also a directory name and a metric name: lowercase letters, digits and `_`.
-fn valid_run(id: &str) -> bool {
+pub(crate) fn valid_run(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_RUN_ID && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
@@ -157,7 +163,7 @@ fn new_run_id() -> String {
     format!("plan_{}_{}", wall_ms(), N.fetch_add(1, Ordering::Relaxed))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().ok_or("no parent directory")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = path.with_extension("tmp");
@@ -236,13 +242,13 @@ fn step_status_name(s: StepStatus) -> &'static str {
 
 /// A call's parameters, checked before anything runs.
 pub(crate) struct Request {
-    plan: Plan,
+    pub(crate) plan: Plan,
     run: String,
-    params: std::collections::BTreeMap<String, String>,
+    pub(crate) params: std::collections::BTreeMap<String, String>,
     screenshots: bool,
 }
 
-fn parse_request(p: &Value) -> Result<Request, String> {
+pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
     let plan = match str_param(p, "plan") {
         None => return Err("give `plan`: a plan file's absolute path, or the plan's YAML".into()),
         Some(t) if t.contains('\n') => {

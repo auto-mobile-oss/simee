@@ -1235,6 +1235,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `plan.<run>.step_ms` in the perf store. Not yet: a step naming a plan `device` label, and `lookFor` in a swipe or scroll, fail the step",
     ),
     (
+        "plan_suite",
+        "device, dir, params?, screenshots?(on_failure|never), filter?, recursive?, fail_fast?, suite?, report?, owner?",
+        "Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record \
+         and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with \
+         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params` and `screenshots` \
+         go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
+         with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, \
+         failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, \
+         error?, rerun?}]}: `rerun` is the `simee plan-run` command for a plan that didn't pass, its `secretParameters` left out, and `error` is a plan that \
+         could not be read. The report is also written as JSON lines (a line per plan, then the summary) to `report`, an absolute path, and under \
+         `<state dir>/broker/plan-suites/<suite>/`. Blocks until the suite ends",
+    ),
+    (
+        "plan_list",
+        "dir, filter?, recursive?",
+        "The plans `plan_suite` would run in a directory, in its order (#4118): {dir, count, plans: [{plan, path, name?, steps?, error?}]}, `error` for a file \
+         that does not read as a plan. Runs nothing. Needs no device",
+    ),
+    (
         "plan_status",
         "run",
         "The record of a plan run (#3339): its status (`running`, `passed`, `failed`, `canceled` or `interrupted`) and its steps. A run whose process is gone \
@@ -3714,6 +3733,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "plan_run",
     "plan_status",
     "plan_cancel",
+    // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
+    "plan_suite",
+    "plan_list",
     // The device pools' members and their runner, over `devices`, `boot_many`, `park` and `shutdown` (`pool_runner.rs`, #3435).
     "pools",
     "pool_run",
@@ -5723,6 +5745,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::gym_check::is_method(m) => crate::gym_check::call(s, m, p),
         // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
+        // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
+        m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
@@ -9218,6 +9242,7 @@ pub(crate) mod tests {
             ],
             // `plan`: a plan's YAML; the run id is the one `plan_status` and `plan_cancel` need.
             "plan_run" => vec![("plan", json!("name: t\nsteps:\n  - tool: pressButton\n    button: home\n"))],
+            "plan_suite" | "plan_list" => vec![("dir", json!("/nonexistent/simee-plans"))],
             "plan_status" | "plan_cancel" => vec![("run", json!("nosuchrun"))],
             // A requirement no device matches, refused before the broker's store is written.
             "session_open" => vec![("requirements", json!({"platform": "android", "hardware": {"exact": "no-such-profile"}}))],
