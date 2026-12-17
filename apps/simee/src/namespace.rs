@@ -3,7 +3,7 @@
 //! the I/O: the port claims and re-running the command with the derived environment (`unsafe`
 //! is forbidden here, so no `set_var`).
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
@@ -133,7 +133,7 @@ pub fn guard(socket: &Path, namespace: Option<&str>, allow: bool, reaches: bool)
     {
         let by =
             namespace.map(|_| ns::ENV).or_else(|| std::env::var_os("SIMEE_STATE_DIR").filter(|v| !v.is_empty()).map(|_| "SIMEE_STATE_DIR"));
-        let default: PathBuf = std::env::temp_dir().join("simee.sock");
+        let default: std::path::PathBuf = std::env::temp_dir().join("simee.sock");
         if !reaches && !socket.exists() {
             return Ok(());
         }
