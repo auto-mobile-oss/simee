@@ -210,6 +210,8 @@ jobs:
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-nightly-red-issue.sh
       - run: bash scripts/ci/test-main-red-issue.sh
+      - run: bash scripts/ci/test-audit.sh
+      - run: bash scripts/ci/test-audit-issue.sh
       - run: bash scripts/ci/test-push-mac-scope.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
