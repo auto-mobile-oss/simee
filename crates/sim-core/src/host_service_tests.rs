@@ -44,6 +44,9 @@ fn refuses_what_a_unit_cannot_carry() {
     u.exe = "simee".into();
     assert!(u.render().unwrap_err().contains("absolute"));
     let mut u = unit(Manager::Systemd, Command::Serve);
+    u.exe = r"C:\Program Files\simee\simee.exe".into();
+    assert!(u.render().unwrap_err().contains("absolute"));
+    let mut u = unit(Manager::Systemd, Command::Serve);
     u.user = "root\nExecStartPre=/bin/x".into();
     assert!(u.render().is_err());
     u.user = String::new();

@@ -59,8 +59,10 @@ pub fn path(manager: Manager, command: Command) -> PathBuf {
 impl Unit {
     /// Checks the fields a unit file can't carry safely: absolute paths, a user name, no newline anywhere.
     pub fn check(&self) -> Result<(), String> {
+        // A unit is Unix text whichever host renders it, so "absolute" is the Unix rule. `Path::is_absolute` is
+        // the host's: on Windows it refuses `/usr/local/bin/simee`, which has no drive.
         for (what, p) in [("the simee binary", &self.exe), ("the config", &self.config)] {
-            if !p.is_absolute() {
+            if !p.to_string_lossy().starts_with('/') {
                 return Err(format!("{what} {} must be an absolute path", p.display()));
             }
         }
