@@ -451,15 +451,16 @@ echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
   sleep 1
   echo "0.10 1 1 1/1 1" >"$work/proc/loadavg"
 ) &
-out=$(BENCH_QUIET_WAIT=10 "$here/quiet.sh" gate 2>/dev/null)
+out=$(BENCH_QUIET_WAIT=30 "$here/quiet.sh" gate 2>/dev/null)
 rc=$?
 wait
 check "a host that quietens within the wait passes, and says it waited" "$([ "$rc" = 0 ] && has 'passed after' "$out" && echo ok)"
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
+# The upper bound is loose: a gate on a loaded runner (parallel script tests) takes seconds to start.
 t0=$(date +%s)
 BENCH_QUIET_WAIT=2 gate
 t1=$(date +%s)
-check "a host that stays busy is refused after the wait, not before or long after" "$([ "$rc" = 4 ] && [ $((t1 - t0)) -ge 2 ] && [ $((t1 - t0)) -le 5 ] && echo ok)"
+check "a host that stays busy is refused after the wait, not before or long after" "$([ "$rc" = 4 ] && [ $((t1 - t0)) -ge 2 ] && [ $((t1 - t0)) -le 20 ] && echo ok)"
 check "the refusal says how long it looked" "$(has 'looked for 2 s' "$err" && echo ok)"
 
 # --- the record and the spread -----------------------------------------------------------------

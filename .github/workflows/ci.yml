@@ -157,23 +157,11 @@ jobs:
       # The macOS test list names every crate with macOS-specific code, and Software mode's
       # push paths every file its build reads (this reads `cargo metadata`).
       - run: python3 scripts/ci-scope.py check
-      # Its path scoping on this tree: docs skip every scoped job, macOS-only files skip `linux`.
-      - run: bash scripts/test-ci-scope.sh
-      # Every module is named in its crate's MAP.md (#1763).
-      - run: scripts/test-check-map.sh
-      # A push from a linked worktree never commits or sets core.bare (#3971).
-      - run: bash scripts/test-pre-push.sh
-      # What the Windows jobs skip (#2789).
-      - run: bash scripts/ci/test-windows-scope.sh
       - run: python3 scripts/check-map.py
       - run: python3 scripts/check-porting-map.py
-      # Every test fixture directory has a provenance.jsonc, bar the baseline's (#4111).
-      - run: scripts/test-capture-fixture.sh
       - run: python3 -I scripts/check-fixture-provenance.py
       # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
       - run: python3 -I -m unittest discover -s clients/python/tests
-      # The sim-core module coupling scan (#2634), on a fixture tree.
-      - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
       # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the
@@ -212,36 +200,21 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: pipx install yamllint==1.38.0
       - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
-      - run: bash scripts/test-xcode-env.sh
-      - run: bash scripts/test-cargo-recover.sh
-      - run: bash scripts/test-hive-repair.sh
-      - run: bash scripts/ci/test-mac-pool.sh
-      - run: bash scripts/ci/test-nightly-red-issue.sh
-      - run: bash scripts/ci/test-main-red-issue.sh
-      - run: bash scripts/ci/test-audit.sh
-      - run: bash scripts/ci/test-audit-issue.sh
-      - run: bash scripts/ci/test-push-mac-scope.sh
-      - run: bash scripts/ci/test-golden-complete.sh
-      - run: bash scripts/ci/test-apt-install.sh
-      - run: bash scripts/ci/test-cache-usage.sh
-      - run: bash scripts/ci/test-cache-prune.sh
-      - run: bash scripts/ci/test-cache-mtimes.sh
-      - run: bash scripts/ci/test-dispatch.sh
-      - run: bash scripts/test-tear.sh
-      - run: bash scripts/test-desktop-app.sh
-      - run: bash scripts/bench/test-environment.sh
-      - run: bash scripts/bench/test-checkpoint.sh
-      # The cargo-free script tests run here, on every change, not in `linux`, which ci-scope.py
-      # scopes: test-release-changelog.sh also lints the tree's changelog.d fragments, and a
-      # fragment-only PR must not go unchecked.
-      - run: bash scripts/test-release-changelog.sh
-      - run: bash scripts/test-ios-safe-areas.sh
-      - run: bash scripts/test-farm-bench-ios.sh
-      - run: bash scripts/test-android-bench-summary.sh
-      - run: bash scripts/test-qemu-build.sh
-      # The install line (#3672) against fixture archives; release.yml installs the real ones.
-      - run: bash scripts/release/test-install.sh
-      - run: bash scripts/release/test-check-glibc.sh
+      # Every scripts/**/test-*.sh, several at once (scripts/script-tests.sh, #4027): a new one runs
+      # here with no line added. It runs on every change, not scoped like `linux`:
+      # test-release-changelog.sh also lints the tree's changelog.d fragments, and a fragment-only
+      # PR must not go unchecked. STRICT: a test whose tool is missing fails, not skips. Tests that
+      # run in another job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
+      - name: Script tests
+        env:
+          SCRIPT_TESTS_STRICT: "1"
+          SCRIPT_TESTS_JOBS: "4"
+        run: |
+          start=$(date +%s)
+          rc=0
+          bash scripts/script-tests.sh || rc=$?
+          echo "script tests: $(($(date +%s) - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
