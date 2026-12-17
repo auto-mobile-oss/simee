@@ -614,7 +614,7 @@ pub(crate) fn spawn_sweeper(
             for udid in store.udids() {
                 if let Err(e) = sweep(&store, &udid) {
                     // Stdout is `simee mcp`'s protocol: say it on stderr.
-                    eprintln!("simee: sweeping parked {udid}: {e}");
+                    sim_core::serve_log::warn("sim_api", &format!("simee: sweeping parked {udid}: {e}"));
                 }
             }
         }

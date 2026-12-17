@@ -15,6 +15,7 @@ mod doctor;
 mod fast_args;
 mod generic_cli;
 mod license_cli;
+mod log_cli;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
@@ -2161,6 +2162,8 @@ enum Cmd {
     Serve {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        log: log_cli::LogArgs,
     },
     /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
@@ -2210,6 +2213,8 @@ enum Cmd {
         tools: Box<McpTools>,
         #[command(flatten)]
         daemon: Box<McpDaemon>,
+        #[command(flatten)]
+        log: log_cli::LogArgs,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -2458,7 +2463,7 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
     daemon::spawn(watch, |reason| {
         // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
         if sim_api::shutdown::begin(15) {
-            eprintln!("simee mcp: {reason}: shutting down");
+            sim_core::serve_log::info("simee::mcp", &format!("simee mcp: {reason}: shutting down"));
             mcp_drain(15)
         }
     })?;
@@ -2669,10 +2674,11 @@ fn main() -> Result<()> {
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket } => {
+        Cmd::Serve { socket, log } => {
+            log.install("serve")?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
-            eprintln!("simee API on {}", path.display());
+            sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
             let code = sim_api::serve(&path)?;
             std::process::exit(code);
@@ -2694,7 +2700,8 @@ fn main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, tools, .. } => {
+        Cmd::Mcp { http: None, safety, tools, log, .. } => {
+            log.install("mcp")?;
             safety.install()?;
             let toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
@@ -2707,7 +2714,8 @@ fn main() -> Result<()> {
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, .. } => {
+            log.install("mcp")?;
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
@@ -7626,6 +7634,7 @@ mod tests {
             safety: Default::default(),
             tools: Box::default(),
             daemon: Box::default(),
+            log: Default::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));

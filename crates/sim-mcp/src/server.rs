@@ -382,7 +382,7 @@ fn heartbeat_noting(
         }
     });
     if let Err(e) = spawned {
-        eprintln!("simee mcp: cannot start a progress thread: {e}");
+        sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: cannot start a progress thread: {e}"));
     }
     Heartbeat { report }
 }

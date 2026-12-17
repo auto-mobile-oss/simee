@@ -118,7 +118,25 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }}
+      # OpenH264's C++ is compiled from source (docs/streaming.md "H.264 patents"); nasm is its x86
+      # SIMD, and without it `openh264-sys2` skips the assembly silently (#2024). The arm64 build
+      # needs none. macOS encodes with VideoToolbox.
+      - name: Install nasm (Linux x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
+      - name: Install nasm (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build simee and emu
+        shell: bash
+        run: |
+          features=()
+          if [ "$RUNNER_OS" != macOS ]; then features=(--features openh264); fi
+          cargo build --locked --profile dist -p simee -p simee-emu --target ${{ matrix.target }} "${features[@]}"
       # The Linux archives are built on Ubuntu 22.04 (glibc 2.35) so they start on 22.04 and later;
       # a binary that needs a newer libc fails here, not on a user's host (#4258).
       - name: Check the glibc floor (Linux)
@@ -250,6 +268,10 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/ci/apt-install.sh libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
         timeout-minutes: 10
+      - name: Install nasm (Linux x86_64)
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: scripts/ci/apt-install.sh nasm
+        timeout-minutes: 10
       # OpenH264's x86 assembly (#2024), as ci.yml's desktop-windows installs it.
       - name: Install nasm (Windows)
         if: runner.os == 'Windows'
@@ -267,7 +289,12 @@ jobs:
       - name: Build the desktop
         if: runner.os != 'macOS'
         working-directory: desktop
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          # Windows has OpenH264 always (desktop/Cargo.toml); Linux asks for it (docs/streaming.md).
+          features=()
+          if [ "$RUNNER_OS" = Linux ]; then features=(--features openh264); fi
+          cargo build --locked --release --target ${{ matrix.target }} "${features[@]}"
       - name: Check the glibc floor (Linux)
         if: runner.os == 'Linux'
         run: scripts/release/check-glibc.sh --max 2.35 "desktop/target/${{ matrix.target }}/release/simee-desktop"

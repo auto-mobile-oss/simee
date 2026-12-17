@@ -404,7 +404,8 @@ that can name its failure better starts its text with the code. The table:
 | `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
 | `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
 | `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
-| `device_lost` | device | yes | no | the device exited, hung or lost its control connection |
+| `device_lost` | device | yes | no | the device exited, hung or dropped off adb |
+| `control_connection_lost` | device | yes | yes | the device is up but its control connection (CtrlProxy, console) closed or broke; reconnect |
 | `device_not_booted` | device | yes | yes | the device isn't booted |
 | `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
 | `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
@@ -416,8 +417,9 @@ that can name its failure better starts its text with the code. The table:
 | `failed` | internal | no | yes | an error no rule names |
 
 Not done yet: backends still produce their failures as text, so the codes of a device lost
-mid-call, a dead control connection and an app's install or launch failure come from phrases, not
-from typed errors carried through `Result`; `help` doesn't list the table.
+mid-call, a dead control connection (`control_connection_lost`) and an app's install or launch
+failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
+table, and no test walks `METHODS` yet.
 
 ## Typing text (`type`)
 

@@ -23,6 +23,12 @@ pub const RECORD_FILE: &str = "autostart.pid";
 /// Where the started server's stderr goes.
 pub const LOG_FILE: &str = "serve.log";
 
+/// Where the started server's stderr goes: [`LOG_FILE`] in the log directory (`SIMEE_LOG_DIR`,
+/// #4242) when one is given, else in the auto-start directory.
+pub fn log_file(dir: &Path, log_dir: Option<&Path>) -> PathBuf {
+    log_dir.filter(|d| !d.as_os_str().is_empty()).unwrap_or(dir).join(LOG_FILE)
+}
+
 /// Whether a command starts a server when none answers: asked for (`--autostart` or
 /// [`ENV`]) and not overruled by `--in-process` / `SIMEE_IN_PROCESS`.
 pub fn wanted(in_process: bool, flag: bool, env_on: bool) -> bool {
@@ -161,6 +167,14 @@ impl Deadline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_follows_the_log_directory() {
+        let dir = Path::new("/s/serve");
+        assert_eq!(log_file(dir, None), Path::new("/s/serve/serve.log"));
+        assert_eq!(log_file(dir, Some(Path::new(""))), Path::new("/s/serve/serve.log"));
+        assert_eq!(log_file(dir, Some(Path::new("/var/log/simee"))), Path::new("/var/log/simee/serve.log"));
+    }
 
     #[test]
     fn auto_start_is_off_unless_asked_and_in_process_overrules_it() {

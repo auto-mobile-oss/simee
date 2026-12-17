@@ -134,7 +134,7 @@ impl Executor {
                 }
             });
             if let Err(e) = spawned {
-                eprintln!("simee mcp: cannot start a worker thread: {e}");
+                sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: cannot start a worker thread: {e}"));
             }
         }
         Executor { jobs }

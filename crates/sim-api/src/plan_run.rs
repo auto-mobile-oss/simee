@@ -476,7 +476,7 @@ pub(crate) fn execute_on(
         let _ = write_atomic(&dir.join(name), v.to_string().as_bytes());
     }
     if let Err(e) = write_atomic(&record_path(state, &req.run), doc.to_string().as_bytes()) {
-        eprintln!("simee: plan_run: {e}");
+        sim_core::serve_log::warn("sim_api", &format!("simee: plan_run: {e}"));
     }
     // Nothing reads the request after the final record.
     let _ = std::fs::remove_file(cancel_path(state, &req.run));

@@ -280,7 +280,7 @@ HTML exists, and rust-cache deletes it.
 
 ## ci-setup in the Linux jobs (#4251)
 
-`linux`, `linux-tls-off`, `kvm-arm64-smoke` and `mac-cross-lint` start with
+`linux`, `linux-tls-off`, `kvm-arm64-smoke`, `mac-cross-lint` and `windows-cross-lint` start with
 [tinkworks/ci-setup](https://github.com/tinkworks/ci-setup): one step that fetches the commit,
 restores the pinned toolchain and restores the dependency cache at the same time, where
 `actions/checkout`, the rustup install and rust-cache ran one after another (26 to 34 s before the
@@ -310,8 +310,8 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
   would keep the crates of the lockfile and features before.
 - **Toolchain with a target.** `mac-cross-lint` keeps its own toolchain entry, `toolchain-<OS>-<arch>-cross-`,
   with `aarch64-apple-darwin` added after a miss and saved, so a hit has the target and a run does
-  not call `rustup target add`. A job that cross-checks another target (#4219) takes the same
-  steps with its own prefix.
+  not call `rustup target add`. `windows-cross-lint` (#4219) takes the same
+  steps with its own prefix, `toolchain-<OS>-<arch>-wincross-`.
 
 Checked locally (macOS, `--profile ci`, 2026-12-08) in a scratch clone: build `simee-api` at
 7ec2f3a, record it, check out 198001e (two `crates/sim-api` files), date every file as checkout
