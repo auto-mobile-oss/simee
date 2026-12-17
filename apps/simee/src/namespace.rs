@@ -143,6 +143,7 @@ pub fn guard(socket: &Path, namespace: Option<&str>, allow: bool, reaches: bool)
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn a(v: &[&str]) -> Vec<OsString> {

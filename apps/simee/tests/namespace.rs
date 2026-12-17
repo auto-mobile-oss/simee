@@ -2,6 +2,7 @@
 //! serve at once on private sockets, ports and device sets; an isolated client refuses the
 //! default server. Each subprocess has its own `$TMPDIR` and `$HOME`, so no device is reached.
 #![cfg(unix)]
+#![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

@@ -136,6 +136,7 @@ pub fn guard(isolated_by: Option<&str>, socket: &Path, default_socket: &Path, al
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn d(name: &str, ports: RangeInclusive<u16>) -> Derived {
@@ -188,7 +189,7 @@ mod tests {
     fn ports_hash_into_the_pool_and_a_collision_moves_on() {
         let free = port_block("a", &POOL, &|_| false).unwrap();
         assert_eq!(free, port_block("a", &POOL, &|_| false).unwrap(), "stable");
-        assert!(POOL.contains(free.start()) && free.end() - free.start() == BLOCK - 1 && free.start() % 2 == 0);
+        assert!(POOL.contains(free.start()) && free.end() - free.start() == BLOCK - 1 && free.start().is_multiple_of(2));
         let next = port_block("a", &POOL, &|p| p == *free.start()).unwrap();
         assert_ne!(next, free);
         assert_eq!(next.start() - free.start(), BLOCK, "the next block, wrapping at the end");
