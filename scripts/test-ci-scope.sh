@@ -87,6 +87,9 @@ cases = [
     # No CI job runs it. Spelled in two parts: a script ci.yml runs (this one) that names another
     # makes that one a script CI runs too.
     ("scripts/parity" + ".sh", set()),
+    # tear/ is built by no pull request job (#4064): `checks` runs its fmt and lockfile checks.
+    ("tear/src/main.rs", set()),
+    ("tear/Cargo.lock", set()),
 ]
 for p, _ in cases:
     expect("%s exists" % p, os.path.lexists(os.path.join(cs.ROOT, p)))
