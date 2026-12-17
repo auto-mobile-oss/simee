@@ -578,10 +578,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "farm_ceiling",
-        "ceiling?",
-        "Read or set the farm's ceiling: at most `ceiling` devices running on this host, for every simee process (0 clears it; none \
-         is set by default). Admission applies it: a boot past it is held (admission wait waits, refuse fails) with the reason. \
-         Returns ceiling",
+        "ceiling?, android?, ios?, by_form_factor?",
+        "Read or set the farm's limits: at most `ceiling` devices running on this host, `android` Android devices, `ios` iOS devices and \
+         `by_form_factor` ({\"tablet\": 1}) of each form factor, for every simee process (0 clears one; one left out stays; none is \
+         set by default). Each limit judges on its own: a boot past any is held (admission wait waits, refuse fails) with the reason. \
+         Returns ceiling, android, ios, by_form_factor",
     ),
     (
         "device_lease",
@@ -8156,9 +8157,12 @@ pub(crate) mod tests {
         assert_eq!((st["ceiling"].clone(), st["running"].as_u64(), st["queue"].clone()), (Value::Null, Some(2), json!([])), "{st}");
         let android = st["headroom"].as_array().and_then(|h| h.iter().find(|r| r["platform"] == "android")).expect("android");
         assert_eq!((android["verdict"].as_str(), android["admissible"].as_u64()), (Some("admit"), Some(10)), "{android}");
-        assert_eq!(call(&mut a, "farm_ceiling", &json!({})).expect("read"), json!({"ceiling": null}));
+        assert_eq!(
+            call(&mut a, "farm_ceiling", &json!({})).expect("read"),
+            json!({"ceiling": null, "android": null, "ios": null, "by_form_factor": {}})
+        );
         // Set by one client, read and applied by the other.
-        assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set"), json!({"ceiling": 3}));
+        assert_eq!(call(&mut a, "farm_ceiling", &json!({"ceiling": 3})).expect("set")["ceiling"], 3);
         let partly = call(&mut b, "admission_check", &json!({"platform": "android", "count": 2})).expect("check");
         assert_eq!((partly["verdict"].as_str(), partly["predicted"]["admissible"].as_u64()), (Some("hold"), Some(1)), "{partly}");
         assert!(partly["reasons"][0].as_str().is_some_and(|r| r.starts_with("ceiling: 2 more Android phone devices would make 4")));
@@ -8178,6 +8182,65 @@ pub(crate) mod tests {
         let mut none = Session { fake_host: Some(fake_host(64, None)), fake_running: Some(Vec::new()), ..Session::default() };
         assert_eq!(call(&mut none, "farm_ceiling", &json!({"ceiling": 2})), Err(crate::farm::NO_STATE.to_owned()));
         assert_eq!(call(&mut none, "farm_status", &json!({})).expect("status")["dir"], Value::Null);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn platform_and_form_factor_caps_hold_boots_independently_and_farm_status_lists_them() {
+        let dir = farm_dir("caps");
+        let mut s = Session {
+            fake_host: Some(fake_host(64, None)),
+            fake_farm_dir: Some(dir.to_path_buf()),
+            fake_running: Some(vec![
+                json!({"id": "a1", "platform": "android", "form_factor": "phone"}),
+                json!({"id": "a2", "platform": "android", "form_factor": "tablet"}),
+                json!({"id": "i1", "platform": "ios", "form_factor": "phone"}),
+            ]),
+            ..Session::default()
+        };
+        let check = |s: &mut Session, platform: &str, form_factor: &str| {
+            call(s, "admission_check", &json!({"platform": platform, "form_factor": form_factor, "count": 1})).expect("check")
+        };
+        // No caps: unchanged, and the status has no limits.
+        assert_eq!(check(&mut s, "android", "phone")["verdict"], "admit");
+        assert_eq!(call(&mut s, "farm_status", &json!({})).expect("status")["limits"], json!([]));
+        // Only the Android cap, full: Android held, iOS untouched.
+        let set = call(&mut s, "farm_ceiling", &json!({"android": 2})).expect("set");
+        assert_eq!((set["ceiling"].clone(), set["android"].clone(), set["ios"].clone()), (Value::Null, json!(2), Value::Null));
+        let held = check(&mut s, "android", "phone");
+        assert_eq!(held["verdict"], "hold");
+        assert_eq!(held["reasons"][0], "cap android: 2 devices run and the farm's cap is 2 (farm_ceiling)");
+        assert_eq!(check(&mut s, "ios", "phone")["verdict"], "admit");
+        // The iOS cap alone, with room: nothing held. Add a tablet cap, full: tablets held on both platforms.
+        call(&mut s, "farm_ceiling", &json!({"android": 0, "ios": 2, "by_form_factor": {"tablet": 1}})).expect("set");
+        assert_eq!(check(&mut s, "android", "phone")["verdict"], "admit", "android cleared");
+        assert_eq!(check(&mut s, "ios", "phone")["verdict"], "admit", "one iOS device of two");
+        for platform in ["android", "ios"] {
+            let held = check(&mut s, platform, "tablet");
+            assert_eq!(held["verdict"], "hold", "{platform}");
+            assert!(held["reasons"][0].as_str().is_some_and(|r| r.starts_with("cap form_factor:tablet:")), "{held}");
+        }
+        // The host ceiling sits beside them, and the status lists used against limit for each.
+        call(&mut s, "farm_ceiling", &json!({"ceiling": 5})).expect("set");
+        let st = call(&mut s, "farm_status", &json!({})).expect("status");
+        assert_eq!(
+            st["limits"],
+            json!([
+                {"scope": "host", "used": 3, "limit": 5, "remaining": 2},
+                {"scope": "ios", "used": 1, "limit": 2, "remaining": 1},
+                {"scope": "form_factor:tablet", "used": 1, "limit": 1, "remaining": 0},
+            ])
+        );
+        let ios = st["headroom"].as_array().and_then(|h| h.iter().find(|r| r["platform"] == "ios"));
+        assert!(ios.is_none_or(|r| r["admissible"].as_u64() <= Some(1)), "{st}");
+        // Bad input is refused and changes nothing.
+        assert!(call(&mut s, "farm_ceiling", &json!({"by_form_factor": {"toaster": 1}})).is_err());
+        assert!(call(&mut s, "farm_ceiling", &json!({"ios": "two"})).is_err());
+        assert!(call(&mut s, "farm_ceiling", &json!({"by_form_factor": [1]})).is_err());
+        // Clearing every cap restores the unchanged behavior.
+        call(&mut s, "farm_ceiling", &json!({"ceiling": 0, "ios": 0, "by_form_factor": {"tablet": 0}})).expect("clear");
+        assert_eq!(call(&mut s, "farm_status", &json!({})).expect("status")["limits"], json!([]));
+        assert_eq!(check(&mut s, "android", "tablet")["verdict"], "admit");
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -8,7 +8,7 @@ use sim_core::device::DeviceState;
 use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 use sim_host::admission::{Admission, Item, Profile, verdict_name};
-use sim_host::farm::{Farm, MAX_CEILING, Queued, Ticket};
+use sim_host::farm::{Caps, Farm, MAX_CEILING, Queued, Ticket};
 use std::io;
 
 use crate::methods::Session;
@@ -48,6 +48,29 @@ fn ceiling(s: &Session) -> Option<usize> {
     })
 }
 
+/// The caps beside the ceiling. Ones that can't be read are none, said on stderr.
+fn caps(s: &Session) -> Caps {
+    let Some(farm) = farm(s) else { return Caps::default() };
+    farm.caps().unwrap_or_else(|e| {
+        eprintln!("simee: the farm's caps in {} can't be read ({e}); judging without them", farm.dir().display());
+        Caps::default()
+    })
+}
+
+/// The platform and form factor of each of `rows` (`running`'s), as the caps count them.
+fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
+    rows.iter()
+        .filter_map(|r| {
+            let platform = match r["platform"].as_str()? {
+                "android" => Platform::Android,
+                "ios" => Platform::Ios,
+                _ => return None,
+            };
+            Some((platform, r["form_factor"].as_str().and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f))))
+        })
+        .collect()
+}
+
 /// The devices running on the host, as `devices_usage` labels them (every simulator and emulator
 /// the host's process table shows, booting ones too, simee's or not); where the process table
 /// can't be read (Linux), the Android devices simee runs.
@@ -82,10 +105,15 @@ pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
     if a.predicted.devices == 0 {
         return;
     }
-    if let Some(c) = ceiling(s) {
-        let n = running(s).len();
-        sim_host::farm::apply_ceiling(a, n, c);
+    let (ceiling, caps) = (ceiling(s), caps(s));
+    if ceiling.is_none() && caps.is_empty() {
+        return;
     }
+    let rows = running(s);
+    if let Some(c) = ceiling {
+        sim_host::farm::apply_ceiling(a, rows.len(), c);
+    }
+    sim_host::farm::apply_caps(a, &kinds(&rows), &caps);
 }
 
 /// A place at the end of the queue for a boot that waits for admission. `None` without a state
@@ -133,14 +161,72 @@ fn ceiling_param(p: &Value) -> Result<Option<Option<usize>>, String> {
     }
 }
 
+/// A cap's value in `farm_ceiling`: 0 clears it.
+fn cap_value(name: &str, v: &Value) -> Result<Option<usize>, String> {
+    match v.as_u64().filter(|n| *n as usize <= MAX_CEILING) {
+        Some(0) => Ok(None),
+        Some(n) => Ok(Some(n as usize)),
+        None => Err(format!("{name} must be a whole number from 0 (none) to {MAX_CEILING}")),
+    }
+}
+
+/// `caps` with `farm_ceiling`'s `android`, `ios` and `by_form_factor` applied: a key given sets
+/// that cap (0 clears it), one left out stays. `None` when none was given.
+fn caps_param(p: &Value, mut caps: Caps) -> Result<Option<Caps>, String> {
+    let mut given = false;
+    for (name, slot) in [("android", &mut caps.android), ("ios", &mut caps.ios)] {
+        if let Some(v) = p.get(name).filter(|v| !v.is_null()) {
+            *slot = cap_value(name, v)?;
+            given = true;
+        }
+    }
+    match p.get("by_form_factor") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(m)) => {
+            for (k, v) in m {
+                let ff = FormFactor::ALL.into_iter().find(|f| f.as_str() == k).ok_or_else(|| {
+                    format!("by_form_factor: `{k}` is not a form factor (phone, tablet, foldable, watch, tv, auto, vision)")
+                })?;
+                match cap_value(&format!("by_form_factor.{k}"), v)? {
+                    Some(n) => caps.by_form_factor.insert(ff, n),
+                    None => caps.by_form_factor.remove(&ff),
+                };
+            }
+            given = true;
+        }
+        Some(_) => return Err("by_form_factor must be an object of form factor to limit, like {\"tablet\": 1}".to_owned()),
+    }
+    Ok(given.then_some(caps))
+}
+
+fn caps_json(c: &Caps) -> Value {
+    json!({"android": c.android, "ios": c.ios,
+        "by_form_factor": c.by_form_factor.iter().map(|(f, n)| (f.as_str().to_owned(), json!(n))).collect::<serde_json::Map<_, _>>()})
+}
+
 fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
     let want = ceiling_param(p)?;
     let farm = farm(s).ok_or(NO_STATE)?;
+    let wanted_caps = caps_param(p, farm.caps().map_err(|e| e.to_string())?)?;
     if let Some(c) = want {
         farm.set_ceiling(c).map_err(|e| format!("can't write the farm's ceiling in {}: {e}", farm.dir().display()))?;
     }
+    if let Some(c) = wanted_caps {
+        farm.set_caps(&c).map_err(|e| format!("can't write the farm's caps in {}: {e}", farm.dir().display()))?;
+    }
     let now = farm.ceiling().map_err(|e| e.to_string())?;
-    Ok(json!({"ceiling": now}))
+    let c = farm.caps().map_err(|e| e.to_string())?;
+    let mut out = json!({"ceiling": now});
+    out["android"] = json!(c.android);
+    out["ios"] = json!(c.ios);
+    out["by_form_factor"] = caps_json(&c)["by_form_factor"].clone();
+    Ok(out)
+}
+
+/// Every limit set with what counts against it: the host ceiling (`scope: "host"`), then each cap.
+fn limits(ceiling: Option<usize>, running: usize, caps: &Caps, kinds: &[sim_host::farm::Running]) -> Vec<Value> {
+    let host = ceiling.map(|limit| json!({"scope": "host", "used": running, "limit": limit, "remaining": limit.saturating_sub(running)}));
+    host.into_iter().chain(caps.usage(kinds).iter().map(|u| json!(u))).collect()
 }
 
 /// `farm_status`: the ceiling, the devices running, the boots queued (in order, with how long
@@ -148,11 +234,13 @@ fn set_ceiling(s: &Session, p: &Value) -> Result<Value, String> {
 fn status(s: &mut Session) -> Result<Value, String> {
     let farm = farm(s);
     let ceiling = ceiling(s);
+    let caps = caps(s);
     let queue = match &farm {
         Some(f) => f.queue().map_err(|e| format!("can't read the boot queue in {}: {e}", f.dir().display()))?,
         None => Vec::new(),
     };
     let devices = running(s);
+    let kinds = kinds(&devices);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
     let headroom: Vec<Value> = platforms
@@ -165,12 +253,15 @@ fn status(s: &mut Session) -> Result<Value, String> {
                 sim_host::farm::apply_ceiling(&mut one, devices.len(), c);
                 sim_host::farm::apply_ceiling(&mut many, devices.len(), c);
             }
+            sim_host::farm::apply_caps(&mut one, &kinds, &caps);
+            sim_host::farm::apply_caps(&mut many, &kinds, &caps);
             json!({"platform": platform, "form_factor": "phone", "admissible": many.predicted.admissible,
                 "verdict": verdict_name(one.verdict), "reasons": one.reasons})
         })
         .collect();
     Ok(json!({
         "ceiling": ceiling,
+        "limits": limits(ceiling, devices.len(), &caps, &kinds),
         "running": devices.len(),
         "devices": devices,
         "queue": queue,

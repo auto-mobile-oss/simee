@@ -19,12 +19,15 @@
 //! file operations it takes: a ticket is created and locked before anyone else can see it, and
 //! its contents never change while another process reads them.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use sim_core::form_factor::FormFactor;
+use sim_core::platform::Platform;
 
 use crate::admission::{Admission, subject};
 use crate::verdict::Verdict;
@@ -34,6 +37,8 @@ pub const MAX_CEILING: usize = 1000;
 
 const LOCK: &str = "queue.lock";
 const CEILING: &str = "ceiling";
+/// The per-platform and per-form-factor caps, one `scope=limit` line each (#4244).
+const CAPS: &str = "caps";
 const PREFIX: &str = "ticket-";
 /// The suffix of a ticket's lock file.
 const LOCK_SUFFIX: &str = ".lock";
@@ -148,6 +153,34 @@ impl Farm {
                 fs::rename(&tmp, &path)
             }
         }
+    }
+
+    /// The caps beside the host ceiling: per platform and per form factor. Empty when none is set.
+    pub fn caps(&self) -> io::Result<Caps> {
+        if !self.dir.join(CAPS).exists() {
+            return Ok(Caps::default());
+        }
+        let _held = self.lock()?;
+        match fs::read_to_string(self.dir.join(CAPS)) {
+            Ok(s) => Ok(Caps::parse(&s)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Caps::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Replaces the caps (an empty set removes the file), for every process on the host.
+    pub fn set_caps(&self, caps: &Caps) -> io::Result<()> {
+        let _held = self.lock()?;
+        let path = self.dir.join(CAPS);
+        if caps.is_empty() {
+            return match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let tmp = self.dir.join(format!("{CAPS}.{}", std::process::id()));
+        fs::write(&tmp, caps.render())?;
+        fs::rename(&tmp, &path)
     }
 
     /// Joins the queue at its end.
@@ -419,6 +452,130 @@ impl TicketText {
             waited_s: secs(self.enqueued_ms),
             booting_s: self.booting_ms.map(secs),
         }
+    }
+}
+
+/// Limits on devices running on the host beside the host ceiling (#4244): at most `android`
+/// Android devices, `ios` iOS ones, and `by_form_factor` of each form factor, across platforms.
+/// Every one is optional; each judges independently of the others.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    pub android: Option<usize>,
+    pub ios: Option<usize>,
+    pub by_form_factor: BTreeMap<FormFactor, usize>,
+}
+
+/// One device, as a cap counts it: its platform and form factor (unknown for some).
+pub type Running = (Platform, Option<FormFactor>);
+
+/// One cap's use: what it limits, how many devices count against it and the limit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapUse {
+    /// `android`, `ios` or `form_factor:<name>`.
+    pub scope: String,
+    pub used: usize,
+    pub limit: usize,
+    pub remaining: usize,
+}
+
+impl Caps {
+    pub fn is_empty(&self) -> bool {
+        self.android.is_none() && self.ios.is_none() && self.by_form_factor.is_empty()
+    }
+
+    fn parse(text: &str) -> Caps {
+        let mut caps = Caps::default();
+        for line in text.lines() {
+            let Some((scope, n)) = line.split_once('=') else { continue };
+            let Some(n) = n.trim().parse::<usize>().ok().filter(|n| *n > 0) else { continue };
+            match scope.trim() {
+                "android" => caps.android = Some(n),
+                "ios" => caps.ios = Some(n),
+                other => {
+                    if let Some(ff) =
+                        other.strip_prefix("form_factor:").and_then(|f| FormFactor::ALL.into_iter().find(|ff| ff.as_str() == f))
+                    {
+                        caps.by_form_factor.insert(ff, n);
+                    }
+                }
+            }
+        }
+        caps
+    }
+
+    fn render(&self) -> String {
+        let mut out = String::new();
+        for (scope, n) in self.scopes() {
+            out.push_str(&format!("{scope}={n}\n"));
+        }
+        out
+    }
+
+    /// Every cap set, as `(scope, limit)`.
+    fn scopes(&self) -> Vec<(String, usize)> {
+        let mut v = Vec::new();
+        if let Some(n) = self.android {
+            v.push(("android".to_owned(), n));
+        }
+        if let Some(n) = self.ios {
+            v.push(("ios".to_owned(), n));
+        }
+        v.extend(self.by_form_factor.iter().map(|(f, n)| (format!("form_factor:{}", f.as_str()), *n)));
+        v
+    }
+
+    fn counts(scope: &str, d: &Running) -> bool {
+        match scope {
+            "android" => d.0 == Platform::Android,
+            "ios" => d.0 == Platform::Ios,
+            s => s.strip_prefix("form_factor:").is_some_and(|f| d.1.is_some_and(|ff| ff.as_str() == f)),
+        }
+    }
+
+    /// Each cap set with the devices of `running` that count against it.
+    pub fn usage(&self, running: &[Running]) -> Vec<CapUse> {
+        self.scopes()
+            .into_iter()
+            .map(|(scope, limit)| {
+                let used = running.iter().filter(|d| Self::counts(&scope, d)).count();
+                CapUse { scope, used, limit, remaining: limit.saturating_sub(used) }
+            })
+            .collect()
+    }
+}
+
+/// The caps' verdict on `a`: each cap judges on its own, counting the devices of `running` in
+/// its scope and the devices `a` would add in it. A call over any cap is held with that cap's
+/// reason first; `admissible` shrinks by what is over the cap. No change when every cap has room.
+pub fn apply_caps(a: &mut Admission, running: &[Running], caps: &Caps) {
+    #[cfg(feature = "tear")]
+    if tear::IGNORE_CEILING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let total = a.predicted.devices;
+    if total == 0 {
+        return;
+    }
+    // Reasons are inserted at the front, so go through the caps in reverse to read in cap order.
+    for u in caps.usage(running).into_iter().rev() {
+        let new: usize = a.predicted.costs.iter().filter(|k| Caps::counts(&u.scope, &(k.platform, k.form_factor))).map(|k| k.count).sum();
+        if new == 0 || u.used + new <= u.limit {
+            continue;
+        }
+        let reason = if u.remaining == 0 {
+            format!("cap {}: {} devices run and the farm's cap is {} (farm_ceiling)", u.scope, u.used, u.limit)
+        } else {
+            format!(
+                "cap {}: {new} more would make {} running, over the farm's cap of {} (farm_ceiling); {} fit",
+                u.scope,
+                u.used + new,
+                u.limit,
+                u.remaining
+            )
+        };
+        // Conservative where two caps overlap: each one's excess comes off what is admissible.
+        let admissible = a.predicted.admissible.saturating_sub(new - u.remaining);
+        hold(a, reason, admissible);
     }
 }
 
@@ -735,6 +892,92 @@ mod tests {
         let before = none.clone();
         apply_ceiling(&mut none, 9, 4);
         assert_eq!(none, before);
+    }
+
+    fn mixed(items: &[(Platform, FormFactor)]) -> Admission {
+        let items: Vec<Item> = items
+            .iter()
+            .map(|&(platform, f)| Item { platform, form_factor: Some(f), profile: crate::admission::Profile::Default })
+            .collect();
+        admit(&calm(), &items, 1, seed, &Limits::default())
+    }
+
+    #[test]
+    fn caps_round_trip_and_tolerate_junk() {
+        let farm = Farm::at(dir("caps"));
+        assert!(farm.caps().expect("unset").is_empty());
+        let caps = Caps { android: Some(3), ios: None, by_form_factor: BTreeMap::from([(FormFactor::Tablet, 1)]) };
+        farm.set_caps(&caps).expect("set");
+        assert_eq!(Farm::at(farm.dir()).caps().expect("read"), caps, "another handle reads it");
+        fs::write(farm.dir().join(CAPS), "android=0\nios=x\nform_factor:toaster=2\nnoise\nios=4\n").expect("write");
+        assert_eq!(farm.caps().expect("junk"), Caps { ios: Some(4), ..Caps::default() });
+        farm.set_caps(&Caps::default()).expect("clear");
+        assert!(!farm.dir().join(CAPS).exists());
+        fs::remove_dir_all(farm.dir()).ok();
+    }
+
+    #[test]
+    fn each_cap_refuses_on_its_own() {
+        use FormFactor::{Phone, Tablet};
+        use Platform::{Android, Ios};
+        let none = Caps::default();
+        let android = Caps { android: Some(2), ..none.clone() };
+        let ios = Caps { ios: Some(1), ..none.clone() };
+        let tablets = Caps { by_form_factor: BTreeMap::from([(Tablet, 1)]), ..none.clone() };
+        let running = [(Android, Some(Phone)), (Ios, Some(Phone))];
+
+        // No cap: unchanged. A cap with room: unchanged.
+        let mut a = mixed(&[(Android, Phone)]);
+        let before = a.clone();
+        apply_caps(&mut a, &running, &none);
+        apply_caps(&mut a, &running, &android);
+        assert_eq!(a, before);
+
+        // The Android cap holds two Androids over one running, and leaves the iOS ones alone.
+        let mut a = mixed(&[(Android, Phone), (Android, Phone), (Ios, Phone)]);
+        apply_caps(&mut a, &running, &android);
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 2), "1 iOS + 1 Android fit");
+        assert_eq!(a.reasons[0], "cap android: 2 more would make 3 running, over the farm's cap of 2 (farm_ceiling); 1 fit");
+        let mut only_ios = mixed(&[(Ios, Phone)]);
+        apply_caps(&mut only_ios, &running, &android);
+        assert_eq!(only_ios.verdict, Verdict::Admit, "the Android cap says nothing of an iOS boot");
+
+        // The iOS cap is full: iOS is held with none admissible, Android is not.
+        let mut a = mixed(&[(Ios, Phone)]);
+        apply_caps(&mut a, &running, &ios);
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
+        assert_eq!(a.reasons[0], "cap ios: 1 devices run and the farm's cap is 1 (farm_ceiling)");
+        let mut a = mixed(&[(Android, Phone)]);
+        apply_caps(&mut a, &running, &ios);
+        assert_eq!(a.verdict, Verdict::Admit);
+
+        // A form factor's cap counts across platforms.
+        let running = [(Android, Some(Tablet))];
+        let mut a = mixed(&[(Ios, Tablet), (Ios, Phone)]);
+        apply_caps(&mut a, &running, &tablets);
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 1));
+        assert!(a.reasons[0].starts_with("cap form_factor:tablet:"), "{:?}", a.reasons);
+        let mut a = mixed(&[(Ios, Phone)]);
+        apply_caps(&mut a, &running, &tablets);
+        assert_eq!(a.verdict, Verdict::Admit);
+
+        // Two caps over: both reasons, in cap order, and the tighter admissible wins.
+        let both = Caps { android: Some(1), ios: Some(1), ..none };
+        let running = [(Android, Some(Phone)), (Ios, Some(Phone))];
+        let mut a = mixed(&[(Android, Phone), (Ios, Phone)]);
+        apply_caps(&mut a, &running, &both);
+        assert_eq!((a.verdict, a.predicted.admissible), (Verdict::Hold, 0));
+        assert!(a.reasons[0].starts_with("cap android:") && a.reasons[1].starts_with("cap ios:"), "{:?}", a.reasons);
+    }
+
+    #[test]
+    fn usage_lists_used_and_limit_per_cap() {
+        use FormFactor::{Phone, Tablet};
+        use Platform::{Android, Ios};
+        let caps = Caps { android: Some(3), ios: Some(1), by_form_factor: BTreeMap::from([(Tablet, 2)]) };
+        let running = [(Android, Some(Phone)), (Android, Some(Tablet)), (Ios, Some(Tablet)), (Ios, None)];
+        let u: Vec<_> = caps.usage(&running).into_iter().map(|c| (c.scope, c.used, c.limit, c.remaining)).collect();
+        assert_eq!(u, [("android".to_owned(), 2, 3, 1), ("ios".to_owned(), 2, 1, 0), ("form_factor:tablet".to_owned(), 2, 2, 0)]);
     }
 
     #[test]
