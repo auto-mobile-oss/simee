@@ -233,6 +233,9 @@ fn reconcile_runs_what_is_left_and_refuses_what_wasnt_reviewed() {
 fn requests_parse() {
     assert_eq!(parse_xcode("26.4"), Ok(Version::new(26, 4, 0)));
     assert!(parse_xcode("27.0 Beta 2").is_err());
+    assert!(parse_xcode("99.9").expect_err("not a release").contains("isn't a release"));
+    assert!(check_xcode_major(Version::new(27, 2, 0), 2026).is_ok());
+    assert!(check_xcode_major(Version::new(28, 0, 0), 2026).is_err());
     assert_eq!(parse_runtime("ios"), Ok(AppleOs::Ios));
     assert_eq!(parse_runtime("visionOS"), Ok(AppleOs::VisionOs));
     assert!(parse_runtime("android").expect_err("not a runtime").contains("iOS, watchOS, tvOS, visionOS"));
