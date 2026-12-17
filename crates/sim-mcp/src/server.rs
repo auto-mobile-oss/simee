@@ -663,6 +663,28 @@ impl Inner {
             None => tools::parse_call(params, &self.toolsets),
             Some(_) => tools::parse_call(params, &policy.toolsets(&self.toolsets)),
         };
+        let parsed = parsed.and_then(|(name, mut args)| {
+            if policy.tools_disabled.contains(&name) {
+                return Err(RpcError::invalid_params(format!(
+                    "Tool `{name}` isn't available to this session-scoped token: it works on the session's device only, not on devices, pools or sessions (docs/mcp-safety.md)"
+                ))
+                .with_data(json!({"tool": name, "scoped": true})));
+            }
+            // A scoped token's calls that name no device go to its session's device.
+            if let Some(device) = &policy.default_device
+                && tools::takes_device(&name)
+            {
+                if args.is_null() {
+                    args = json!({});
+                }
+                if let Some(fields) = args.as_object_mut()
+                    && fields.get("device").is_none_or(Value::is_null)
+                {
+                    fields.insert("device".into(), json!(device));
+                }
+            }
+            Ok((name, args))
+        });
         let (name, args) = match parsed {
             Ok(call) => call,
             Err(error) => {
@@ -846,6 +868,17 @@ impl Inner {
         let policy = self.safety.policy_for(client);
         if policy.read_only {
             listed.retain(|t| t["name"].as_str().is_some_and(tools::read_only));
+        }
+        if !policy.tools_disabled.is_empty() {
+            listed.retain(|t| t["name"].as_str().is_some_and(|name| !policy.tools_disabled.contains(name)));
+        }
+        if policy.default_device.is_some() {
+            // `device` defaults to the session's: a client needn't send it.
+            for tool in &mut listed {
+                if let Some(required) = tool["inputSchema"]["required"].as_array_mut() {
+                    required.retain(|r| r != "device");
+                }
+            }
         }
         for tool in &mut listed {
             if tool["name"].as_str().is_some_and(|name| policy.confirm_also.contains(name)) {

@@ -166,7 +166,7 @@ pub struct Safety {
     /// The rules of the clients the policy names, and everyone else's.
     named: HashMap<String, Arc<ClientPolicy>>,
     fallback: Arc<ClientPolicy>,
-    audit: Option<AuditLog>,
+    audit: Option<Arc<AuditLog>>,
     clients: Mutex<HashMap<String, Client>>,
     /// Keys the state of a confirmation to the call it was for.
     seal: RandomState,
@@ -239,11 +239,33 @@ impl Safety {
         Safety {
             named,
             fallback: Arc::new(policy.default.clone()),
-            audit,
+            audit: audit.map(Arc::new),
             clients: Mutex::default(),
             seal: RandomState::new(),
             resolutions: Mutex::default(),
         }
+    }
+
+    /// Another `Safety` for one session-scoped token ([`crate::scope`]): the rules everyone not
+    /// named by the policy gets, with `narrow` applied on top, and the same audit log. It starts
+    /// with nothing created or booted, and has no named clients: whatever a scoped client
+    /// declares as its name, it gets these rules.
+    pub fn scoped(&self, narrow: impl FnOnce(&mut ClientPolicy)) -> Safety {
+        let mut policy = (*self.fallback).clone();
+        narrow(&mut policy);
+        Safety {
+            named: HashMap::new(),
+            fallback: Arc::new(policy),
+            audit: self.audit.clone(),
+            clients: Mutex::default(),
+            seal: RandomState::new(),
+            resolutions: Mutex::default(),
+        }
+    }
+
+    /// The rules a client with no policy of its own gets.
+    pub fn default_policy(&self) -> Arc<ClientPolicy> {
+        self.fallback.clone()
     }
 
     /// Makes `safety` what every server made without one of its own uses, for the rest of the
@@ -268,7 +290,7 @@ impl Safety {
 
     /// The path of the audit log, if there is one.
     pub fn audit_path(&self) -> Option<std::path::PathBuf> {
-        self.audit.as_ref().map(AuditLog::path)
+        self.audit.as_ref().map(|log| log.path())
     }
 
     /// Whether there is an audit log to write.

@@ -56,11 +56,24 @@ pub struct ClientPolicy {
     /// Tools that need confirmation beyond the built-in ones ([`crate::safety::CONFIRM`]).
     pub confirm_also: BTreeSet<String>,
     pub admission: AdmissionMode,
+    /// Tools this client is refused whatever its toolsets say. Set only for a session-scoped
+    /// token ([`crate::scope`]); a policy file has no key for it.
+    pub tools_disabled: BTreeSet<String>,
+    /// The device a call that names none goes to (a session-scoped token's session device).
+    pub default_device: Option<String>,
 }
 
 impl Default for ClientPolicy {
     fn default() -> ClientPolicy {
-        ClientPolicy { read_only: false, toolsets: None, devices: None, confirm_also: BTreeSet::new(), admission: AdmissionMode::Refuse }
+        ClientPolicy {
+            read_only: false,
+            toolsets: None,
+            devices: None,
+            confirm_also: BTreeSet::new(),
+            admission: AdmissionMode::Refuse,
+            tools_disabled: BTreeSet::new(),
+            default_device: None,
+        }
     }
 }
 
