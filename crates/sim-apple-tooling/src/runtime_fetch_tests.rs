@@ -5,11 +5,8 @@ fn never() -> bool {
     false
 }
 
-fn dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("simee-fetch-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("dir");
-    d
+fn dir(tag: &str) -> sim_core::scratch::Scratch {
+    sim_core::scratch::Scratch::new(&format!("simee-fetch-{tag}"))
 }
 
 #[test]

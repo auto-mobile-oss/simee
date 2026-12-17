@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn a_file_names_its_providers() {
-        let dir = std::env::temp_dir().join(format!("simee-providers-file-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("simee-providers-file");
         std::fs::create_dir_all(dir.join("broker")).expect("dir");
         std::fs::write(dir.join("broker").join("providers.json"), r#"{"providers":{"lab":{"kind":"adb","address":"h:5555"}}}"#)
             .expect("write");
