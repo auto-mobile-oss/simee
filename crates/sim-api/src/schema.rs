@@ -184,6 +184,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "dry_run" | "stop" | "status" if method == "scene_play" || method == "scene_record" => Bool,
         // farm_ceiling (#207)
         "ceiling" => Int,
+        "android" | "ios" if method == "farm_ceiling" => Int,
+        "by_form_factor" if method == "farm_ceiling" => Doc,
         // device_lease (#2461): the lease's holder, its ttl, and whether it outlives the connection.
         // Every method takes `owner` too: the holder a call acts as.
         "owner" => Str,
