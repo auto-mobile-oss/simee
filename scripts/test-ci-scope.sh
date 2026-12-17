@@ -160,14 +160,12 @@ expect("the MediaMTX step runs for streaming_mac", "outputs.streaming_mac == 'tr
 ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
 scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+)", t)))
-# A push to main starts it on `push_mac` alone (scripts/ci/push-mac-scope.sh: the same four scopes
-# against the push's before commit), never on the scopes a push sets to everything.
-expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, or push_mac on a push: %s" % run_if,
-       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "push_mac", "streaming_mac"]
-       and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in run_if)
+# A push to main never starts it here: post-merge-mac.yml runs it (#4289), scoped by push-mac-scope.sh.
+expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, never on a push: %s" % run_if,
+       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"] and "github.event_name != 'push'" in run_if)
 wanted = next(l for l in cs.ci_blocks(ci_text)["ci-ok"].splitlines() if l.strip().startswith("MAC_WANTED:"))
 expect("ci-ok wants lint-test for the same scopes: %s" % wanted, scopes_of(wanted) == scopes_of(run_if) and "!= 'push'" in wanted
-       and "github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'" in wanted)
+       and "push_mac" not in wanted)
 # The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
 wasm_job = cs.ci_blocks(ci_text)["wasm"]
 # The rule is in scripts/ci/job-scope.sh (tested by scripts/ci/test-job-scope.sh): wasm's first step runs it.

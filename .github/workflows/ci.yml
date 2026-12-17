@@ -74,15 +74,13 @@ jobs:
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
-  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
-  # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
-  # same four scopes a pull request reads): macOS runners are the scarce ones.
+  # Pushes to main, the nightly run and manual runs run everything, except the macOS job: a push's
+  # runs in post-merge-mac.yml, out of this workflow's concurrency group (#4289).
   runner-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # push-mac-scope.sh: the last successful push run of CI
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       mac: ${{ steps.scope.outputs.mac }}
@@ -96,7 +94,6 @@ jobs:
       windows: ${{ steps.windows.outputs.windows }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
-      push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
       sha: ${{ steps.scope.outputs.sha }}
@@ -118,11 +115,6 @@ jobs:
       # skip them. No change list (a push, the nightly run, a dispatch) runs them.
       - id: windows
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
-      # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
-      - id: push-mac
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/push-mac-scope.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
@@ -888,7 +880,7 @@ jobs:
   # them); the lints are always the whole workspace's. It also builds, lints and tests the desktop
   # workspace on macOS for a change that can reach it. It is a pull request's only macOS job, so
   # a pull request takes one of the account's macOS slots; a push to main that reaches the Mac runs
-  # it too, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
+  # it in post-merge-mac.yml, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
   # Mac), and the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
@@ -1021,7 +1013,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -1409,12 +1401,12 @@ jobs:
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
       # A skipped `lint-test` passes only when `runner-scope` said no macOS job was needed: a push to
-      # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
+      # main never runs it here (post-merge-mac.yml does), a dispatch runs the jobs it names, and any other event runs it when one of
       # these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') || github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true' }}
+          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
