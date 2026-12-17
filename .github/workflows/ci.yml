@@ -289,6 +289,102 @@ jobs:
   # build time"); split, each is about half that. A change that can't reach a Linux build (docs,
   # other workflows, the desktop, macOS-only files, scripts it doesn't run: ci-scope.py's `linux`)
   # skips both; main, the nightly and manual runs always run them.
+  # `linux` was split again (#4291): this job is its lints (clippy, rustdoc, clippy with the
+  # off-by-default features: check metadata), `linux` below is the tests, and they run at the same
+  # time. Its own cache entry (`-lint-`): clippy's metadata and the test build share only build
+  # scripts and proc macros.
+  linux-lint:
+    needs: plan
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,')) && (needs.plan.outputs.linux == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
+      # (#4251). The release is pinned by tag and by commit, and the action checks its binary against
+      # the SHA-256 the commit pins. It only restores: `ci-setup-save` saves, on main, as the last step.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-lint-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+      # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
+      # OpenH264's (the download is bounded by the script, #1716).
+      - run: scripts/ci/apt-install.sh nasm mold
+        timeout-minutes: 10
+      - uses: ./.github/actions/mold
+      # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
+      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
+      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
+      # restoring the `linux` entry names the same paths, since they are part of its version).
+      # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
+      # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
+      # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
+      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
+      # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
+      # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
+      # default built them all again in target/debug, which rust-cache saved too (#1977).
+      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
+      # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
+      # them; the off-by-default features, all on at once: one lint over the workspace's package
+      # selection (only what a feature reaches is checked again) and one test run of the crates
+      # they change. One selection, not one per feature: each `-p` selection resolves its
+      # dependencies' features its own way, so each compiled its own copy of the crates it
+      # shares with the others (57 s of this job). The coverage run below has every feature
+      # off, so it runs the tests that exist only without one.
+      # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
+      #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
+      #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
+      #   (g++ is on the runner) and `scripts/check.sh` lints the Linux target from macOS with no
+      #   C++ cross toolchain. nasm gives it the x86_64 assembly (2.4x faster; the build warns
+      #   without it).
+      # - `hevc`, `vp9`, `av1`: `simee-camera`'s pure-Rust HEVC, VP9 and AV1 `video:` decoders
+      #   (#682), forwarded like `openh264`. Off by default (binary size, and HEVC's patents).
+      # - `tls`: the MCP server's HTTPS transport (`simee-mcp`, #481). On by default (#714).
+      # - `inspect`: HTTPS inspection (`simee-netshape`, `simee-api`, #182). On by default
+      #   (#714); both build aws-lc's C, which the `--no-default-features` cross-clippy skips.
+      # ffmpeg (VP9 and Opus included) is what `simee-api`'s WebM tests decode with; SIMEE_REQUIRE_FFMPEG
+      # makes them fail rather than print SKIP when it is missing. The download (67 MB) usually takes
+      # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
+      # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
+      # before the job's.
+      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=ci-setup
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
+          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
+          "$bin" prune --profile-dir target/ci "$m".?.json
+          du -sm target | sed 's/^/target after the trim, MB: /'
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: ./.github/actions/ci-setup-save
+        with:
+          # The toolchain is `linux`'s to save.
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
+
+  # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
+  # change, under those features, and the repository's test-script checks.
   linux:
     needs: plan
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,')) && (needs.plan.outputs.linux == 'true')
@@ -340,11 +436,6 @@ jobs:
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
-      - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
-      # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
-      # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
-      # default built them all again in target/debug, which rust-cache saved too (#1977).
-      - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
       # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
       # them; the off-by-default features, all on at once: one lint over the workspace's package
       # selection (only what a feature reaches is checked again) and one test run of the crates
@@ -368,7 +459,6 @@ jobs:
       # seconds, but the Azure mirror sometimes serves it at 60 kB/s (14-17 min, #1716): the script
       # bounds each attempt and moves to the next mirror, and the step's own limit fails it clearly
       # before the job's.
-      - run: cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci -- -D warnings
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
@@ -394,9 +484,6 @@ jobs:
           m="$RUNNER_TEMP/prune"
           bin=ci-setup
           du -sm target | sed 's/^/target before the trim, MB: /'
-          cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
-          RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
-          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
           cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
@@ -641,11 +728,11 @@ jobs:
           { echo '### KVM smoke (arm64 KVM in an emulated EL2 machine)'; echo '```text'; grep -E 'kvm-smoke|boot_kernel' "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   windows:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    needs: [plan, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
+    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -693,11 +780,11 @@ jobs:
   # Restore-only from `windows`'s entry, so it adds no cache entry (docs/development.md "CI
   # cache"); OpenH264's C++ is not in it and builds each run, well inside `windows`'s time.
   windows-openh264:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    needs: [plan, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
+    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1190,7 +1277,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, lock-rules, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [plan, mac-route, checks, lock-rules, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

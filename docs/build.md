@@ -128,6 +128,60 @@ The slowest `linux` (519 s, run 48116972237) spent 124 s in `apt-install.sh` on 
 against 18-19 s in the other two, which #2631 takes off the path. `desktop-linux` (395-425 s on
 `ubuntu-latest`) is now the longest Linux job for a change that reaches the desktop.
 
+## Lints and tests in separate jobs; coverage shards that did not pay (#4291)
+
+`linux` ran clippy (68-78 s), rustdoc (55-58 s), clippy with the off-by-default features (64-73 s)
+and the feature test run (157-175 s) one after another on one 4-CPU runner: 5.6 min median, the
+longest job of most pull requests. The nextest, cargo-llvm-cov and `ci-setup` documentation all
+describe the same two levers (nexte.st "Archiving and reusing builds" and "Partitioning test
+runs", the `--partition` option of `cargo llvm-cov nextest`): run independent work in parallel
+jobs, and split one test run with `--partition hash:k/N`.
+
+- **Kept: `linux-lint`.** clippy, rustdoc and the feature clippy are their own job, with its own
+  `ci-setup` entry (`-lint-`: clippy's check metadata shares only build scripts and proc macros
+  with a test build). `linux` keeps its id, its entry and the feature test run, so `linux-tls-off`,
+  the scope table and the dispatch ids need no rename; `ci-ok` needs both, and the Windows jobs
+  wait for both, as they waited for the lints before. No required check changes name: the ruleset
+  requires `ci-ok` only.
+- **Tried and undone: three coverage shards on pull requests.** Pull requests run the instrumented
+  tests with no report, so three jobs with `--partition hash:k/3` had nothing to merge. Run
+  50123491791 (the shards beside the split): the `cargo llvm-cov nextest` step took 309 s, 297 s
+  and 187 s against 5.8 min median for the one job over the 10 runs below; the longest shard job
+  was 5.9 min and the runner-minutes were 15.0 against 5.8 for one job. Each shard builds the
+  whole instrumented workspace, which is the larger part of the step, and hash partitioning left
+  the shards uneven. It saved under the 60 s the issue asks for, so it is gone. Sharding the
+  tests of `linux` (an archive built once, `--archive-file` in N jobs) was not tried: `linux` is now
+  3.1 min, below coverage's 5.8, so it would not move the longest job.
+
+Before (the 10 latest successful pull-request runs of `ci.yml` on 2026-12-17,
+`python3 -I scripts/ci/pr-wall-time.py --runs 10`; GitHub runners, not quiet-host): median wall
+time to `ci-ok` 7m20s (p90 7m49s); `linux` 5m46s median, `linux-coverage` 5m50s. Runner-minutes
+per run (the sum of every job's `completedAt - startedAt` from `gh run view <id> --json jobs`,
+the nine runs that were not the Windows-gated one): median 29.8 [27.6-33.1].
+
+| Run | Wall | Last job |
+|---|---|---|
+| 50117588659 | 7m28s | linux |
+| 50116149660 | 7m22s | linux |
+| 50115828184 | 20m31s | windows |
+| 50112578921 | 6m21s | kvm-arm64-smoke |
+| 50112171273 | 7m49s | linux |
+| 50108813091 | 7m36s | linux-coverage |
+| 50108471903 | 7m18s | linux-coverage |
+| 50107025126 | 7m01s | kvm-arm64-smoke |
+| 50106287738 | 6m20s | linux |
+| 50104873834 | 6m22s | linux-coverage |
+
+After, this pull request's run 50129178342 (one run, and a change to `ci.yml` reaches every job, so
+it is not a typical pull request; the ten-run after table is the open follow-up, which needs ten
+runs of main's workflow): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
+`linux` is no longer the last Linux job and coverage is. Wall time to `ci-ok` was 15m54s, set by
+`windows` (11.3 min, starting after `linux-lint` and `linux`); the one comparable earlier run that
+reached Windows, 50115828184, took 20m31s. Runner-minutes without the two Windows jobs: 35.1
+against a median of 29.8 before, about 5 more, the lint job's checkout, toolchain restore and
+cold dependency build (its cache entry is first saved by main). The floor is now `linux-coverage`, whose time is the
+instrumented build, and sharding it did not help (follow-up: a faster coverage build).
+
 ## Install, a third Linux job and hosted macOS threads (2026-12-08)
 
 - **ffmpeg** (#2631): `apt-get install ffmpeg` was 88 packages, 40-48 s per Linux job, of which
