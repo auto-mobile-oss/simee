@@ -998,30 +998,6 @@ jobs:
           name: emu-macos-arm64
           path: target/release/emu
 
-  # Advisory: when `lint-test` went to the owner's Mac, says (a warning and the job summary) if it
-  # waits for a runner longer than 15 minutes (scripts/ci/mac-queue-watchdog.sh). It never cancels
-  # anything, always passes, and `ci-ok` doesn't wait for it.
-  mac-runner-queue:
-    # Both, as `lint-test` does: its job exists only once they are done, and the watchdog stops when
-    # no self-hosted job of the run is queued.
-    needs: [plan, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-runner-queue,')) && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      actions: read # the run's jobs
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.event.client_payload.ref }}
-          persist-credentials: false
-          sparse-checkout: scripts/ci/mac-queue-watchdog.sh
-          sparse-checkout-cone-mode: false
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/mac-queue-watchdog.sh
-
   # The repository's Actions cache is capped at 10 GB and GitHub evicts the least recently used
   # entries at the cap, so a pull request restores an older rust-cache entry or none (#1768).
   # Main's runs print the usage (summed from the live entry list: the usage endpoint lags the
@@ -1089,6 +1065,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-runner-lost.sh
+      # Advisory: says how long each self-hosted job waited for its runner, and warns past 15
+      # minutes (scripts/ci/mac-queue-wait.sh, #3952). One read after `lint-test` is done, so no
+      # runner is held while it waits. Never fails this job.
+      - if: always() && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/mac-queue-wait.sh
+          sparse-checkout-cone-mode: false
+      - if: always() && needs.mac-route.outputs.mac_lint_test == 'self-hosted'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/mac-queue-wait.sh
       # On main: which merges this run covers (a run coalesces several), the previous verdict and the
       # commands that bisect it, in the run summary (scripts/ci/main-range.sh). Advisory: it never
       # changes this job's result.

@@ -9,8 +9,7 @@
 # Env: DISPATCH_JOBS, NEEDS_JSON (`toJSON(needs)`).
 set -uo pipefail
 # The job ids of ci.yml that take part in `jobs` and are in `ci-ok`'s needs (scripts/ci/test-dispatch.sh
-# checks the list against the workflow). `mac-runner-queue` also tests `jobs`, but `ci-ok` doesn't wait
-# for it, so a dispatch of it alone would be judged to have run no job.
+# checks the list against the workflow).
 known="checks linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint wasm lint-test lint-intel emu-release"
 jobs=${DISPATCH_JOBS:-all}
 [[ $jobs == all ]] || jobs=${jobs// /}

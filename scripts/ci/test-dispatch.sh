@@ -118,8 +118,6 @@ ci=$(cat "$wfs/ci.yml")
 dispatch=$(cat "$wfs/ci-dispatch.yml")
 # The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and plan always run).
 wf=$(grep -o "',[a-z0-9-]*,'))" "$wfs/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
-# `mac-runner-queue` tests `jobs` too, but `ci-ok` doesn't wait for it, so it isn't a known id.
-wf=$(tr ' ' '\n' <<<"$wf" | grep -vxe mac-runner-queue -e '' | tr '\n' ' ')
 list=$(sed -n 's/^known="\(.*\)"$/\1/p' "$here/dispatch-verdict.sh" | tr ' ' '\n' | sort | tr '\n' ' ')
 check "the known job ids are the jobs ci.yml filters on" "$([ "$wf" = "$list" ] && echo ok || echo "$wf != $list")"
 # A run triggered on ci.yml itself writes the required `ci-ok` on its head: a dispatch calls it from
