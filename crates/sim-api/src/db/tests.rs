@@ -44,6 +44,11 @@ fn quote_output_reads_as_ordered_sets() {
     }
     assert!(parse_sets("Error: no such table\n").expect_err("an error").contains("can't read sqlite3's row"));
     assert!(parse_sets("1\n").expect_err("an error").contains("not a result header"));
+    // macOS's own sqlite3 prints blobs with a lowercase `x` (#4288).
+    assert_eq!(
+        parse_sets("'b'\nx'00ff10'\nx''\n").expect("lowercase")[0].rows,
+        parse_sets("'b'\nX'00ff10'\nX''\n").expect("upper")[0].rows
+    );
     assert!(parse_sets("'a'\nX'0g'\n").expect_err("an error").contains("isn't hex"));
 }
 
