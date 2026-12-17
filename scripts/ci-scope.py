@@ -60,7 +60,7 @@ of what `lint` stands for, so `lint-test` runs when `mac`, `desktop_mac`, `strea
 those (scripts/ci/push-mac-scope.sh), and the nightly run scopes everything.
 A change to ci.yml itself scopes by job block against the --base tree: edits confined to the Linux
 jobs (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks` and the push-only ones) set only their own scopes, not the macOS ones. The
-preamble before `jobs:` (env, triggers), `plan`, `mac-route`, `lint-test`,
+preamble before `jobs:` (env, triggers), `runner-scope`, `mac-route`, `lint-test`,
 `ci-ok`, a job it doesn't know, a YAML anchor in a changed block, or no --base tree to compare, scope everything.
 Docs, Linux-only Rust files, scripts no CI job runs and other workflows affect none of them; a
 script counts for the jobs whose config or code names it (and the scripts it names, in turn),
@@ -891,13 +891,13 @@ def cmd_check():
     ci = read(".github/workflows/ci.yml")
     for k in JOBS + (TESTS,):
         if "%s: ${{ steps.scope.outputs.%s }}" % (k, k) not in ci:
-            errors.append(".github/workflows/ci.yml: the `plan` job doesn't pass on the `%s` output" % k)
+            errors.append(".github/workflows/ci.yml: the `runner-scope` job doesn't pass on the `%s` output" % k)
     # The merge queue: ci-ok is the required check, so a merge group must run CI, scoped by the
     # group's own range (`range`), not by everything or by nothing.
     if not re.search(r"(?m)^  merge_group:", ci):
         errors.append(".github/workflows/ci.yml: no `merge_group:` trigger, so the merge queue never gets its `ci-ok`")
-    if "python3 scripts/ci-scope.py range" not in ci:
-        errors.append(".github/workflows/ci.yml: the `plan` job doesn't scope by `scripts/ci-scope.py range`")
+    if "python3 \"$scope_py\" range" not in read("scripts/ci/job-scope.sh"):
+        errors.append("scripts/ci/job-scope.sh, the first step of every scoped job, doesn't scope by `scripts/ci-scope.py range`")
     # A renamed crate would leave its gate with nothing to match, and its job never running.
     for name, user in ((KVM_CRATE, ".github/workflows/post-merge-kvm-x86.yml"), (ARM64_SMOKE_CRATE, "scripts/kvm-smoke.sh")):
         if name not in crates or "-p %s " % name not in read(user):
@@ -1165,7 +1165,7 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 
 # ci.yml edits scope by top-level job block. These jobs run on Linux and read only the scopes
 # listed: an edit confined to them sets those scopes, not the macOS ones. Anything else (the
-# preamble before `jobs:`: triggers, env, permissions; `plan`, `mac-route`, `lint-test`,
+# preamble before `jobs:`: triggers, env, permissions; `runner-scope`, `mac-route`, `lint-test`,
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
 LINUX_BLOCKS = {"linux-lint": {"linux"}, "linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},

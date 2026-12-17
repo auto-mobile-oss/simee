@@ -24,8 +24,8 @@ if [[ $jobs != all ]]; then
   done
 fi
 needs=${NEEDS_JSON:-\{\}}
-# plan and mac-route always run, so they don't show that a job was asked for.
-ran=$(jq -r '[to_entries[] | select(.key != "plan" and .key != "mac-route" and .value.result != "skipped")] | length' <<<"$needs")
+# runner-scope and mac-route always run, so they don't show that a job was asked for.
+ran=$(jq -r '[to_entries[] | select(.key != "runner-scope" and .key != "mac-route" and .value.result != "skipped")] | length' <<<"$needs")
 if [[ $ran = 0 ]]; then
   echo "::error::the dispatch (jobs: $jobs) ran no job: the ones it names were skipped"
   exit 1

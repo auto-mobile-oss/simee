@@ -301,7 +301,7 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
-- **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that `plan`
+- **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
   save mode is main with `deps != 'hit'`.
@@ -400,7 +400,39 @@ gh api "$R/compare/main...<head sha>" --jq '.files[].filename'
 gh api "$R/actions/jobs/<cache-usage job>/logs" | sed 's/\x1b\[[0-9;]*m//g' | grep -A12 'Actions cache:'
 ```
 
+## Scoping in each job's first step (#4218)
+
+Every job used to wait for `plan` (`needs: plan`), the job that ran `ci-scope.py`: 17 s of work
+(median over the last 20 pull-request runs), plus the pickup of a runner for it and again for each
+job behind it, ahead of any test. A `needs:` puts a whole job on the critical path; a step does not.
+
+Now each scoped Linux job (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`,
+`mac-cross-lint`, `ondevice-android`, `wasm`) checks out the change (depth 2) and runs
+`scripts/ci/job-scope.sh <job>` as its first steps. The script runs the same `ci-scope.py` calls
+`plan` did and prints `run=true|false` by the rules the job's `if` carried; every later step has
+`if: steps.scope.outputs.run == 'true'`. A job that has nothing to do ends after those two steps.
+`lint-test` stays behind a job, `runner-scope` (the old `plan`), because a skipped job must not take a
+Mac runner: a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
+already waited for `mac-route` beside it. `lint-intel` and `emu-release` (nightly and manual runs
+only, which scope everything) no longer read the scopes. `scripts/ci/test-job-scope.sh` checks the
+decisions against the old conditions for a table of changed-file lists, the fail-safe (anything it
+can't read runs the job), and that every scoped job runs the script first and gates every later step.
+
+Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparing a CI change";
+`python3 -I scripts/ci/pr-wall-time.py --runs 20` for the wall time):
+
+| | before (5 runs, 2026-12-17) | after (this change's run 50129331393, same day) |
+|---|---|---|
+| `linux` starts, after the run is created | +19 to +39 s, median +23 s (`plan` 2 to 22 s, then a second pickup) | +3 s |
+| the scoping, as a step | `plan` job, 17 s median over 20 runs | 5 to 10 s, in each job's first steps (checkout included) |
+| PR time to `ci-ok`, median over 20 runs | 7 min 25 s (p90 13 min 8 s) | one run is no median: the run took 21 min because `windows` (14 min) now waits for `linux` (#2789); re-measure with 20 runs after merge |
+
+So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
+set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
+
 ## Folding the small jobs into `plan` (#2790)
+
+(Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)
 
 `ci.yml` had `changes`, `mac-route`, `fmt`, `docs-scripts` and `mac-runner-lost` as jobs of 4 to 90
 seconds, each with its own wait for a hosted runner, and `changes` then `mac-route` then `lint-test`

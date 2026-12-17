@@ -561,7 +561,7 @@ ci="$root/.github/workflows/ci.yml"
 # job NAME: one job's block of ci.yml, from its `  NAME:` line to the next job's.
 job() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
 route_job=$(job mac-route | grep -v "^ *#") # the next job's leading comment is in the block
-changes_job=$(job plan)
+changes_job=$(job runner-scope)
 # The eligibility expression: the route step's `if`, repeated in both `mac_*` outputs.
 eligible=$(sed -n "s/^ *if: \(vars.SIMEE_MAC_POOL_ENABLED == 'true' .*\)$/\1/p" "$ci")
 check "ci.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$eligible")" = 1)"
@@ -605,12 +605,12 @@ check "ci.yml: ci-ok's advisory steps can't fail it" "$(is test "$(grep -c 'cont
 check "ci.yml: ci-ok's main-range steps can't fail it" "$(is test "$(grep -B2 -A8 'main-range.sh' <<<"$ok_job" | grep -c 'continue-on-error: true')" -ge 2)"
 check "ci.yml: no job polls for the queue (mac-runner-queue held a runner, #3952)" "$(is test -z "$(job mac-runner-queue)" -a -z "$(grep -rn 'mac-queue-watchdog' "$ci")")"
 check "ci.yml: ci-ok may read Actions" "$(is grep -qE '^      actions: read' <<<"$ok_job")"
-check "ci.yml: ci-ok waits for plan and mac-route" "$(is grep -qE '^    needs: \[plan, mac-route,' <<<"$ok_job")"
+check "ci.yml: ci-ok waits for runner-scope and mac-route" "$(is grep -qE '^    needs: \[runner-scope, mac-route,' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-test' <<<"$ok_job")"
-check "ci.yml: mac-route doesn't wait for plan, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
+check "ci.yml: mac-route doesn't wait for runner-scope, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
-check "ci.yml: fmt and docs-scripts are one checks job, beside plan" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'cargo fmt --all --check' <<<"$checks_job")" -a -n "$(grep 'scripts/lint.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
+check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'cargo fmt --all --check' <<<"$checks_job")" -a -n "$(grep 'scripts/lint.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"

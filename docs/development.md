@@ -1119,20 +1119,20 @@ install one-unit ~/.cargo/bin/        # or: cargo install --locked one-unit --ve
 
 ## What a pull request runs
 
-`ci.yml`'s `plan` job reads the pull request's changed paths with `scripts/ci-scope.py changes`
-and prints one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
+Each scoped job of `ci.yml` reads the pull request's changed paths as its first step (`scripts/ci/job-scope.sh`, which runs `scripts/ci-scope.py changes`; the `runner-scope` job runs it for `lint-test`, whose skip must not take a Mac runner)
+and gets one true/false per scoped job: `lint` (what the macOS clippy and the Linux cross-clippy read), `mac` (`lint` narrowed to what the Mac can tell apart from Linux; below), `desktop`, `emu`,
 `streaming`, `kvm`, `arm64`, `ondevice` and `linux` (the x86_64 `linux` job: every file some
 Linux build can compile, what that code names or includes, the scripts `ci.yml` runs, the
 lockfile and `.config/`). Two more, `desktop_mac` and `streaming_mac`, are the narrow reads of
 `desktop` and `streaming` for the Mac (below). Docs, other workflows, `.github/` files other than `ci.yml` and the
-actions, and scripts no job runs reach none of them, so a docs-only pull request runs `plan`,
-`mac-route`, `checks` and `ci-ok`; a file only macOS compiles (an iOS backend's) skips `linux`.
+actions, and scripts no job runs reach none of them, so a docs-only pull request runs `runner-scope`,
+`mac-route`, `checks` and `ci-ok`, and each scoped job starts, finds nothing to do and ends after its first step; a file only macOS compiles (an iOS backend's) skips `linux`.
 The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy cross-compiled,
 "Linting macOS code from Linux") runs when `lint` or `desktop` does.
-`plan`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
+`runner-scope`, `mac-route`, `checks` (the format checks, the desktop lockfile and the script and docs linters) and `ci-ok` run on every change; pushes to main, the nightly run and manual
 runs run everything.
 
-On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
+On a pull request (and a merge queue group) the jobs are `runner-scope`, `mac-route`, `checks`, `linux`,
 `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `windows`, `windows-openh264`, `mac-cross-lint`,
 `ondevice-android`, the macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
@@ -1198,7 +1198,7 @@ as `scripts/target` did that from late November to 2026-12-08).
 A `ci.yml` edit scopes by job block, diffed against the base: edits confined to the Linux jobs
 (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `checks`, and the push-only `cache-usage`, `lint-intel` and `emu-release`) set only those
 jobs' scopes and skip the macOS `lint-test`. An edit to the preamble (triggers, `env`,
-permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
+permissions), `runner-scope`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or `mac-*` job
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
@@ -1251,7 +1251,7 @@ one.
 
 **Merge queue.** `ci.yml` also runs on `merge_group`, so main can require `ci-ok` through a
 ruleset with the merge queue on. A group runs what its pull requests would: `ci-scope.py range`
-gives the `plan` job the group's `merge_group.base_sha` and `head_sha` (the base fetched when
+gives the scoping the group's `merge_group.base_sha` and `head_sha` (the base fetched when
 pull requests queued ahead put it more than a commit back), and the macOS `lint-test` runs as on a
 pull request, always hosted (`mac-route` routes only the owner's pull requests to the Mac; a
 group's payload names no author to check). A group's run is never canceled by a newer one (the
@@ -1388,8 +1388,8 @@ commit (default: the workflow's ref). The run summary names the workflow, jobs a
   skipped required check would count as passing, so skipping it wouldn't do). `ci.yml` itself has
   no `workflow_dispatch` or `repository_dispatch` trigger (a plain "Run workflow" on it would write
   `ci-ok` on the branch's head); `jobs=all` here is its "Run workflow".
-- **Every job has an `if:`** that skips it when it isn't listed. `plan` and `mac-route` always run
-  (the others read their outputs).
+- **Every job has an `if:`** that skips it when it isn't listed. `runner-scope` and `mac-route` always run
+  (`lint-test` reads their outputs).
 - **The verdict is `dispatch-ci / ci-ok`** (`scripts/ci/dispatch-verdict.sh`): green when every
   job asked for passed, so `linux` alone can pass without `lint-test`. It fails for a failed job, an
   unknown job id (it lists the known ones) and a run that matched no job.
@@ -1517,9 +1517,9 @@ The first two rules are one expression in `ci.yml`, evaluated by GitHub. When it
 `mac-route` job's `route` step runs the base branch's copy of `scripts/ci/mac-pool-routing.sh`,
 and it is the only step that gets the token. That job runs none of the pull request's code: it
 checks out only that script, from the base commit. The pull request's scope script
-(`scripts/ci-scope.py`) runs in the `plan` job, on another runner that never sees the token,
+(`scripts/ci-scope.py`) runs in the `runner-scope` job and the jobs' first steps, on other runners that never see the token,
 so it can't read the token from the runner's memory either. That is why `mac-route` is
-not a step of `plan`, which runs the pull request's scripts; it needs nothing from `plan`, so the two
+not a step of `runner-scope`, which runs the pull request's scripts; it needs nothing from `runner-scope`, so the two
 run side by side and `lint-test` waits for both. `mac-route`'s `mac_lint_test`
 output, which `lint-test`'s `runs-on` reads, applies the expression again and reads only the
 `route` step, so the pull request can narrow the route, never widen it. A change to the routing script takes effect once it is on main.
