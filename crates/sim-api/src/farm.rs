@@ -43,7 +43,10 @@ pub(crate) fn farm(s: &Session) -> Option<Farm> {
 fn ceiling(s: &Session) -> Option<usize> {
     let farm = farm(s)?;
     farm.ceiling().unwrap_or_else(|e| {
-        eprintln!("simee: the farm's ceiling in {} can't be read ({e}); judging without it", farm.dir().display());
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: the farm's ceiling in {} can't be read ({e}); judging without it", farm.dir().display()),
+        );
         None
     })
 }
@@ -52,7 +55,10 @@ fn ceiling(s: &Session) -> Option<usize> {
 fn caps(s: &Session) -> Caps {
     let Some(farm) = farm(s) else { return Caps::default() };
     farm.caps().unwrap_or_else(|e| {
-        eprintln!("simee: the farm's caps in {} can't be read ({e}); judging without them", farm.dir().display());
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: the farm's caps in {} can't be read ({e}); judging without them", farm.dir().display()),
+        );
         Caps::default()
     })
 }
@@ -121,7 +127,12 @@ pub(crate) fn cap(s: &mut Session, a: &mut Admission) {
 pub(crate) fn join(s: &Session, method: &str, items: &[Item], devices: Vec<String>) -> Option<Ticket> {
     let farm = farm(s)?;
     farm.join(sim_host::farm::entry(method, items, devices))
-        .map_err(|e| eprintln!("simee: can't join the boot queue in {} ({e}); waiting on the host alone", farm.dir().display()))
+        .map_err(|e| {
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!("simee: can't join the boot queue in {} ({e}); waiting on the host alone", farm.dir().display()),
+            )
+        })
         .ok()
 }
 
