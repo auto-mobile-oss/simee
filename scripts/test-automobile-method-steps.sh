@@ -87,8 +87,8 @@ printf 'created userId=12\n' >"$out"
 expect "a key=value user id works too" 12 "$(method_step_user "$out")"
 
 # Every row names at least one method and one tool call, and every method is one simee has (a row
-# of docs/api.md's generated method table).
-api_md=$here/../docs/api.md
+# of docs/api/methods/, one generated page per method).
+method_dir=$here/../docs/api/methods
 for row in "${method_steps[@]}"; do
   ms=${row%%|*}
   calls=${row#*|}
@@ -96,7 +96,7 @@ for row in "${method_steps[@]}"; do
   IFS=, read -r -a names <<<"$ms"
   for m in "${names[@]}"; do
     m=${m%@*}
-    expect "'$m' is in simee's method table" yes "$(grep -qE "^\| \`$m\` " "$api_md" && echo yes || echo no)"
+    expect "'$m' is in simee's method table" yes "$([ -f "$method_dir/$m.md" ] && echo yes || echo no)"
   done
 done
 

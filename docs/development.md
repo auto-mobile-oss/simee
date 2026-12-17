@@ -764,17 +764,36 @@ binary signature and pool slot, not a PID.
 
 ## Generated docs
 
-The method table in docs/api.md, the toolset lists in docs/mcp.md and the list of tools that run
-as tasks are printed from `METHODS`, `sim_api::catalog` and `tools::LONG_RUNNING`, between
-`<!-- generated:NAME -->` and `<!-- /generated -->` markers (#1764). Don't edit between them: change
-the table, then run `cargo xtask docs`. A test (`simee-mcp`'s `generated_docs_are_current`, part of
-`cargo t`) fails when a block is stale. After a rebase or a merge conflict inside a block, take
-either side and run `cargo xtask docs`; never merge the lines by hand. The generator is
-`crates/sim-mcp/src/docs_gen.rs` and the marker splice is `sim_core::generated`. Each tool is on
-its own line, so adding two to one toolset can't conflict.
+The method table is one file per method, `docs/api/methods/<name>.md`, and the toolset names and
+`core`'s tools are a block in docs/mcp.md, between `<!-- generated:NAME -->` and `<!-- /generated -->`
+markers (#1764, #4292). They are printed from `METHODS`, `sim_api::catalog` and `tools::LONG_RUNNING`.
+Don't edit them: change the table, then run `cargo xtask docs`. A test (`simee-mcp`'s
+`generated_docs_are_current`, part of `cargo t`) fails when one is stale, names the files, and says
+how to fix them. The generator is `crates/sim-mcp/src/docs_gen.rs` and the marker splice is
+`sim_core::generated`.
 
-`.gitattributes` has no `merge=ours` or `linguist-generated` entry for these files: git applies
-attributes to a whole file, and docs/api.md and docs/mcp.md are mostly prose, so `merge=ours` would
+**Merging.** A method is its own file, so two PRs that each add a method change different files and
+merge in either order. When a merge or rebase conflicts only in generated files (a block of
+docs/mcp.md, `docs/api/methods/`, `clients/`), take either side and run `cargo xtask docs` on the
+result: that is the whole resolution; never merge the lines by hand.
+
+**Parameter types.** A parameter's JSON Schema type comes from `param_type` in
+`crates/sim-api/src/schema.rs`, or from the method's own row: write `name:type` (`str`, `num`,
+`int`, `bool`, `map`, `obj`, `objects`, `strings`, `numbers`, `doc`) in its parameter grammar
+(`points:objects, hold_ms?:int`), and the type travels with the method that introduces it, so a new
+method doesn't edit `param_type`. A name in neither is listed by
+`every_method_has_a_schema_and_every_parameter_a_type`.
+
+**Measuring merge conflicts.** Over the last 300 merged PRs (`gh pr list --state merged --limit 300
+--json number,commits`), count those with a commit that merges the base branch in (two parents:
+`git log --merges <pr-head>` with the base's first-parent history removed), and for each such merge
+the files git reports in `git show --diff-merges=cc <merge>` or that `git merge-tree` marks
+conflicted when re-run on its parents. Rank the files by PRs. The files that top the list are the
+ones to split; re-measure after a change that should help. The count that prompted #4292: in ten
+days `docs/api.md` changed in 22% of main's commits, `docs/mcp.md` and `schema.rs` in about 10%.
+
+`.gitattributes` has no `merge=ours` or `linguist-generated` entry for docs/mcp.md: git applies
+attributes to a whole file, and it is mostly prose, so `merge=ours` would
 drop a prose edit and `-diff` would hide it in review. A bot that rebases runs `cargo xtask docs`
 after the rebase and commits the result.
 
