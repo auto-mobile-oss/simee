@@ -132,7 +132,7 @@ check "ci-dispatch.yml calls ci.yml" "$(has "$dispatch" 'uses: ./.github/workflo
 check "no job of ci-dispatch.yml is called ci-ok" "$([[ $(grep -E '^  [a-z0-9-]+:$' "$wfs/ci-dispatch.yml") != *'ci-ok:'* ]] && echo ok)"
 check "no job of ci-dispatch.yml sets a name" "$(! grep -qE '^    name:' "$wfs/ci-dispatch.yml" && echo ok)"
 check "ci-ok runs the dispatch verdict on a dispatch" "$(has "$ci" 'bash scripts/ci/dispatch-verdict.sh')"
-check "ci-ok judges a dispatch against the plan, which names the jobs it asked for (test-ci-plan.sh)" "$(has "$ci" 'PLAN_JSON: ${{ needs.runner-scope.outputs.plan }}')"
+check "ci-ok judges a dispatch against the plan, which names the jobs it asked for (test-ci-plan.sh)" "$(has "$ci" "PLAN_JSON: \${{ needs.runner-scope.outputs.plan }}")"
 # GitHub checks a called job's permissions statically: a caller that grants less than any job of the
 # called workflow (or its top level) asks for fails every dispatch at startup.
 perms=$(
