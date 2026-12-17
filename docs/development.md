@@ -1647,3 +1647,42 @@ cancelled the run. It never cancels anything and always passes; rerun the job.
 (`gh api -X POST repos/auto-mobile-oss/simee/actions/runners/remove-token --jq .token`), then delete its
 directory (its `simee-ci.noindex` goes with it). To take the Mac out of CI for a
 while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
+
+## Fly runners
+
+The owner's pull requests can run `linux` and `linux-coverage` on Linux runners on Fly Machines
+instead of GitHub's hosted `ubuntu-latest`. Each Fly runner has a volume that keeps its checkout
+and the checkout's `target` between jobs, so cargo builds only what a change reaches. A hosted job
+starts from the Actions cache, which is at its 10 GB cap, and often has to compile the workspace
+again.
+
+- **What runs where.** A job goes to the runners labeled `simee-fly` only when the repository
+  variable `SIMEE_FLY_POOL_ENABLED` is `true` and the run is a pull request from a branch of this
+  repository opened, pushed and started by `kaeawc`, the same people rule as the Mac pool. Every
+  other run, and every other job, runs hosted.
+- **What a Fly job skips.** The cache restores and saves (ci-setup, rust-cache, the workspace
+  crates' mtimes) and the apt and ffmpeg installs: the image has the packages, and the volume has
+  the build. `actions/checkout` runs with `clean: false`, and a `git clean -ffdx -e /target` step
+  follows it. `rustup show` installs the toolchain that `rust-toolchain.toml` pins, onto the volume,
+  on the first job.
+- **KVM.** Fly Machines have no `/dev/kvm`, so `linux-coverage` there leaves out the
+  `simee-emu-kvm` ignored tests. The pull request's coverage is still reported, and the post-merge
+  run on main, which is hosted, runs those tests.
+- **The machines.** The `simee-runners` app (in `iad`, beside grotz) has 4 `performance-8x`
+  machines with a 150 GB volume each. The image is `ci/fly-runner/`: Ubuntu 24.04, the Actions
+  runner (pinned by version and SHA-256), rustup, mold, nasm, ffmpeg, clang and build-essential.
+- **Idle stops and starts.** A machine stops itself after 10 minutes with no job
+  (`ci/fly-runner/entrypoint.sh`), and Fly bills a stopped machine only for its volume.
+  `runner-scope` starts the stopped machines through the Machines API on every pull request run,
+  with the `FLY_RUNNERS_TOKEN` secret, a deploy token scoped to the app. Without that secret, the
+  machines run with `IDLE_SECONDS=0` and never stop. Before
+  every job, the runner's job-started hook deletes the least recently used `target` while the
+  volume is over 80% full.
+- **Managing them.** `scripts/ci/fly-runners.sh` does the work: `image` builds and pushes the
+  image, `add N` creates N machines with their volumes and registers them with a one-hour
+  registration token, `update IMAGE` moves every machine to a new image, `start` starts the
+  stopped ones, and `list` lists them. It needs `flyctl` signed in to the app's organization, and
+  `gh` with admin on the repository.
+- **Turning it off.** Set `SIMEE_FLY_POOL_ENABLED` to `false`, and every job runs hosted again.
+  To remove a runner, destroy its machine and volume (`flyctl machine destroy`, `flyctl volumes
+  destroy`), then delete the runner under the repository's Settings, Actions, Runners.
