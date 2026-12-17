@@ -1092,7 +1092,7 @@ runs run everything.
 
 On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
 `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `mac-cross-lint`, `ondevice-android`, the
-macOS `lint-test` (with `mac-runner-queue` beside it when it goes to the owner's Mac) and `ci-ok`,
+macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
 (`windows.yml` and the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`). The jobs
 listed in "What runs after a merge" below run only on main.
@@ -1447,9 +1447,10 @@ output, which `lint-test`'s `runs-on` reads, applies the expression again and re
 
 Runner status and the queue are read once, when the run starts: two runs routed at the same
 moment can both count the same idle runner or the same free place in the queue, and the later job
-then waits one job longer. The advisory `mac-runner-queue`
-job (`scripts/ci/mac-queue-watchdog.sh`) warns, in its log and summary, when a job has waited
-more than 15 minutes for a self-hosted runner. It never cancels anything and always passes. The
+then waits one job longer. `ci-ok` runs `scripts/ci/mac-queue-wait.sh` once `lint-test` is done: it states in
+its summary how long each self-hosted job waited for its runner and warns at 15 minutes or more.
+It reads the jobs once and holds no runner while a job waits (a polling `mac-runner-queue` job
+did, #3952), never cancels anything and always passes. The
 job summary of `mac-route` shows each run's routing. "Re-run failed jobs" keeps the run's first
 route; "Re-run all jobs" routes again.
 

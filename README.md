@@ -20,7 +20,7 @@ deletes its own devices.
 | --- | --- | --- | --- | --- |
 | Cold boot, a new device | **9.5 s** / 18.6 s | 22.9 s | 18.5 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Warm boot | **3.5 s** / 6.6 s | 17.1 s | 6.6 s | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
-| Peak RSS of the process tree, warm | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
+| Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** / 2.99 GB | 3.78 GB | 3.11 GB | [↗](docs/benchmarks.md#android-emu-against-the-sdk-emulator "Android: M3 Max, 2026-11-24, scripts/bench/android-boot.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
 | Screenshot as a command, median | n/m / **36 ms** | n/m | 601 ms (`simctl io screenshot`) | [↗](docs/benchmarks.md#ios-simee-against-simctl "iOS: M3 Max, 2026-11-26, scripts/bench/ios-command.sh") |
 | Janky frames swiping the launcher, phone | **0.25%** / n/m | 6.2% | n/m | [↗](docs/benchmarks.md#frame-pacing "Android: M3 Max, 2026-11-25, scripts/bench/android-frames.sh") |
 | Idle host CPU, of a core | **2.1%** / 13.6% (noisy) | 3.7% | **12.5%** (noisy) | [↗](docs/benchmarks.md#api-29-and-30-first-boots-and-idle-host-cpu "Android: M3 Max, 2026-11-26, scripts/bench/android-idle.sh") [↗](docs/research/ios-site-measures.md#results "iOS: M3 Max, 2026-11-27, loaded host, no script yet") |
@@ -28,9 +28,10 @@ deletes its own devices.
 
 n/m: not measured. n/a: nothing to compare; iOS devices need a Mac. Bold marks the better of a
 pair; a pair within 5% has none. A boot ends at `sys.boot_completed` on Android and when the boot
-command returns on iOS. Peak RSS is the largest sum of resident sizes over the process tree while
+command returns on iOS. Android's peak is the largest sum of resident sizes (RSS) over the process tree while
 the device boots. RSS counts a shared page in every process that maps it, so it is not memory per
-device; the per-device figure that counts each page once (`footprint`) is the farm benchmark's
+device. iOS's figures are `footprint` summed over the device's process tree, which counts each
+page once, so the two columns are not comparable; the per-device figure is the farm benchmark's
 ([#2718](https://github.com/auto-mobile-oss/simee/issues/2718)).
 
 On iOS simee is level with Simulator.app, not ahead. Its 6.6 s warm boot matches Simulator.app
@@ -39,7 +40,7 @@ couldn't use a custom device set when that was measured; it can now (`--set`), a
 boot hasn't been timed yet. The iOS
 idle CPU was measured under high host load (1-minute load 28-60): read it as indicative only. The
 iOS screenshot is `simee screenshot` forwarded to `simee serve`; in its own process it takes
-148 ms, and the p95s are 47 ms against 585 ms.
+173 ms, against 601 ms for `simctl io screenshot`.
 
 Android's idle CPU is API 30's; on API 29 it is 2.9% against 5.4%. On the Pixel Tablet 0% of
 frames were janky against 5.6%: emu drew about 530 frames to stock's 1350, and on the phone both
@@ -61,7 +62,7 @@ of 3 boots each. A cold boot is a new AVD's first; a warm boot is any later one,
 | Cold boot, until `sys.boot_completed` | **9.5 s** | 22.9 s |
 | Warm boot, until `sys.boot_completed` | **3.5 s** | 17.1 s |
 | Warm boot, until `adb` sees the device | **1.6 s** | 8.5 s |
-| Peak RSS of the process tree, warm | **2.09 GB** | 3.78 GB |
+| Peak memory of the process tree, warm (Android: RSS; iOS: `footprint`) | **2.09 GB** | 3.78 GB |
 | Janky frames swiping the launcher, Pixel Tablet / phone | **0% / 0.25%** | 5.6% / 6.2% |
 | Java needed to provision an image | no | yes (`sdkmanager`) |
 
@@ -211,8 +212,9 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   (`-initdata`, `-sdcard`, `-partition-size`, `-cache`, `-datadir`, `-encryption-key`). It refuses the ones that change
   what boots, naming each (`-simee-lenient-flags` ignores them with a warning instead), and ignores
   the rest with a warning on stderr; `-strict-flags` refuses all of them
-  ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) carries audio
-  only; Android Studio's Running Devices needs other methods.
+  ([the table](docs/android.md#sdk-emulator-flags-3274)). Its gRPC service (`-grpc`) serves `streamAudio`,
+  `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`; every other
+  method answers UNIMPLEMENTED, so Android Studio's Running Devices still doesn't work.
 - Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
 - AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
   snapshots.

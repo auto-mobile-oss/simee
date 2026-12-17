@@ -19,7 +19,7 @@
 //!
 //! The first was found before the model landed (#3363): a park that lost the race under the lock
 //! returned "already parked" with its own inflation still on the balloon (fixed with the
-//! `a_park_that_loses_the_race_gives_the_balloon_back` test). `--plant-bug` (`lost-park-keeps-balloon`)
+//! `a_park_that_loses_the_race_inflates_nothing` test). `--plant-bug` (`lost-park-keeps-balloon`)
 //! puts that back: after a park that answered "already parked" the model sets the inflation again.
 //! The second was #3685 (fixed on main while this model was written): an unpark followed at once by
 //! a park read the guest's skew before the unpark had stepped the clock, and the later unpark
