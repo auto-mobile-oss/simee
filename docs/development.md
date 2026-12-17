@@ -1421,7 +1421,7 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`, 3.3 GB), to the Windows system
+  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
   image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
@@ -1479,6 +1479,11 @@ dependencies (#1768). The rules:
   `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=auto-mobile-oss/simee scripts/ci/cache-usage.sh`; give
   either script a saved `GITHUB_REPOSITORY=auto-mobile-oss/simee scripts/ci/cache-list.sh` answer to see
   what it would count or delete without deleting.
+
+Where the 10 GB goes (2026-12-17, `gh cache list`, 12.0 GB in 18 entries before #1977's trim): the
+Gradle entry 3.3 GB; desktop entries (Windows 1.39, Linux x86_64 1.18, Linux arm64 1.18,
+demo-render Linux 1.04); `deps-*` 0.74 and 0.58. Only the Linux x86_64 desktop entry is saved now; the
+arm64 leg builds cold and `demo-render.yml` restores the x86_64 entry without saving its own.
 
 ## Self-hosted macOS runners
 
