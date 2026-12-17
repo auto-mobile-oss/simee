@@ -27,6 +27,12 @@ check true "a script" scripts/check.sh
 check true "a path that only starts like docs" docsx/a.rs
 
 : >"$tmp/list"
-[[ "$(bash "$here/windows-scope.sh" "$tmp/list")" == windows=true ]] || { echo "test-windows-scope: empty list must run" >&2; exit 1; }
-[[ "$(bash "$here/windows-scope.sh" "$tmp/missing")" == windows=true ]] || { echo "test-windows-scope: missing list must run" >&2; exit 1; }
+[[ "$(bash "$here/windows-scope.sh" "$tmp/list")" == windows=true ]] || {
+  echo "test-windows-scope: empty list must run" >&2
+  exit 1
+}
+[[ "$(bash "$here/windows-scope.sh" "$tmp/missing")" == windows=true ]] || {
+  echo "test-windows-scope: missing list must run" >&2
+  exit 1
+}
 echo "test-windows-scope: ok"
