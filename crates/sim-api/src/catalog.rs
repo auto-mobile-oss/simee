@@ -220,7 +220,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Every check reads through a read method; nothing is written (#2563).
         "gym_check" => Read,
         // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
-        "plan_run" => Danger,
+        "plan_run" | "plan_suite" => Danger,
+        "plan_list" => Read,
         "plan_status" => Read,
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
@@ -678,8 +679,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "demo_render" | "pool_run" | "pool_set" | "pool_delete"
-        | "session_open" | "session_close" | "sessions" => Host,
+        "plan_run" | "plan_suite" | "plan_list" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "demo_render" | "pool_run"
+        | "pool_set" | "pool_delete" | "session_open" | "session_close" | "sessions" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

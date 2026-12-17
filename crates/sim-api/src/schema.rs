@@ -245,6 +245,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
+        // plan_suite and plan_list (#4118): a directory of plans, which to run, and where the report goes.
+        "dir" | "filter" | "suite" | "report" if matches!(method, "plan_suite" | "plan_list") => Str,
+        "recursive" | "fail_fast" if matches!(method, "plan_suite" | "plan_list") => Bool,
+        "params" if method == "plan_suite" => Obj,
+        "screenshots" if method == "plan_suite" => Str,
         // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
         "dir" | "benchmarks" if method == "demo_list" => Str,
         // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.

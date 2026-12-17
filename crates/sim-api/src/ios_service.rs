@@ -75,6 +75,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "recording_delete",
     // Plan run records: files in the state directory (#3339).
     "plan_run",
+    "plan_suite",
+    "plan_list",
     "plan_status",
     "plan_cancel",
     // The SDK channel's host end: this process's connections (#3338).
