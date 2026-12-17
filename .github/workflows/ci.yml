@@ -381,6 +381,8 @@ jobs:
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
       - run: scripts/test-coverage-prune.sh
       - run: scripts/test-coverage-report.sh
       # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
@@ -463,6 +465,8 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
 
   # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
@@ -523,10 +527,14 @@ jobs:
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
       - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
       # One report: each `cargo llvm-cov report` merges every profile (the job's merge pools, above;
       # 9653 per-process files and about 60 s before them), so the summary table and the floor come
       # from the same pass. A child killed while its profile runtime writes a pool's first copy at
@@ -854,6 +862,8 @@ jobs:
             fi
           fi
           cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${filter[@]}" "${packages[@]}"
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list
@@ -866,6 +876,8 @@ jobs:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
           SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
+      - if: ${{ !cancelled() && needs.plan.outputs.streaming_mac == 'true' }}
+        run: scripts/ci/flaky-report.sh
       - if: ${{ !cancelled() && needs.plan.outputs.streaming_mac == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -892,6 +904,8 @@ jobs:
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
+      - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
+        run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
       # The on-device iOS projects (ondevice/ios, #2453, #2455): xcodegen, then build-for-testing for
       # the simulator: the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
       # watchOS variants (0.8 min on the self-hosted Mac), then the runner's and sdk-wire's SwiftPM
@@ -963,6 +977,8 @@ jobs:
         with:
           tool: cargo-nextest
       - run: cargo nextest run --locked -p simee-mcp -p simee-netshape -p simee-api --features simee-mcp/tls,simee-api/inspect --cargo-profile ci --hide-progress-bar
+      - if: ${{ !cancelled() }}
+        run: scripts/ci/flaky-report.sh
       # The desktop (its own workspace) builds for Intel too; `lint-test` builds it on Apple silicon.
       # Cold too: its entry was 769 MB, enough to push the repository's cache past 8 GB (#1977),
       # for a build that runs only when a change reaches the desktop (13 min cold, 2 min warm).

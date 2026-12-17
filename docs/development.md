@@ -1010,10 +1010,17 @@ passes leaves a green job and one `FLAKY` line in its log. `python3 -I scripts/c
 annotation per test under `GITHUB_ACTIONS`. It never fails on a flaky test (exit 0); a missing,
 empty or malformed report exits 2. A test that failed every try is not flaky: nextest fails the job
 for it. Each nextest run rewrites the same `junit.xml`, so a job with several runs has to call the
-script after each. Tested by `scripts/ci/test-slow-tests.sh` on a report nextest wrote
-(`scripts/ci/testdata/slow-tests/junit-flaky.xml`). No workflow runs it yet (the `ci.yml` and
-`post-merge-desktop-linux.yml` steps, and `[profile.ci.junit]` in `desktop/.config/nextest.toml`,
-are the workflow side's follow-up).
+script after each. `scripts/ci/flaky-report.sh [report]` is that step: it runs the script on the
+report, writes the list to the job summary, deletes the report (a later run that stops before
+writing one then finds none, not the last run's flaky tests) and always exits 0, even for a missing
+or unreadable report (a warning says so). `ci.yml` runs it with `if: ${{ !cancelled() }}` after
+every nextest run (`linux`, `linux-tls-off`, `linux-coverage`'s two runs, `lint-test`'s workspace,
+`simee-whep-tests` and desktop runs, `lint-intel`) and so does `post-merge-mediamtx.yml`.
+`post-merge-desktop-linux.yml` runs plain `cargo test`, which has no retries. Under
+`cargo llvm-cov nextest` the report is still `target/nextest/ci/junit.xml`; the desktop's is
+`desktop/target/nextest/ci/junit.xml` (`[profile.ci.junit]` in its nextest file). Tested by
+`scripts/ci/test-slow-tests.sh` on a report nextest wrote
+(`scripts/ci/testdata/slow-tests/junit-flaky.xml`).
 
 **What the warning means:** the test failed on its first try in this run. Fix it in the pull
 request that added or changed it, or file an issue naming the test; don't merge past it. A retry
