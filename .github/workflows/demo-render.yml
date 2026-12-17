@@ -80,8 +80,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
-          shared-key: demo-render-linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Restores post-merge-desktop-linux's x86_64 entry and saves none: its own was 1.0 GB of the 10 GB cap (#1977).
+          shared-key: desktop-linux-ubuntu-latest
+          save-if: false
       # Linux encodes in process only with `openh264`; Windows has it by default.
       - run: cd desktop && cargo build --locked --profile ci --features openh264
       - name: Render the clip

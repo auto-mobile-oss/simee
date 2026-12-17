@@ -9,7 +9,7 @@
 # one of them reads as red. scripts/ci/test-ci-plan.sh checks the two against each other.
 #
 # Env: EVENT (github.event_name), DISPATCH_JOBS (inputs.jobs or the payload's, empty for all),
-#      STEP_OUTPUTS (JSON objects, one or more: the `scope`, `windows` and `push-mac` steps' outputs),
+#      STEP_OUTPUTS (JSON objects, one or more: the `scope` and `windows` steps' outputs),
 #      GITHUB_OUTPUT (default: stdout only).
 set -uo pipefail
 event=${EVENT:-}
@@ -49,9 +49,10 @@ for j in windows windows-openh264; do
 done
 if [[ $event == pull_request ]]; then add lock-rules true "a pull request"; else add lock-rules false "only on a pull request"; fi
 
+# A push to main never runs it here: post-merge-mac.yml does (#4289).
 mac=false
 if [[ $event == push ]]; then
-  is push_mac && mac=true
+  :
 elif is mac || is desktop_mac || is streaming_mac || is ondevice; then
   mac=true
 fi
@@ -60,7 +61,7 @@ if ! asked lint-test; then
 elif [[ $mac == true ]]; then
   add lint-test true "the change reaches the Mac"
 elif [[ $event == push ]]; then
-  add lint-test false "a push whose change doesn't reach the Mac"
+  add lint-test false "a push: post-merge-mac.yml runs the Mac job"
 else add lint-test false "nothing it reads changed"; fi
 
 for j in lint-intel emu-release; do

@@ -26,8 +26,8 @@ expect() { # NAME PLAN JOB WANT
   check "$1" "$([[ $got == "$4" ]] && echo ok || echo "$3 run=$got, want $4")"
 }
 
-none='{"mac":"false","desktop_mac":"false","streaming_mac":"false","ondevice":"false","windows":"false","push_mac":"false"}'
-mac='{"mac":"true","desktop_mac":"false","streaming_mac":"false","ondevice":"false","windows":"true","push_mac":"false"}'
+none='{"mac":"false","desktop_mac":"false","streaming_mac":"false","ondevice":"false","windows":"false"}'
+mac='{"mac":"true","desktop_mac":"false","streaming_mac":"false","ondevice":"false","windows":"true"}'
 win='{"windows":"true"}'
 
 p=$(plan pull_request "" "$none")
@@ -52,11 +52,9 @@ for one in desktop_mac streaming_mac ondevice; do
   expect "$one alone runs lint-test" "$p" lint-test true
 done
 
-# A push: `lint-test` follows push_mac, never the scopes a push sets to everything.
-p=$(plan push "" "$(jq -c '.mac="true" | .push_mac="false"' <<<"$none")")
-expect "a push with mac=true but push_mac=false skips lint-test" "$p" lint-test false
-p=$(plan push "" "$(jq -c '.push_mac="true"' <<<"$none")")
-expect "a push with push_mac runs lint-test" "$p" lint-test true
+# A push: `lint-test` never runs here (post-merge-mac.yml does), whatever the scopes say.
+p=$(plan push "" "$(jq -c '.mac="true"' <<<"$none")")
+expect "a push skips lint-test even when mac=true" "$p" lint-test false
 expect "a push skips lint-intel" "$p" lint-intel false
 expect "a push skips lock-rules" "$p" lock-rules false
 
@@ -109,8 +107,9 @@ for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android k
   check "$j's if: has the dispatch filter" "$(has "$j" "$(printf "$filter" "$j")" && echo ok || echo missing)"
 done
 lt=$(block lint-test | grep -E '^    if:')
-check "lint-test's if: reads the scopes the plan reads" "$(
-  [[ $(grep -o 'outputs\.[a-z_]*' <<<"$lt" | sort -u | tr '\n' ' ') == "outputs.desktop_mac outputs.mac outputs.ondevice outputs.push_mac outputs.streaming_mac " ]] && echo ok || echo "$lt"
+check "lint-test's if: excludes a push" "$([[ $lt == *"github.event_name != 'push'"* ]] && echo ok || echo no)"
+check "lint-test's if: reads the scopes the plan reads, and not on a push" "$(
+  [[ $(grep -o 'outputs\.[a-z_]*' <<<"$lt" | sort -u | tr '\n' ' ') == "outputs.desktop_mac outputs.mac outputs.ondevice outputs.streaming_mac " ]] && echo ok || echo "$lt"
 )"
 for j in lint-intel emu-release; do
   check "$j's if: is schedule or a dispatch" "$(has "$j" "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'" && echo ok || echo no)"

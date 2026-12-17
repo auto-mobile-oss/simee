@@ -182,7 +182,7 @@ PY
 )
 check "ci-dispatch.yml's caller jobs grant every permission the called jobs ask for" "$([ -z "$perms" ] && echo ok || echo "$perms")"
 # Every event type dispatch.sh accepts is one ci-dispatch.yml listens for, and a choice it offers.
-for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mediamtx; do
+for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mac post-merge-mediamtx; do
   check "ci-dispatch.yml handles $w" "$(has "$dispatch" "- $w")$(has "$dispatch" "== '$w'" | sed 's/^ok$//')"
   check "dispatch.sh accepts $w" "$(has "$(cat "$here/dispatch.sh")" "$w")"
 done

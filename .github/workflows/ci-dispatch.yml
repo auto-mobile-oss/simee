@@ -19,6 +19,7 @@ on:
           - post-merge-desktop-linux
           - post-merge-desktop-windows
           - post-merge-kvm-x86
+          - post-merge-mac
           - post-merge-mediamtx
       jobs:
         description: "Comma-separated job ids to run alone (no spaces), or all"
@@ -30,7 +31,7 @@ on:
         required: false
         type: string
   repository_dispatch:
-    types: [ci, windows, post-merge-desktop-linux, post-merge-desktop-windows, post-merge-kvm-x86, post-merge-mediamtx]
+    types: [ci, windows, post-merge-desktop-linux, post-merge-desktop-windows, post-merge-kvm-x86, post-merge-mac, post-merge-mediamtx]
 
 concurrency:
   group: dispatch-${{ github.run_id }}
@@ -105,6 +106,16 @@ jobs:
     uses: ./.github/workflows/post-merge-kvm-x86.yml
     permissions:
       contents: read
+    with:
+      jobs: ${{ inputs.jobs || github.event.client_payload.jobs || 'all' }}
+      ref: ${{ inputs.ref || github.event.client_payload.ref || '' }}
+
+  dispatch-mac:
+    if: (inputs.workflow || github.event.action) == 'post-merge-mac'
+    uses: ./.github/workflows/post-merge-mac.yml
+    permissions:
+      contents: read
+      actions: read
     with:
       jobs: ${{ inputs.jobs || github.event.client_payload.jobs || 'all' }}
       ref: ${{ inputs.ref || github.event.client_payload.ref || '' }}

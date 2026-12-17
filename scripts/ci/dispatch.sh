@@ -7,7 +7,7 @@
 #   scripts/ci/dispatch.sh <workflow> <jobs> [ref]
 #
 #   workflow  ci, windows, post-merge-desktop-linux, post-merge-desktop-windows,
-#             post-merge-kvm-x86 or post-merge-mediamtx: the event type the workflow listens for
+#             post-merge-kvm-x86, post-merge-mac or post-merge-mediamtx: the event type the workflow listens for
 #   jobs      comma-separated job ids without spaces (ci: checks, linux, linux-tls-off,
 #             linux-coverage, ondevice-android, kvm-arm64-smoke, windows, windows-openh264,
 #             mac-cross-lint, lint-test, lint-intel, emu-release; windows: from-source), or "all"
@@ -29,7 +29,7 @@ usage() {
 workflow=$1 jobs=$2 ref=${3:-main}
 
 case "$workflow" in
-  ci | windows | post-merge-desktop-linux | post-merge-desktop-windows | post-merge-kvm-x86 | post-merge-mediamtx) ;;
+  ci | windows | post-merge-desktop-linux | post-merge-desktop-windows | post-merge-kvm-x86 | post-merge-mac | post-merge-mediamtx) ;;
   *)
     echo "unknown workflow: $workflow" >&2
     usage

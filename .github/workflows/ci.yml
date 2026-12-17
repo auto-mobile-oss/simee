@@ -74,15 +74,13 @@ jobs:
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
-  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
-  # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
-  # same four scopes a pull request reads): macOS runners are the scarce ones.
+  # Pushes to main, the nightly run and manual runs run everything, except the macOS job: a push's
+  # runs in post-merge-mac.yml, out of this workflow's concurrency group (#4289).
   runner-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # push-mac-scope.sh: the last successful push run of CI
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       mac: ${{ steps.scope.outputs.mac }}
@@ -96,7 +94,6 @@ jobs:
       windows: ${{ steps.windows.outputs.windows }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
-      push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
       # What `ci-ok` expects of every job it needs (scripts/ci/ci-plan.sh, #4116).
       plan: ${{ steps.plan.outputs.plan }}
@@ -120,17 +117,12 @@ jobs:
       # skip them. No change list (a push, the nightly run, a dispatch) runs them.
       - id: windows
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
-      # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
-      - id: push-mac
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/push-mac-scope.sh
       # What `ci-ok` expects of each job: a planned job that was skipped is red there.
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
-          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }} ${{ toJSON(steps.push-mac.outputs) }}
+          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }}
         run: bash scripts/ci/ci-plan.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
@@ -697,7 +689,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
             ~/.gradle/wrapper
           key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
@@ -721,12 +714,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
+      # What `~/.gradle/caches` holds, by size, so the next trim of the entry is measured (#1977).
+      - name: Size the Gradle caches
+        if: steps.scope.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        run: du -sm ~/.gradle/caches/* ~/.gradle/wrapper | sort -rn | sed 's/^/gradle cache (MB) /'
       - name: Save the Gradle cache
         if: steps.scope.outputs.run == 'true' && (steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
             ~/.gradle/wrapper
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
@@ -900,7 +898,7 @@ jobs:
   # them); the lints are always the whole workspace's. It also builds, lints and tests the desktop
   # workspace on macOS for a change that can reach it. It is a pull request's only macOS job, so
   # a pull request takes one of the account's macOS slots; a push to main that reaches the Mac runs
-  # it too, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
+  # it in post-merge-mac.yml, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
   # Mac), and the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
@@ -1033,7 +1031,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
