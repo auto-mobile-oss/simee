@@ -149,6 +149,21 @@ struct UiUpdatesArgs {
     /// (stock) or native with stock as the fallback (auto, the default).
     #[arg(long)]
     backend: Option<String>,
+    /// iOS, source trace: relaunch the app with the tracer when it isn't traced yet.
+    #[arg(long)]
+    relaunch: bool,
+    /// Keep the raw trace on the host (the result names it).
+    #[arg(long)]
+    keep_trace: bool,
+    /// Count the updates a view skipped (where the source can).
+    #[arg(long)]
+    skips: bool,
+    /// Name what caused each update (where the source can).
+    #[arg(long)]
+    causes: bool,
+    /// iOS: the app's dSYM, to name nodes from its symbols.
+    #[arg(long)]
+    dsym: Option<String>,
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
@@ -263,6 +278,9 @@ enum Cmd {
     },
     /// List device types.
     DeviceTypes {
+        /// Only this platform: android or ios.
+        #[arg(long)]
+        platform: Option<String>,
         /// Print the device types as JSON.
         #[arg(long)]
         json: bool,
@@ -3206,8 +3224,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::DeviceTypes { json } => {
-            let types = call("device_types", json!({}))?;
+        Cmd::DeviceTypes { platform, json } => {
+            let types = call("device_types", platform.map_or_else(|| json!({}), |p| json!({"platform": p})))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&types)?)?;
             } else {
@@ -3586,10 +3604,32 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
-        Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json }) => {
+        Cmd::UiUpdates(UiUpdatesArgs {
+            device,
+            app,
+            source,
+            duration,
+            top,
+            mapping,
+            backend,
+            relaunch,
+            keep_trace,
+            skips,
+            causes,
+            dsym,
+            json,
+        }) => {
             let mut params = ui_updates_params(&device, &app, source, duration, top, mapping);
             if let Some(backend) = backend {
                 params["backend"] = json!(backend);
+            }
+            if let Some(dsym) = dsym {
+                params["dsym"] = json!(dsym);
+            }
+            for (key, on) in [("relaunch", relaunch), ("keep_trace", keep_trace), ("skips", skips), ("causes", causes)] {
+                if on {
+                    params[key] = json!(true);
+                }
             }
             let r = call("ui_updates", params)?;
             if json {
@@ -7014,9 +7054,26 @@ mod tests {
     }
 
     #[test]
+    fn device_types_and_ui_updates_take_the_flags_their_methods_do() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(
+            matches!(parse(&["device-types", "--platform", "android"]), Ok(Cmd::DeviceTypes { platform: Some(p), .. }) if p == "android")
+        );
+        assert!(matches!(parse(&["device-types"]), Ok(Cmd::DeviceTypes { platform: None, .. })));
+        let Ok(Cmd::UiUpdates(a)) =
+            parse(&["ui-updates", "d", "app", "--relaunch", "--keep-trace", "--skips", "--causes", "--dsym", "/x.dSYM"])
+        else {
+            panic!("ui-updates parses the trace flags");
+        };
+        assert!(a.relaunch && a.keep_trace && a.skips && a.causes && a.dsym.as_deref() == Some("/x.dSYM"));
+        let Ok(Cmd::UiUpdates(a)) = parse(&["ui-updates", "d", "app"]) else { panic!("parses") };
+        assert!(!a.relaunch && !a.keep_trace && !a.skips && !a.causes && a.dsym.is_none());
+    }
+
+    #[test]
     fn ui_updates_sends_what_was_given_and_prints_nulls_as_dashes() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json })) =
+        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json, .. })) =
             parse(&["ui-updates", "Pixel", "com.example.app", "--source", "trace", "--duration", "2.5"])
         else {
             panic!("ui-updates parses");
