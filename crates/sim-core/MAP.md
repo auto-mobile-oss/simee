@@ -143,6 +143,8 @@
 - HID usages and buttons (per form factor: the Siri Remote, crown steps, watch gestures, orientations and the Purple orientation message)
 - `hinge_relay.rs` (the iPhone Duo's hinge angle driven continuously, #887 (`docs/research/duo-continuous-hinge.md`): the simulator's HID channel has no hinge event, so the angle is relayed another way)
 - `hitches.rs` (an iOS app's frames from Core Animation `Commit` and UIKit `UpdateSequence` signposts in `log stream --signpost --style ndjson`: commit intervals, janky, missed vsyncs, hitch time; the fields it can't give and why; #676; docs/research/ios-app-frames.md)
+- `host_config.rs` (the host operator's one config file, #4280: `host.toml` parsed strictly into namespace, state dir, socket, console ports, ceilings, pools, goldens, MCP policy and logging; the variables it sets under flags and environment, the `farm_ceiling` and `pool_set` arguments, and the diff of declared pools against present ones; tests in `host_config_tests.rs`)
+- `host_service.rs` (the launchd plist and systemd unit that run `serve` or `mcp` as a host service, #4280: restart on failure, SIGTERM drain, escaping and refusal of unsafe fields; pure text, nothing installed; tests in `host_service_tests.rs`)
 - `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows)
 - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap)
 - `idle.rs` (waiting for a still screen (`wait_idle`, #114): returns once no frame has changed the picture for a quiet period, or fails at a timeout)

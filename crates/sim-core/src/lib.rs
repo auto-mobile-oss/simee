@@ -120,6 +120,8 @@ pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
+pub mod host_config;
+pub mod host_service;
 pub mod living_world;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
