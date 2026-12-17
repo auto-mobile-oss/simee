@@ -58,9 +58,27 @@ impl Record {
     /// The Unix time, in milliseconds, an unpark sets the guest's wall clock to at host time
     /// `host_ms`: host time plus the recorded skew. `None` for a record that has no skew.
     pub fn wall_target_ms(&self, host_ms: i64) -> Option<i64> {
-        let skew_ms = self.wall_skew_ms.or_else(|| self.wall_skew_s.map(|s| s.saturating_mul(1000)));
-        skew_ms.map(|skew| host_ms.saturating_add(skew))
+        self.skew_ms().map(|skew| host_ms.saturating_add(skew))
     }
+
+    /// The guest's wall clock minus the host's at the park, in milliseconds; `None` when none was kept.
+    pub fn skew_ms(&self) -> Option<i64> {
+        self.wall_skew_ms.or_else(|| self.wall_skew_s.map(|s| s.saturating_mul(1000)))
+    }
+}
+
+/// How far a stepped guest clock may be from the skew it was stepped to before the step is
+/// repeated, in milliseconds.
+pub const STEP_RESIDUAL_MS: i64 = 200;
+
+/// What to add to a second step's target after the first one landed `measured_ms` from the host's
+/// clock when `wanted_ms` was asked for. The target is computed before adb carries it to the
+/// guest, so on a loaded host the guest lands behind by that latency, and the next park records
+/// the lag as the skew to keep (Tear's `clock-restored`, #4307). `None` when the guest is close
+/// enough.
+pub fn step_correction_ms(wanted_ms: i64, measured_ms: i64) -> Option<i64> {
+    let lag = wanted_ms.saturating_sub(measured_ms);
+    (lag.abs() > STEP_RESIDUAL_MS).then_some(lag)
 }
 
 /// The guest command a park reads the guest's wall clock with, to the nanosecond.
@@ -156,6 +174,35 @@ mod tests {
         let old: Record = serde_json::from_str(r#"{"avd":"a","pid":1,"since_s":2,"lead_ns":3,"wall_skew_s":-1}"#).expect("seconds");
         assert_eq!(old.wall_target_ms(10_000), Some(9_000));
         assert!(!serde_json::to_string(&record(0)).expect("json").contains("wall_skew"));
+    }
+
+    /// Each unpark's step lands late by adb's latency and the next park keeps that lag as the skew
+    /// to restore, so without a correction the guest fell behind by the latency every cycle (#4307:
+    /// 0.5 s a cycle on a loaded host, past 2 s in four).
+    #[test]
+    fn a_step_that_landed_late_is_corrected_so_cycles_do_not_accumulate() {
+        let latency_ms = 600;
+        let host = 1_800_000_000_000;
+        // A step to `target` lands `latency_ms` after the host time it was computed from.
+        let landed = |target: i64| target - (host + latency_ms);
+        let mut skew = 0;
+        for _ in 0..6 {
+            let mut r = record(0);
+            r.wall_skew_ms = Some(skew);
+            let mut now = landed(r.wall_target_ms(host).expect("target"));
+            if let Some(extra) = step_correction_ms(skew, now) {
+                now = landed(r.wall_target_ms(host).expect("target") + extra);
+            }
+            skew = now;
+        }
+        assert!(skew.abs() <= STEP_RESIDUAL_MS, "{skew}");
+    }
+
+    #[test]
+    fn a_step_within_the_residual_is_left_alone() {
+        assert_eq!(step_correction_ms(-384, -300), None);
+        assert_eq!(step_correction_ms(0, -600), Some(600));
+        assert_eq!(step_correction_ms(0, 600), Some(-600));
     }
 
     #[test]

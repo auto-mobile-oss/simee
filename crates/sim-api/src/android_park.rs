@@ -364,7 +364,20 @@ pub(crate) fn unpark_device(records: &Records, android: &Android, d: &Device, wa
                 let target = trusted.and_then(|r| r.wall_target_ms(host_ms));
                 let req = target.map_or(ClockRequest::Offset { ms: step as i64 }, |epoch_ms| ClockRequest::Set { epoch_ms });
                 match crate::android_system::clock(&adb, req, host_ms.div_euclid(1000)) {
-                    Ok(_) => r["clock_stepped_ms"] = json!(step),
+                    Ok(_) => {
+                        r["clock_stepped_ms"] = json!(step);
+                        // The target was computed before adb carried it to the guest: on a loaded
+                        // host it lands late, and the next park would keep that lag as the skew
+                        // to restore (#4307). Read where it landed and step again with the lag added.
+                        let wanted = trusted.and_then(|r| r.skew_ms());
+                        let landed = wanted.and_then(|w| guest_skew_ms(android, d).map(|m| (w, m)));
+                        if let Some(extra) = landed.and_then(|(w, m)| park_emu::step_correction_ms(w, m)) {
+                            let target = host_epoch_ms() + wanted.unwrap_or(0) + extra;
+                            if crate::android_system::clock(&adb, ClockRequest::Set { epoch_ms: target }, target.div_euclid(1000)).is_ok() {
+                                r["clock_corrected_ms"] = json!(extra);
+                            }
+                        }
+                    }
                     Err(e) => r["clock_error"] = json!(format!("the guest's clock is {step} ms behind and couldn't be stepped: {e}")),
                 }
             }
