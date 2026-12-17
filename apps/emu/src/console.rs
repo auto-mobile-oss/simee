@@ -2191,15 +2191,20 @@ mod tests {
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
     }
 
-    /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
-    /// UDP only when `udp` (the OS gave the TCP port, so the UDP port of that number may be taken).
+    /// A loopback port nobody holds now, with the sockets that held it: one TCP and, with `udp`,
+    /// one UDP. With `udp` the OS picks the UDP port and TCP takes its number: on Windows the TCP
+    /// ports from port 0 run on in sequence, and a run of them can be UDP-refused (WSAEACCES, 10013).
     fn probe_port(udp: bool) -> Result<(u16, Vec<Box<dyn std::any::Any>>), String> {
+        if udp {
+            let sock = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("udp probe: {e}"))?;
+            let port = sock.local_addr().expect("addr").port();
+            let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("tcp:{port} probe: {e}"))?;
+            let held: Vec<Box<dyn std::any::Any>> = vec![Box::new(sock), Box::new(tcp)];
+            return Ok((port, held));
+        }
         let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
         let port = tcp.local_addr().expect("addr").port();
-        let mut held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
-        if udp {
-            held.push(Box::new(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("udp:{port} probe: {e}"))?));
-        }
+        let held: Vec<Box<dyn std::any::Any>> = vec![Box::new(tcp)];
         Ok((port, held))
     }
 
