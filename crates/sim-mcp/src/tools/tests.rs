@@ -698,7 +698,8 @@ fn results_are_content_and_structure() {
     assert_eq!((none["content"][0]["text"].clone(), none["structuredContent"].clone()), (json!("ok"), json!({})));
     let failed = result("tap", Err("no device matches `x`".into()), Era::Modern);
     assert_eq!((failed["isError"].clone(), failed["content"][0]["text"].clone()), (json!(true), json!("no device matches `x`")));
-    assert_eq!(failed.get("structuredContent"), None, "an error has no structure");
+    assert_eq!(failed["structuredContent"]["error_detail"]["code"], "device_not_found");
+    assert_eq!(failed["structuredContent"]["error"], "no device matches `x`");
     let shot = result("screenshot", Ok(json!({"width": 2, "height": 1, "png": "iVBOR"})), Era::Modern);
     assert_eq!(shot["content"][0], json!({"type": "image", "data": "iVBOR", "mimeType": "image/png"}));
     assert_eq!(shot["structuredContent"], json!({"width": 2, "height": 1}));

@@ -365,6 +365,60 @@ schema, as `owner` and `set` aren't). When this process is recording the call's 
 gains `recording: {id, elapsed_ms}`, so an agent remembers to stop it. Nothing is added otherwise,
 and `record_*` calls never get it.
 
+## Typed errors: `error_detail` (#4279)
+
+A failed call keeps its `error` text and adds `error_detail`, so a client decides whether to retry
+the step, replace the device or fail the test without reading the message:
+
+```json
+{"ok": false, "error": "device_lost: emulator-5554 exited during tap",
+ "error_detail": {"code": "device_lost", "class": "device", "retryable": true,
+                  "retry_after_ms": null, "same_device": false, "device": "emulator-5554"}}
+```
+
+`class` is one of `request`, `unsupported`, `ownership`, `capacity`, `device`, `host`, `app`,
+`timeout` and `internal`. `retryable` says the same call can succeed later without a change;
+`retry_after_ms` is the broker's hint when it gave one (else null); `same_device` says whether the
+retry belongs on the same device (false: another device, or a replacement). `device` is the call's
+`device` parameter, when it had one. An MCP tool error is `isError: true` with
+`structuredContent: {error, error_detail}`.
+
+The code is the error text's own prefix when it starts with one from the table
+(`device_owned_by_other: ...`), else the code of the phrase the backends use
+(`crates/sim-core/src/error_detail.rs`, `classify`), else `failed` in class `internal`. A backend
+that can name its failure better starts its text with the code. The table:
+
+| Code | Class | Retryable | Same device | Meaning |
+| --- | --- | --- | --- | --- |
+| `bad_request` | request | no | yes | the request line or its parameters are invalid |
+| `unknown_method` | request | no | yes | no method has that name |
+| `device_not_found` | request | no | yes | no device matches the name or UDID |
+| `invalid_requirement` | request | no | yes | a broker requirement is invalid |
+| `unsupported` | unsupported | no | yes | this platform, form factor, OS version or backend can't do it |
+| `unsupported_hardware` | unsupported | no | yes | no device the host can run matches the requirement |
+| `runtime_incompatible` | unsupported | no | yes | the runtime can't serve the requirement |
+| `device_owned_by_other` | ownership | yes | yes | another owner holds the device's lease |
+| `device_observer_read_only` | ownership | no | yes | an observer's lease allows reads only |
+| `device_busy` | ownership | yes | yes | another call holds the device's turn |
+| `session_cap` | capacity | yes | yes | the session ceiling is reached |
+| `device_cap` | capacity | yes | no | every matching device is held or the device ceiling is reached |
+| `host_hold` | capacity | yes | no | the host is loaded and holds new devices |
+| `host_backoff` | capacity | yes | no | the host asks for a backoff before new devices |
+| `device_lost` | device | yes | no | the device exited, hung or lost its control connection |
+| `device_not_booted` | device | yes | yes | the device isn't booted |
+| `missing_runtime` | host | no | yes | a runtime, SDK component or tool the call needs is missing |
+| `tool_missing` | host | no | yes | a host tool (adb, simctl, ffmpeg) isn't installed |
+| `host_resource` | host | yes | yes | the host is out of disk, memory or ports, or has no hypervisor |
+| `app_install_failed` | app | no | yes | installing the app failed |
+| `app_launch_failed` | app | yes | yes | launching the app failed |
+| `app_crashed` | app | no | yes | the app under test crashed |
+| `timeout` | timeout | yes | yes | the call's wait ran out |
+| `failed` | internal | no | yes | an error no rule names |
+
+Not done yet: backends still produce their failures as text, so the codes of a device lost
+mid-call, a dead control connection and an app's install or launch failure come from phrases, not
+from typed errors carried through `Result`; `help` doesn't list the table.
+
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste

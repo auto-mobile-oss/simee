@@ -108,6 +108,7 @@
 - `emu_flags.rs` (the SDK emulator flags `emu` knows but does not act on, classed harmless, unsupported or boot-changing, and stock's exact refusal of an unknown flag; docs/android.md "SDK emulator flags"; #3274)
 - `emu_help.rs` (what to say when `emu` is missing or unsigned, #2368: the places looked, the install route per package type, the embedded hypervisor entitlements plist written to the state dir, the full `codesign` command)
 - `entropy.rs` (OS random bytes: tokens, ids, the guest's rng; Windows has no `/dev/urandom`)
+- `error_detail.rs` (typed errors, #4279: the published table of error codes with class, retry and same-device hints, and `classify`, which reads a code prefix or a backend's phrase off the error text; `error_detail` rides beside `error` on the socket and in MCP's `structuredContent`)
 - `exe.rs` (finding programs by each host's rules: `.exe` and PATHEXT, `;` in `PATH` on Windows; the Windows rules are data, tested everywhere)
 - `failure_feed.rs` (`failures_watch`'s cursor, #2469: DropBox crashes after a time-and-count cursor, oldest first, no state on the host)
 - `failure_group.rs` (failure groups, #3344: signatures for DropBox crashes, ANRs, tombstones and iOS `.ips` reports, normalized so one bug on many devices is one group; an unparsable report groups by its first line)

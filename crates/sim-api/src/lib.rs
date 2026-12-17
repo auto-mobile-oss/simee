@@ -576,6 +576,9 @@ struct Response<'a> {
     binary: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a str>,
+    /// The failure's code, class and retry hint (#4279), beside the text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_detail: Option<Value>,
     id: &'a Value,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -588,14 +591,29 @@ struct Response<'a> {
 /// Appends one method's response line (with its newline) to `out`, saying that `binary` raw bytes
 /// follow it when there are some.
 fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, out: &mut Vec<u8>) {
-    respond_warning(id, outcome, binary, None, out);
+    respond_warning(id, outcome, binary, None, None, out);
 }
 
 /// [`respond`], with the deprecation notice of the method that answered.
-fn respond_warning(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, warning: Option<&'static str>, out: &mut Vec<u8>) {
+fn respond_warning(
+    id: &Value,
+    outcome: &Result<Value, String>,
+    binary: Option<usize>,
+    warning: Option<&'static str>,
+    device: Option<&str>,
+    out: &mut Vec<u8>,
+) {
     let response = match outcome {
-        Ok(result) => Response { binary, error: None, id, ok: true, result: Some(result), warning },
-        Err(error) => Response { binary: None, error: Some(error), id, ok: false, result: None, warning },
+        Ok(result) => Response { binary, error: None, error_detail: None, id, ok: true, result: Some(result), warning },
+        Err(error) => Response {
+            binary: None,
+            error: Some(error),
+            error_detail: Some(sim_core::error_detail::classify(error).to_json(device)),
+            id,
+            ok: false,
+            result: None,
+            warning,
+        },
     };
     // Serializing a `Value` and plain fields into memory cannot fail.
     serde_json::to_writer(&mut *out, &response).ok();
@@ -635,7 +653,14 @@ fn reply(
         false => (call(&req.method, &req.params), None),
     };
     let bytes = bytes.filter(|_| outcome.is_ok());
-    respond_warning(&req.id, &outcome, bytes.as_ref().map(Vec::len), methods::deprecation(&req.method), out);
+    respond_warning(
+        &req.id,
+        &outcome,
+        bytes.as_ref().map(Vec::len),
+        methods::deprecation(&req.method),
+        req.params.get("device").and_then(Value::as_str),
+        out,
+    );
     bytes
 }
 
@@ -1286,7 +1311,8 @@ mod tests {
     fn old_response(id: &Value, outcome: &Result<Value, String>) -> String {
         match outcome {
             Ok(result) => serde_json::json!({"id": id, "ok": true, "result": result}),
-            Err(error) => serde_json::json!({"id": id, "ok": false, "error": error}),
+            Err(error) => serde_json::json!({"id": id, "ok": false, "error": error,
+                "error_detail": sim_core::error_detail::classify(error).to_json(None)}),
         }
         .to_string()
     }
@@ -1307,6 +1333,19 @@ mod tests {
         }
         let mut s = methods::Session::default();
         assert_eq!(handle_line(&mut s, "not json"), old_response(&Value::Null, &Err(bad_request("not json"))));
+    }
+
+    #[test]
+    fn a_failed_call_carries_error_detail_beside_its_text() {
+        let mut s = methods::Session::default();
+        let v: Value =
+            serde_json::from_str(&handle_line(&mut s, r#"{"id":1,"method":"no_such_method","params":{"device":"d1"}}"#)).expect("json");
+        assert_eq!(v["ok"], false);
+        assert!(v["error"].is_string());
+        assert_eq!((v["error_detail"]["code"].as_str(), v["error_detail"]["class"].as_str()), (Some("unknown_method"), Some("request")));
+        assert_eq!(v["error_detail"]["device"], "d1");
+        let ok: Value = serde_json::from_str(&handle_line(&mut s, r#"{"id":2,"method":"help"}"#)).expect("json");
+        assert!(ok.get("error_detail").is_none());
     }
 
     fn bad_request(line: &str) -> String {

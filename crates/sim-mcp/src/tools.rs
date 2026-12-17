@@ -1029,7 +1029,11 @@ pub fn result(name: &str, outcome: Result<Value, String>, era: Era) -> Value {
 pub fn result_with(name: &str, outcome: Result<Value, String>, era: Era, short_text: bool) -> Value {
     let value = match outcome {
         Ok(value) => value,
-        Err(message) => return json!({"content": [{"type": "text", "text": message}], "isError": true}),
+        Err(message) => {
+            let detail = sim_core::error_detail::classify(&message).to_json(None);
+            return json!({"content": [{"type": "text", "text": message}], "structuredContent": {"error": message, "error_detail": detail},
+                "isError": true});
+        }
     };
     if name == VIEW_TOOL {
         let (w, h) = (value["screen"]["width"].as_f64().unwrap_or(0.0), value["screen"]["height"].as_f64().unwrap_or(0.0));
