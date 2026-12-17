@@ -559,13 +559,6 @@ jobs:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-coverage,')) && (needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    # Pull requests run the tests only (no report, below), so three shards build and run a third
-    # of them each, with nothing to merge (#4291). Anything that reports (a push to main, the
-    # nightly, a dispatch) runs the one unsharded leg: `shard` 0.
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3]' || '[0]') }}
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
       # The profile file name under target/llvm-cov-target (cargo-llvm-cov sets LLVM_PROFILE_FILE
@@ -616,15 +609,13 @@ jobs:
       # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
-      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8 ${{ matrix.shard != 0 && format('--partition hash:{0}/3', matrix.shard) || '' }}
+      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
-      - if: matrix.shard < 2
-        uses: ./.github/actions/enable-kvm
-      - if: matrix.shard < 2
-        run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+      - uses: ./.github/actions/enable-kvm
+      - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
       - if: ${{ !cancelled() }}
         run: scripts/ci/flaky-report.sh
       # One report: each `cargo llvm-cov report` merges every profile (the job's merge pools, above;
