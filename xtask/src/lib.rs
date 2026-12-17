@@ -1263,7 +1263,9 @@ mod tests {
     #[test]
     fn repo_rules_run_where_there_is_a_build_and_say_so_where_there_is_none() {
         let files = files(&["crates/sim-core/src/lib.rs"]);
-        let ran = |host: &Host, have: &Tools| plan(Mode::Changed, host, have, &files).into_iter().find(|s| labels(std::slice::from_ref(s)).contains(&"repo rules"));
+        let ran = |host: &Host, have: &Tools| {
+            plan(Mode::Changed, host, have, &files).into_iter().find(|s| labels(std::slice::from_ref(s)).contains(&"repo rules"))
+        };
         let steps = ran(&linux(), &all_tools());
         assert!(matches!(&steps, Some(Planned::Run(s)) if s.program == "bash" && s.args == ["scripts/repo-rules.sh"]));
         let windows_have = Tools { bash: true, ..all_tools() };
