@@ -5,3 +5,6 @@
 `stream_renderer_*` FFI (macOS `.dylib`, Linux `.so`, Windows `.dll`); `elf.rs`, `macho.rs` and `pe.rs` list what to preload; `loader.rs` is `dlopen`/`dlsym` on unix and `LoadLibraryExW`/`GetProcAddress` on Windows; `examples/renderer_caps.rs` checks a renderer.
 
 `exports.txt` is the fork's `simee/exports.txt` with its provenance; `tests/exports.rs` checks it against the names `src/lib.rs` looks up (#3098).
+
+- `channel.rs` (the renderer's own GLES stream channel for API 29 and 30 guests whose encoder talks over the goldfish `opengles` pipe)
+- `metal.rs` (the `-gpu metal` present path (#356, docs/research/metal-present.md): a frame copied on the GPU from the renderer's color buffer into an IOSurface)

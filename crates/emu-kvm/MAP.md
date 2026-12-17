@@ -4,4 +4,7 @@
 
 Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get access), `Vm` (memory slots, `KVM_IRQ_LINE`, ioeventfd, irqfd, the arm64 vGICv3), `Vcpu` and its decoded exits, `Kicks` (signals that force vCPU threads out of `KVM_RUN`). Linux only; `x86_tests.rs` drives real-mode guests on a host with `/dev/kvm` (CI's Linux job).
 
-
+- `access.rs` (why `/dev/kvm` can't be used and what the user does about it, from the `errno` and the user's groups)
+- `kick.rs` (`Kicks`: signals that force vCPU threads out of `KVM_RUN`, repeated until every thread has stopped)
+- `vcpu.rs` (`Vcpu` and its decoded exits (`Exit`): MMIO and power events remain after the kernel handles WFI, the timer, PSCI and the GIC)
+- `vm.rs` (`Vm`: guest memory slots, IRQ lines, ioeventfds and irqfds, and the in-kernel GIC (v3, or v2 on a GICv2-only host))
