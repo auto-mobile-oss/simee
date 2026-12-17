@@ -253,6 +253,7 @@ enum Cmd {
     },
     /// List device types.
     DeviceTypes {
+        /// Print the device types as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -2515,6 +2516,20 @@ fn help_for_exec<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std
     args
 }
 
+/// `simee help status_bar` (or `status-bar`) for an API method with no subcommand of its own is
+/// `simee status-bar --help`: the generic help, which names the hyphenated command (#4204).
+fn help_for_method<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Vec<std::ffi::OsString> {
+    use clap::CommandFactory;
+    let args: Vec<std::ffi::OsString> = args.into_iter().collect();
+    let [_, help, name] = args.as_slice() else { return args };
+    let Some(name) = name.to_str().filter(|_| help == "help") else { return args };
+    let Some(method) = generic_cli::method_for(name) else { return args };
+    if Cli::command().find_subcommand(name).is_some() {
+        return args;
+    }
+    vec![args[0].clone(), generic_cli::cli_name(method).into(), "--help".into()]
+}
+
 /// `exec`'s exit code for the CLI: the program's, 128 plus the signal that ended it, or `None` when it
 /// succeeded or the device didn't report how it ended.
 fn exec_exit_code(result: &Value) -> Option<i32> {
@@ -2525,6 +2540,29 @@ fn exec_exit_code(result: &Value) -> Option<i32> {
     };
     // An exit code is 0 to 255; a result outside it can't be the process's own.
     (code != 0).then(|| i32::try_from(code).unwrap_or(1).clamp(1, 255))
+}
+
+#[cfg(test)]
+mod help_for_method_tests {
+    use super::help_for_method;
+    use std::ffi::OsString;
+
+    fn words(w: &[&str]) -> Vec<OsString> {
+        w.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn help_of_a_method_without_a_subcommand_is_its_hyphenated_help() {
+        assert_eq!(help_for_method(words(&["simee", "help", "status_bar"])), words(&["simee", "status-bar", "--help"]));
+        assert_eq!(help_for_method(words(&["simee", "help", "status-bar"])), words(&["simee", "status-bar", "--help"]));
+    }
+
+    #[test]
+    fn help_of_a_subcommand_or_anything_else_is_left_to_clap() {
+        for w in [&["simee", "help", "exec"][..], &["simee", "help", "nope"], &["simee", "help"], &["simee", "status-bar"]] {
+            assert_eq!(help_for_method(words(w)), words(w));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2555,7 +2593,7 @@ impl std::fmt::Display for ProgramExit {
 impl std::error::Error for ProgramExit {}
 
 fn main() -> Result<()> {
-    let args = help_for_exec(std::env::args_os());
+    let args = help_for_method(help_for_exec(std::env::args_os()));
     // The hot commands in their plain form skip building clap's whole tree (#3017).
     let cli = match fast_args::parse(&args, std::env::var_os("SIMEE_LEASE_OWNER")) {
         Some(cli) => cli,
