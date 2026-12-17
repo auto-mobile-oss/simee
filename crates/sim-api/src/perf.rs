@@ -33,6 +33,8 @@ pub const METHODS: &[&str] = &[
     "perf_record",
     "perf_record_open",
     "perf_record_delete",
+    "perf_record_query",
+    "perf_record_compare",
     "perf_retention",
     "perf_check",
     "perf_baseline",
@@ -192,7 +194,7 @@ fn start_sampler_every(every: std::time::Duration) {
             std::thread::sleep(every);
             let at = now_ms().max(0) as u64;
             crate::frames::record_series(&mut session, at, every.as_secs_f64());
-            apps.record(&mut session, at, &*sink);
+            apps.record(&mut session, at, None, &*sink);
         }
     });
 }
@@ -410,14 +412,14 @@ pub(crate) fn keep_ui_updates(
     }
 }
 
-fn opt_i64(p: &Value, key: &str) -> Result<Option<i64>, String> {
+pub(crate) fn opt_i64(p: &Value, key: &str) -> Result<Option<i64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)).map(Some).ok_or(format!("`{key}` is a number")),
     }
 }
 
-fn opt_f64(p: &Value, key: &str) -> Result<Option<f64>, String> {
+pub(crate) fn opt_f64(p: &Value, key: &str) -> Result<Option<f64>, String> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_f64().map(Some).ok_or(format!("`{key}` is a number")),
@@ -691,6 +693,7 @@ pub(crate) fn call_with_load(
         }
         "perf_record" => Ok(record_json(store, &need_record(store, p)?)),
         m if crate::mem_artifacts::METHODS.contains(&m) => crate::mem_artifacts::call_in(store, m, p),
+        m if crate::perf_query::METHODS.contains(&m) => crate::perf_query::call_in(store, m, p, &crate::xctrace::Xctrace::default()),
         "perf_record_open" => {
             let m = need_record(store, p)?;
             let artifact = store.records().artifact(&m).map_err(err)?;

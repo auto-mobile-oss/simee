@@ -261,6 +261,8 @@ py_lane() {
   step "crate maps" python3 scripts/check-map.py
   # Every fixture directory has a provenance.jsonc, bar the baseline's (#4111).
   step "fixture provenance" python3 -I scripts/check-fixture-provenance.py
+  # The Python client against its fake server (#4126).
+  step "python client" python3 -I -m unittest discover -s clients/python/tests
 }
 lane py py_lane
 

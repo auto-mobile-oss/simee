@@ -9,7 +9,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{A11yNode, Bounds, Role, finish};
+use super::{A11yNode, Bounds, Role, finish, mark_clipped};
 
 /// An element's frame in points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -41,10 +41,12 @@ pub struct AxElement {
     pub children: Vec<AxElement>,
 }
 
-/// The shared tree for `root`, with frames multiplied by `scale` (pixels per point).
+/// The shared tree for `root`, with frames multiplied by `scale` (pixels per point), and the rows
+/// scrolled out of a list marked `visible: false` ([`mark_clipped`]).
 pub fn convert(root: &AxElement, scale: f64) -> A11yNode {
     let mut node = node(root, scale);
     finish(&mut node, false);
+    mark_clipped(&mut node);
     node
 }
 

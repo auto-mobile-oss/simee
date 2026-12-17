@@ -99,6 +99,7 @@ pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
 mod device_reset;
+mod failure;
 mod farm;
 mod finish;
 mod forward;
@@ -144,6 +145,7 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+mod perf_query;
 #[cfg(test)]
 mod prefs_tests;
 // `act`'s iOS text edits: only macOS's `ios/text.rs` runs them; their tests run everywhere.
@@ -217,6 +219,9 @@ mod synthesize;
 mod transcribe;
 pub(crate) use sim_api_core::transport;
 mod wear;
+// The iOS navigation reader (#4086): only the iOS backend launches with it; its report reads everywhere.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod nav_reader;
 // Only the iOS backend measures; the files and the runner are tested on every host.
 mod ios_memory;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -265,6 +270,9 @@ pub use sim_camera::device::DeviceKind;
 /// is refused, saying it is parked. Taken off before the method sees its parameters. The MCP
 /// server's resource reads and subscriptions send it: they run without the agent asking.
 pub const PASSIVE: &str = "_passive";
+
+/// The parameter that asks for the recording note in a result (the result envelope, #4119): off by default.
+pub use failure::RECORDING_HINT;
 
 /// simee's state directory: the folder [`use_state_dir`] gave this process, else
 /// `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS,
@@ -430,7 +438,7 @@ pub use inspect::reveals_secrets;
 pub use methods::{METHODS, Session, call as call_method, deprecation, platforms};
 pub use outputs::output_schema;
 pub use progress::{CallHooks, Progress, call_canceled, call_progress, call_step, with_call_hooks};
-pub use schema::input_schema;
+pub use schema::{check_known, input_schema};
 pub use shrink::{AGENT_MAX_SIDE, shrink_png_base64};
 pub use sim_core::frame::encode_png;
 pub use storage::executes as reclaim_executes;
@@ -1204,7 +1212,7 @@ mod tests {
     #[test]
     fn a_deeply_nested_params_payload_gets_an_error_reply() {
         let mut s = methods::Session::default();
-        let nested = |depth: usize| format!("{}1{}", r#"{"a":["#.repeat(depth), "]}".repeat(depth));
+        let nested = |depth: usize| format!("{}1{}", r#"{"_passive":["#.repeat(depth), "]}".repeat(depth));
         let line = format!(r#"{{"id":9,"method":"help","params":{}}}"#, nested(400));
         let reply: Value = serde_json::from_str(&handle_line(&mut s, &line)).expect("json");
         assert_eq!(reply["ok"], false, "{reply}");

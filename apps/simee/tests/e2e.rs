@@ -204,10 +204,11 @@ fn act_until(udid: &str, matches: impl Fn(&serde_json::Value) -> bool, action: &
         let found = node_key(udid, |n| on_screen(n) && matches(n));
         if let Some((window, key, _)) = &found {
             let out = sim(&["act", udid, &window.to_string(), key, action]);
-            if out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            // A refusal (`accepted: false`) prints its answer and exits 1 (#4190): the caller reads the answer.
+            if out.status.success() || err.contains("act refused") {
                 return serde_json::from_slice(&out.stdout).expect("json");
             }
-            let err = String::from_utf8_lossy(&out.stderr);
             assert!(err.contains("stale"), "act {action}: {err}");
         }
         assert!(std::time::Instant::now() < until, "no node to {action}: {found:?}; {}", screen(udid));
@@ -310,7 +311,11 @@ fn act_runs_accessibility_actions_on_ios_nodes() {
         }
     }
     let (window, key, _) = found.unwrap_or_else(|| panic!("the Settings icon: {}", screen(&udid)));
-    let custom = json(&["act", &udid, &window.to_string(), &key, "custom:no such action"]);
+    // The refusal is printed, then ends the command with exit 1 (#4190).
+    let refused = sim(&["act", &udid, &window.to_string(), &key, "custom:no such action"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("act refused"), "{refused:?}");
+    let custom: serde_json::Value = serde_json::from_slice(&refused.stdout).expect("the answer is still printed");
     assert_eq!((&custom["accepted"], &custom["offered"]), (&serde_json::json!(false), &serde_json::json!(false)), "{custom}");
     assert!(custom["custom_actions"].as_array().is_some_and(|a| a.iter().any(|n| n == "Edit mode")), "{custom}");
     assert_eq!(json(&["global-action", &udid, "home"])["accepted"], true);

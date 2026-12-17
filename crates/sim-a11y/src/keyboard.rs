@@ -114,6 +114,35 @@ pub fn of_frame(frame: &Value) -> Keyboard {
     state(&View { platform, keyboard, focused })
 }
 
+/// The top edge of a shown keyboard in an observe frame, in the frame's pixels: where a touch
+/// stops landing on content and starts landing on keys (#4198). iOS: the keyboard element's top,
+/// raised to its input assistant bar's (the predictions, `SystemInputAssistantView`) when that sits
+/// above it, since the keyboard window itself covers the whole screen. Android: the IME window's
+/// top. `None` with no keyboard shown.
+pub fn top(frame: &Value) -> Option<i64> {
+    let k = of_frame(frame);
+    let id = k.window.filter(|_| k.shown)?;
+    let windows = frame.get("windows").and_then(Value::as_array)?;
+    let window = windows.iter().find(|w| w.get("id").and_then(Value::as_i64) == Some(id))?;
+    if frame.get("platform").and_then(Value::as_str) != Some("ios") {
+        return Some(edges(window.get("bounds")).1);
+    }
+    let mut nodes = Vec::new();
+    collect(window.get("root")?, &mut nodes);
+    let board =
+        nodes.iter().find(|n| automation_type(n) == Some(KEYBOARD)).or_else(|| nodes.iter().find(|n| automation_type(n) == Some(KEY)))?;
+    let board_top = edges(board.get("bounds")).1;
+    let assistant = nodes
+        .iter()
+        .filter(|n| text(n, "identifier") == Some("SystemInputAssistantView") && has_area(n.get("bounds")))
+        .map(|n| edges(n.get("bounds")))
+        // Directly above the keyboard (touching or overlapping it), not a bar elsewhere.
+        .filter(|&(_, t, _, b)| t < board_top && b >= board_top)
+        .map(|(_, t, _, _)| t)
+        .min();
+    Some(assistant.unwrap_or(board_top))
+}
+
 fn collect<'a>(n: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
     let Some(m) = n.as_object() else { return };
     out.push(m);

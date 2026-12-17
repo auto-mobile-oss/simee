@@ -27,6 +27,14 @@ use crate::{Action, State};
 /// The lines of an Android device's guest log a window asks for: what it keeps on screen.
 const TAIL_LINES: usize = 200;
 
+/// How far back each follow read of an iOS device's log reaches when it has no cursor (a server
+/// without `logs_watch` for iOS): the lines since the last read (an interval ago), with margin for a
+/// slow read; [`crate::data::follow_log`] drops the shared ones.
+const IOS_LOG_FOLLOW: &str = "15s";
+
+/// Seconds between an iOS device's process list reads while its pane shows.
+const PROC_POLL: f64 = 2.5;
+
 /// How often the safe-area overlay asks an Android guest for its insets again while it shows,
 /// seconds: a bar that grows (the status bar taking a cutout's height) shows within this.
 pub const SAFE_AREA_REFRESH: f64 = 10.0;
@@ -38,6 +46,9 @@ pub enum Tag {
     /// `audio_state`: Android's mute is read from the device.
     Audio,
     Processes,
+    /// The process list read again every few seconds while a pane shows it (iOS): not counted as
+    /// busy, and a failure marks the list stale instead of reaching the status line.
+    ProcPoll,
     Connections,
     Traffic,
     Containers,
@@ -66,10 +77,16 @@ pub enum Tag {
     PrefsChange(bool),
     /// A memory tool's answer.
     Mem,
+    /// `mem_artifacts`: the dumps and reports kept for the device.
+    MemArtifacts,
     /// `certs`: the device's trusted CAs.
     Certs,
     /// `failures_watch`: the crashes and ANRs since the device's cursor, for the Failures pane.
     Failures,
+    /// A follow read of the Failures page (`failures_watch` from the cursor, or iOS's
+    /// `crash_reports` again): quiet like the log tail, never in `busy`. Applied as
+    /// [`Tag::Failures`].
+    FailuresPoll,
     /// `watch`: the device's accessibility tree and its feed, for the Accessibility pane (#671,
     /// #4019).
     Observe,
@@ -195,6 +212,23 @@ pub struct Debug {
     pub requests: crate::requests::Stream,
     /// When the Network pane next lists, in the window's clock.
     next_stream: f64,
+    /// When an iOS device's Logs pane next follows its log, and when its Processes or Memory pane
+    /// next reads the process list (the window's clock); `None` until the pane's first check.
+    ios_log_next: Option<f64>,
+    proc_next: Option<f64>,
+    /// Where the iOS log's follow stands: `logs_watch`'s cursor, taken before the pane's first read
+    /// so that no line falls between the two. `None` follows by a window instead.
+    ios_cursor: Option<String>,
+    /// The window's clock at the latest [`Debug::due`], and when the process list was last read
+    /// (in it), for the "read N s ago" the list shows when it can't be live.
+    clock: f64,
+    proc_read: Option<f64>,
+    /// The clock when the process read out now was asked for.
+    proc_sent: f64,
+    /// Process reads submitted and not yet back: no more are asked for meanwhile.
+    proc_pending: usize,
+    /// The last timed process read failed: the list shown is older than it looks.
+    pub proc_stale: bool,
     /// A pane's read found an Android device adb doesn't have online yet (it is booting or
     /// restarting, #821): the pane on screen reloads at the time this holds, set by the next
     /// [`Debug::due`], with nothing on the status line meanwhile.
@@ -223,10 +257,10 @@ pub struct Debug {
     pub failures: crate::failures_pane::FailuresPane,
     /// The Accessibility pane ([`crate::a11y_pane`]): the stage device's tree, search and Pick.
     pub a11y: crate::a11y_pane::Inspector,
-    /// Each device's `failures_watch` cursor, so a reload reads only what came after.
     /// The Navigation page ([`crate::nav_pane`]): the app's screens and transitions.
     pub nav: crate::nav_pane::NavPane,
-    failures_cursors: std::collections::HashMap<String, String>,
+    /// The Failures page's feed: the device it follows and its cursor ([`crate::failures_pane::Follow`]).
+    failures_follow: crate::failures_pane::Follow,
     /// The Recordings pane ([`crate::recordings`]).
     pub recordings: crate::recordings::Model,
     /// `connections` listings submitted and not yet back: the stream asks for no more meanwhile.
@@ -331,16 +365,16 @@ impl Tag {
         match self {
             Tag::Done(label) => label,
             Tag::CaState | Tag::Audio => "Tools",
-            Tag::Processes => "Processes",
+            Tag::Processes | Tag::ProcPoll => "Processes",
             Tag::Connections | Tag::Traffic | Tag::NetState | Tag::Flows | Tag::Bodies(_) => "Network",
             Tag::Har => "HAR export",
             Tag::Containers => "Storage",
             Tag::Logs | Tag::Tail => "Logs",
             Tag::SafeArea => "Safe area",
             Tag::Apps | Tag::Prefs | Tag::PrefsWatch | Tag::PrefsStop | Tag::PrefsStores | Tag::PrefsChange(_) => "Preferences",
-            Tag::Mem => "Memory",
+            Tag::Mem | Tag::MemArtifacts => "Memory",
             Tag::Certs | Tag::CertChange => "Certificates",
-            Tag::Failures => "Failures",
+            Tag::Failures | Tag::FailuresPoll => "Failures",
             Tag::Observe | Tag::ObservePoll | Tag::ObserveStop => "Accessibility",
             Tag::CameraSources | Tag::CameraLinks | Tag::CameraDone => "Camera",
             Tag::CameraAllLinks => "Camera sources",
@@ -377,10 +411,12 @@ impl Tag {
             | Tag::CameraLinks
             | Tag::CameraAllLinks
             | Tag::CameraDone
+            | Tag::MemArtifacts
             | Tag::CertChange => Lane::Quick,
             // A replay waits on a server (up to 30 s): never in front of the quick commands.
             Tag::Mem | Tag::Replay(_) => Lane::Tools,
             Tag::Processes
+            | Tag::ProcPoll
             | Tag::Connections
             | Tag::Traffic
             | Tag::Containers
@@ -396,6 +432,7 @@ impl Tag {
             | Tag::CameraSources
             | Tag::Certs
             | Tag::Failures
+            | Tag::FailuresPoll
             // An Android read is a UiAutomation round trip; iOS's first read loads a framework.
             | Tag::Observe
             | Tag::ObservePoll
@@ -404,6 +441,12 @@ impl Tag {
             | Tag::Db(_) => Lane::Slow,
         }
     }
+}
+
+/// [`call_method`], with an iOS `crash_reports` answer's files read here, on the worker.
+fn call_reading(session: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+    let answer = call_method(session, method, params)?;
+    Ok(if method == "crash_reports" { crate::failures_pane::read_reports(answer) } else { answer })
 }
 
 pub(crate) type Call = fn(&mut Session, &str, &Value) -> Result<Value, String>;
@@ -428,7 +471,7 @@ fn spawn_lane(name: &str, call: Call, results: Results, waker: rune::Waker) -> O
 impl Debug {
     /// Starts the worker threads (not in headless scenes).
     pub fn start(&mut self, waker: rune::Waker) {
-        self.start_with(waker, call_method);
+        self.start_with(waker, call_reading);
     }
 
     pub(crate) fn start_with(&mut self, waker: rune::Waker, call: Call) {
@@ -507,8 +550,10 @@ impl Debug {
         if jobs.send((tag, self.seq, method, params)).is_ok() {
             if tag == Tag::Tail {
                 self.log_view.tail_pending += 1;
-            } else if tag == Tag::ObservePoll {
-                // Counted by `a11y.out`, not `busy`.
+            } else if tag == Tag::ProcPoll {
+                self.proc_pending += 1;
+            } else if tag == Tag::ObservePoll || tag == Tag::FailuresPoll {
+                // Counted by `a11y.out` and the Failures feed's `out`, not `busy`.
             } else if tag == Tag::SafeArea {
                 self.safe_area_pending = true;
             } else {
@@ -563,6 +608,11 @@ impl Debug {
             self.containers.clear();
             self.log_view.logs.clear();
             self.log_view.log_on = false;
+            self.ios_log_next = None;
+            self.ios_cursor = None;
+            self.proc_next = None;
+            self.proc_stale = false;
+            self.proc_read = None;
             self.flows.clear();
             self.requests.clear();
             self.prefs.clear();
@@ -597,18 +647,32 @@ impl Debug {
             PaneId::Tools if !self.android => self.submit(udid, Tag::CaState, "ca_debug_state", json!({})),
             PaneId::Tools => self.submit(udid, Tag::Audio, "audio_state", json!({})),
             PaneId::Logs if self.android => self.read_log(udid),
-            PaneId::Logs => self.submit(udid, Tag::Logs, "logs", json!({"last": "30s"})),
+            PaneId::Logs => {
+                // The read that starts the kept stream; the pane follows it ([`Debug::due`]).
+                self.ios_log_next = None;
+                // The cursor first (the feed starts the stream), then the last 30 s: the lines
+                // both hold are dropped when the follow joins them.
+                self.ios_cursor = None;
+                self.submit(udid, Tag::Tail, "logs_watch", json!({}));
+                self.submit(udid, Tag::Logs, "logs", json!({"last": "30s", "stream": true}));
+            }
             PaneId::Network => {
                 self.submit(udid, Tag::NetState, "network_state", json!({}));
                 self.submit(udid, Tag::Traffic, "traffic", json!({}));
                 self.list_requests(udid);
             }
             PaneId::Storage => self.submit(udid, Tag::Containers, "containers", json!({"sizes": true})),
-            PaneId::Processes => self.submit(udid, Tag::Processes, "processes", json!({})),
-            PaneId::Memory if !self.android => {
+            PaneId::Processes => {
+                self.proc_next = None;
                 self.submit(udid, Tag::Processes, "processes", json!({}));
-                // The app in front, measured at once; Leaks and Heap wait for a press.
-                if !self.sync_app(udid, false) {
+            }
+            PaneId::Memory => {
+                self.proc_next = None;
+                self.submit(udid, Tag::Processes, "processes", json!({}));
+                self.submit(udid, Tag::MemArtifacts, "mem_artifacts", json!({"device": udid}));
+                // The app in front, measured at once; Leaks and Heap wait for a press. Android's
+                // `mem_vmmap` reads /proc/<pid>/smaps, which needs root, so there it waits for a press too.
+                if !self.android && !self.sync_app(udid, false) {
                     self.read_footprint(udid);
                 }
             }
@@ -647,8 +711,7 @@ impl Debug {
             }
             // The Performance pane reads on its own worker ([`crate::perf_pane`]).
             // The Events pane reads the playing recording through its session ([`crate::events`]).
-            PaneId::Memory
-            | PaneId::Tooling
+            PaneId::Tooling
             | PaneId::Performance
             | PaneId::Events
             | PaneId::Storyboard
@@ -661,8 +724,32 @@ impl Debug {
     /// Reads the Failures page's feed for `udid`: the failures after that device's cursor, all of them
     /// the first time.
     fn load_failures(&mut self, udid: &str) {
-        let params = self.failures_cursors.get(udid).map_or_else(|| json!({}), |c| json!({"cursor": c}));
-        self.submit(udid, Tag::Failures, "failures_watch", params);
+        // The cursor first (Android), then the list, on one lane in order: a crash filed between
+        // the two is in the list or after the cursor, and the feed counts it once.
+        self.failures_follow.open(udid, self.android, self.seq);
+        self.failures.loading();
+        if self.android {
+            self.submit(udid, Tag::Failures, "failures_watch", json!({}));
+        }
+        self.submit(udid, Tag::Failures, "crash_reports", json!({}));
+    }
+
+    /// The Failures page's feed while it shows ([`Debug::due_host`]): it follows the device on the
+    /// stage, so another device (or a read that failed) starts it over, and a poll goes out every
+    /// few seconds, one at a time and quiet. Seconds until the next look.
+    fn due_failures(&mut self, now: f64) -> Option<f64> {
+        let udid = self.for_udid.clone()?;
+        self.failures_follow.touch(now);
+        if self.failures_follow.device() != Some(udid.as_str()) || self.failures_follow.restart_due(now) {
+            self.load_failures(&udid);
+            self.failures_follow.touch(now);
+        }
+        let (call, wait) = self.failures_follow.due(now);
+        if let Some((method, params)) = call {
+            self.submit(&udid, Tag::FailuresPoll, method, params);
+            self.failures_follow.sent(self.seq);
+        }
+        Some(wait)
     }
 
     /// Reads the recordings again: the Recordings pane's listing, for every device on the host.
@@ -704,6 +791,10 @@ impl Debug {
         {
             self.load_failures(&udid);
         }
+        // Hiding the page ends the feed: no poll, and an answer still out is dropped.
+        if page != Some(PaneId::Failures) {
+            self.failures_follow.close();
+        }
         if page != Some(PaneId::CameraSources) {
             self.camera.show(self.camera.showing(), false);
         }
@@ -725,11 +816,14 @@ impl Debug {
         let shown = |p: PaneId| self.pane == Some(p) || self.page == Some(p);
         let (recordings, sources) = (shown(PaneId::Recordings), shown(PaneId::CameraSources));
         let mut wake: Option<f64> = None;
+        if self.page == Some(PaneId::Failures) {
+            wake = self.due_failures(now);
+        }
         if recordings && let Some((now_due, secs)) = self.recordings.due(now, self.busy == 0) {
             if now_due {
                 self.list_recordings();
             }
-            wake = Some(secs);
+            wake = Some(wake.map_or(secs, |w| w.min(secs)));
         }
         // The Camera sources page lists on opening, then every few seconds, with or without a
         // device; a prompt just answered lists again at once.
@@ -1045,11 +1139,51 @@ impl Debug {
 
     /// The pane on screen's own periodic reads ([`Debug::due`]).
     fn due_pane(&mut self, udid: &str, now: f64) -> Option<f64> {
+        self.clock = now;
         let log = self.android && matches!(self.pane, Some(PaneId::Logs | PaneId::Tools));
         if !log {
             self.log_view.log_on = false;
         }
+        // A pane that isn't on screen reads nothing, and starts over when it shows again.
+        let ios_log = !self.android && self.pane == Some(PaneId::Logs);
+        let procs = !self.android && matches!(self.pane, Some(PaneId::Processes | PaneId::Memory));
+        if !ios_log {
+            self.ios_log_next = None;
+            self.ios_cursor = None;
+        }
+        if !procs {
+            self.proc_next = None;
+        }
         match self.pane {
+            // The unified log follows the device's kept stream: the pane's own read has started it,
+            // and a short window every interval adds what came since ([`crate::data::follow_log`]).
+            Some(PaneId::Logs) if ios_log => {
+                let at = *self.ios_log_next.get_or_insert(now + crate::requests::INTERVAL);
+                if now < at {
+                    return Some(at - now);
+                }
+                if self.log_view.tail_pending == 0 {
+                    match self.ios_cursor.clone() {
+                        Some(cursor) => self.submit(udid, Tag::Tail, "logs_watch", json!({"cursor": cursor})),
+                        None => self.submit(udid, Tag::Tail, "logs", json!({"last": IOS_LOG_FOLLOW, "stream": true})),
+                    }
+                }
+                self.ios_log_next = Some(now + crate::requests::INTERVAL);
+                Some(crate::requests::INTERVAL)
+            }
+            // The process list, read again every [`PROC_POLL`] seconds, one read at a time.
+            Some(PaneId::Processes | PaneId::Memory) if procs => {
+                let at = *self.proc_next.get_or_insert(now + PROC_POLL);
+                if now < at {
+                    return Some(at - now);
+                }
+                if self.proc_pending == 0 {
+                    self.proc_sent = now;
+                    self.submit(udid, Tag::ProcPoll, "processes", json!({}));
+                }
+                self.proc_next = Some(now + PROC_POLL);
+                Some(PROC_POLL)
+            }
             Some(PaneId::Logs | PaneId::Tools) if log => {
                 if now >= self.next_stream || !self.log_view.log_on {
                     if self.log_view.tail_pending == 0 {
@@ -1263,7 +1397,7 @@ impl Debug {
                 self.text_size = (self.text_size + delta).clamp(0, CONTENT_SIZES.len() as i32 - 1);
                 self.submit(udid, Tag::Done("text size"), "content_size", json!({"size": self.text_size.to_string()}));
             }
-            DebugAction::Logs(last) => self.submit(udid, Tag::Logs, "logs", json!({"last": last})),
+            DebugAction::Logs(last) => self.submit(udid, Tag::Logs, "logs", json!({"last": last, "stream": true})),
             DebugAction::Reveal(rel) => {
                 let Some(root) = &self.data_path else { return Some("device path unknown".into()) };
                 let path = format!("{root}/{rel}");
@@ -1376,11 +1510,25 @@ impl Debug {
                     None => {}
                 }
                 continue;
+            } else if tag == Tag::ProcPoll {
+                self.proc_pending = self.proc_pending.saturating_sub(1);
+            } else if tag == Tag::FailuresPoll {
+                self.failures_follow.polled(seq);
             } else if tag != Tag::ObservePoll {
                 self.busy = self.busy.saturating_sub(1);
             }
+            // A timed read of the process list shows only while a pane that lists them does.
+            let quiet_procs = tag == Tag::ProcPoll;
+            if quiet_procs && !matches!(self.pane, Some(PaneId::Processes | PaneId::Memory)) {
+                continue;
+            }
             // A poll's answer is applied as a read's.
-            let tag = if tag == Tag::ObservePoll { Tag::Observe } else { tag };
+            let tag = match tag {
+                Tag::ObservePoll => Tag::Observe,
+                Tag::ProcPoll => Tag::Processes,
+                Tag::FailuresPoll => Tag::Failures,
+                tag => tag,
+            };
             if tag == Tag::Connections {
                 self.sockets_pending = self.sockets_pending.saturating_sub(1);
             }
@@ -1473,6 +1621,11 @@ impl Debug {
                 }
                 // The next read tries again.
                 Err(_) if tag == Tag::Tail => continue,
+                // The list stays, marked: the next read tries again.
+                Err(_) if quiet_procs => {
+                    self.proc_stale = true;
+                    continue;
+                }
                 Err(e) if matches!(tag, Tag::Bodies(_)) => {
                     if let Tag::Bodies(seq) = tag {
                         self.requests.attach_bodies(seq, Err(e));
@@ -1519,6 +1672,19 @@ impl Debug {
                 Err(e) if tag == Tag::Observe => {
                     if self.for_udid.as_deref().is_none_or(|u| u == device) {
                         self.a11y.failed(&device, e);
+                    }
+                    continue;
+                }
+                Err(e) if tag == Tag::MemArtifacts => {
+                    self.mem.artifacts_error = Some(e);
+                    continue;
+                }
+                // The Failures page says what the device couldn't answer; a feed it let go of or a
+                // device it left is dropped.
+                Err(e) if tag == Tag::Failures => {
+                    if self.failures_follow.accepts(&device, seq) {
+                        self.failures_follow.failed();
+                        self.failures.failed(e);
                     }
                     continue;
                 }
@@ -1600,7 +1766,12 @@ impl Debug {
                         self.muted = m;
                     }
                 }
-                Tag::Processes => self.processes = parse(value),
+                Tag::Processes => {
+                    let fresh: Vec<Process> = parse(value);
+                    self.processes = if quiet_procs { crate::data::follow_processes(&self.processes, fresh) } else { fresh };
+                    self.proc_stale = false;
+                    self.proc_read = Some(if quiet_procs { self.proc_sent } else { self.clock });
+                }
                 Tag::Connections => {
                     let lookups = crate::requests::dns_rows(&value);
                     self.connections = crate::requests::lenient_rows(value);
@@ -1611,9 +1782,25 @@ impl Debug {
                 Tag::Traffic => self.traffic = crate::requests::lenient_rows(value),
                 Tag::Containers => self.containers = parse(value),
                 Tag::Logs | Tag::Tail => {
+                    // `logs_watch`'s answer: the cursor to follow from, and the lines after the last. A
+                    // `missed` answer lost lines: the pane reads its last 30 s again to cover them.
+                    let value = if value.is_object() && value["cursor"].is_string() {
+                        self.ios_cursor = value["cursor"].as_str().map(str::to_owned);
+                        if value["missed"].as_bool() == Some(true) && tag == Tag::Tail {
+                            self.submit(&device, Tag::Tail, "logs", json!({"last": "30s", "stream": true}));
+                        }
+                        value["lines"].clone()
+                    } else {
+                        value
+                    };
                     let lines: Vec<String> = parse(value);
-                    let skip = lines.len().saturating_sub(300);
-                    let lines: Vec<String> = lines.into_iter().skip(skip).collect();
+                    // A follow read of an iOS device's log adds to the lines shown.
+                    let lines = if tag == Tag::Tail && !self.android {
+                        crate::data::follow_log(&self.log_view.logs, lines, 300)
+                    } else {
+                        let skip = lines.len().saturating_sub(300);
+                        lines.into_iter().skip(skip).collect()
+                    };
                     // The same lines again (a quiet device): no new rows and no redraw.
                     if lines == self.log_view.logs {
                         unchanged += 1;
@@ -1660,14 +1847,20 @@ impl Debug {
                     }
                 }
                 // Applied above, with the counters.
-                Tag::PrefsStop | Tag::ObserveStop | Tag::ObservePoll | Tag::SafeArea | Tag::Db(_) => {}
+                Tag::PrefsStop | Tag::ObserveStop | Tag::ObservePoll | Tag::ProcPoll | Tag::SafeArea | Tag::Db(_) => {}
                 Tag::Mem => {
                     if self.mem_answer_applies(app.as_deref())
                         && let Some((tool, pid)) = self.mem.running.take()
                     {
                         let pid = value["pid"].as_i64().and_then(|p| i32::try_from(p).ok()).unwrap_or(pid);
                         self.mem.result = Some((tool, pid, value));
+                        // A heap dump the tool kept is listed now.
+                        self.submit(&device, Tag::MemArtifacts, "mem_artifacts", json!({}));
                     }
+                }
+                Tag::MemArtifacts => {
+                    self.mem.artifacts = crate::data::artifact_rows(&value);
+                    self.mem.artifacts_error = None;
                 }
                 Tag::CameraSources => self.camera.set_sources(&value),
                 Tag::CameraLinks => self.camera.set_links(&value, &device),
@@ -1698,12 +1891,13 @@ impl Debug {
                     self.a11y.took(&device, &value);
                 }
                 Tag::Observe => {}
-                Tag::Failures => {
-                    if let Some(cursor) = value["cursor"].as_str() {
-                        self.failures_cursors.insert(device.clone(), cursor.to_owned());
+                Tag::Failures if self.failures_follow.accepts(&device, seq) => {
+                    self.failures_follow.answered(value["cursor"].as_str(), value.is_array());
+                    if self.failures.took(&device, &value) == 0 {
+                        unchanged += 1;
                     }
-                    self.failures.push_watch(&device, &value);
                 }
+                Tag::Failures | Tag::FailuresPoll => {}
                 Tag::CertChange => {
                     let what = if value.get("removed").is_some() {
                         "removed"
@@ -2134,11 +2328,17 @@ pub fn network_pane<S: crate::requests::Streams>(d: &Debug, width: f32, t: Theme
         .child(crate::requests::view::<S>(&d.requests, d.android, width, t).grow(1.0).min_h(0.0))
 }
 
+/// An app's container bytes, data and bundle. An unmeasured size (`null`) counts as nothing; the
+/// Storage pane asks for sizes.
+fn container_bytes(a: &App) -> u64 {
+    a.data_bytes.unwrap_or_default() + a.bundle_bytes.unwrap_or_default()
+}
+
 /// The Storage view: app containers, largest first, with a test push and Finder (iOS) and
 /// clearing an app's data.
 pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
     let mut apps: Vec<&App> = d.containers.iter().filter(|a| a.data.is_some()).collect();
-    apps.sort_by_key(|a| std::cmp::Reverse(a.data_bytes + a.bundle_bytes));
+    apps.sort_by_key(|a| std::cmp::Reverse(container_bytes(a)));
     let mut c = col().key("panel-storage").w_full().gap(2.0).child(section(&format!("APP CONTAINERS ({})", apps.len()), t));
     for (i, a) in apps.into_iter().take(200).enumerate() {
         let data = a.data.clone().unwrap_or_default();
@@ -2166,16 +2366,24 @@ pub fn storage_view<S: Queue>(d: &Debug, t: Theme) -> El {
                 then: Some(Tag::Containers),
             }),
         ));
-        c = c.child(
-            mono_row(format!("container-{i}"), vec![(name, 0.0), (bytes(a.data_bytes + a.bundle_bytes), 64.0)], t, Some(buttons)).h(30.0),
-        );
+        c = c.child(mono_row(format!("container-{i}"), vec![(name, 0.0), (bytes(container_bytes(a)), 64.0)], t, Some(buttons)).h(30.0));
     }
     c
 }
 
+/// The Processes section's title: the count, and when a list that couldn't be read again was read.
+fn processes_title(d: &Debug) -> String {
+    let stale = match (d.proc_stale, d.proc_read) {
+        (true, Some(at)) => format!(", last read failed, read {} s ago", (d.clock - at).max(0.0).round()),
+        (true, None) => ", last read failed".to_owned(),
+        _ => String::new(),
+    };
+    format!("PROCESSES ({}{stale})", d.processes.len())
+}
+
 /// The Processes view: each with its pid, CPU and memory, and a terminate button.
 pub fn processes_view<S: Queue>(d: &Debug, t: Theme) -> El {
-    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&format!("PROCESSES ({})", d.processes.len()), t));
+    let mut c = col().key("panel-processes").w_full().gap(2.0).child(section(&processes_title(d), t));
     for (i, p) in d.processes.iter().take(200).enumerate() {
         let kill = icon_button(
             format!("kill-{i}"),
@@ -2772,7 +2980,7 @@ mod tests {
         assert_eq!(d.due("A1", 100.0 + refresh), Some(refresh));
         settle(&mut d);
         assert_eq!(jobs(), 3, "one listing per refresh");
-        for pane in [Some(PaneId::Logs), None] {
+        for pane in [Some(PaneId::Storage), None] {
             d.perform("A1", DebugAction::Showing(pane));
             settle(&mut d);
             assert_eq!(d.due("A1", 500.0), None, "{pane:?}: no wake");
@@ -3103,7 +3311,7 @@ mod tests {
         wait_idle(&mut d);
         assert!(take().contains(&"connections".to_owned()), "a listing at its interval");
         assert_eq!(d.due("A", 0.5), Some(crate::requests::INTERVAL - 0.5), "the next one waits for its interval");
-        for pane in [Some(PaneId::Logs), Some(PaneId::Tools), None] {
+        for pane in [Some(PaneId::Storage), Some(PaneId::Tools), None] {
             d.perform("A", DebugAction::Showing(pane));
             wait_idle(&mut d);
             take();
@@ -3113,56 +3321,207 @@ mod tests {
         }
         // Each pane loads its own data, and nothing else.
         for (pane, want) in [
-            (PaneId::Logs, &["logs"][..]),
+            (PaneId::Logs, &["logs", "logs_watch"][..]),
             (PaneId::Tools, &["ca_debug_state"]),
             (PaneId::Storage, &["containers"]),
             (PaneId::Processes, &["processes"]),
             (PaneId::Preferences, &["apps"]),
-            (PaneId::Memory, &["processes"]),
+            (PaneId::Memory, &["mem_artifacts", "processes"][..]),
             (PaneId::Database, &["apps"]),
             (PaneId::Certificates, &["certs"]),
         ] {
             d.perform("A", DebugAction::Showing(Some(pane)));
             wait_idle(&mut d);
-            assert_eq!(take(), want, "{pane:?}");
+            // Two lanes answer at once: the order they are called in isn't fixed.
+            let mut got = take();
+            got.sort();
+            let mut want = want.to_vec();
+            want.sort_unstable();
+            assert_eq!(got, want, "{pane:?}");
         }
         // Android's log is the API's `logs` stream (#656): its Logs pane asks for just that.
         d.aim("B", true);
         d.perform("B", DebugAction::Showing(Some(PaneId::Logs)));
         wait_idle(&mut d);
         assert_eq!(take(), ["logs"]);
+        // Its Memory pane loads the processes and the kept artifacts, as iOS's does (#4023).
+        d.perform("B", DebugAction::Showing(Some(PaneId::Memory)));
+        wait_idle(&mut d);
+        let mut got = take();
+        got.sort();
+        assert_eq!(got, ["mem_artifacts", "processes"]);
     }
 
     static FAILURE_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+    /// What the stand-in device has filed: the crash times it knows, newest last.
+    static FILED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
 
-    /// A stand-in for `failures_watch`: one crash and a cursor.
-    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
-        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
-        Ok(json!({"cursor": "c1", "failures": [{"at": "2026-12-12 09:15:42", "tag": "data_app_crash", "process": "com.example.app",
-            "pid": 1, "package": "com.example.app", "summary": "boom",
-            "report": "x\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)\n"}]}))
+    fn crash_report(at: &str, pid: u32) -> String {
+        sim_core::dropbox::Entry {
+            time: at.into(),
+            tag: "data_app_crash".into(),
+            kind: sim_core::dropbox::Kind::Crash,
+            process: Some("com.example.app".into()),
+            pid: Some(pid),
+            package: Some("com.example.app".into()),
+            summary: Some("boom".into()),
+            text: "Process: com.example.app\n\njava.lang.IllegalStateException: boom\n\tat com.example.app.Main.run(Main.kt:1)".into(),
+        }
+        .report()
     }
 
-    /// #3495: the Failures page reads `failures_watch` for the device on the stage when it opens,
-    /// again after the cursor the first answer left, and puts the answer in its model.
-    #[test]
-    fn the_failures_page_reads_the_feed_from_its_cursor() {
+    /// A stand-in Android device: `failures_watch` answers the crashes filed after its cursor (the
+    /// number it has seen), `crash_reports` lists every one filed, newest first. A device named
+    /// `ios*` answers `failures_watch` as iOS does; `broken*` fails every read.
+    fn failure_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        FAILURE_CALLS.lock().map_err(|e| e.to_string())?.push((method.to_owned(), params.clone()));
+        let device = params["device"].as_str().unwrap_or_default();
+        if device.starts_with("broken") {
+            return Err("adb: device offline".into());
+        }
+        let filed = FILED.lock().map_err(|e| e.to_string())?.clone();
+        match method {
+            "failures_watch" if device.starts_with("ios") => Err("failures_watch isn't available on iOS devices".into()),
+            "failures_watch" => {
+                let seen: usize = params["cursor"].as_str().and_then(|c| c.parse().ok()).unwrap_or(filed.len());
+                let failures: Vec<Value> = filed[seen.min(filed.len())..]
+                    .iter()
+                    .map(|(at, pid)| json!({"at": at, "tag": "data_app_crash", "process": "com.example.app", "pid": pid, "summary": "boom",
+                        "report": crash_report(at, *pid)}))
+                    .collect();
+                Ok(json!({"cursor": filed.len().to_string(), "failures": failures}))
+            }
+            "crash_reports" if device.starts_with("ios") => {
+                Ok(json!(filed.iter().rev().map(|(at, _)| json!({"path": format!("/L/Demo-{at}.ips"), "text": format!("{{\"procName\":\"Demo\",\"captureTime\":\"{at}\"}}")})).collect::<Vec<_>>()))
+            }
+            "crash_reports" => Ok(json!(filed.iter().rev().map(|(at, pid)| crash_report(at, *pid)).collect::<Vec<_>>())),
+            _ => Ok(json!({})),
+        }
+    }
+
+    /// The failure feed's tests share the stand-in's state: one at a time.
+    static FAILURE_TESTS: Mutex<()> = Mutex::new(());
+
+    fn failure_window(filed: &[(&str, u32)]) -> (Debug, impl Fn() -> Vec<(String, Value)>) {
+        *FILED.lock().expect("filed") = filed.iter().map(|(a, p)| ((*a).to_owned(), *p)).collect();
+        FAILURE_CALLS.lock().expect("calls").clear();
         let mut d = Debug::default();
         d.start_with(Arc::new(|| {}), failure_call);
+        (d, || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls")))
+    }
+
+    fn quiet(d: &mut Debug) {
+        drain_until(d, "the follow read is back", |d| !d.failures_follow.polling());
+        wait_idle(d);
+    }
+
+    /// #4018: a crash from before the page opened is listed. The cursor is taken first, then the
+    /// list, so one filed between the two is in one of them and counted once.
+    #[test]
+    fn the_failures_page_lists_a_crash_from_before_it_opened() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
         d.aim("A", true);
-        let take = || std::mem::take(&mut *FAILURE_CALLS.lock().expect("calls"));
+        d.set_page(Some(PaneId::Failures));
+        assert!(d.failures.status().is_some_and(|s| s.starts_with("Reading")), "not \"No failures yet\" while it reads");
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(calls.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["failures_watch", "crash_reports"], "the cursor first");
+        assert_eq!(calls[0].1, json!({"device": "A"}));
+        assert_eq!(d.failures.rows().len(), 1);
+        assert_eq!(d.failures.rows()[0].count, 1);
+        assert!(d.failures.selected().is_some(), "the newest group is selected, its report in the page");
+        // Reload starts over and counts the same crash once.
+        d.reload("A");
+        wait_idle(&mut d);
+        assert_eq!(d.failures.rows()[0].count, 1);
+    }
+
+    /// #4018: one that arrives while the page is open appears with no press, from the cursor, on a
+    /// poll that never counts as busy; hiding the page ends the poll.
+    #[test]
+    fn a_crash_while_the_failures_page_is_open_appears_and_hiding_ends_the_poll() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("A", true);
         d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
-        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A"}))]);
-        assert_eq!(d.failures.rows().len(), 1);
-        d.reload("A");
-        wait_idle(&mut d);
-        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "c1"}))]);
-        assert_eq!(d.failures.rows()[0].count, 1, "a re-delivered failure is counted once");
+        take();
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_ANDROID), "it asks to be woken");
+        assert!(take().is_empty(), "an interval from opening");
+        FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
+        let wake = d.due_host(crate::failures_pane::POLL_ANDROID);
+        assert_eq!(wake, Some(crate::failures_pane::POLL_ANDROID));
+        assert_eq!(d.busy, 0, "a follow read is quiet");
+        quiet(&mut d);
+        assert_eq!(take(), [("failures_watch".to_owned(), json!({"device": "A", "cursor": "1", "wait_ms": 0}))]);
+        assert_eq!(d.failures.rows()[0].count, 2, "the new crash is in its group");
+        // One read at a time, and the next after an interval.
+        d.due_host(crate::failures_pane::POLL_ANDROID + 1.0);
+        assert!(take().is_empty());
+        d.due_host(crate::failures_pane::POLL_ANDROID * 2.0);
+        quiet(&mut d);
+        assert_eq!(take().len(), 1);
+        // Hidden: no wake, no call, and an answer still out is dropped.
+        d.due_host(crate::failures_pane::POLL_ANDROID * 3.0);
         d.set_page(None);
-        d.reload("A");
+        assert_eq!(d.due_host(crate::failures_pane::POLL_ANDROID * 4.0), None);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        d.drain();
+        let before = d.failures.rows()[0].count;
+        FILED.lock().expect("filed").push(("2026-12-12 09:50:00".into(), 3));
+        assert_eq!(d.due_host(100.0), None);
+        d.drain();
+        assert_eq!(d.failures.rows()[0].count, before);
+        assert!(take().iter().filter(|(m, _)| m == "failures_watch").count() <= 1, "nothing polls once it's hidden");
+    }
+
+    /// #4018: an iPhone lists `crash_reports` and reads it again; it never calls `failures_watch`,
+    /// and a read that fails is said in the page.
+    #[test]
+    fn an_ios_failures_page_lists_reports_and_never_says_no_failures_for_an_unsupported_call() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("ios-1", false);
+        d.set_page(Some(PaneId::Failures));
         wait_idle(&mut d);
-        assert!(take().iter().all(|(m, _)| m != "failures_watch"), "a closed page reads nothing");
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"]);
+        assert_eq!(d.failures.rows().len(), 1);
+        assert_eq!(d.failures.rows()[0].kind, "ios");
+        FILED.lock().expect("filed").push(("2026-12-12 09:40:00".into(), 2));
+        assert_eq!(d.due_host(0.0), Some(crate::failures_pane::POLL_IOS));
+        d.due_host(crate::failures_pane::POLL_IOS);
+        quiet(&mut d);
+        assert_eq!(take().iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["crash_reports"], "iOS reads the list again");
+        assert_eq!(d.failures.rows().iter().map(|r| r.count).sum::<usize>(), 2);
+        // A device that can't answer: the page says so.
+        d.aim("broken-1", false);
+        d.due_host(50.0);
+        wait_idle(&mut d);
+        let said = d.failures.status().expect("a status");
+        assert!(said.contains("device offline") && !said.starts_with("No failures yet"), "{said}");
+    }
+
+    /// A device switch lets go of the feed: the new device is read, and the old one's late answer is
+    /// dropped.
+    #[test]
+    fn switching_device_restarts_the_failures_feed_and_drops_a_late_answer() {
+        let _one = FAILURE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, take) = failure_window(&[("2026-12-12 09:15:42", 1)]);
+        d.aim("A", true);
+        d.set_page(Some(PaneId::Failures));
+        wait_idle(&mut d);
+        take();
+        d.aim("B", true);
+        d.due_host(1.0);
+        wait_idle(&mut d);
+        let calls = take();
+        assert_eq!(
+            calls.iter().map(|(m, p)| (m.as_str(), p["device"].as_str().unwrap_or_default())).collect::<Vec<_>>(),
+            [("failures_watch", "B"), ("crash_reports", "B")]
+        );
+        assert!(!d.failures_follow.accepts("A", u64::MAX), "A's answers are no longer the feed's");
+        assert_eq!(d.failures.rows()[0].devices, ["A", "B"]);
     }
 
     static CERT_CALLS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
@@ -3379,6 +3738,166 @@ mod tests {
         }
     }
 
+    /// Every call [`ios_live_call`] answered: the device, the method and its params.
+    static LIVE_CALLS: Mutex<Vec<(String, String, Value)>> = Mutex::new(Vec::new());
+
+    /// A stand-in for an iOS device whose log gains a line per read and whose process 2 ends and a
+    /// process 9 starts after the first list: the `ios-live-*` devices.
+    fn ios_live_call(_: &mut Session, method: &str, params: &Value) -> Result<Value, String> {
+        let device = params["device"].as_str().unwrap_or_default().to_owned();
+        let mut calls = LIVE_CALLS.lock().map_err(|e| e.to_string())?;
+        let nth = calls.iter().filter(|(d, m, _)| *d == device && m == method).count();
+        calls.push((device.clone(), method.to_owned(), params.clone()));
+        let proc = |pid: i32, cpu: f64| json!({"pid": pid, "ppid": 1, "cpu": cpu, "rss_kb": 10, "elapsed": "00:01", "name": format!("p{pid}"), "path": ""});
+        match method {
+            // The cursor is taken first (`c0`); each follow from `c<n>` answers the one new line and `c<n+1>`.
+            // A `missed-` device's feed says lines were lost on its second follow.
+            "logs_watch" => match params["cursor"].as_str() {
+                None => Ok(json!({"cursor": "c0", "lines": []})),
+                Some(c) => {
+                    let n = c[1..].parse::<usize>().unwrap_or(0) + 1;
+                    let lost = device.starts_with("ios-live-missed") && n == 2;
+                    Ok(json!({"cursor": format!("c{n}"), "lines": [format!("line {n}")], "missed": lost}))
+                }
+            },
+            // The pane's own read, and the window a missed answer reads again: the newest three lines.
+            "logs" => {
+                let n = calls.iter().filter(|(d, m, p)| *d == device && m == "logs_watch" && p["cursor"].is_string()).count();
+                Ok(json!((n.saturating_sub(2)..=n).map(|i| format!("line {i}")).collect::<Vec<_>>()))
+            }
+            "processes" if nth == 0 => Ok(json!([proc(1, 1.0), proc(2, 2.0), proc(3, 3.0)])),
+            "processes" => Ok(json!([proc(9, 0.5), proc(3, 4.0), proc(1, 1.5)])),
+            _ => Ok(json!([])),
+        }
+    }
+
+    fn live_calls(device: &str, method: &str) -> usize {
+        LIVE_CALLS.lock().expect("calls").iter().filter(|(d, m, _)| d == device && m == method).count()
+    }
+
+    fn live_window(device: &str, pane: PaneId) -> Debug {
+        let mut d = Debug::default();
+        d.start_with(Arc::new(|| {}), ios_live_call);
+        d.aim(device, false);
+        d.perform(device, DebugAction::Showing(Some(pane)));
+        drain_until(&mut d, "the first read", |d| d.busy == 0);
+        d
+    }
+
+    /// The iOS Logs pane follows the device's log with no press: a new line shows after a check
+    /// an interval later, once, quietly, and the first read asked for the kept stream.
+    #[test]
+    fn the_ios_log_follows_while_its_pane_shows() {
+        let dev = "ios-live-log";
+        let mut d = live_window(dev, PaneId::Logs);
+        assert_eq!(d.log_view.logs, ["line 0"]);
+        let first = |method: &str| LIVE_CALLS.lock().expect("calls").iter().find(|(x, m, _)| x == dev && m == method).map(|c| c.2.clone());
+        assert_eq!(first("logs").map(|p| p["stream"].clone()), Some(json!(true)), "the first read asked for the kept stream");
+        assert_eq!(first("logs_watch").map(|p| p["cursor"].clone()), Some(Value::Null), "after taking the cursor");
+        assert_eq!(live_calls(dev, "logs_watch"), 1);
+        // The first check only sets the clock: the first read is the pane's own.
+        assert_eq!(d.due(dev, 10.0), Some(crate::requests::INTERVAL));
+        assert_eq!(live_calls(dev, "logs"), 1);
+        assert!(d.due(dev, 11.0).is_some_and(|w| w > 0.0), "not due yet");
+        assert_eq!(live_calls(dev, "logs"), 1);
+        d.due(dev, 12.0);
+        assert_eq!(d.busy, 0, "a follow read isn't a busy mark");
+        drain_until(&mut d, "a new line", |d| d.log_view.logs.len() == 2);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1"]);
+        d.due(dev, 14.0);
+        drain_until(&mut d, "another", |d| d.log_view.logs.len() == 3);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1", "line 2"], "the shared lines aren't repeated");
+        let watches: Vec<Value> = LIVE_CALLS
+            .lock()
+            .expect("calls")
+            .iter()
+            .filter(|(x, m, _)| x == dev && m == "logs_watch")
+            .map(|c| c.2["cursor"].clone())
+            .collect();
+        assert_eq!(watches, [Value::Null, json!("c0"), json!("c1")], "each follow reads from the cursor the last answered");
+        assert_eq!(live_calls(dev, "logs"), 1, "no window read follows: the cursor does");
+        // "Last 2m" is more history, then the follow goes on from there.
+        d.perform(dev, DebugAction::Logs("2m"));
+        drain_until(&mut d, "the longer window", |d| live_calls(dev, "logs") == 2 && d.busy == 0);
+        assert_eq!(d.log_view.logs, ["line 0", "line 1", "line 2"]);
+    }
+
+    /// A feed that lost lines (`missed`) reads the last 30 s again once, and follows on by cursor.
+    #[test]
+    fn a_missed_answer_reads_the_window_again_and_the_follow_goes_on() {
+        let dev = "ios-live-missed";
+        let mut d = live_window(dev, PaneId::Logs);
+        d.due(dev, 10.0);
+        d.due(dev, 12.0);
+        drain_until(&mut d, "the first follow", |d| d.log_view.logs.len() == 2);
+        d.due(dev, 14.0);
+        drain_until(&mut d, "the window read the missed answer asked for", |_| live_calls(dev, "logs") == 2);
+        drain_until(&mut d, "its lines", |d| d.log_view.tail_pending == 0 && d.log_view.logs.len() == 3);
+        d.due(dev, 16.0);
+        drain_until(&mut d, "the follow after it", |_| live_calls(dev, "logs_watch") == 4);
+        let last = LIVE_CALLS.lock().expect("calls").iter().rfind(|(x, m, _)| x == dev && m == "logs_watch").map(|c| c.2["cursor"].clone());
+        assert_eq!(last, Some(json!("c2")), "from the cursor the missed answer gave");
+        assert_eq!(d.busy, 0);
+    }
+
+    /// A list that can't be read says how old it is.
+    #[test]
+    fn a_stale_process_list_says_when_it_was_read() {
+        let dev = "ios-live-age";
+        let mut d = live_window(dev, PaneId::Processes);
+        d.due(dev, 10.0);
+        d.due(dev, 12.5);
+        drain_until(&mut d, "the timed read", |d| d.proc_read == Some(12.5));
+        // Reads that fail from then on leave the list as it was, marked.
+        d.proc_stale = true;
+        d.clock = 27.5;
+        assert_eq!(processes_title(&d), "PROCESSES (3, last read failed, read 15 s ago)");
+        d.proc_stale = false;
+        assert_eq!(processes_title(&d), "PROCESSES (3)");
+    }
+
+    /// The process list is read again while its pane shows: an ended process leaves, the rest keep
+    /// their rows, and a new one goes last; a failed read marks the list stale and says nothing.
+    #[test]
+    fn the_process_list_follows_while_its_pane_shows() {
+        let dev = "ios-live-procs";
+        let mut d = live_window(dev, PaneId::Processes);
+        assert_eq!(d.processes.iter().map(|p| p.pid).collect::<Vec<_>>(), [1, 2, 3]);
+        d.due(dev, 10.0);
+        assert_eq!(live_calls(dev, "processes"), 1);
+        d.due(dev, 12.0);
+        assert_eq!(live_calls(dev, "processes"), 1, "not before PROC_POLL");
+        d.due(dev, 12.5);
+        drain_until(&mut d, "the timed read", |_| live_calls(dev, "processes") == 2);
+        assert_eq!(d.busy, 0, "a timed read isn't a busy mark");
+        drain_until(&mut d, "the next list", |d| d.processes.len() == 3 && d.processes[1].pid == 3);
+        assert_eq!(d.processes.iter().map(|p| p.pid).collect::<Vec<_>>(), [1, 3, 9], "2 ended, 9 is last");
+        assert_eq!(d.processes[0].cpu, 1.5, "the figures are the new read's");
+        assert!(!d.proc_stale);
+    }
+
+    /// No pane on screen: no timed read of either kind; and a device's late answer isn't shown
+    /// under another.
+    #[test]
+    fn a_hidden_pane_makes_no_reads_and_a_device_switch_drops_late_ones() {
+        let dev = "ios-live-hidden";
+        let mut d = live_window(dev, PaneId::Processes);
+        d.due(dev, 10.0);
+        d.perform(dev, DebugAction::Showing(None));
+        let before = LIVE_CALLS.lock().expect("calls").len();
+        assert_eq!(d.due(dev, 100.0), None);
+        assert_eq!(d.due(dev, 200.0), None);
+        assert_eq!(LIVE_CALLS.lock().expect("calls").len(), before);
+        // A read out when the pane hides, or the device changes, isn't applied.
+        d.perform(dev, DebugAction::Showing(Some(PaneId::Processes)));
+        d.due(dev, 300.0);
+        d.due(dev, 303.0);
+        d.aim("ios-live-other", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        d.drain();
+        assert!(d.processes.is_empty(), "the old device's list isn't shown under the new one");
+    }
+
     /// A window's data on `device`, showing `pane`, its `logs` answered by [`logcat_call`].
     fn logging(device: &str, android: bool, pane: Option<PaneId>) -> Debug {
         let mut d = Debug::default();
@@ -3454,12 +3973,13 @@ mod tests {
         assert!(d.due("log-c", 600.0).is_some());
         drain_until(&mut d, "the Tools pane's read", |d| log_calls("log-c") == 3 && d.log_view.tail_pending == 0);
 
-        // Neighbor: an iOS device's log is not polled (its Logs pane loads by its buttons), and
-        // nor is its Tools pane.
-        for pane in [PaneId::Logs, PaneId::Tools] {
-            let mut ios = logging("log-ios", false, Some(pane));
-            assert_eq!(ios.due("log-ios", 0.0), None, "{pane:?}");
-        }
+        // Neighbor: an iOS device's Tools pane doesn't read the log, and its Logs pane follows it
+        // by its own reads ([`the_ios_log_follows_while_its_pane_shows`]), not by this stream: the
+        // first check only starts its clock.
+        let mut ios = logging("log-ios", false, Some(PaneId::Tools));
+        assert_eq!(ios.due("log-ios", 0.0), None);
+        let mut ios = logging("log-ios", false, Some(PaneId::Logs));
+        assert_eq!(ios.due("log-ios", 0.0), Some(crate::requests::INTERVAL));
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(log_calls("log-ios"), 0);
     }

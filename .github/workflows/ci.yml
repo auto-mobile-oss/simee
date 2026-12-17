@@ -7,9 +7,21 @@ on:
   # The merge queue (docs/development.md "What a pull request runs"): a group runs what its pull
   # requests would, scoped by the group's base and head, and reports `ci-ok`, the required check.
   merge_group:
-  workflow_dispatch:
+  # `ci-dispatch.yml` runs any of this workflow's jobs at any commit by calling it, so the run's
+  # checks are named `dispatch-ci / <job>` and never replace a pull request's required `ci-ok`.
+  workflow_call:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids to run alone (no spaces), or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or commit to check out (default: the caller's ref)"
+        required: false
+        type: string
   # Nightly, on main: the macOS jobs a pull request doesn't run (`lint-intel`, `emu-release`) and
-  # the full-scope `lint-test` (the full macOS safety net: a push to main runs no macOS job), on
+  # the full-scope `lint-test` (the full macOS safety net, beside the pushes that reach the Mac), on
   # the owner's Mac, hosted when none is online; a red one opens an issue (`nightly-red`).
   schedule:
     - cron: "23 9 * * *"
@@ -20,7 +32,7 @@ on:
 # nightly run has its own group, so it never replaces a pending push's run. A merge group's run
 # finishes like main's: its ref is the group's own, and the queue itself cancels a group it drops.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -57,11 +69,15 @@ jobs:
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
-  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs no
-  # macOS job: macOS runners are the scarce ones, and the nightly run covers main there.
+  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
+  # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
+  # same four scopes a pull request reads): macOS runners are the scarce ones.
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # push-mac-scope.sh: the last successful push run of CI
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       mac: ${{ steps.scope.outputs.mac }}
@@ -74,7 +90,10 @@ jobs:
       arm64: ${{ steps.scope.outputs.arm64 }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
+      push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
+      # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
+      sha: ${{ steps.head.outputs.sha }}
     steps:
       # `ci-scope.py range` names the change: a pull request's checkout is its merge commit, whose
       # first parent is the base branch; a merge group's checkout is its head, and its base
@@ -84,8 +103,11 @@ jobs:
       # safe: whatever ci-scope.py can't read, and the script failing outright, run everything.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
+      - id: head
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: scope
         run: |
           set -o pipefail
@@ -104,6 +126,11 @@ jobs:
             printf '%s\n' lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all > scope.txt
           fi
           cat scope.txt >> "$GITHUB_OUTPUT"
+      # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
+      - id: push-mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/push-mac-scope.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
@@ -112,11 +139,13 @@ jobs:
   # take about 2 minutes, so putting them there delayed every test by that much (docs/build.md
   # "Folding the small jobs"). `ci-ok` waits for them.
   checks:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       # The macOS test list names every crate with macOS-specific code, and Software mode's
@@ -126,8 +155,15 @@ jobs:
       - run: bash scripts/test-ci-scope.sh
       # Every module is named in its crate's MAP.md (#1763).
       - run: scripts/test-check-map.sh
+      # A push from a linked worktree never commits or sets core.bare (#3971).
+      - run: bash scripts/test-pre-push.sh
       - run: python3 scripts/check-map.py
       - run: python3 scripts/check-porting-map.py
+      # Every test fixture directory has a provenance.jsonc, bar the baseline's (#4111).
+      - run: scripts/test-capture-fixture.sh
+      - run: python3 -I scripts/check-fixture-provenance.py
+      # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
+      - run: python3 -I -m unittest discover -s clients/python/tests
       # The sim-core module coupling scan (#2634), on a fixture tree.
       - run: scripts/test-sim-core-modules.sh
       - run: cargo fmt --all --check
@@ -173,11 +209,14 @@ jobs:
       - run: bash scripts/test-hive-repair.sh
       - run: bash scripts/ci/test-mac-pool.sh
       - run: bash scripts/ci/test-nightly-red-issue.sh
+      - run: bash scripts/ci/test-main-red-issue.sh
+      - run: bash scripts/ci/test-push-mac-scope.sh
       - run: bash scripts/ci/test-golden-complete.sh
       - run: bash scripts/ci/test-apt-install.sh
       - run: bash scripts/ci/test-cache-usage.sh
       - run: bash scripts/ci/test-cache-prune.sh
       - run: bash scripts/ci/test-cache-mtimes.sh
+      - run: bash scripts/ci/test-dispatch.sh
       - run: bash scripts/test-tear.sh
       - run: bash scripts/test-desktop-app.sh
       - run: bash scripts/bench/test-environment.sh
@@ -253,17 +292,27 @@ jobs:
   # skips both; main, the nightly and manual runs always run them.
   linux:
     needs: plan
-    if: needs.plan.outputs.linux == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,')) && (needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-latest
     # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
+      # (#4251). The release is pinned by tag and by commit, and the action checks its binary against
+      # the SHA-256 the commit pins. It only restores: `ci-setup-save` saves, on main, as the last step.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
       - run: scripts/ci/apt-install.sh nasm mold
@@ -280,26 +329,17 @@ jobs:
             scripts/ci/apt-install.sh ffmpeg
           fi
       - uses: ./.github/actions/mold
-      # Every rust-cache entry is saved by main, and only by a job that finished: no
-      # `cache-on-failure`, which also saves from a canceled job, and a newer push cancels main's
-      # runs. rust-cache never rewrites an entry it restored by its exact key, so a half-built one
-      # stays half built until the key next changes, and every run until then compiles the rest.
-      # The workspace crates too (`cache-workspace-crates`), with the commit they were built from in
-      # `cache-directories`: every job restoring the `linux` entry names that same path, since the
-      # paths are part of an entry's version.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          shared-key: linux
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-workspace-crates: true
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
+      # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
+      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
+      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
+      # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
       - name: Workspace crates' mtimes
         env:
-          SAVE: ${{ github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true' }}
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -342,6 +382,32 @@ jobs:
       - run: scripts/test-coverage-report.sh
       # Builds nothing but asks cargo for the workspace's crates, so it runs where cargo is.
       - run: scripts/test-check-new-crates.sh
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=ci-setup
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo clippy --locked --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
+          cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
+          cargo test --no-run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci --message-format=json > "$m.4.json"
+          "$bin" prune --profile-dir target/ci "$m".?.json
+          du -sm target | sed 's/^/target after the trim, MB: /'
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: ./.github/actions/ci-setup-save
+        with:
+          toolchain: ${{ steps.setup.outputs.toolchain }}
+          toolchain-key: ${{ steps.setup.outputs.toolchain-key }}
+          toolchain-path: ${{ steps.setup.outputs.toolchain-path }}
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
 
   # The crates with `tls` and `inspect` (default features of `simee`) again, with `simee` out of
   # the selection so both are off: the tests of a build without them (`--no-default-features`,
@@ -350,17 +416,25 @@ jobs:
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
     needs: plan
-    if: needs.plan.outputs.linux == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,')) && (needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # `linux`'s entry (same prefix and paths), restored and never saved.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # `linux`'s linker, so the key below is its entry's.
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-linux-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+      # `linux`'s linker.
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
       - uses: ./.github/actions/mold
@@ -375,11 +449,6 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: linux
-          save-if: false
-          cache-directories: ${{ runner.temp }}/simee-cache-stamp
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
@@ -397,7 +466,7 @@ jobs:
   # directory (target/llvm-cov-target) that shares nothing with the `ci` profile's.
   linux-coverage:
     needs: plan
-    if: needs.plan.outputs.linux == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-coverage,')) && (needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -412,12 +481,16 @@ jobs:
       # report step's drop loses the counters of every process that wrote or tried to write there.
       LLVM_PROFILE_FILE_NAME: "simee-%8m.profraw"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Checkout and toolchain only: its dependency cache stays rust-cache's. `ci-setup prune` needs
+      # the job's cargo commands run again as JSON, and `cargo llvm-cov` has no such mode here, so an
+      # entry saved after a partial restore would keep the crates it no longer uses; rust-cache
+      # cleans them.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          components: llvm-tools-preview
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          skip: deps
+      # Added to the restored toolchain on every run; `linux` is the job that saves the toolchain.
+      - run: rustup component add llvm-tools-preview
       # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
@@ -437,7 +510,7 @@ jobs:
         id: rust-cache
         with:
           shared-key: linux-coverage
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       # Workspace crates aren't cached here (#2629): the instrumented build would push the
       # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -469,12 +542,13 @@ jobs:
   # on pull requests and saved only on main (docs/development.md "CI cache").
   ondevice-android:
     needs: plan
-    if: needs.plan.outputs.ondevice == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,')) && (needs.plan.outputs.ondevice == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 0
       - name: JDK 21
@@ -505,7 +579,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Save the Gradle cache
-        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        if: steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -518,23 +592,41 @@ jobs:
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
     needs: plan
-    if: needs.plan.outputs.arm64 == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,')) && (needs.plan.outputs.arm64 == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-kvm-arm64-smoke-
       - run: scripts/ci/apt-install.sh qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
         timeout-minutes: 10
-      - uses: ./.github/actions/rust-toolchain
       - run: rustup target add aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: kvm-arm64-smoke
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=ci-setup
+          du -sm target | sed 's/^/target before the trim, MB: /'
+          cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci --message-format=json -- -D warnings > "$m.json"
+          "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
+          du -sm target | sed 's/^/target after the trim, MB: /'
       - run: scripts/kvm-smoke.sh
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: ./.github/actions/ci-setup-save
+        with:
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
       - if: always()
         run: |
           log=~/.cache/simee/kvm-smoke/last.log
@@ -548,8 +640,9 @@ jobs:
   # the listed crates it can reach (`tests`: the crates it changes and those that build from
   # them); the lints are always the whole workspace's. It also builds, lints and tests the desktop
   # workspace on macOS for a change that can reach it. It is a pull request's only macOS job, so
-  # a pull request takes one of the account's macOS slots; a push to main runs no macOS job, and
-  # the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
+  # a pull request takes one of the account's macOS slots; a push to main that reaches the Mac runs
+  # it too, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
+  # Mac), and the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
   # service's cold start) are skipped.
@@ -565,22 +658,36 @@ jobs:
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
     needs: plan
-    if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,')) && (needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The cross target lives in this job's own cached toolchain entry (`-cross-`): added after a
+      # miss, saved by main, so a hit has it and no run calls `rustup target add` (#4251; 12 s to 6 s
+      # in ci-setup's docs). #4219's Windows cross clippy takes the same steps with its own prefix.
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
         with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      - run: rustup target add aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: |
-            . -> target
-            desktop -> target
-          shared-key: mac-cross
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && needs.plan.outputs.sha || '' }}
+          toolchain-prefix: toolchain-${{ runner.os }}-${{ runner.arch }}-cross-
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-mac-cross-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            desktop/target
+            ${{ runner.temp }}/simee-cache-stamp
+      - if: steps.setup.outputs.toolchain != 'hit'
+        run: rustup target add aarch64-apple-darwin
+      # The workspace crates are in the entry too (#4251): dated by what changed since the commit the
+      # entry was built from, as in `linux` (scripts/ci/cache-mtimes.sh; the desktop workspace's
+      # `desktop/target` is purged and checked the same way, and `--target` names what `cargo clean`
+      # must clean).
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-apple-darwin target desktop/target
       - if: needs.plan.outputs.lint == 'true'
         run: >-
           cargo clippy --locked --target aarch64-apple-darwin --no-default-features
@@ -601,10 +708,60 @@ jobs:
           cd desktop && cargo clippy --locked --target aarch64-apple-darwin
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.CC_aarch64_apple_darwin="clang"' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"' --all-targets --profile ci -- -D warnings
+      # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
+      # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
+      # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
+      # longer use. Only where this run saves; a failed trim leaves the entry as it is.
+      # Needs all three commands: a command left out has its crates deleted, so a run that skipped
+      # one (a pull request) doesn't trim.
+      - name: Trim target before the cache saves it
+        if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' && needs.plan.outputs.lint == 'true' && needs.plan.outputs.desktop == 'true'
+        continue-on-error: true
+        run: |
+          m="$RUNNER_TEMP/prune"
+          bin=ci-setup
+          du -sm target desktop/target | sed 's/^/before the trim, MB: /'
+          flags=(--target aarch64-apple-darwin --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]' --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"')
+          cargo clippy --locked "${flags[@]}" --no-default-features --all-targets --profile ci --message-format=json -- -D warnings > "$m.1.json"
+          RUSTDOCFLAGS='-D warnings' cargo doc --locked "${flags[@]}" --no-default-features --workspace --no-deps --profile ci --message-format=json > "$m.2.json"
+          (cd desktop && cargo clippy --locked "${flags[@]}" --config 'env.CC_aarch64_apple_darwin="clang"' --all-targets --profile ci --message-format=json -- -D warnings) > "$m.3.json"
+          "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
+          "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
+          du -sm target desktop/target | sed 's/^/after the trim, MB: /'
+      - if: github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: ./.github/actions/ci-setup-save
+        with:
+          toolchain: ${{ steps.setup.outputs.toolchain }}
+          toolchain-key: ${{ steps.setup.outputs.toolchain-key }}
+          toolchain-path: ${{ steps.setup.outputs.toolchain-path }}
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
+
+  # sim-core and sim-body for the website's target (#3918): a module that needs threads, files or OS
+  # entropy and isn't gated off wasm broke only the post-merge Website build (#3901). `tests` names
+  # the crates a change reaches (the changed ones and everything that builds from them), so this
+  # runs for a change to sim-core, sim-body or what they build on, and for a toolchain or lockfile
+  # change; main, the nightly run and manual runs always run it. No cache: it is a check build.
+  wasm:
+    needs: plan
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',wasm,')) && (needs.plan.outputs.tests == 'all' || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-core ') || contains(format(' {0} ', needs.plan.outputs.tests), ' simee-body '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo check --locked -p simee-core -p simee-body --target wasm32-unknown-unknown
+      - if: always()
+        run: echo "wasm check finished (see the step's duration above)" >> "$GITHUB_STEP_SUMMARY"
 
   lint-test:
     needs: [plan, mac-route]
-    if: github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.plan.outputs.push_mac == 'true'))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -614,6 +771,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
@@ -628,7 +786,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
       - if: needs.plan.outputs.lint == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true'
@@ -723,7 +881,7 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
       - if: ${{ !cancelled() && needs.plan.outputs.desktop_mac == 'true' }}
@@ -764,6 +922,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           sparse-checkout: scripts/ci/nightly-red-issue.sh
           sparse-checkout-cone-mode: false
@@ -779,7 +938,7 @@ jobs:
   # `lint-test`, and Intel-only breakage is rare enough to catch the next morning.
   lint-intel:
     needs: plan
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.lint == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-intel,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch') && needs.plan.outputs.lint == 'true')
     runs-on: macos-15-intel
     timeout-minutes: 45
     permissions:
@@ -787,6 +946,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       # No rust-cache, and the rust-toolchain action keeps no Intel entry: a nightly-only job's
       # entries sat in the 10 GB cache all day and evicted the pull requests' (9.6-11.3 GB,
@@ -821,7 +981,7 @@ jobs:
   # profile, 3 of 3 recent nightlies missed the entry, and its save cost about 20 s).
   emu-release:
     needs: plan
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.plan.outputs.emu == 'true'
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',emu-release,')) && ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch') && needs.plan.outputs.emu == 'true')
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
@@ -829,6 +989,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
       - run: cargo build --locked --release -p simee-emu
@@ -881,7 +1042,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, lint-test, lint-intel, emu-release]
+    needs: [plan, mac-route, checks, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -919,12 +1080,39 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-queue-wait.sh
+      # On main: which merges this run covers (a run coalesces several), the previous verdict and the
+      # commands that bisect it, in the run summary (scripts/ci/main-range.sh). Advisory: it never
+      # changes this job's result.
+      - if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/main' || contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/main-range.sh
+            scripts/ci/dispatch-verdict.sh
+          sparse-checkout-cone-mode: false
+      - if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash scripts/ci/main-range.sh
+      # A dispatched run (ci-dispatch.yml calls this workflow, so this job is `dispatch-ci / ci-ok`,
+      # never the required `ci-ok`) is green when every job asked for passed: it fails a run that
+      # matched no job and an unknown job id (scripts/ci/dispatch-verdict.sh, #4216).
+      - if: contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
+        run: bash scripts/ci/dispatch-verdict.sh
       # A skipped `lint-test` passes only when `plan` said no macOS job was needed: a push to
-      # main runs none, and any other event runs it when one of these four scopes is set.
+      # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
+      # these four scopes is set.
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
           MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') }}
+          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.plan.outputs.mac == 'true' || needs.plan.outputs.desktop_mac == 'true' || needs.plan.outputs.streaming_mac == 'true' || needs.plan.outputs.ondevice == 'true') || github.event_name == 'push' && needs.plan.outputs.push_mac == 'true' }}
         run: |
           echo "$RESULTS"
           if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then

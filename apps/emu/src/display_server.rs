@@ -95,6 +95,11 @@ pub fn start(
         }
     };
     remove_stale_rings(&dir);
+    // A deep AVD home is served at a short path (`display_link::endpoint`) in a directory made here.
+    if let Err(e) = display_link::prepare(avd_dir) {
+        eprintln!("emu: display: no display socket: {e}");
+        return None;
+    }
     let endpoint = display_link::endpoint(avd_dir);
     // A socket file is stale after a crash; a pipe is gone with its server.
     #[cfg(unix)]
@@ -102,7 +107,7 @@ pub fn start(
     let listener = match Listener::bind(&endpoint) {
         Ok(listener) => listener,
         Err(e) => {
-            eprintln!("emu: display: can't serve {}: {e}", endpoint.display());
+            eprintln!("emu: display: can't serve {}: {e}{}", endpoint.display(), display_link::length_note(&endpoint));
             return None;
         }
     };
@@ -1471,7 +1476,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("input", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         for input in [
@@ -1518,7 +1524,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
         let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("touches", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         let two = |a: f32, b: f32, phase| Input::Touches { points: vec![(a, 640.0), (b, 640.0)], phase };
@@ -1555,7 +1562,8 @@ mod tests {
         let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: 720, height: 1280, screen: true }, "touch");
         let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
         let (_keyboard, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
-        let inputs = emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+        let inputs =
+            emu_vmm::Inputs { screen: (720, 1280), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
         let rig = Rig::with("touches-lift", Some(inputs), None);
         let mut d = Display::connect(&rig.dir).expect("connect");
         let fingers = |n: usize, phase| Input::Touches { points: (0..n).map(|i| (100.0 + 100.0 * i as f32, 640.0)).collect(), phase };
@@ -1688,7 +1696,8 @@ mod tests {
             let (touch, th) = emu_vmm::virtio::input::Input::new(Kind::Touch { width: sw, height: sh, screen: true }, "touch");
             let (_k, kh) = emu_vmm::virtio::input::Input::new(Kind::Keyboard, "keyboard");
             let (rotary, rh) = emu_vmm::virtio::input::Input::new(Kind::Rotary, "rotary");
-            let inputs = emu_vmm::Inputs { screen: (sw, sh), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None };
+            let inputs =
+                emu_vmm::Inputs { screen: (sw, sh), touch: Some(th), keyboard: kh, rotary: rh, mouse: None, touchpad: None, stylus: None };
             let rig = Rig::with(&format!("turn-touch-{sw}"), Some(inputs), None);
             rig.store.posted(sw, sh);
             rig.store.set_view(view);

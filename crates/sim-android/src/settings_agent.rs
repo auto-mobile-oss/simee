@@ -165,9 +165,60 @@ fn install_dex_script(pushed: &str) -> String {
     )
 }
 
+/// What an agent request's error says when the agent answered a dead binder (#4183) even after it
+/// was restarted: the service ran nothing, so another path may run the call.
+pub const STALE: &str = "the settings agent's binders are dead: ";
+
+/// Whether an agent request's error says the agent never ran the request: it didn't start
+/// ([`START_FAILED`]) or its binders stayed dead after a restart ([`STALE`]). Another path may run it.
+pub fn nothing_ran(error: &str) -> bool {
+    error.contains(START_FAILED) || error.contains(STALE)
+}
+
 /// What an agent request's error starts with when the agent couldn't be started on the device:
 /// nothing was sent, so no request has run.
 pub const START_FAILED: &str = "the settings agent did not start: ";
+
+/// One request's life: `send` it (`None` when nothing listens), `start` the agent when none
+/// serves, replace another version once, and restart an agent whose binders died once and send
+/// the request again (#4183). A dead binder ran nothing, so the retry can't apply a change twice.
+fn exchange(
+    send: &mut dyn FnMut() -> Result<Option<Vec<u8>>, String>,
+    start: &mut dyn FnMut() -> Result<(), String>,
+    stop: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<Value, String> {
+    let mut started = false;
+    let mut restarted = false;
+    loop {
+        let Some(reply) = send()? else {
+            if started {
+                return Err(format!("{START_FAILED}it started but nothing serves its socket"));
+            }
+            start().map_err(|e| format!("{START_FAILED}{e}"))?;
+            started = true;
+            continue;
+        };
+        match provider::agent_reply(&String::from_utf8_lossy(&reply)) {
+            Ok(v) => return Ok(v),
+            // Another version acted on nothing: replace it once.
+            Err(AgentError::Version(_)) if !started => {
+                stop().map_err(|e| format!("{START_FAILED}{e}"))?;
+                start().map_err(|e| format!("{START_FAILED}{e}"))?;
+                started = true;
+            }
+            // Its binders died with the system server: a new agent looks the services up again.
+            Err(e) if e.is_stale() && !restarted => {
+                let why = e.to_string();
+                stop().map_err(|e| format!("{START_FAILED}restarting after `{why}`: {e}"))?;
+                start().map_err(|e| format!("{START_FAILED}restarting after `{why}`: {e}"))?;
+                restarted = true;
+                started = true;
+            }
+            Err(e) if e.is_stale() => return Err(format!("{STALE}{e}")),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
 
 impl Adb {
     /// One exchange with the guest socket `name`: `request` written, the reply read until the
@@ -219,30 +270,15 @@ impl Adb {
     }
 
     /// [`agent_request`](Self::agent_request)'s line: the agent started on demand, and a start that
-    /// fails says [`START_FAILED`], having sent nothing.
+    /// fails says [`START_FAILED`], having sent nothing. An agent that answers a dead binder
+    /// ([`AgentError::is_stale`]: the framework restarted under it) is stopped, started and asked
+    /// again once; one that still answers it, or won't restart, says [`STALE`] or [`START_FAILED`].
     fn agent_line(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, line: &str, limit: Duration) -> Result<Value, String> {
-        let mut started = false;
-        loop {
-            let reply = self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit)?;
-            let Some(reply) = reply else {
-                if started {
-                    return Err(format!("{START_FAILED}it started but nothing serves its socket"));
-                }
-                self.settings_agent_start(local_dex).map_err(|e| format!("{START_FAILED}{e}"))?;
-                started = true;
-                continue;
-            };
-            match provider::agent_reply(&String::from_utf8_lossy(&reply)) {
-                Ok(v) => return Ok(v),
-                // Another version acted on nothing: replace it once.
-                Err(AgentError::Version(_)) if !started => {
-                    self.settings_agent_stop().map_err(|e| format!("{START_FAILED}{e}"))?;
-                    self.settings_agent_start(local_dex).map_err(|e| format!("{START_FAILED}{e}"))?;
-                    started = true;
-                }
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        exchange(
+            &mut || self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit),
+            &mut || self.settings_agent_start(local_dex).map(drop),
+            &mut || self.settings_agent_stop().map(drop),
+        )
     }
 
     /// Starts this version of the agent: pushes its dex (from `local_dex`, asked only when the
@@ -353,6 +389,105 @@ mod tests {
         assert!(SOURCE.contains("public final class SimeeSettings"), "the class app_process runs");
         assert!(!SOURCE.contains("UiAutomation;") && !SOURCE.contains("import android.app.UiAutomation"), "it never takes UiAutomation");
         assert!(SOURCE.contains(&format!("\"{AGENT_SOCKET}\"")), "it serves the socket the host connects to");
+    }
+
+    /// Every service command `app_ops`, `notification_policy` and `notification_post` send the
+    /// agent is one its `served` list lets through: `notification_post`'s `post` was missing, so
+    /// the native path answered "this agent doesn't serve `cmd notification post`" on a device
+    /// (#4183) while the test agent, which serves any verb, passed.
+    #[test]
+    fn the_agent_serves_every_service_command_the_host_sends() {
+        use sim_core::app_ops::Command;
+        let commands = [
+            Command::OpsGet { package: "p".into(), op: None },
+            Command::OpsSet { package: "p".into(), op: "o".into(), mode: "allow".into() },
+            Command::Listener { component: "p/.S".into(), allow: true },
+            Command::Listener { component: "p/.S".into(), allow: false },
+            Command::Dnd { package: "p".into(), allow: true },
+            Command::Dnd { package: "p".into(), allow: false },
+            Command::Permission { package: "p".into(), grant: true },
+            Command::Permission { package: "p".into(), grant: false },
+            Command::Post { tag: "t".into(), title: Some("T".into()), text: "x".into() },
+        ];
+        let served = SOURCE.split("static boolean served(").nth(1).and_then(|s| s.split("\n        }\n").next()).expect("served()");
+        for c in &commands {
+            let req = c.agent_request();
+            assert_eq!(req["call"], "shell", "{c:?}");
+            let (service, verb) = (req["service"].as_str().expect("service"), req["args"][0].as_str().expect("verb"));
+            assert!(served.contains(&format!("case \"{service}\":")), "{c:?}: no case for {service}");
+            assert!(served.contains(&format!("args[0].equals(\"{verb}\")")), "{c:?}: `{service} {verb}` isn't served");
+        }
+    }
+
+    /// A scripted guest socket: the replies it gives in order, the starts and stops it saw.
+    fn script(replies: Vec<Option<&str>>, restart_fails: bool) -> (Result<Value, String>, usize, usize, usize) {
+        let mut replies = replies.into_iter();
+        let (mut sent, mut starts, mut stops) = (0, 0, 0);
+        let out = exchange(
+            &mut || {
+                sent += 1;
+                Ok(replies.next().expect("a scripted reply").map(|r| format!("{r}\n").into_bytes()))
+            },
+            &mut || {
+                starts += 1;
+                if restart_fails { Err("no d8".to_owned()) } else { Ok(()) }
+            },
+            &mut || {
+                stops += 1;
+                Ok(())
+            },
+        );
+        (out, sent, starts, stops)
+    }
+
+    const DEAD: &str = r#"{"ok":false,"code":"failed","error":"put: DeadObjectException"}"#;
+    const FINE: &str = r#"{"ok":true,"value":"1"}"#;
+
+    #[test]
+    fn a_dead_agent_is_restarted_and_the_request_sent_again() {
+        let (out, sent, starts, stops) = script(vec![Some(DEAD), Some(FINE)], false);
+        assert_eq!(out.expect("retried")["value"], "1");
+        assert_eq!((sent, starts, stops), (2, 1, 1));
+    }
+
+    #[test]
+    fn an_agent_that_is_still_dead_after_one_restart_says_so_and_is_not_restarted_again() {
+        let (out, sent, starts, stops) = script(vec![Some(DEAD), Some(DEAD)], false);
+        let e = out.expect_err("still dead");
+        assert!(e.starts_with(STALE) && e.contains("DeadObjectException"), "{e}");
+        assert!(nothing_ran(&e));
+        assert_eq!((sent, starts, stops), (2, 1, 1), "once, not in a loop");
+    }
+
+    #[test]
+    fn an_agent_that_will_not_restart_says_the_start_failed() {
+        let (out, sent, _, _) = script(vec![Some(DEAD)], true);
+        let e = out.expect_err("no restart");
+        assert!(e.starts_with(START_FAILED) && e.contains("no d8") && e.contains("DeadObjectException"), "{e}");
+        assert!(nothing_ran(&e));
+        assert_eq!(sent, 1, "the request wasn't sent to an agent that couldn't start");
+    }
+
+    #[test]
+    fn a_dead_binder_after_the_command_ran_is_not_retried() {
+        let after = r#"{"ok":false,"code":"failed","error":"set (after the command ran): android.os.DeadObjectException"}"#;
+        let (out, sent, starts, stops) = script(vec![Some(after)], false);
+        let e = out.expect_err("reported");
+        assert!(!nothing_ran(&e) && e.contains("after the command ran"), "{e}");
+        assert_eq!((sent, starts, stops), (1, 0, 0), "sent once: the change was made");
+    }
+
+    #[test]
+    fn other_refusals_are_neither_retried_nor_taken_for_a_dead_agent() {
+        let denied = r#"{"ok":false,"code":"failed","error":"put: java.lang.SecurityException: no"}"#;
+        let (out, sent, starts, stops) = script(vec![Some(denied)], false);
+        let e = out.expect_err("refused");
+        assert!(!nothing_ran(&e), "{e}");
+        assert_eq!((sent, starts, stops), (1, 0, 0));
+        // Nothing listening still starts the agent once, as before.
+        let (out, sent, starts, _) = script(vec![None, Some(FINE)], false);
+        assert!(out.is_ok());
+        assert_eq!((sent, starts), (2, 1));
     }
 
     #[test]

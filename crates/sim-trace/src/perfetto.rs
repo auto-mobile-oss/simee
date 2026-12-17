@@ -181,6 +181,16 @@ pub struct PerfSample {
     pub unwind_error: Option<u64>,
 }
 
+/// One app frame SurfaceFlinger's FrameTimeline judged: an `ActualSurfaceFrameStart` event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameJank {
+    /// Boot-clock nanoseconds.
+    pub ts: u64,
+    pub pid: Option<u32>,
+    /// `FrameTimelineEvent.JankType`'s bit mask: 1 is none, the other bits are reasons.
+    pub jank_type: u32,
+}
+
 /// What [`read`] found in a trace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
@@ -190,6 +200,9 @@ pub struct Trace {
     pub track_events: Vec<TrackEvent>,
     /// In time order.
     pub perf_samples: Vec<PerfSample>,
+    /// The app frames FrameTimeline judged, in time order; empty where the image records no
+    /// FrameTimeline (the emulator's).
+    pub frame_timeline: Vec<FrameJank>,
     /// The boot-clock time of the tracing service's first clock snapshot: when the capture began
     /// (the service snapshots its clocks as it starts; nothing marks the end). `None` for a trace
     /// an app wrote itself.
@@ -214,6 +227,7 @@ const PACKET_TIMESTAMP_CLOCK_ID: u32 = 58;
 const PACKET_DEFAULTS: u32 = 59;
 const PACKET_TRACK_DESCRIPTOR: u32 = 60;
 const PACKET_PERF_SAMPLE: u32 = 66;
+const PACKET_FRAME_TIMELINE: u32 = 76;
 /// `SEQ_INCREMENTAL_STATE_CLEARED`: the sequence's interned names and incremental clocks start over.
 const FLAG_STATE_CLEARED: u64 = 1;
 /// Perfetto's builtin boot clock.
@@ -294,6 +308,7 @@ pub fn read(bytes: &[u8]) -> Result<Trace, String> {
     trace.prints.sort_by_key(|p| p.ts);
     trace.track_events.sort_by_key(|e| e.ts);
     trace.perf_samples.sort_by_key(|s| s.ts);
+    trace.frame_timeline.sort_by_key(|f| f.ts);
     Ok(trace)
 }
 
@@ -352,9 +367,28 @@ fn read_packet(
                 let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
                 trace.perf_samples.push(read_perf_sample(body, ts, sequence));
             }
+            PACKET_FRAME_TIMELINE => {
+                let Some(ts) = timestamp.and_then(|t| resolve(t, clock.or(sequence.default_clock), sequence)) else { continue };
+                trace.frame_timeline.extend(read_frame_timeline(body, ts));
+            }
             _ => {}
         }
     }
+}
+
+/// `FrameTimelineEvent { actual_surface_frame_start = 4 { pid = 4; jank_type = 9 } }`: the app's
+/// frames. The other events (expected timelines, display frames, ends) say nothing of why.
+fn read_frame_timeline(body: &[u8], ts: u64) -> Option<FrameJank> {
+    let (_, Value::Bytes(frame)) = fields(body).find(|(n, v)| *n == 4 && v.bytes().is_some())? else { return None };
+    let (mut pid, mut jank_type) = (None, 0u32);
+    for (n, v) in fields(frame) {
+        match (n, v.int()) {
+            (4, Some(p)) => pid = u32::try_from(p).ok(),
+            (9, Some(j)) => jank_type = u32::try_from(j).unwrap_or(0),
+            _ => {}
+        }
+    }
+    Some(FrameJank { ts, pid, jank_type })
 }
 
 /// `timestamp` on `clock` as boot-clock nanoseconds. `None` for a sequence clock no snapshot has

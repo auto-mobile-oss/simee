@@ -149,6 +149,12 @@ const DEFS: &[(&str, &str)] = &[
         r#"{at_ms: number, dir: "up"|"down", opcode: "text"|"binary"|"ping"|"pong"|"close"|"invalid", size: number, fragments: number,
             compressed?: boolean, close_code?: number, error?: string, payload_dropped?: boolean, body?: @body}"#,
     ),
+    ("flow", r#"{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
+            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
+            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
+            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
+            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
+            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}"#),
     // A request or response body HTTPS inspection kept (#182): `data` is UTF-8 text or base64.
     ("body", r#"{content_type?: string, size: number, truncated: boolean, encoding: "utf8"|"base64", data: string, decoded?: string}"#),
     (
@@ -258,13 +264,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "devices",
         "[{...@device_fields, links?: [object], displays?: [{name: string, kind: string, width: number|null, height: number|null, scale: number|null, on: boolean}], parked?: boolean, parked_since?: string|null,
-            boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
+            remote?: boolean, boot_blocker?: string, golden?: {runtime: string, runtime_build: string, xcode: string|null, created_unix: number}}]",
     ),
     ("runtimes", "[{identifier: string, name: string, version: string, build: string, available: boolean, platform: string, availability_error?: string, availability_fix?: string, supported_device_types?: [string]}]"),
     (
         "tooling_inventory",
         r#"@apple_inventory | {platform: "android", sdk_root: string|null, renderer_lib64: string|null, renderer_override_error: string|null,
-            renderer_source: {selected: "prebuilt"|"fork"|"override"|null, preference: "prebuilt"|"fork", reason: string|null, skipped: [string], installed: {prebuilt: boolean, fork: [string]}, fork_pin: string|null}|null, avd_homes: [{path: string, sources: [string], exists: boolean}],
+            renderer_source: {selected: "prebuilt"|"fork"|"override"|null, preference: "prebuilt"|"fork", reason: string|null, skipped: [string], installed: {prebuilt: boolean, fork: [string]}, fork_pin: string|null}|null, avd_homes: [{path: string, sources: [string], exists: boolean}], avd_home_warnings: [string],
             running: [{serial: string, avd: string, pid: number, emulator: "simee"|"stock"}],
             items: [{kind: "system_image"|"renderer"|"ffmpeg"|"sdk_emulator"|"platform_tools"|"downloads"|"avd"|"orphan_avd_dir"|"golden",
                 id: string, path: string, revision?: string, bytes?: number, last_used_unix?: number, referenced_by: [object],
@@ -326,7 +332,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{platform: "android", method: string, dry_run: boolean, executed?: boolean, status?: "replanned", plan_token: string,
             candidates: [{step: "compact"|"delete", kind: "system_image"|"renderer"|"golden"|"orphan_avd_dir"|"avd"|"staged"|"previous"|"partial_download",
                 id: string, path: string, bytes?: number, reason: string, device: boolean, policy_id: string, last_used_unix?: number, home?: string}],
-            kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object],
+            kept: [{kind: string, id: string, path: string, why: string}], avd_homes: [object], avd_home_warnings: [string],
             reclaimable_bytes: number, compactable_bytes: number, device_bytes: number,
             next?: string, done?: number, already_done?: number, new_since_plan?: [string], freed_bytes?: number, needs_confirmation?: boolean,
             results?: [{id: string, kind: string, step: string, path: string, status: string, reason?: string, freed_bytes?: number}],
@@ -366,7 +372,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "tooling_xcode",
         r#"{pin: {dir: string, exists: boolean, simulator_kit: boolean, version: string|null}|null,
             in_use: {dir: string, source: string, reason: string}|{error: string}, state_file: string,
-            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}"#,
+            installed: [{dir: string, version: string|null, simulator_kit: boolean}], changed?: boolean, note?: string}
+            | {installed: [{dir: string, app: string|null, version: string|null, in_use: boolean, removable: boolean,
+              blocked_by: [{why: string, reason: string}]}], source: string, limit: number, origin?: string,
+              available?: [{name: string, version: string, build: string, date: string|null, prerelease: boolean,
+              requires_macos: string|null, download: string|null, installed: boolean}], available_error?: string, unreadable_pins?: [string]}
+            | {removed: boolean, dry_run?: boolean, app: string, version: string|null, trashed_to?: string}"#,
     ),
     (
         "tooling_setup",
@@ -529,6 +540,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("perf_record", "@perf_record"),
     ("perf_record_open", "{id: string, artifact: string, open_with: string|null, commands: [[string]], note: string|null}"),
     ("perf_record_delete", "{deleted: string, bytes: number}"),
+    (
+        "perf_record_query",
+        "{id: string, query: \"top\"|\"tree\"|\"hangs\"|\"window\"|\"frames\", device: string, source?: \"perfetto\"|\"xctrace\", basis?: string, \
+         unit?: \"samples\"|\"nanos\", total_weight?: number, samples?: number, functions?: [{function: string, self_weight: number, self_pct: number, \
+         total_weight: number, total_pct: number, self_ms?: number}], roots?: [object], hangs?: any, top?: [object], omitted?: number, \
+         frames?: number, late?: number, late_reasons?: [{reason: string, frames: number}], worst?: [object], frame_timeline?: object, gc?: object, \
+         truncated?: {events: number, note?: string}, unavailable?: string}",
+    ),
+    ("perf_record_compare", "{id: string, other: string, query: \"compare\", device: string, a: object, b: object, changes: [{function: string, a_pct: number, b_pct: number, delta_pct: number, a_ms?: number, b_ms?: number}], omitted: number, truncated?: object}"),
     // #686: the memory tools' kept dumps and reports.
     ("mem_artifacts", "{artifacts: [@mem_artifact], total_bytes: number, budget_bytes: number}"),
     ("mem_artifact", "{...@mem_artifact_fields, size?: number, truncated?: boolean, text?: string, base64?: string, note?: string}"),
@@ -1030,7 +1050,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "hang_watch",
         "{watching: boolean, pid: number, bundle_id: string|null, threshold_ms?: number, events?: [{seq: number, kind: string, source?: string, stall_kind?: string, pid: number, bundle_id: string|null, threshold_ms: number, stalled_ms?: number, at_ms: number, stack: string|null, error: string|null}]}",
     ),
-    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number, bundle_bytes: number}]"),
+    ("containers", "[{bundle_id: string, data: string|null, bundle: string|null, data_bytes: number|null, bundle_bytes: number|null}]"),
     ("ls", "[{name: string, dir: boolean, bytes: number}]"),
     ("read", "{bytes: number, base64: string, text: string|null}"),
     ("write", "null"),
@@ -1067,12 +1087,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "keyboard",
         r#"{shown: boolean, type: string|null, return_key: string|null, return_label: string|null, window: number|null,
-            hidden?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            hidden?: boolean, warning?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "ime_action",
-        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, backend_used: "native"|"stock",
-            fallback_reason?: string}"#,
+        r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
+            software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "system_alert",
@@ -1094,7 +1114,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{unlocked: boolean, was_asleep: boolean, was_locked: boolean, steps: ["wake"|"dismiss"|"enter_pin"], state: object,
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null}]"),
+    ("db_list", "[{path: string, name: string, container: string, bytes: number, wal_bytes: number|null, readable: boolean|null, empty: boolean|null}]"),
     (
         "db_tables",
         "[{name: string|null, type: string|null, sql: string|null, columns: [{name: any, type: any, not_null: boolean, default: any, pk: number}]}]",
@@ -1110,7 +1130,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             through: "sqlite_locking", note: string}"#,
     ),
     ("crash_reports", "[string]"),
-    ("logs_watch", "{cursor: string, lines: [string], more?: boolean}"),
+    ("logs_watch", "{cursor: string, lines: [string], more?: boolean, missed?: boolean}"),
     (
         "failures_watch",
         "{cursor: string, failures: [{at: string, kind: \"crash\"|\"anr\"|\"native_crash\", tag: string, process: string|null, pid: number|null,
@@ -1123,7 +1143,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_shape",
-        r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", profile_path?: string,
+        r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
+            reboot_required?: boolean, profile_path?: string,
             commands?: [string]}"#,
     ),
     (
@@ -1134,12 +1155,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "network_flows",
-        r#"[{started: number, started_ms: number, seq: number, proxy_id: number, method: string, host: string, port: number, outcome: string,
-            bytes_up: number, bytes_down: number, millis: number, status?: number, scheme?: string, path?: string, url?: string,
-            protocol?: string, request_headers?: [[string]], response_headers?: [[string]], request_body_size?: number,
-            response_body_size?: number, content_type?: string, ttfb_ms?: number, request_body?: @body, response_body?: @body,
-            inspect?: "decrypted"|"plain"|"pinned"|"passthrough", inspect_note?: string, mocked?: string, breakpoint?: string,
-            ws_frames?: [@ws_frame], ws_dropped?: number, ws_open?: boolean, ws_next?: number}]"#,
+        r#"[@flow] | {flows: [@flow], first_seq: number, next_seq: number, dropped: number, seq_status?: "dropped"|"not_yet", note?: string}"#,
     ),
     (
         "network_har",
@@ -1168,7 +1184,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             certificate: string}, trust?: string, trust_note?: string, body_limit?: number, was_inspecting?: boolean,
             ca_removed?: boolean, proxy_cleared?: boolean, recovered?: boolean, note?: string}"#,
     ),
-    ("network_clear", "null"),
+    ("network_clear", "null|{injected: boolean, boot_injected: boolean, reboot_required: boolean}"),
     (
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
@@ -1332,7 +1348,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{permission: {status: string, fix: string|null, action: "none"|"ask"|"open-settings"|"reset-and-ask",
             responsible: {name: string, bundle_id: string|null, path: string, is_self: boolean}|null}, sources: [{source: string, name: string, kind: string, virtual: boolean,
             manufacturer?: string|null, model?: string|null, transport?: string|null, formats?: [object], description?: string,
-            supported?: boolean}], cameras_error?: string}"#,
+            supported?: boolean}], ready: {android: {ready: boolean}, ios: {ready: boolean, shim?: string, error?: string}}, cameras_error?: string}"#,
     ),
     ("camera_link", r#"{device: string, applied: "live"|"at_boot", links: [@camera_link], name?: string, note?: string}"#),
     (

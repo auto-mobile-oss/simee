@@ -13,7 +13,7 @@ entry() { # id, key, created_at, ref, last_accessed_at
     "$1" "$2" "$3" "${5:-$3}" "${4:-refs/heads/main}"
 }
 {
-  printf '{"total_count":25,"actions_caches":['
+  printf '{"total_count":29,"actions_caches":['
   # Older, but a pull request still on the old lockfile restored it after main saved entry 2.
   entry 1 v0-rust-desktop-Darwin-arm64-aa8383e4-da2095e8 2026-12-04T05:36:00Z refs/heads/main 2026-12-05T09:00:00Z
   printf ,
@@ -64,6 +64,14 @@ entry() { # id, key, created_at, ref, last_accessed_at
   entry 24 qemu-11.1.3-aarch64-Linux-v1 2026-12-01T00:00:00Z
   printf ,
   entry 25 ondevice-gradle-cccc3333 2026-12-07T00:00:00Z refs/pull/9/merge
+  printf ,
+  entry 26 toolchain-Linux-X64-1111111111111111111111111111111111111111111111111111111111111111 2026-12-01T00:00:00Z
+  printf ,
+  entry 27 toolchain-Linux-X64-2222222222222222222222222222222222222222222222222222222222222222 2026-12-05T00:00:00Z
+  printf ,
+  entry 28 deps-Linux-X64-linux-ca46dc2f37b98696-d7134170aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-8323988014bc41d2 2026-12-01T00:00:00Z
+  printf ,
+  entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-9a34c0d1e2f3a4b5 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -98,7 +106,10 @@ lacks "the newest Gradle entry stays" "delete 19 "
 lacks "a pull request's Gradle entry is left alone" "delete 25 "
 has "an older system image version goes" "would delete 20 "
 for id in 21 22; do lacks "the newest system image per tag and ABI stays ($id)" "delete $id "; done
-has "reports the total" "9.00 GB"
+has "an older ci-setup toolchain goes" "would delete 26 "
+has "an older ci-setup dependency entry goes" "would delete 28 "
+for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
+has "reports the total" "11.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?

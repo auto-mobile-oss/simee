@@ -29,7 +29,9 @@ fn store() -> Result<Store, String> {
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "environment" => {
-            let (_, device) = crate::methods::resolve(s, p)?;
+            let (platform, device) = crate::methods::resolve(s, p)?;
+            // Before anything is written under the id: an unknown name resolves to iOS unlooked-up; state is keyed by the simulator's UDID.
+            let device = crate::methods::ios_state_id(s, platform, &device)?;
             run(&store()?, &device, p)
         }
         other => Err(format!("unknown environment method `{other}`")),

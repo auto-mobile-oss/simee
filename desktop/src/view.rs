@@ -596,6 +596,11 @@ pub fn page_entries(s: &State, t: Theme) -> Vec<El> {
     entries_for(s, &crate::placement::pages_in(s), t)
 }
 
+/// The Failures page's count for a nav row, nothing while no failure is listed.
+fn failure_hint(s: &State) -> Option<String> {
+    Some(s.debug.failures.group_count()).filter(|n| *n > 0).map(|n| n.to_string())
+}
+
 /// The bottom group's entries for `pages`, each opening its page in the stage's place. Past
 /// [`crate::placement::GROUP_MAX`] entries in the group they fold under one "Host pages"
 /// disclosure (#1372), which is pressed while one of its pages is open.
@@ -603,13 +608,9 @@ pub fn entries_for(s: &State, pages: &[PaneId], t: Theme) -> Vec<El> {
     let entry = |pane: PaneId| {
         let open = s.layouts.page == Some(pane);
         let key = format!("{}-toggle", pane.id());
-        nav_item(
-            NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint: None, help: crate::placement::page_help(pane) },
-            open,
-            s,
-            t,
-        )
-        .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
+        let hint = (pane == PaneId::Failures).then(|| failure_hint(s)).flatten();
+        nav_item(NavItem { key: &key, glyph: pane.icon(), label: pane.name(), hint, help: crate::placement::page_help(pane) }, open, s, t)
+            .on_press(move |s: &mut State| crate::placement::toggle_page(s, pane))
     };
     if !crate::placement::folds(pages.len()) {
         return pages.iter().map(|p| entry(*p)).collect();
@@ -623,7 +624,8 @@ pub fn entries_for(s: &State, pages: &[PaneId], t: Theme) -> Vec<El> {
             key: "pages-disclosure",
             glyph: if unfolded { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT },
             label: "Host pages",
-            hint: None,
+            // A crash shows on the folded row too (#4018).
+            hint: pages.contains(&PaneId::Failures).then(|| failure_hint(s)).flatten().filter(|_| !unfolded),
             help: &help,
         },
         open_inside && !unfolded,
@@ -869,6 +871,38 @@ impl Empty {
     }
 }
 
+/// What the stock emulator's device offers in place of a screen: Restart with simee, or why that
+/// is unavailable here (stopping the stock emulator would leave the device down).
+pub fn restart_offer(s: &State, t: Theme) -> Option<El> {
+    let device = s.stock_runner()?;
+    if let Some(why) = device.boot_blocker() {
+        return Some(
+            text(format!("Restart with simee is unavailable here: {why}."))
+                .key("restart-unavailable")
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .wrap()
+                .max_w(460.0),
+        );
+    }
+    let tool = crate::tools::restart_with_simee(&device.info.udid, &device.info.name);
+    Some(
+        row()
+            .key("restart-with-simee")
+            .role("button")
+            .label("Restart with simee")
+            .help("Stops the stock emulator and boots this device with simee, asking first")
+            .h(28.0)
+            .px(12.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(t.control_off)
+            .hover(t.hover)
+            .child(text("Restart with simee").font(type_::LABEL).color(t.text))
+            .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
+    )
+}
+
 fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
     let selected = s.selected.as_deref();
     let booting = selected.is_some_and(|u| s.jobs.booting(u));
@@ -883,34 +917,10 @@ fn placeholder(s: &State, t: Theme, clock: Option<f32>) -> El {
         .gap(18.0)
         .child(crate::mark::mark(motion, clock.filter(|_| booting), 96.0).key("placeholder-mark"))
         .child(text(empty.message()).key("placeholder-text").font(type_::BODY).color(t.text_secondary).wrap().max_w(460.0));
-    let blocker = device.and_then(|d| d.boot_blocker());
-    if let (Empty::Stock { .. }, Some(why)) = (&empty, &blocker) {
-        // Stopping the stock emulator would leave the device down: say why simee can't take over.
-        body = body.child(
-            text(format!("Restart with simee is unavailable here: {why}."))
-                .key("restart-unavailable")
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .wrap()
-                .max_w(460.0),
-        );
-    } else if let (Empty::Stock { .. }, Some(udid)) = (&empty, selected) {
-        let tool = crate::tools::restart_with_simee(udid, &device.map_or_else(String::new, |d| d.info.name.clone()));
-        body = body.child(
-            row()
-                .key("restart-with-simee")
-                .role("button")
-                .label("Restart with simee")
-                .help("Stops the stock emulator and boots this device with simee, asking first")
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .radius(radius::SM)
-                .fill(t.control_off)
-                .hover(t.hover)
-                .child(text("Restart with simee").font(type_::LABEL).color(t.text))
-                .on_press(move |s: &mut State| crate::palette::confirm(s, &tool)),
-        );
+    if matches!(empty, Empty::Stock { .. })
+        && let Some(offer) = restart_offer(s, t)
+    {
+        body = body.child(offer);
     }
     body
 }

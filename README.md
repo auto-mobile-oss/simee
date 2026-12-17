@@ -181,9 +181,11 @@ simee boot Pixel
 adb -s emulator-5554 shell                    # an ordinary emulator to every tool
 ```
 
-On Linux the image is x86_64 and the guest runs in software mode, which needs QEMU 11.1 or newer
-first (distro packages are older), and `simee boot Pixel --timeout 900` without `/dev/kvm`:
-[docs/install.md](docs/install.md#linux-android-in-software-mode).
+On Linux the image is x86_64 and the guest runs in software mode, which needs no `/dev/kvm` but
+does need QEMU 11.1 or newer first (distro packages are older), `unzip` and `curl`, and a
+long first boot (7.5 minutes on a 4-vCPU VM; without `/dev/kvm` `simee boot` waits up to 900 s by default). The release
+archive's `simee` doesn't start on Ubuntu 24.04, so build from source there; adb isn't put on the
+`PATH`: [docs/install.md](docs/install.md#linux-android-in-software-mode).
 
 To put emu behind tools that launch `emulator` themselves: `make shim`, then
 `export ANDROID_HOME=~/.simee/sdk`.
@@ -230,6 +232,7 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
 | [Benchmarks](docs/benchmarks.md) | every published number and the command behind it |
 | [CLI](docs/cli.md) and [API](docs/api.md) | commands and methods for both platforms |
 | [MCP server](docs/mcp.md) | `simee mcp`: every method as a tool for an agent, with resources, tasks and a device view |
+| [Client libraries](docs/clients.md) | a typed Python client generated from the method table |
 | [Debugging](docs/debugging.md) | the iOS debug surface, network shaping, audio, Android counters |
 | [Desktop window](docs/desktop.md) | the window, its shortcuts and per-device controls |
 | [Android backend](docs/android.md) | emu status, provisioning, performance notes |

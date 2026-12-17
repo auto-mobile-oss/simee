@@ -4,12 +4,12 @@
 //! and locks around them, and `ios.rs` spawns the stream. Builds and tests on every host.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use sim_core::log_stream::{self, Readers, Ring};
+use sim_core::log_stream::{self, Cursor, Readers, Ring};
 use sim_core::reuse::BootKey;
 
 use crate::params::err;
@@ -45,6 +45,8 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A stream's state, shared with the thread reading it and the one stopping it when idle.
 struct Tail {
+    /// Which stream this is, for a `logs_watch` cursor.
+    id: u64,
     ring: Ring,
     /// Its output closed (the device shut down, or it was stopped).
     ended: bool,
@@ -54,7 +56,26 @@ struct Tail {
     refused: bool,
 }
 
+/// One read of a stream for `logs_watch`.
+struct Step {
+    cursor: Cursor,
+    lines: Vec<String>,
+    more: bool,
+    missed: bool,
+}
+
 impl Tail {
+    /// The lines after `from` (none for no cursor: where the stream stands), and where that
+    /// leaves the cursor. A cursor of another stream, or ahead of this one, starts again.
+    fn step(&self, from: Option<Cursor>, max: usize) -> Step {
+        let at = |next| Cursor { stream: self.id, next };
+        let read = from.filter(|c| c.stream == self.id).and_then(|c| self.ring.read(c.next, max));
+        match (from, read) {
+            (Some(_), Some(r)) => Step { cursor: at(r.next), lines: r.lines, more: r.more, missed: r.missed },
+            (from, _) => Step { cursor: at(self.ring.arrived()), lines: Vec::new(), more: false, missed: from.is_some() },
+        }
+    }
+
     /// Marks it ended and lets go of its lines; returns how to stop the stream, for the caller
     /// to call once it holds no lock.
     #[must_use]
@@ -133,6 +154,8 @@ pub(crate) struct LogStreams {
     devices: Mutex<HashMap<String, Arc<Mutex<Slot>>>>,
     /// `stop_all` ran: no stream starts again in this process.
     closed: AtomicBool,
+    /// The last stream id handed out: increasing, so a cursor of an earlier stream never matches.
+    last_id: AtomicU64,
     capacity: usize,
     idle: Duration,
     clock: Clock,
@@ -140,7 +163,7 @@ pub(crate) struct LogStreams {
 
 impl LogStreams {
     pub(crate) fn new(capacity: usize, idle: Duration, clock: Clock) -> Self {
-        Self { devices: Mutex::default(), closed: AtomicBool::new(false), capacity, idle, clock }
+        Self { devices: Mutex::default(), closed: AtomicBool::new(false), last_id: AtomicU64::new(0), capacity, idle, clock }
     }
 
     fn slot(&self, udid: &str) -> Arc<Mutex<Slot>> {
@@ -175,6 +198,28 @@ impl LogStreams {
         source: &impl LogSource,
         stale: &mut Option<SharedTail>,
     ) -> Option<Vec<String>> {
+        let (tail, now) = self.kept(slot, key, predicate, source, stale)?;
+        let mut tail = held(&tail);
+        // It may have ended (idle, or the device shut down) since the check above released the
+        // lock: its ring is empty then, so `log show` answers rather than a bare header.
+        if tail.ended {
+            return None;
+        }
+        tail.used = now;
+        tail.ring.window(now, log_stream::window(last)?)
+    }
+
+    /// The running stream for this boot that carries `predicate`, started (and one from an
+    /// earlier boot or for another predicate stopped, into `stale`) as needed, and the time of
+    /// the call; `None` when `log show` answers instead.
+    fn kept(
+        &self,
+        slot: &mut Slot,
+        key: Option<BootKey>,
+        predicate: Option<&str>,
+        source: &impl LogSource,
+        stale: &mut Option<SharedTail>,
+    ) -> Option<(SharedTail, i64)> {
         let Some(key) = key else {
             *stale = slot.kept.take().map(|k| k.tail);
             return None;
@@ -220,14 +265,59 @@ impl LogStreams {
         if kept.filter.as_deref() != predicate {
             return None;
         }
-        let mut tail = held(&kept.tail);
-        // It may have ended (idle, or the device shut down) since the check above released the
-        // lock: its ring is empty then, so `log show` answers rather than a bare header.
-        if tail.ended {
-            return None;
+        Some((kept.tail.clone(), now))
+    }
+
+    /// `logs_watch`: the lines of `udid`'s stream after `cursor`, waiting up to `wait` for one,
+    /// starting the stream when there is none. Holds no lock while it waits (#4020).
+    ///
+    /// Without a cursor nothing is answered but where the stream stands. A cursor of another
+    /// stream (the one it followed ended, or idled out, or simee restarted) is answered the same
+    /// way with `missed`, since what the old stream logged since is gone.
+    pub(crate) fn watch(
+        &self,
+        udid: &str,
+        key: Option<BootKey>,
+        cursor: Option<Cursor>,
+        wait: Duration,
+        max: usize,
+        source: &impl LogSource,
+    ) -> Result<Watched, String> {
+        let slot = self.slot(udid);
+        let deadline = Instant::now() + wait;
+        let mut cursor = cursor;
+        loop {
+            let mut stale = None;
+            let found = self.kept(&mut held(&slot), key, None, source, &mut stale);
+            if let Some(tail) = stale {
+                end(&tail);
+            }
+            let (tail, now) = found.ok_or_else(|| "the device's log stream isn't available (is it booted?): read `logs`".to_owned())?;
+            let step = {
+                let mut tail = held(&tail);
+                if tail.ended {
+                    None
+                } else {
+                    tail.used = now;
+                    Some(tail.step(cursor, max))
+                }
+            };
+            // It ended between `kept` and the read: ask again, which starts another.
+            let Some(step) = step else {
+                if Instant::now() >= deadline {
+                    return Err("the device's log stream ended".into());
+                }
+                sleep(Duration::from_millis(10));
+                continue;
+            };
+            let started = cursor.is_none();
+            let at = Instant::now();
+            if started || step.missed || !step.lines.is_empty() || at >= deadline {
+                return Ok(Watched { cursor: step.cursor, lines: step.lines, more: step.more, missed: step.missed });
+            }
+            cursor = Some(step.cursor);
+            sleep(WATCH_POLL.min(deadline - at));
         }
-        tail.used = now;
-        tail.ring.window(now, log_stream::window(last)?)
     }
 
     /// Stops every stream, and starts none after (`simee serve`'s shutdown): the in-device
@@ -253,11 +343,23 @@ impl LogStreams {
         })
     }
 
+    /// A stream id: the start time in milliseconds, or one past the last id when that isn't later.
+    fn next_id(&self, now: i64) -> u64 {
+        let now = u64::try_from(now).unwrap_or(0);
+        self.last_id.try_update(Ordering::AcqRel, Ordering::Acquire, |last| Some(now.max(last + 1))).map_or(now, |last| now.max(last + 1))
+    }
+
     fn start(&self, source: &impl LogSource, predicate: Option<&str>) -> Result<SharedTail, String> {
         let LogPipe { reader, stop } = source.stream(predicate)?;
         let now = (self.clock)();
-        let tail =
-            Arc::new(Mutex::new(Tail { ring: Ring::new(self.capacity, now), ended: false, used: now, stop: Some(stop), refused: false }));
+        let tail = Arc::new(Mutex::new(Tail {
+            id: self.next_id(now),
+            ring: Ring::new(self.capacity, now),
+            ended: false,
+            used: now,
+            stop: Some(stop),
+            refused: false,
+        }));
         let (reading, clock) = (tail.clone(), self.clock.clone());
         std::thread::Builder::new().name("simee-logs".into()).spawn(move || read_log(reader, &reading, &*clock)).map_err(err)?;
         let (watched, clock, idle) = (tail.clone(), self.clock.clone(), self.idle);
@@ -287,6 +389,69 @@ impl LogStreams {
             .map_err(err)?;
         Ok(tail)
     }
+}
+
+/// The longest one `logs_watch` call waits.
+pub(crate) const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting `logs_watch` looks at the ring again: it is memory, so this is cheap.
+const WATCH_POLL: Duration = Duration::from_millis(100);
+
+/// The most lines one `logs_watch` answer holds; a full answer says `more`.
+pub(crate) const WATCH_LINES: usize = 2_000;
+
+/// What `logs_watch` answers: the lines after the caller's cursor, the cursor to pass next, whether
+/// more are waiting, and whether lines were lost before they were read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Watched {
+    pub cursor: Cursor,
+    pub lines: Vec<String>,
+    pub more: bool,
+    pub missed: bool,
+}
+
+/// What an iOS `logs_watch` call asks: `cursor` and `wait_ms` (at most [`WATCH_MAX_WAIT`]).
+#[derive(Debug)]
+pub(crate) struct WatchOptions {
+    pub cursor: Option<Cursor>,
+    pub wait: Duration,
+}
+
+impl WatchOptions {
+    pub(crate) fn parse(p: &serde_json::Value) -> Result<Self, String> {
+        // Android's filters: the stream carries every process's lines, so say so rather than
+        // answer as if one had been applied.
+        for name in ["bundle_id", "tag", "min_level"] {
+            if p.get(name).is_some_and(|v| !v.is_null()) {
+                return Err(format!(
+                    "`{name}` filters Android's logcat; an iOS device's `logs_watch` follows every process's lines and has no such filter"
+                ));
+            }
+        }
+        let cursor = match p.get("cursor") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(v) => Some(Cursor::parse(v.as_str().ok_or_else(|| format!("`cursor` must be a string, not {v}"))?)?),
+        };
+        let wait = match p.get("wait_ms") {
+            None | Some(serde_json::Value::Null) => Duration::ZERO,
+            Some(v) => {
+                Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?)
+            }
+        };
+        Ok(Self { cursor, wait: wait.min(WATCH_MAX_WAIT) })
+    }
+}
+
+/// `logs_watch`'s answer: `{cursor, lines, more?, missed?}`.
+pub(crate) fn watch_answer(got: Watched) -> serde_json::Value {
+    let mut out = serde_json::json!({"cursor": got.cursor.encode(), "lines": got.lines});
+    if got.more {
+        out["more"] = true.into();
+    }
+    if got.missed {
+        out["missed"] = true.into();
+    }
+    out
 }
 
 /// Whether a `logs` call stops the device's kept stream: only `stop_stream: true` does. `stream:
@@ -843,5 +1008,114 @@ mod tests {
         let lines = vec!["a".to_owned()];
         assert_eq!(answer(lines.clone(), false), serde_json::json!(["a"]));
         assert_eq!(answer(lines, true), serde_json::json!({"stream_stopped": true, "lines": ["a"]}));
+    }
+
+    fn watch(streams: &LogStreams, source: &FakeLog, cursor: Option<Cursor>, wait: Duration, max: usize) -> Watched {
+        streams.watch("UDID", key(1), cursor, wait, max, source).expect("watched")
+    }
+
+    #[test]
+    fn a_watch_without_a_cursor_says_where_the_stream_stands_and_then_follows_it() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let first = watch(&streams, &source, None, Duration::from_secs(5), 10);
+        assert_eq!((first.lines.len(), first.cursor.next, first.missed), (0, 0, false), "no past lines, and it doesn't wait");
+        assert_eq!(source.started.borrow().len(), 1);
+        let one = line(T + 10, "one");
+        for l in [HEADER, &one, &line(T + 11, "two")] {
+            source.started.borrow()[0].write(l);
+        }
+        until(|| kept_lines(&streams) == 2);
+        let got = watch(&streams, &source, Some(first.cursor), Duration::ZERO, 1);
+        assert_eq!((got.lines, got.more, got.missed), (vec![one], true, false), "one line, and more waits");
+        let got = watch(&streams, &source, Some(got.cursor), Duration::ZERO, 10);
+        assert_eq!((got.lines, got.more), (vec![line(T + 11, "two")], false));
+        let got = watch(&streams, &source, Some(got.cursor), Duration::ZERO, 10);
+        assert!(got.lines.is_empty() && !got.missed);
+        assert_eq!(source.started.borrow().len(), 1, "one stream served every call");
+        assert_eq!(source.shown.get(), 0, "and log show was never asked");
+    }
+
+    #[test]
+    fn a_watch_waits_for_a_line_without_holding_the_device() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let start = watch(&streams, &source, None, Duration::ZERO, 10);
+        source.started.borrow()[0].write(HEADER);
+        let writer = source.started.borrow()[0].writer.clone();
+        let t = std::thread::spawn(move || {
+            sleep(Duration::from_millis(150));
+            writeln!(held(&writer).as_mut().expect("open"), "{}", line(T + 5, "late")).expect("write");
+        });
+        let began = Instant::now();
+        let got = watch(&streams, &source, Some(start.cursor), Duration::from_secs(5), 10);
+        t.join().expect("writer");
+        assert_eq!(got.lines, [line(T + 5, "late")]);
+        assert!(began.elapsed() < Duration::from_secs(4), "it answered when the line came, not at the deadline");
+        let began = Instant::now();
+        let got = watch(&streams, &source, Some(got.cursor), Duration::from_millis(250), 10);
+        assert!(got.lines.is_empty() && began.elapsed() >= Duration::from_millis(250), "it waits the whole time when nothing comes");
+    }
+
+    #[test]
+    fn a_cursor_of_another_stream_says_lines_may_be_missed() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let first = watch(&streams, &source, None, Duration::ZERO, 10);
+        assert!(streams.stop("UDID"), "the stream ends");
+        let got = watch(&streams, &source, Some(first.cursor), Duration::from_secs(5), 10);
+        assert_eq!(source.started.borrow().len(), 2, "a new stream started");
+        assert!(got.missed && got.lines.is_empty(), "answered at once, from the new stream's start");
+        assert_ne!(got.cursor.stream, first.cursor.stream);
+        let again = watch(&streams, &source, Some(got.cursor), Duration::ZERO, 10);
+        assert!(!again.missed, "the new cursor is of the new stream");
+        let ahead = Cursor { stream: got.cursor.stream, next: 99 };
+        assert!(watch(&streams, &source, Some(ahead), Duration::ZERO, 10).missed, "a cursor ahead of the stream starts again");
+    }
+
+    #[test]
+    fn a_watch_that_falls_behind_the_ring_is_told_so() {
+        let cost = sim_core::log_stream::entry_cost(&line(T, "0"));
+        let (_, streams) = streams(cost * 2, Duration::from_secs(300));
+        let source = FakeLog::default();
+        let first = watch(&streams, &source, None, Duration::ZERO, 10);
+        source.started.borrow()[0].write(HEADER);
+        for i in 0..5 {
+            source.started.borrow()[0].write(&line(T + i, &i.to_string()));
+        }
+        until(|| last_kept(&streams) == Some(line(T + 4, "4")));
+        let got = watch(&streams, &source, Some(first.cursor), Duration::ZERO, 10);
+        assert!(got.missed, "three lines were dropped unread");
+        assert_eq!(got.lines, [line(T + 3, "3"), line(T + 4, "4")]);
+    }
+
+    #[test]
+    fn a_stream_ids_never_repeat() {
+        let (_, streams) = streams(1 << 20, Duration::from_secs(300));
+        let ids: Vec<u64> = (0..3).map(|_| streams.next_id(T)).collect();
+        assert!(ids[0] < ids[1] && ids[1] < ids[2], "{ids:?}");
+        assert_eq!(ids[0], u64::try_from(T).expect("positive"));
+    }
+
+    #[test]
+    fn watch_options_are_checked() {
+        use serde_json::json;
+        let o = WatchOptions::parse(&json!({})).expect("none");
+        assert!(o.cursor.is_none() && o.wait.is_zero());
+        let c = Cursor { stream: 3, next: 4 };
+        let o = WatchOptions::parse(&json!({"cursor": c.encode(), "wait_ms": 1_000_000})).expect("ok");
+        assert_eq!((o.cursor, o.wait), (Some(c), WATCH_MAX_WAIT));
+        assert!(WatchOptions::parse(&json!({"cursor": 5})).is_err());
+        assert!(WatchOptions::parse(&json!({"cursor": "l1|x"})).expect_err("android's").contains("iOS"));
+        assert!(WatchOptions::parse(&json!({"wait_ms": -1})).is_err());
+        for name in ["bundle_id", "tag", "min_level"] {
+            let err = WatchOptions::parse(&json!({name: "x"})).expect_err(name);
+            assert!(err.contains(&format!("`{name}`")), "{err}");
+        }
+        assert!(WatchOptions::parse(&json!({"bundle_id": null, "tag": null})).is_ok(), "null is not given");
+        let got = Watched { cursor: c, lines: vec!["a".into()], more: true, missed: true };
+        assert_eq!(watch_answer(got), json!({"cursor": c.encode(), "lines": ["a"], "more": true, "missed": true}));
+        let got = Watched { cursor: c, lines: vec![], more: false, missed: false };
+        assert_eq!(watch_answer(got), json!({"cursor": c.encode(), "lines": []}));
     }
 }

@@ -281,18 +281,23 @@ import os
 
         /// Presses a keyboard-page (0x07) chord as the simulator's hardware keyboard does: each
         /// usage goes down in order, then up in reverse. SpringBoard handles system shortcuts
-        /// (Cmd+H, Cmd+Opt+D) this way without a focused field (#18908).
+        /// (Cmd+H, Cmd+Opt+D) this way without a focused field (#18908). Every key that went down
+        /// is released on every exit (`pressHIDChord`).
         func pressKeyboardChordViaHID(usages: [UInt32], key: String) async throws {
             let hid = try openHIDKeyboardClient(label: key)
             defer { dlclose(hid.handle) }
-            let sequence = usages.map { ($0, true) } + usages.reversed().map { ($0, false) }
-            for (index, (usage, down)) in sequence.enumerated() {
-                if index > 0 { try await keyboardClock.sleep(for: .milliseconds(30)) }
-                guard let retained = hid.createKeyboardEvent(nil, mach_absolute_time(), 0x07, usage, down, 0) else {
-                    throw GestureError.notSupported("\(key) HID keyboard event unavailable")
+            let clock = keyboardClock
+            try await GesturePerformer.pressHIDChord(
+                usages: usages,
+                pause: { try await clock.sleep(for: .milliseconds(30)) },
+                post: { usage, down in
+                    guard let retained = hid.createKeyboardEvent(nil, mach_absolute_time(), 0x07, usage, down, 0)
+                    else {
+                        throw GestureError.notSupported("\(key) HID keyboard event unavailable")
+                    }
+                    hid.dispatchEvent(hid.client, retained.takeRetainedValue())
                 }
-                hid.dispatchEvent(hid.client, retained.takeRetainedValue())
-            }
+            )
         }
 
         private struct HIDKeyboardClient {

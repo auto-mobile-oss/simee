@@ -362,10 +362,25 @@ public final class SimeeSettings {
 
     static boolean userCheckFailed;
 
+    /**
+     * `ActivityManager.getCurrentUser()`. A dead system server surfaces through the reflective call
+     * as an InvocationTargetException with no text: unwrap it so the cause (a DeadObjectException, or
+     * the DeadSystemException `rethrowFromSystemServer` makes of it) reaches the error and the
+     * client can tell a stale agent from a refusal (#4183).
+     */
+    static int currentUser() throws Exception {
+        try {
+            return (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            throw cause instanceof Exception ? (Exception) cause : e;
+        }
+    }
+
     /** `user` as an id: -2 is the user in the foreground (as `--user current`); -1 for a user that doesn't exist. */
     static int resolveUser(int user) throws Exception {
         if (user == -2) {
-            return (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+            return currentUser();
         }
         return user >= 0 && userExists(user) ? user : -1;
     }
@@ -1084,7 +1099,7 @@ public final class SimeeSettings {
             try {
                 if (user == -2) {
                     // As `content --user current` would mean it: the user in the foreground.
-                    user = (Integer) Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null);
+                    user = currentUser();
                 } else if (user >= 0 && !userExists(user)) {
                     return error("bad", "Invalid user: " + user);
                 }
@@ -1539,8 +1554,8 @@ public final class SimeeSettings {
         }
 
         /**
-         * The service commands and dumps `app_ops`, `notification_policy`, `system`, `clock`, `widgets`
-         * and `tasks` make, and no others.
+         * The service commands and dumps `app_ops`, `notification_policy`, `notification_post`,
+         * `system`, `clock`, `widgets` and `tasks` make, and no others.
          */
         static boolean served(String call, String service, String[] args) {
             if (call.equals("dump")) {
@@ -1555,7 +1570,7 @@ public final class SimeeSettings {
                 case "notification":
                     return args[0].equals("allow_listener") || args[0].equals("disallow_listener")
                             || args[0].equals("allow_dnd") || args[0].equals("disallow_dnd")
-                            || args[0].equals("set_dnd");
+                            || args[0].equals("set_dnd") || args[0].equals("post");
                 case "package": return args[0].equals("grant") || args[0].equals("revoke");
                 case "alarm": return args[0].equals("set-time");
                 default: return false;
@@ -1680,7 +1695,7 @@ public final class SimeeSettings {
                     list.put(u);
                 }
                 out.put("users", list);
-                out.put("current", Class.forName("android.app.ActivityManager").getMethod("getCurrentUser").invoke(null));
+                out.put("current", currentUser());
             } catch (Exception e) {
                 return thrown("users", e);
             }

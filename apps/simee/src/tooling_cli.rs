@@ -231,6 +231,14 @@ pub struct ImagesArgs {
     pub json: bool,
 }
 
+/// `--cache`: a directory made absolute here, an https URL as given.
+fn absolute_cache(cache: &str) -> anyhow::Result<String> {
+    if cache.starts_with("http://") || cache.starts_with("https://") {
+        return Ok(cache.to_owned());
+    }
+    std::path::absolute(cache).map(|p| p.display().to_string()).with_context(|| format!("cache path '{cache}'"))
+}
+
 /// `simee tooling stage`'s arguments.
 #[derive(clap::Args)]
 pub struct StageArgs {
@@ -248,6 +256,14 @@ pub struct StageArgs {
     /// Android: accept the license of what is downloaded (see `tooling install`).
     #[arg(long)]
     pub accept_android_sdk_license: bool,
+    /// iOS: where a runtime comes from. `auto` (default): the cache, then Apple's public catalog (once the
+    /// Xcode license is accepted), then `xcodebuild`.
+    #[arg(long, value_parser = ["auto", "catalog", "xcodebuild", "cache"])]
+    pub source: Option<String>,
+    /// iOS: a shared download cache, a directory (read and filled) or an https mirror (read only);
+    /// default `SIMEE_RUNTIME_CACHE`.
+    #[arg(long)]
+    pub cache: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -351,7 +367,10 @@ pub struct PinArgs {
 
 /// `simee tooling xcode`'s arguments.
 #[derive(clap::Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct XcodeArgs {
+    #[command(subcommand)]
+    pub action: Option<XcodeAction>,
     /// The Xcode app (`/Applications/Xcode-26.6.app`) or its `Contents/Developer` to pin.
     pub path: Option<String>,
     /// Release the pin.
@@ -359,6 +378,37 @@ pub struct XcodeArgs {
     pub unpin: bool,
     #[arg(long)]
     pub json: bool,
+}
+
+/// What `simee tooling xcode` does besides read and pin (#3662).
+#[derive(clap::Subcommand)]
+pub enum XcodeAction {
+    /// The installed Xcodes (and which can be removed) and the releases Apple has published, read
+    /// from xcodereleases.com and cached for a day.
+    List {
+        /// Fetch the list again, whatever the cache holds.
+        #[arg(long)]
+        refresh: bool,
+        /// Include betas, release candidates and developer previews.
+        #[arg(long)]
+        prerelease: bool,
+        /// How many releases to show.
+        #[arg(long, default_value_t = 20)]
+        limit: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move an installed Xcode to the Trash. Refuses the one in use, simee's pin, a project's
+    /// `.xcode-version` or `.simee/tooling.toml` pin, and one a booted device runs from.
+    Remove {
+        /// The release (`16.2`) or the Xcode app (`/Applications/Xcode-16.2.app`).
+        target: String,
+        /// Say what would happen and move nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `simee tooling sdk`'s arguments.
@@ -433,7 +483,23 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
                 print_pins(&r["pins"], out)?;
             }
         }
-        ToolingCmd::Xcode(XcodeArgs { path, unpin, json }) => {
+        ToolingCmd::Xcode(XcodeArgs { action: Some(action), .. }) => {
+            let (r, json) = match action {
+                XcodeAction::List { refresh, prerelease, limit, json } => {
+                    (call("tooling_xcode", json!({"action": "list", "refresh": refresh, "prerelease": prerelease, "limit": limit}))?, json)
+                }
+                XcodeAction::Remove { target, dry_run, json } => {
+                    let key = if target.starts_with('/') { "developer_dir" } else { "version" };
+                    (call("tooling_xcode", json!({"action": "remove", key: target, "dry_run": dry_run}))?, json)
+                }
+            };
+            if json {
+                writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            } else {
+                print_xcode_action(&r, out)?;
+            }
+        }
+        ToolingCmd::Xcode(XcodeArgs { path, unpin, json, action: None }) => {
             let r = call("tooling_xcode", json!({"developer_dir": path, "unpin": unpin}))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
@@ -455,10 +521,15 @@ pub fn run(command: ToolingCmd, call: &mut dyn FnMut(&str, Value) -> Result<Valu
             change("tooling_install", params, yes, json, call, out, ask)?;
         }
         ToolingCmd::Images(a) => images(a, call, out, ask)?,
-        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, json }) => {
+        ToolingCmd::Stage(StageArgs { items, channel, platform, yes, accept_android_sdk_license, source, cache, json }) => {
             let mut params = json!({"items": (!items.is_empty()).then_some(items), "channel": channel});
             if platform == "ios" {
                 params["platform"] = json!("ios");
+                params["source"] = json!(source);
+                // A path is the caller's: the server it is forwarded to runs elsewhere.
+                params["cache"] = json!(cache.map(|c| absolute_cache(&c)).transpose()?);
+            } else if source.is_some() || cache.is_some() {
+                return Err(anyhow::anyhow!("--source and --cache are for iOS runtimes: add --platform ios"));
             } else {
                 license::param(&mut params, accept_android_sdk_license);
             }
@@ -782,7 +853,19 @@ fn change(
     } else {
         print_change(&r, out)?;
     }
-    Ok(())
+    any_failed(&r)
+}
+
+/// An error naming the items that `failed`, so the process exits non-zero after printing them.
+fn any_failed(r: &Value) -> Result<()> {
+    let failed: Vec<String> = r["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["status"] == "failed")
+        .map(|i| text(if i["id"].is_null() { &i["image"] } else { &i["id"] }))
+        .collect();
+    if failed.is_empty() { Ok(()) } else { Err(anyhow::anyhow!("failed: {}", failed.join(", "))) }
 }
 
 /// The results of `r` with `status`, as the `image` names the call took.
@@ -856,7 +939,7 @@ fn images(a: ImagesArgs, call: &mut dyn FnMut(&str, Value) -> Result<Value>, out
     } else {
         print_images(&r, out)?;
     }
-    Ok(())
+    any_failed(&r)
 }
 
 fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
@@ -865,11 +948,18 @@ fn print_images(r: &Value, out: &mut dyn Write) -> Result<()> {
         if images.is_empty() {
             writeln!(out, "no system images installed")?;
         }
+        // A name longer than the usual column widens it, so the sizes still line up.
+        let width = images.iter().map(|i| i["name"].as_str().unwrap_or("?").chars().count()).max().unwrap_or(0).max(24);
         for i in images {
             let name = i["name"].as_str().unwrap_or("?");
             let by: Vec<String> = i["used_by"].as_array().into_iter().flatten().map(text).collect();
             let used = if by.is_empty() { "unused".to_owned() } else { format!("used by {}", by.join(", ")) };
-            writeln!(out, "{name:<24} {:>9}  {used}  ({})", i["bytes"].as_u64().map_or_else(|| "?".to_owned(), size), text(&i["package"]))?;
+            writeln!(
+                out,
+                "{name:<width$} {:>9}  {used}  ({})",
+                i["bytes"].as_u64().map_or_else(|| "?".to_owned(), size),
+                text(&i["package"])
+            )?;
         }
         if let Some(wanted) = r["project"]["images"].as_array() {
             writeln!(out, "project {}:", text(&r["project"]["file"]))?;
@@ -1005,6 +1095,9 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
                 let bytes = i["newest"]["archive_bytes"].as_u64().map_or(String::new(), |b| format!(", {}", size(b)));
                 format!("{id}  {have} -> {n} ({}{bytes})  update available", text(&i["newest"]["channel"]))
             }
+            (Some("up_to_date"), _) if r["stale"] == true => {
+                format!("{id}  {have}  up to date as of the old manifests ({})", text(&i["channel"]))
+            }
             (Some("up_to_date"), _) => format!("{id}  {have}  up to date ({})", text(&i["channel"])),
             (Some("ahead"), Some(n)) => format!("{id}  {have}  newer than {n} in {}: not downgraded", text(&i["channel"])),
             _ => format!("{id}  {have}  unknown: {}", i["reason"].as_str().unwrap_or("no reason given")),
@@ -1012,7 +1105,7 @@ fn print_check(r: &Value, out: &mut dyn Write) -> Result<()> {
         let pinned = if i["pinned"] == true { "  pinned" } else { "" };
         let from = match i["channel_from"].as_str() {
             Some("install") => "installed from",
-            Some(_) => "set by --channel",
+            Some(_) => "channel setting: --channel, else stable",
             None => "",
         };
         let channel = if from.is_empty() { String::new() } else { format!("  channel: {} ({from})", text(&i["channel"])) };
@@ -1144,6 +1237,46 @@ fn print_sdk(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> 
     Ok(())
 }
 
+fn print_xcode_action(r: &Value, out: &mut dyn Write) -> Result<()> {
+    if r["removed"].is_boolean() {
+        let app = text(&r["app"]);
+        match (r["removed"] == true, r["dry_run"] == true) {
+            (true, _) => writeln!(out, "moved {app} to {}", text(&r["trashed_to"]))?,
+            (false, true) => writeln!(out, "{app} can be removed (dry run: nothing moved)")?,
+            (false, false) => writeln!(out, "{app} was not removed")?,
+        }
+        return Ok(());
+    }
+    writeln!(out, "installed")?;
+    for x in r["installed"].as_array().into_iter().flatten() {
+        let state = if x["removable"] == true {
+            "removable".to_owned()
+        } else {
+            x["blocked_by"].as_array().into_iter().flatten().filter_map(|b| b["why"].as_str()).collect::<Vec<_>>().join(", ")
+        };
+        writeln!(
+            out,
+            "  {:<8} {}  [{state}]",
+            x["version"].as_str().unwrap_or("?"),
+            x["app"].as_str().unwrap_or_else(|| x["dir"].as_str().unwrap_or("?"))
+        )?;
+    }
+    for f in r["unreadable_pins"].as_array().into_iter().flatten() {
+        writeln!(out, "  warning: pin file can't be read: {}", text(f))?;
+    }
+    match r["available"].as_array() {
+        Some(list) => {
+            writeln!(out, "available ({}, {})", text(&r["source"]), text(&r["origin"]))?;
+            for a in list {
+                let mark = if a["installed"] == true { "  (installed)" } else { "" };
+                writeln!(out, "  {:<26} {:<8} {}{mark}", text(&a["name"]), text(&a["build"]), a["date"].as_str().unwrap_or(""))?;
+            }
+        }
+        None => writeln!(out, "available: {}", text(&r["available_error"]))?,
+    }
+    Ok(())
+}
+
 fn print_xcode(r: &Value, changed_asked: bool, out: &mut dyn Write) -> Result<()> {
     if changed_asked {
         let verb = if r["pin"].is_object() { "pinned" } else { "unpinned" };
@@ -1192,7 +1325,9 @@ fn print_pins(pins: &Value, out: &mut dyn Write) -> Result<()> {
 
 fn print_inventory(r: &Value, missing: bool, out: &mut dyn Write) -> Result<()> {
     let empty = Vec::new();
-    if r["stock_emulators_running"] == true {
+    // `use unknown` follows the unidentified emulators, not `stock_emulators_running`, which also
+    // counts an advertised one (whose AVD and images are known).
+    if r["unidentified_emulators_running"] == true {
         writeln!(out, "a stock emulator is running: images nothing here claims show `use unknown`")?;
     }
     for i in r["items"].as_array().unwrap_or(&empty) {
@@ -1507,11 +1642,67 @@ mod tests {
             text.contains("platform-tools  37.0.1 -> 37.0.3 (stable, 17.0 MB)  update available  channel: stable (installed from)"),
             "{text}"
         );
-        assert!(text.contains("channel: stable (set by --channel)"), "{text}");
-        assert!(text.contains("8  newer than 7 in stable: not downgraded  channel: stable (set by --channel)  pinned"), "{text}");
+        assert!(text.contains("channel: stable (channel setting: --channel, else stable)"), "{text}");
+        assert!(
+            text.contains("8  newer than 7 in stable: not downgraded  channel: stable (channel setting: --channel, else stable)  pinned"),
+            "{text}"
+        );
         assert!(text.contains("2  unknown: no repository manifest lists it"), "{text}");
         assert!(text.contains("1 update available") && text.contains("stale: the manifests are 50 h old"), "{text}");
         assert!(text.contains("error: x isn't cached"), "{text}");
+    }
+
+    #[test]
+    fn images_list_keeps_its_columns_aligned_for_a_long_name() {
+        let reply = json!({"action": "list", "images": [
+            {"name": "36", "bytes": 1_000_000_000u64, "used_by": [], "package": "p1"},
+            {"name": "37.0/google_apis_playstore_ps16k", "bytes": 2_000_000_000u64, "used_by": [], "package": "p2"}]});
+        let (text, _) = printed(
+            ToolingCmd::Images(ImagesArgs {
+                action: "list".into(),
+                images: vec![],
+                channel: None,
+                dry_run: false,
+                run: false,
+                yes: false,
+                accept_android_sdk_license: false,
+                json: false,
+            }),
+            reply,
+        );
+        let cols: Vec<usize> = text.lines().map(|l| l.find("unused").expect("column")).collect();
+        assert_eq!(cols[0], cols[1], "{text}");
+    }
+
+    #[test]
+    fn a_failed_item_is_an_error_after_the_output() {
+        let r =
+            json!({"results": [{"id": "a", "status": "installed"}, {"id": "b", "status": "failed"}, {"image": "i", "status": "failed"}]});
+        assert_eq!(any_failed(&r).expect_err("failed").to_string(), "failed: b, i");
+        assert!(any_failed(&json!({"results": [{"id": "a", "status": "installed"}]})).is_ok());
+        let mut out = Vec::new();
+        let r = change(
+            "tooling_install",
+            json!({}),
+            true,
+            true,
+            &mut |_, _| Ok(json!({"results": [{"id": "b", "status": "failed"}]})),
+            &mut out,
+            &mut |_| panic!(),
+        );
+        assert!(r.is_err() && !out.is_empty(), "printed, then failed");
+    }
+
+    #[test]
+    fn check_does_not_call_a_stale_row_up_to_date() {
+        let item =
+            json!({"id": "platform-tools", "installed": "37", "status": "up_to_date", "channel": "stable", "channel_from": "setting"});
+        let args = || CheckArgs { channel: None, refresh: false, offline: true, platform: None, json: false };
+        let (fresh, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": false, "items": [item.clone()]}));
+        let (old, _) = printed(ToolingCmd::Check(args()), json!({"updates": 0, "stale": true, "items": [item]}));
+        assert!(fresh.contains("37  up to date (stable)"), "{fresh}");
+        assert!(old.contains("up to date as of the old manifests"), "{old}");
+        assert!(!old.contains("set by --channel"), "{old}");
     }
 
     fn policy_args() -> PolicyArgs {
@@ -1575,6 +1766,13 @@ mod tests {
         let (r, asked, calls) = try_policy(policy_args(), None);
         r.expect("read");
         assert_eq!((asked.len(), calls.len()), (0, 1));
+    }
+
+    #[test]
+    fn a_relative_cache_is_made_absolute_here_and_a_url_is_left_alone() {
+        let c = absolute_cache("rtcache").expect("path");
+        assert!(std::path::Path::new(&c).is_absolute() && c.ends_with("rtcache"), "{c}");
+        assert_eq!(absolute_cache("https://m.example/rt?t=1").expect("url"), "https://m.example/rt?t=1");
     }
 
     #[test]
@@ -1652,7 +1850,7 @@ mod tests {
             "installed": [{"dir": "/A/Xcode-26.6.app/Contents/Developer", "version": "26.6.0", "simulator_kit": true}],
             "changed": true,
         });
-        let cmd = ToolingCmd::Xcode(XcodeArgs { path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
+        let cmd = ToolingCmd::Xcode(XcodeArgs { action: None, path: Some("/A/Xcode-26.6.app".into()), unpin: false, json: false });
         let (out, calls) = printed(cmd, reply);
         assert_eq!(
             out,
@@ -1661,7 +1859,7 @@ mod tests {
         );
         assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"developer_dir": "/A/Xcode-26.6.app", "unpin": false}))]);
         let reply = json!({"pin": null, "in_use": {"error": "no Xcode"}, "installed": [], "changed": false});
-        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { path: None, unpin: true, json: false }), reply);
+        let (out, _) = printed(ToolingCmd::Xcode(XcodeArgs { action: None, path: None, unpin: true, json: false }), reply);
         assert_eq!(out, "already unpinned; nothing changed\npin     none\nin use  none: no Xcode\n");
     }
 
@@ -1813,7 +2011,8 @@ mod tests {
         let reply = json!({
             "avd_homes": [{"path": "/a", "exists": false}, {"path": "/b", "exists": false}],
             "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": null, "referenced_by": []}],
-            "stock_emulators_running": true
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": true
         });
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply.clone());
@@ -1824,6 +2023,19 @@ mod tests {
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: true }), reply);
         assert!(out.contains("AVD home /a (missing)\nAVD home /b (missing)\n"), "{out}");
         assert!(!out.contains("recorded earlier"), "{out}");
+    }
+
+    #[test]
+    fn an_advertised_stock_emulator_prints_no_use_unknown_warning() {
+        let reply = json!({
+            "avd_homes": [],
+            "items": [{"kind": "platform_tools", "id": "platform-tools", "in_use": false, "referenced_by": []}],
+            "stock_emulators_running": true,
+            "unidentified_emulators_running": false
+        });
+        let (out, _) =
+            printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
+        assert!(!out.contains("a stock emulator is running"), "{out}");
     }
 
     #[test]
@@ -1874,7 +2086,7 @@ mod tests {
 
     #[test]
     fn list_prints_the_registry_note_and_the_stock_emulator_warning() {
-        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true});
+        let reply = json!({"items": [], "avd_homes": [], "registry_note": "r.json doesn't parse", "stock_emulators_running": true, "unidentified_emulators_running": true});
         let (out, _) =
             printed(ToolingCmd::List(ListArgs { kind: None, platform: None, no_sizes: true, json: false, missing: false }), reply);
         assert!(out.contains("registry: r.json doesn't parse\n"), "{out}");
@@ -1901,6 +2113,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |m, p| {
@@ -1935,6 +2149,8 @@ mod tests {
                 platform: "android".into(),
                 yes: false,
                 accept_android_sdk_license: false,
+                source: None,
+                cache: None,
                 json: false,
             }),
             &mut |_, _| {
@@ -2130,5 +2346,43 @@ mod tests {
         assert!(seen[0].1.get("platform").is_none() && seen[0].1.get("prewarm").is_none());
         assert!(run_args(&["apply", "--no-prewarm", "-y"]).expect_err("android").contains("--platform ios"));
         assert!(run_args(&["stage", "--platform", "tvos"]).is_err());
+    }
+
+    #[test]
+    fn xcode_list_prints_installed_with_blockers_and_the_available_releases() {
+        let reply = json!({"source": "https://xcodereleases.com/data.json", "origin": "cache",
+            "installed": [
+                {"app": "/A/Xcode-16.2.app", "dir": "/A/Xcode-16.2.app/Contents/Developer", "version": "16.2", "removable": false,
+                 "blocked_by": [{"why": "project_pin", "reason": "x"}, {"why": "in_use", "reason": "y"}]},
+                {"app": "/A/Xcode-27.2.app", "dir": "d", "version": "27.2", "removable": true, "blocked_by": []}],
+            "available": [{"name": "27.2", "build": "27C5", "date": "2026-11-01", "installed": true},
+                          {"name": "27.3 Beta 2", "build": "27C5a", "date": null, "installed": false}]});
+        let cmd = XcodeArgs {
+            action: Some(XcodeAction::List { refresh: true, prerelease: true, limit: 5, json: false }),
+            path: None,
+            unpin: false,
+            json: false,
+        };
+        let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply);
+        assert_eq!(calls, [("tooling_xcode".to_owned(), json!({"action": "list", "refresh": true, "prerelease": true, "limit": 5}))]);
+        assert!(out.contains("16.2     /A/Xcode-16.2.app  [project_pin, in_use]"), "{out}");
+        assert!(out.contains("/A/Xcode-27.2.app  [removable]"), "{out}");
+        assert!(out.contains("27.2") && out.contains("(installed)") && out.contains("27.3 Beta 2"), "{out}");
+    }
+
+    #[test]
+    fn xcode_remove_names_the_xcode_by_release_or_by_path() {
+        let reply = json!({"removed": true, "app": "/A/Xcode-16.2.app", "trashed_to": "/h/.Trash/Xcode-16.2.app"});
+        for (target, key) in [("16.2", "version"), ("/A/Xcode-16.2.app", "developer_dir")] {
+            let cmd = XcodeArgs {
+                action: Some(XcodeAction::Remove { target: target.into(), dry_run: false, json: false }),
+                path: None,
+                unpin: false,
+                json: false,
+            };
+            let (out, calls) = printed(ToolingCmd::Xcode(cmd), reply.clone());
+            assert_eq!(calls[0].1, json!({"action": "remove", key: target, "dry_run": false}));
+            assert_eq!(out, "moved /A/Xcode-16.2.app to /h/.Trash/Xcode-16.2.app\n");
+        }
     }
 }

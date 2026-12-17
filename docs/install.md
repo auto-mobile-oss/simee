@@ -174,28 +174,45 @@ Windows build of `emu` yet.
 ## Linux: Android in software mode
 
 On Linux, `emu` runs x86_64 Android images: in QEMU on KVM where `/dev/kvm` is usable, in QEMU's
-software translation (TCG) where it isn't. arm64 AVDs are refused in software mode, and
+software translation (TCG) where it isn't. **Booting needs no KVM**: a cloud VM or CI machine with
+no `/dev/kvm` and no GPU works, only slowly (below). arm64 AVDs are refused in software mode, and
 `emu -provision` picks `x86_64` on its own there. This needs **QEMU 11.1 or newer** as
-`qemu-system-x86_64`. Distro packages are older (6.2 panics this guest), so build one with the
-script in the simee source tree: it downloads the pinned release (SHA-256 checked), applies
-simee's patches and prints the binary's path.
+`qemu-system-x86_64`. Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
+guest), so build one with the script in the simee source tree: it downloads the pinned release
+(SHA-256 checked), applies simee's patches and prints the binary's path.
+
+This is the whole path on a fresh Ubuntu 24.04 x86_64 host (4 vCPUs, 4 GB of RAM, no `/dev/kvm`),
+as run on 2026-12-15 in a clean Ubuntu 24.04 chroot on a 4-vCPU VM (a different machine from the
+benchmarks'; times are for orientation, not published numbers):
 
 ```sh
 sudo apt install build-essential ninja-build python3-venv python3-tomli pkg-config \
-  libglib2.0-dev libpixman-1-dev libslirp-dev          # Debian and Ubuntu
-git clone https://github.com/auto-mobile-oss/simee && cd simee
-export EMU_QEMU=$(scripts/qemu-build.sh)               # cached under ~/.cache/simee/qemu
+  libglib2.0-dev libpixman-1-dev libslirp-dev curl git unzip    # Debian and Ubuntu; 30 s
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # Rust, 13 s; open a new shell after it
+cargo install --locked simee simee-emu                           # 7 min; `simee` and `emu` in ~/.cargo/bin
+git clone https://github.com/auto-mobile-oss/simee && cd simee   # 10 s; only for scripts/qemu-build.sh
+export EMU_QEMU=$(scripts/qemu-build.sh)               # 4 min, cached under ~/.cache/simee/qemu
 emu -accel-check                                       # says which QEMU runs the guest, and on what
-emu -provision 36 -tag google_apis                     # platform-tools, the x86_64 image, the renderer
+emu -provision 36 -tag google_apis                     # 1 min: platform-tools, the x86_64 image (1.9 GB), the renderer
 simee create Pixel --platform android --system-image 36
-simee boot Pixel --timeout 900                         # TCG boots take minutes; the default wait is 120 s
+simee boot Pixel                                       # TCG boots take minutes; the wait defaults to 900 s
+export PATH=$HOME/Android/Sdk/platform-tools:$PATH     # provisioning doesn't put adb on the PATH
 adb -s emulator-5554 shell
 ```
 
+- Build from source on Ubuntu 24.04: the release archive's `simee` needs glibc 2.43 and stops
+  with ``version `GLIBC_2.43' not found`` there
+  ([#4258](https://github.com/auto-mobile-oss/simee/issues/4258)); its `emu` runs. `unzip` is
+  needed by `emu -provision`, and `curl` by it and by `qemu-build.sh`.
+- Keep `EMU_QEMU` exported in the shell that runs `simee boot`: `simee` starts `emu`, and `emu`
+  reads it. Without it `emu` looks for `qemu-system-x86_64` on the `PATH`.
+- Disk after the run above: `~/Android` 3.8 GB (image and renderer), the AVD in `~/.android` 1.0 GB, QEMU 0.5 GB, Rust
+  1 GB: about 6.5 GB, and the QEMU build itself needs a few GB more while it runs.
+
 Without a QEMU that is new enough, `emu -avd` and `emu -accel-check` stop with a message that
 names this build script, or that says which QEMU it found and that 11.1 is the minimum. TCG is
-slow (a boot to `sys.boot_completed` took 168 s on a 4-vCPU Xeon VM, 2026-11-26, and frames are drawn on
-the CPU): numbers in
+slow (a boot to `sys.boot_completed` took 168 s on an 8 GiB 4-vCPU Xeon VM, 2026-11-26, and
+frames are drawn on the CPU; the first boot of the run above, on 4 GB, took 7 min 34 s): numbers in
 [benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm), design in
 [android.md](android.md#software-mode-linux-without-kvm).
 

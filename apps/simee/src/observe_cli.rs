@@ -121,6 +121,9 @@ pub struct KeyboardArgs {
     /// Hide a shown keyboard first (Back on Android, a hardware key on iOS) and wait for it to go.
     #[arg(long)]
     pub hide: bool,
+    /// Read again until a keyboard comes up or this many ms pass (0-10000), as right after a tap on a field.
+    #[arg(long)]
+    pub wait_ms: Option<u64>,
     /// auto (default), native (the UI reader) or stock (Android's dumpsys input_method).
     #[arg(long)]
     pub backend: Option<String>,
@@ -270,6 +273,11 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    // A refusal (`accepted: false`) is printed above and ends the command nonzero, for a script's `&&` (#4190).
+    if answer["accepted"] == false {
+        let why = ["error", "reason", "note"].iter().find_map(|k| answer[*k].as_str()).unwrap_or("the action was not accepted");
+        bail!("act refused: {why}");
+    }
     Ok(())
 }
 
@@ -283,6 +291,9 @@ pub fn keyboard(a: KeyboardArgs, call: Call<'_>, out: &mut dyn Write) -> Result<
     let mut params = json!({"device": a.device});
     if a.hide {
         params["hide"] = true.into();
+    }
+    if let Some(w) = a.wait_ms {
+        params["wait_ms"] = w.into();
     }
     if let Some(b) = a.backend {
         params["backend"] = b.into();
@@ -456,6 +467,15 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_passes_wait_ms_only_when_given() {
+        let mut s = Script::new(vec![Ok(json!({"shown": true})), Ok(json!({"shown": false}))]);
+        s.run(&["keyboard", "UDID", "--wait-ms", "800"]).expect("keyboard");
+        s.run(&["keyboard", "UDID", "--hide"]).expect("keyboard");
+        assert_eq!(s.calls[0].1, json!({"device": "UDID", "wait_ms": 800}));
+        assert_eq!(s.calls[1].1, json!({"device": "UDID", "hide": true}));
+    }
+
+    #[test]
     fn automation_is_passed_on_when_given() {
         let mut s = Script::new(vec![Ok(whole(1))]);
         s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
@@ -537,6 +557,11 @@ mod tests {
         s.run(&["act", "pixel", "3", "k", "click", "--expect", r#"{"label":"Battery"}"#]).expect("expect");
         assert_eq!(s.calls[4].1["expect"], json!({"label": "Battery"}));
         assert!(s.run(&["act", "pixel", "3", "k", "click", "--expect", r#""Battery""#]).is_err(), "not an object");
+        // A refusal is printed, then fails the command (#4190); a result with no `accepted` field doesn't.
+        let mut s = Script::new(vec![Ok(json!({"accepted": false, "reason": "covered by another view"})), Ok(json!({"offered": true}))]);
+        let e = s.run(&["act", "pixel", "3", "k", "click"]).expect_err("refused").to_string();
+        assert_eq!(e, "act refused: covered by another view");
+        s.run(&["act", "pixel", "3", "k", "click"]).expect("no accepted field is no refusal");
         // iOS's text edits (#2434) take `backend`.
         let mut s = Script::new(vec![Ok(json!({"accepted": true, "value": "wifi", "verified": true}))]);
         s.run(&["act", "iphone", "3", "k", "append_text", "--text", "fi", "--backend", "native"]).expect("append");

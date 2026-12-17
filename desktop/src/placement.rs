@@ -417,6 +417,19 @@ mod tests {
         assert!(rt.find("recordings-toggle").is_none() && rt.find("camera-sources-toggle").is_none());
     }
 
+    /// The folded "Host pages" row counts the Failures page's groups, so a crash shows with the
+    /// page closed and the group folded (#4018).
+    #[test]
+    fn the_folded_row_counts_failures() {
+        let has_count = |rt: &Runtime<State>| {
+            rt.elements().iter().any(|e| (e.text.as_deref() == Some("2") || e.label.as_deref() == Some("2")) && !e.exiting)
+        };
+        let rt = window(("empty", |_: &mut State| {}));
+        assert!(!has_count(&rt), "no failure, no count");
+        let rt = window(("failed", |s: &mut State| crate::failures_pane::demo(&mut s.debug.failures)));
+        assert!(has_count(&rt), "two groups, counted on the folded row");
+    }
+
     /// The open page loads in every layout with a left pane, while the window shows (#1372).
     #[test]
     fn the_open_page_loads_while_the_window_shows() {

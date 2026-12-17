@@ -26,6 +26,7 @@ pub mod frame;
 pub mod layout;
 pub mod motion;
 pub mod pick;
+pub mod pointer;
 pub mod post;
 pub mod raster;
 pub mod record;

@@ -27,7 +27,7 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md from the method table\n{}",
+     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md, and the clients' method file and wrappers, from the method table\n{}",
         desktop_app::USAGE
     )
 }
@@ -50,14 +50,14 @@ pub fn parse(args: &[String]) -> Result<Mode, Failure> {
     }
 }
 
-/// The command behind `cargo xtask docs`: the test that renders the generated doc blocks, told to
+/// The command behind `cargo xtask docs`: the tests that render the generated doc blocks and the clients' files, told to
 /// rewrite them (`SIMEE_BLESS=1`) instead of failing on a stale one (#1764).
 pub fn docs_command() -> (&'static str, Vec<&'static str>) {
-    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "generated_docs_are_current"])
+    ("cargo", vec!["test", "--package", "simee-mcp", "--lib", "--", "generated_docs_are_current", "generated_clients_are_current"])
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 2] = ["docs/api.md", "docs/mcp.md"];
+const DOC_FILES: [&str; 4] = ["docs/api.md", "docs/mcp.md", "clients/methods.json", "clients/python/src/simee/_methods.py"];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
 /// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused
@@ -69,7 +69,7 @@ pub fn docs_env(root: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// Whether `cargo test` output says the generator test ran: a filter that matches nothing exits 0
 /// with `running 0 tests`, which must not read as "the blocks are current".
 pub fn generator_ran(output: &str) -> bool {
-    output.contains("generated_docs_are_current ... ok")
+    output.contains("generated_docs_are_current ... ok") && output.contains("generated_clients_are_current ... ok")
 }
 
 /// The files whose text differs between two snapshots taken in `DOC_FILES` order.
@@ -95,7 +95,7 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
         return Err(Failure::Check);
     }
     match changed_docs(&before, &read_docs(root), &DOC_FILES).as_slice() {
-        [] => println!("docs/api.md and docs/mcp.md: generated blocks are current"),
+        [] => println!("docs/api.md, docs/mcp.md and clients/: generated files are current"),
         files => println!("rewrote the generated blocks in {}", files.join(", ")),
     }
     Ok(())
@@ -332,7 +332,7 @@ fn touches_desktop(changed: &[String]) -> bool {
 }
 
 /// The labels `scripts/check.sh` uses for the steps both programs have, which a test keeps equal.
-pub const SHARED_LABELS: [&str; 21] = [
+pub const SHARED_LABELS: [&str; 22] = [
     "script tests",
     "fmt",
     "fmt (desktop)",
@@ -347,6 +347,7 @@ pub const SHARED_LABELS: [&str; 21] = [
     "macOS test list",
     "crate maps",
     "fixture provenance",
+    "python client",
     "clippy (transcribe)",
     "tests",
     "desktop clippy",
@@ -485,6 +486,11 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
         steps.push(step("fixture provenance", "python3", &["-I", "scripts/check-fixture-provenance.py"]));
     } else {
         steps.push(skip("fixture provenance", "python3 not installed"));
+    }
+    if have.python {
+        steps.push(step("python client", "python3", &["-I", "-m", "unittest", "discover", "-s", "clients/python/tests"]));
+    } else {
+        steps.push(skip("python client", "python3 not installed"));
     }
     // `audio_transcribe`'s Whisper engine (candle) is behind sim-api's off-by-default `transcribe`
     // feature, so the clippy above never compiles it (#2952). A heavy first build: with --all, or
@@ -1077,6 +1083,7 @@ mod tests {
         let (program, args) = docs_command();
         assert_eq!(program, "cargo");
         assert!(args.contains(&"generated_docs_are_current"), "{args:?}");
+        assert!(args.contains(&"generated_clients_are_current"), "the clients' files are regenerated with the docs: {args:?}");
         assert!(parse(&["docs".to_owned()]).is_err(), "`docs` is a task of its own, not a check mode");
     }
 
@@ -1085,7 +1092,9 @@ mod tests {
         let env = docs_env(Path::new("/work/tree"));
         assert!(env.contains(&("SIMEE_BLESS", "1".into())));
         assert!(env.contains(&("SIMEE_REPO_ROOT", "/work/tree".into())), "{env:?}");
-        assert!(generator_ran("test docs_gen::generated_docs_are_current ... ok\n"));
+        let both = "test docs_gen::generated_docs_are_current ... ok\ntest client_gen::generated_clients_are_current ... ok\n";
+        assert!(generator_ran(both));
+        assert!(!generator_ran("test docs_gen::generated_docs_are_current ... ok\n"), "a run that skipped the clients' test");
         assert!(!generator_ran("running 0 tests\n\ntest result: ok. 0 passed"));
         let (a, b) = (Some("a".to_owned()), Some("b".to_owned()));
         assert_eq!(changed_docs(&[a.clone(), a.clone()], &[a.clone(), b], &DOC_FILES), ["docs/mcp.md"]);
@@ -1261,6 +1270,7 @@ mod tests {
                 "macOS test list",
                 "crate maps",
                 "fixture provenance",
+                "python client",
                 "tests",
                 "xtask tests"
             ]

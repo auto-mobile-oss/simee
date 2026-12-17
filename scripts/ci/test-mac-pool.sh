@@ -600,7 +600,9 @@ ok_job=$(job ci-ok)
 check "ci.yml: there is no separate mac-runner-lost job" "$(is test -z "$(job mac-runner-lost)")"
 check "ci.yml: ci-ok runs the lost-runner script, always, only for a self-hosted route" "$(is test "$(grep -cE "^      - if: always\(\) && needs.mac-route.outputs.mac_lint_test == 'self-hosted'$|^        run: bash scripts/ci/mac-runner-lost.sh$" <<<"$ok_job")" = 5)"
 check "ci.yml: ci-ok reads each self-hosted job's wait once, after the jobs" "$(is grep -qxF '        run: bash scripts/ci/mac-queue-wait.sh' <<<"$ok_job")"
-check "ci.yml: ci-ok's advisory steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 4)"
+# Six: the lost-runner pair, the queue-wait pair, and main-range.sh's checkout and run (#4216).
+check "ci.yml: ci-ok's advisory steps can't fail it" "$(is test "$(grep -c 'continue-on-error: true' <<<"$ok_job")" = 6)"
+check "ci.yml: ci-ok's main-range steps can't fail it" "$(is test "$(grep -B2 -A8 'main-range.sh' <<<"$ok_job" | grep -c 'continue-on-error: true')" -ge 2)"
 check "ci.yml: no job polls for the queue (mac-runner-queue held a runner, #3952)" "$(is test -z "$(job mac-runner-queue)" -a -z "$(grep -rn 'mac-queue-watchdog' "$ci")")"
 check "ci.yml: ci-ok may read Actions" "$(is grep -qE '^      actions: read' <<<"$ok_job")"
 check "ci.yml: ci-ok waits for plan and mac-route" "$(is grep -qE '^    needs: \[plan, mac-route,' <<<"$ok_job")"

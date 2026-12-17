@@ -16,6 +16,14 @@
 //!   another runtime is reported with the `simctl runtime match set` that fixes it, not run: the
 //!   pairing is CoreSimulator's setting for every tool (Xcode included), not simee's to change.
 //!
+//! - **Sources** (#3663): `source` (`auto`, `catalog`, `cache`, `xcodebuild`) says where a stage's
+//!   image comes from. `auto` reads the shared cache (`cache`, or `SIMEE_RUNTIME_CACHE`: a directory
+//!   or a read-only https mirror) first, then Apple's public catalog (once the Xcode license is
+//!   accepted on the host), then `xcodebuild`; the others use that one only. Every image is checked
+//!   for its size and SHA-256 before it is staged, a download stops at its stated size, and a
+//!   writable cache is filled with what a stage fetched (`apple_native.rs`). `items` also takes a
+//!   release (`ios:18.6`), which the catalog resolves to a build.
+//!
 //! Each build has a lock, `<state dir>/apple-staged/.locks/<os>-<build>.lock`, held while it is
 //! staged or applied (as `emu-sdk`'s `stage.rs` holds a package's): a second call for the same
 //! build waits for the first (and can be canceled while it waits), then finds its stage, so it
@@ -32,9 +40,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sim_apple_tooling::apple_tooling::stage::{self as rt, Item, Wanted};
+use sim_apple_tooling::runtime_fetch::{self as rf, Cache, Source};
 use sim_apple_tooling::tooling_apply::{self, Gate};
-use sim_core::tooling_policy::{Action, Class};
+use sim_core::platform::AppleOs;
+use sim_core::support::Version;
+use sim_core::tooling_policy::{Action, Class, Mode};
 
+use super::apple_native::{self as native, Catalogs, Miss, Native, Staged};
 use super::change::{Rules, Switch, Timing, ask_fields, clear_with, items_param, result, timing};
 use super::setup::Exec;
 use crate::params::{opt_bool, str_param};
@@ -67,10 +79,20 @@ pub struct AppleChangeView<'a> {
     pub poll: Duration,
     /// Apple silicon: a failed download is retried with `-architectureVariant arm64`.
     pub arm64: bool,
+    /// What the catalog and cache sources read (#3663).
+    pub native: Native<'a>,
 }
 
 fn items(p: &Value) -> Result<Option<Vec<Item>>, String> {
     items_param(p)?.map(|list| list.iter().map(|i| rt::parse_item(i)).collect()).transpose()
+}
+
+/// `ios:18.6`: an OS and a release the catalog resolves to a build.
+fn release_of(text: &str) -> Option<(AppleOs, Version)> {
+    let (os, release) = text.trim().split_once(':')?;
+    let version = Version::parse(release)?;
+    let item = rt::parse_item(&format!("{os}:24A1")).ok()?;
+    Some((item.os, version))
 }
 
 /// `tooling_stage {platform: ios}`'s parameters.
@@ -78,14 +100,38 @@ fn items(p: &Value) -> Result<Option<Vec<Item>>, String> {
 pub struct StageOptions {
     /// The runtime builds to stage; `None`: every missing pairing the inventory can download.
     pub items: Option<Vec<Item>>,
+    /// Releases named in `items` (`ios:18.6`), resolved to builds through the catalog.
+    pub releases: Vec<(AppleOs, Version)>,
     pub confirm: bool,
+    pub source: Source,
+    /// `cache`: a directory or an https mirror; `None`: `SIMEE_RUNTIME_CACHE`, else none.
+    pub cache: Option<String>,
 }
 
 pub fn stage_options(p: &Value) -> Result<StageOptions, String> {
     if str_param(p, "channel").is_some() {
         return Err("`channel` is the Android SDK's; an iOS runtime is named by its build in `items` (`tvos:24K122`)".into());
     }
-    Ok(StageOptions { items: items(p)?, confirm: opt_bool(p, "confirm")?.unwrap_or(false) })
+    let source = str_param(p, "source").map(Source::parse).transpose()?.unwrap_or(Source::Auto);
+    let cache = str_param(p, "cache").map(str::to_owned);
+    if let Some(c) = &cache {
+        Cache::parse(c)?;
+    }
+    let mut releases = Vec::new();
+    let mut builds = Vec::new();
+    for text in items_param(p)?.into_iter().flatten() {
+        match release_of(&text) {
+            Some(r) => releases.push(r),
+            None => builds.push(rt::parse_item(&text)?),
+        }
+    }
+    if !releases.is_empty() && !source.uses_catalog() {
+        return Err(
+            "a release such as `ios:18.6` is resolved through Apple's catalog: name a build, or use `source: auto` or `catalog`".into()
+        );
+    }
+    let named = items_param(p)?.is_some();
+    Ok(StageOptions { items: named.then_some(builds), releases, confirm: opt_bool(p, "confirm")?.unwrap_or(false), source, cache })
 }
 
 /// `tooling_apply {platform: ios}`'s parameters.
@@ -250,33 +296,82 @@ fn failed(e: &Exec) -> String {
     }
 }
 
-/// `tooling_stage {platform: ios}`: downloads each runtime build's disk image.
+/// What one `tooling_stage` call shares across its items.
+struct StageCtx {
+    source: Source,
+    cache: Option<Cache>,
+    catalogs: Catalogs,
+}
+
+/// `tooling_stage {platform: ios}`: gets each runtime build's disk image from the cache, Apple's
+/// catalog or `xcodebuild` (`source`).
 pub fn stage(v: &AppleChangeView, o: &StageOptions) -> Result<Value, String> {
     let rules = Rules::read(v.state);
     let inv = (v.inventory)(true)?;
-    let todo: Vec<Wanted> = match &o.items {
+    let cache = o.cache.clone().or_else(|| v.native.cache_default.clone()).filter(|c| !c.trim().is_empty());
+    let ctx = StageCtx { source: o.source, cache: cache.as_deref().map(Cache::parse).transpose()?, catalogs: Catalogs::default() };
+    let mut todo: Vec<Wanted> = match &o.items {
         Some(items) => items.iter().map(|item| Wanted { item: item.clone(), version: None, reason: None }).collect(),
         None => rt::wanted(&inv),
     };
-    let total = todo.len() as u64;
     let mut results = Vec::new();
+    for (os, version) in &o.releases {
+        // `never` and `ask` answer before the catalog is asked about a release. `auto` can't: its
+        // lock check needs the build, so `stage_one` decides once the catalog names it.
+        let rel_id = format!("{}:{version}", os.as_str());
+        let action = Action { class: Class::Download, id: &rel_id, revision: None, in_use: None, unreferenced: false };
+        let before_catalog = match tooling_apply::gate(rules.decide(v.minute, &action), o.confirm) {
+            Gate::NeedsPerson(_) if rules.policy.mode(Class::Download) == Mode::Auto => Gate::Go { by_policy: true },
+            gate => gate,
+        };
+        match before_catalog {
+            Gate::Refused(why) => {
+                results.push(result(&rel_id, "refused", json!({"reason": why})));
+                continue;
+            }
+            Gate::NeedsPerson(why) => {
+                let mut fields = ask_fields(why, json!({}));
+                fields["would"] = json!(format!("look up {rel_id} in Apple's runtime catalog and download its runtime (several GB)"));
+                results.push(result(&rel_id, "needs_confirmation", fields));
+                continue;
+            }
+            Gate::Go { .. } => {}
+        }
+        match native::resolve_release(v, &ctx.catalogs, *os, *version) {
+            Ok(item) if !todo.iter().any(|w| w.item == item) => {
+                todo.push(Wanted { item, version: Some(version.to_string()), reason: Some(format!("named as {}:{version}", os.as_str())) });
+            }
+            Ok(_) => {}
+            Err(miss) => results.push(result(
+                &format!("{}:{version}", os.as_str()),
+                if miss == Miss::Canceled { "canceled" } else { "failed" },
+                json!({"reason": miss.reason(), "hint": "name the runtime's build (`ios:22G86`) to use another source"}),
+            )),
+        }
+    }
+    let total = todo.len() as u64;
     for (n, w) in todo.iter().enumerate() {
         if call_canceled() {
             results.push(result(&w.item.id(), "canceled", json!({"reason": "the call was canceled before it started this runtime"})));
             continue;
         }
         call_step("staging", n as u64, total, format!("{}: checking", w.item.id()));
-        results.push(stage_one(v, o.confirm, &rules, &inv, w));
+        results.push(stage_one(v, o.confirm, &rules, &inv, w, &ctx));
     }
     let extra = if o.items.is_none() && todo.is_empty() {
         json!({"note_nothing": "no SDK pairing is missing a runtime that has to be downloaded (`tooling_check {platform: ios}`); name builds in `items` to stage others"})
     } else {
         json!({})
     };
-    Ok(report("tooling_stage", results, &rules, extra))
+    let mut out = report("tooling_stage", results, &rules, extra);
+    out["source"] = json!(o.source.as_str());
+    if let Some(c) = &ctx.cache {
+        out["cache"] = json!(c.describe());
+    }
+    Ok(out)
 }
 
-fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: &Wanted) -> Value {
+fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: &Wanted, ctx: &StageCtx) -> Value {
     let item = &w.item;
     let id = item.id();
     if let Some(r) = rt::installed(inv, item) {
@@ -337,48 +432,109 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return result(&id, "failed", json!({"reason": format!("{}: {e}", dir.display()), "revision": item.build}));
     }
-    let mut ran = vec![rt::command(&argv)];
-    let mut exec = (v.run)(&id, &argv);
-    let mut errors = Vec::new();
-    if matches!(exec, Exec::Failed { .. }) && v.arm64 && !call_canceled() {
-        errors.push(failed(&exec));
-        let retry = rt::download_argv(item, &dir.display().to_string(), true);
-        ran.push(rt::command(&retry));
-        exec = (v.run)(&id, &retry);
-    }
-    match exec {
-        Exec::Done => {}
-        Exec::Cancelled => {
-            let _ = std::fs::remove_dir_all(&dir);
-            return result(
-                &id,
-                "canceled",
-                json!({"reason": "canceled while downloading; the partial download was removed", "revision": item.build}),
-            );
-        }
-        e @ Exec::Failed { .. } => {
-            let _ = std::fs::remove_dir_all(&dir);
-            errors.push(failed(&e));
-            return result(
-                &id,
-                "failed",
-                json!({"reason": errors.join("; then: "), "commands": ran, "revision": item.build,
-                       "hint": "xcodebuild's own error is above; `xcodes runtimes install` in your terminal is the other way to get a runtime"}),
-            );
+    // The cache, then the catalog: each leaves a verified image or says why not.
+    let mut skipped: Vec<String> = Vec::new();
+    let mut native_staged: Option<Staged> = None;
+    let mut sources: Vec<(&str, Result<Staged, Miss>)> = Vec::new();
+    if ctx.source.uses_cache() {
+        match &ctx.cache {
+            Some(cache) => sources.push(("cache", native::from_cache(v, cache, item, &dir))),
+            None if ctx.source == Source::Cache => {
+                sources.push(("cache", Err(Miss::Absent("no cache is named: pass `cache` or set SIMEE_RUNTIME_CACHE".into()))));
+            }
+            None => {}
         }
     }
-    let entries: Vec<(String, u64)> = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map_or(0, |m| m.len())))
-        .collect();
-    let (name, bytes) = match rt::pick_dmg(&entries) {
-        Ok(d) => d,
-        Err(why) => return result(&id, "failed", json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build})),
+    for (label, got) in sources {
+        match got {
+            Ok(s) => {
+                native_staged = Some(s);
+                break;
+            }
+            Err(Miss::Canceled) => return canceled_stage(&dir, item),
+            Err(miss) => {
+                skipped.push(format!("{label}: {}", miss.reason()));
+                clear_dir(&dir);
+            }
+        }
+    }
+    if native_staged.is_none() && ctx.source.uses_catalog() {
+        match native::from_catalog(v, &ctx.catalogs, item, &dir) {
+            Ok(s) => native_staged = Some(s),
+            Err(Miss::Canceled) => return canceled_stage(&dir, item),
+            Err(miss) => {
+                skipped.push(format!("catalog: {}", miss.reason()));
+                clear_dir(&dir);
+            }
+        }
+    }
+    if native_staged.is_none() && !ctx.source.uses_xcodebuild() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return result(
+            &id,
+            "failed",
+            json!({"reason": skipped.join("; "), "revision": item.build, "source": ctx.source.as_str(),
+                   "hint": "`source: auto` falls back to xcodebuild when the cache and the catalog can't serve a runtime"}),
+        );
+    }
+    let mut ran = Vec::new();
+    let (name, bytes, source, sha256, url, version_hint) = match native_staged {
+        Some(s) => (s.name, s.bytes, s.source, Some(s.sha256), s.url, s.version),
+        None => {
+            ran.push(rt::command(&argv));
+            let mut exec = (v.run)(&id, &argv);
+            let mut errors = Vec::new();
+            if matches!(exec, Exec::Failed { .. }) && v.arm64 && !call_canceled() {
+                errors.push(failed(&exec));
+                let retry = rt::download_argv(item, &dir.display().to_string(), true);
+                ran.push(rt::command(&retry));
+                exec = (v.run)(&id, &retry);
+            }
+            match exec {
+                Exec::Done => {}
+                Exec::Cancelled => return canceled_stage(&dir, item),
+                e @ Exec::Failed { .. } => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    errors.push(failed(&e));
+                    return result(
+                        &id,
+                        "failed",
+                        json!({"reason": errors.join("; then: "), "commands": ran, "revision": item.build, "native_skipped": skipped,
+                               "hint": "xcodebuild's own error is above; `xcodes runtimes install` in your terminal is the other way to get a runtime"}),
+                    );
+                }
+            }
+            let entries: Vec<(String, u64)> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.metadata().map_or(0, |m| m.len())))
+                .collect();
+            match rt::pick_dmg(&entries) {
+                Ok((name, bytes)) => (name, bytes, "xcodebuild", None, None, None),
+                Err(why) => return result(&id, "failed", json!({"reason": why, "dir": dir, "commands": ran, "revision": item.build})),
+            }
+        }
     };
-    let version = w.version.clone().or_else(|| rt::version_in_name(&name));
+    let version = w.version.clone().or(version_hint).or_else(|| rt::version_in_name(&name));
+    // A fill for a writable cache: what `xcodebuild` left hasn't been hashed yet.
+    let image = dir.join(&name);
+    let mut staged = Staged {
+        name: name.clone(),
+        bytes,
+        sha256: sha256.clone().unwrap_or_default(),
+        source,
+        version: version.clone(),
+        url: url.clone(),
+    };
+    if staged.sha256.is_empty() && matches!(ctx.cache, Some(Cache::Dir(_))) {
+        match rf::hash_file(&image, &call_canceled) {
+            Ok((_, d)) => staged.sha256 = d,
+            Err(e) => skipped.push(format!("cache fill: {e}")),
+        }
+    }
+    let filled = if staged.sha256.is_empty() { None } else { native::offer_to_cache(v, ctx.cache.as_ref(), item, &image, &staged) };
     // `version` is the runtime's (`27.2`), when known.
     let manifest = json!({
         "manifest_version": 1,
@@ -388,17 +544,38 @@ fn stage_one(v: &AppleChangeView, confirm: bool, rules: &Rules, inv: &Value, w: 
         "version": version,
         "dmg": name,
         "bytes": bytes,
+        "source": source,
+        "sha256": (!staged.sha256.is_empty()).then_some(&staged.sha256),
+        "url": url,
         "staged_at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
         "commands": ran,
     });
     if let Err(e) = std::fs::write(dir.join(rt::MANIFEST), manifest.to_string()) {
         return result(&id, "failed", json!({"reason": format!("writing the stage's manifest: {e}"), "revision": item.build}));
     }
+    let mut out = json!({"revision": item.build, "runtime_version": version, "dir": dir, "dmg": dir.join(&name), "bytes": bytes,
+                         "commands": ran, "source": source, "sha256": manifest["sha256"],
+                         "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")});
+    if !skipped.is_empty() {
+        out["native_skipped"] = json!(skipped);
+    }
+    if let Some(f) = filled {
+        out["cache_fill"] = f;
+    }
+    result(&id, "staged", out)
+}
+
+fn clear_dir(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::create_dir_all(dir);
+}
+
+fn canceled_stage(dir: &Path, item: &Item) -> Value {
+    let _ = std::fs::remove_dir_all(dir);
     result(
-        &id,
-        "staged",
-        json!({"revision": item.build, "runtime_version": version, "dir": dir, "dmg": dir.join(&name), "bytes": bytes, "commands": ran,
-               "next": format!("`tooling_apply` with platform ios and items [\"{id}\"] adds it")}),
+        &item.id(),
+        "canceled",
+        json!({"reason": "canceled while downloading; the partial download was removed", "revision": item.build}),
     )
 }
 

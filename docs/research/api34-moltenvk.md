@@ -7,9 +7,13 @@ Gboard blank on API 34 and 35. API 36 logs none of these errors. Issue #412.
 
 **Summary.** Every one of the failures is the same: the guest's ANGLE builds a pipeline whose
 vertex input format is a float format, while the shader reads that input as `uvec2`. Other
-drivers accept the pipeline and read the input as garbage; core Vulkan constrains the pairing at
-draw time (the vertex input interface rules, which `VK_EXT_legacy_vertex_attributes` relaxes), and
-this note hasn't checked which VUID applies. Metal refuses to compile it, so MoltenVK fails the
+drivers accept the pipeline and read the input as garbage. Core Vulkan forbids the pairing when
+the pipeline is created: VUID-VkGraphicsPipelineCreateInfo-Input-08733 requires an input
+variable's numeric type to match its attribute's format when the vertex input state is static, as
+it is here (MoltenVK fails the pipeline at creation). With dynamic vertex input the same rule is
+checked at draw time (VUID-vkCmdDraw-Input-08734), and only there does
+`VK_EXT_legacy_vertex_attributes` relax it, for 32-bit inputs. Read from the Vulkan refpages on
+2026-12-16. Metal refuses to compile it, so MoltenVK fails the
 pipeline and the draw is lost. No MoltenVK setting and no gfxstream feature changes that.
 KosmicKrisp, Mesa's Vulkan on Metal, which the SDK ships beside MoltenVK, compiles the same
 pipeline. So emu ran these guests on KosmicKrisp (#476). On API 34, though, KosmicKrisp leaves
@@ -178,7 +182,7 @@ The post-merge device check of #476 on main (`5736695`, M3 Max, macOS 26.6.2) ra
 | Check | API 34, KosmicKrisp | API 34, `=moltenvk` | API 35, KosmicKrisp | API 36, MoltenVK |
 | --- | --- | --- | --- | --- |
 | Boot log | `host Vulkan is KosmicKrisp`, `Graphics Adapter Vendor KosmicKrisp`, renderer init 479 ms, 0 `mvk-error`, no `kk_`/`mesa`/`VK_ERROR` | `[mvk-error] ... Render pipeline compile failed` (#412) | as intended | 0 `mvk-error`, 33 s fresh boot |
-| Home screen, guest `screencap` | 1 color, all white (3 of 3, two boots) | 212 colors | 29,240 colors | 28,885 colors |
+| Home screen, guest `screencap` | 1 color, all white (3 of 3, two boots) | 212 colors (one capture, not reproduced; see below) | 29,240 colors | 28,885 colors |
 | Home screen, `simee screenshot` | 1 color, all black | drawn | drawn | drawn |
 | Gboard up (`mInputShown=true`) | 1 color, all white | not measured | 145 colors, dominant share 0.52 | not measured |
 | #351 bench, 60 taps | 60 missed, 0 changed frames; guest kernel event to present median 25.07 ms, p99 81.61 ms | `no-boot` (second arm) | 60 of 60 seen, median 31.65 ms | not run |
@@ -190,7 +194,12 @@ again. API 35 stays on KosmicKrisp. `ANDROID_EMU_VK_ICD=kosmickrisp` still runs 
 for working on this. Google TV 34 and the Automotive and google-xr 34 images weren't checked.
 They draw their UI on the same stack, so they go back to MoltenVK with the phone.
 
-**Answered (#1240, by #1290): API 34 is unusable on every host driver, not only KosmicKrisp** (black on KosmicKrisp and lavapipe; on MoltenVK the 212-color capture above is the pipelines Metal refuses dropped, with the rest drawn). The
+**Answered (#1240, by #1290): API 34 is unusable on every host driver, not only KosmicKrisp** (black on KosmicKrisp, lavapipe and MoltenVK). The 212-color MoltenVK cell above is one capture
+from one boot on 2026-11-28, and this note took it as a home screen drawn minus the refused
+pipelines. No later boot reproduced it: from 2026-12-01 every MoltenVK capture on the same AVD is
+all zero bytes, as far back as builds from 2026-11-26 (see "2026-12-01" below), and against API
+35's 29,240 colors it was never a drawn home screen. Don't use it as evidence that MoltenVK drew
+this image. The
 cause is the image's guest ANGLE, a 2024 build (2.1.24303), not the host's Vulkan driver. #1290
 ran the checks this note had planned on an API 34 phone: KosmicKrisp, lavapipe, `EMU_RENDERER_GL=1`
 and google-xr's ANGLE keys are all black, while google-xr 34, whose 2026 ANGLE asks for
@@ -207,8 +216,8 @@ doesn't need.
 (Written before #1290: API 34 phones now take the GLES encoder, so the API 34 expectations below describe the MoltenVK path, reached with `EMU_GUEST_EGL=angle`.)
 
 After #495, steps 1 to 4 apply to API 35 only. On API 34, expect `Graphics Adapter Vendor`
-MoltenVK, no `host Vulkan is KosmicKrisp` line, the #412 `mvk-error` lines, and a home screen
-drawn (about 200 colors or more, against 1 on KosmicKrisp). Step 7's TV 34 now expects MoltenVK,
+MoltenVK, no `host Vulkan is KosmicKrisp` line, the #412 `mvk-error` lines, and a black home screen (the 212-color capture of #495 did not
+reproduce; see "2026-12-01" below). Step 7's TV 34 now expects MoltenVK,
 and step 9 on API 34 prints `gfxstream gets moltenvk`.
 
 

@@ -792,6 +792,8 @@ mod tests {
         let again = start(device, filters, "stock", clocks(0.0), Err("x".into()), || Err("not opened".into())).expect_err("refused");
         assert!(again.contains("already on"), "{again}");
         wait_for(device, 1);
+        // The reader thread may still be on the lines after the first interval: wait for all of them.
+        wait_until(device, |s| s["open"].as_u64() == Some(2) && s["unpaired_ends"].as_u64() == Some(1));
         let s = status(device);
         assert_eq!((s["intervals"].as_u64(), s["open"].as_u64(), s["unpaired_ends"].as_u64()), (Some(1), Some(2), Some(1)));
         wait_until(device, |s| s["series"]["written"] == json!(1));

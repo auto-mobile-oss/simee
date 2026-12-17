@@ -396,8 +396,10 @@ fn portrait_still_clips_to_the_portrait_screen() {
     // The same node in portrait is off the 1206 pixel wide screen.
     let button = boxed(Role::Button, "Done", "app/UIWindow[0]/list[0]/button[0]", (1800, 500, 600, 200), vec![]);
     let mut o = app(vec![button], false);
-    // A window with no bounds falls back to the display's box.
+    // A window with no bounds falls back to the display's box; nor has its list one (a list's box
+    // clips what it holds, #4190).
     o.windows[0].bounds = None;
+    o.windows[0].root.children[0].bounds = None;
     let id = crate::ios_wire::window_ids(&o)[0].1;
     let done = &o.windows[0].root.children[0].children[0];
     assert_eq!(press_point(&o, id, done, IPHONE_17, 0), Err(Blocked::OffScreen));
@@ -781,4 +783,44 @@ fn a_switch_under_an_empty_copy_of_its_cell_is_covered() {
     let target = &o.windows[0].root.children[0].children[0].children[0];
     let c = covered_by(press_point(&o, id, target, IPHONE_17, 0));
     assert_eq!(c.key.as_deref(), Some("app/UIWindow[0]/list[0]/button[1]"), "{c:?}");
+}
+
+/// The smoke pass's SmokeAI screen as the helper answers it (#4190, iPhone 17, iOS 27.2, points): a
+/// field and a Press button above a scroll view (y 280 to 780 points) dragged up 400 points, so
+/// rows 12 and 13 sit over the field and the button while the list clips them away, row 15
+/// straddles the list's top and row 16 is inside.
+fn smoke_list() -> Observation {
+    let el = |kind: i64, traits: u64, label: &str, frame: [f64; 4], children: Vec<Value>| json!({"type": kind, "traits": traits, "label": label, "frame": frame, "class": "UIView", "children": children});
+    let text = |label: &str, y: f64| el(48, 64, label, [20.0, y, 300.0, 36.0], vec![]);
+    let rows = vec![text("row 12", 163.67), text("row 13", 203.67), text("row 15", 263.67), text("row 16", 323.67)];
+    let content = vec![
+        el(49, 0, "", [20.0, 160.0, 350.0, 44.0], vec![]),
+        el(9, 1, "Press", [20.0, 220.0, 120.0, 44.0], vec![]),
+        el(46, 0, "", [0.0, 280.0, 400.0, 500.0], rows),
+    ];
+    let window = json!({"type": 2, "class": "UIWindow", "frame": [0.0, 0.0, 402.0, 874.0], "children": [el(0, 0, "", [0.0, 0.0, 402.0, 874.0], content)]});
+    let answer = json!({"t": "observe", "v": 1, "processes": [{"pid": 7, "bundle": "dev.simee.smoke.ai", "role": "app", "tree": {"type": 1, "frame": [0.0, 0.0, 402.0, 874.0], "children": [window]}}]});
+    let Reply::Observation(o) = crate::ios_ax::parse(answer.to_string().as_bytes(), IPHONE_17).expect("parses") else {
+        panic!("not an observation")
+    };
+    o
+}
+
+#[test]
+fn a_row_scrolled_out_of_its_list_neither_covers_nor_is_pressed() {
+    let o = smoke_list();
+    let (id, press) = find(&o, "UIWindow", &labeled(Role::Button, "Press"));
+    // Row 13 (y 611 to 719) is read over the button (y 660 to 792), but the list (from y 840) clips it.
+    let (x, y) = press_point(&o, id, press, IPHONE_17, 0).expect("the button shows");
+    assert!(press.bounds.expect("box").contains(x, y), "({x}, {y})");
+    let (_, row13) = find(&o, "UIWindow", &labeled(Role::Text, "row 13"));
+    assert!(!row13.visible);
+    assert_eq!(press_point(&o, id, row13, IPHONE_17, 0), Err(Blocked::OffScreen), "a hidden row isn't pressed");
+    // Row 15 (y 791 to 899) shows only below the list's top (840): pressed there.
+    let (_, row15) = find(&o, "UIWindow", &labeled(Role::Text, "row 15"));
+    assert!(row15.visible);
+    let (_, y) = press_point(&o, id, row15, IPHONE_17, 0).expect("its visible part");
+    assert!((840..899).contains(&y), "y {y} is below the list's top");
+    let (_, row16) = find(&o, "UIWindow", &labeled(Role::Text, "row 16"));
+    assert_eq!(press_point(&o, id, row16, IPHONE_17, 0), Ok(row16.bounds.expect("box").center()));
 }

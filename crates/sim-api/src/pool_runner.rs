@@ -513,7 +513,11 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             let mut settings = p.clone();
             if let Some(fields) = settings.as_object_mut() {
-                fields.remove("name");
+                // The name, and the `set` and `owner` the front ends add to every call (a device
+                // set and a lease owner, not pool settings); anything else unknown is the caller's mistake and `render` says so.
+                for injected in ["name", "set", "owner"] {
+                    fields.remove(injected);
+                }
             }
             set(&state, name, &settings)
         }
@@ -848,6 +852,43 @@ mod tests {
         assert!(pools(&mut t, &dir, Some("../x"), 0).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
+    /// `pool_set` through the method table, where the dispatcher adds its own parameters (#4185).
+    #[test]
+    fn pool_set_through_the_method_table_creates_a_pool_and_reaches_validation() {
+        let state = crate::isolate_for_tests();
+        let mut s = crate::methods::Session::default();
+        let name = format!("tbl{}", std::process::id());
+        // The CLI adds `set` (`""` by default) and `--owner` to every call (`with_set`,
+        // `with_owner`); they aren't pool settings.
+        let set = state.join("set");
+        std::fs::create_dir_all(&set).expect("a device set");
+        let base =
+            json!({"name": name, "set": set, "owner": "ci", "platform": "android", "candidates": ["a", "b"], "warm_min": 1, "max": 2});
+        for injected in [json!(""), json!(set)] {
+            let mut p = base.clone();
+            p["set"] = injected;
+            crate::methods::call(&mut s, "pool_set", &p).expect("pool_set");
+        }
+        let made = crate::methods::call(&mut s, "pool_set", &base).expect("pool_set");
+        assert_eq!(made["created"], false, "{made}");
+        assert!(pools_dir(&state).join(format!("{name}.json")).is_file());
+        let listed = crate::methods::call(&mut s, "pools", &json!({"name": name})).expect("pools");
+        assert_eq!(listed["pools"][0]["name"], json!(name), "{listed}");
+
+        let mut with = |k: &str, v: Value| {
+            let mut p = base.clone();
+            p[k] = v;
+            crate::methods::call(&mut s, "pool_set", &p).expect_err(k)
+        };
+        assert!(with("max", json!(0)).contains("below warm_min"));
+        assert!(with("candidates", json!(["a", "a"])).contains("listed twice"));
+        assert!(with("bogus", json!(1)).contains("no parameter `bogus`"));
+        let bad = json!({"name": "../x", "set": set, "platform": "android", "candidates": ["a"]});
+        crate::methods::call(&mut s, "pool_set", &bad).expect_err("bad name");
+
+        crate::methods::call(&mut s, "pool_delete", &json!({"name": name, "confirm": true})).expect("pool_delete");
+    }
+
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("simee-pool-{tag}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();

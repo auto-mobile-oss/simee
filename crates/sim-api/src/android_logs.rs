@@ -123,7 +123,7 @@ fn level(name: &str) -> Option<char> {
 /// stream, and its filters.
 pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let last = str_param(p, "last").unwrap_or("1m");
-    let window = window(last).ok_or_else(|| format!("last must be a count and a unit, <n>s, <n>m, <n>h or <n>d (not `{last}`)"))?;
+    let window = sim_core::input_check::last_window(last)?;
     if p.get("predicate").is_some_and(|v| !v.is_null()) {
         return Err("`predicate` is an iOS log predicate; an Android device's log has no predicate to filter by".into());
     }
@@ -149,19 +149,6 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
             .ok_or_else(|| format!("min_level must be verbose, debug, info, warn, error or fatal (or V, D, I, W, E, F; not `{l}`)"))?,
     };
     Ok(Options { last: window, lines, stream: opt_bool(p, "stream")?.unwrap_or(false), filters: Filters { app, tag, min_level } })
-}
-
-/// A `last` window: `<n>s`, `<n>m`, `<n>h` or `<n>d`, with `n` above 0.
-fn window(last: &str) -> Option<Duration> {
-    let unit = match last.chars().last()? {
-        's' => 1,
-        'm' => 60,
-        'h' => 3_600,
-        'd' => 86_400,
-        _ => return None,
-    };
-    let n: u64 = last[..last.len() - 1].parse().ok().filter(|&n| n > 0)?;
-    Some(Duration::from_secs(n.checked_mul(unit)?))
 }
 
 /// `logs` for the device `d`: the console's critical lines (at most a quarter of `lines`), then
@@ -947,13 +934,13 @@ fn read_log(reader: Box<dyn Read + Send>, tail: &SharedTail, clock: &(dyn Fn() -
 }
 
 /// The longest one `logs_watch` call waits.
-const WATCH_MAX_WAIT: Duration = Duration::from_secs(60);
+const WATCH_MAX_WAIT: Duration = crate::ios_logs::WATCH_MAX_WAIT;
 
 /// How often a waiting `logs_watch` reads logcat again.
 const WATCH_POLL: Duration = Duration::from_millis(500);
 
 /// The most lines one `logs_watch` answer holds; a full answer says `more`.
-const WATCH_LINES: usize = 2_000;
+const WATCH_LINES: usize = crate::ios_logs::WATCH_LINES;
 
 /// How many of the newest lines the first `logs_watch` call reads to find where the log stands.
 const WATCH_START: usize = 200;

@@ -95,7 +95,7 @@ final class GesturePerformerSymbolsUnavailableWiringTests: XCTestCase {
         // sent as hardware-keyboard HID that returns early, needing no focused field. Every
         // other key still takes the focus-guarded XCUITest path below.
         let simulatorGate = try XCTUnwrap(pressKey.range(of: "#if targetEnvironment(simulator)"))
-        let chordMatch = try XCTUnwrap(pressKey.range(of: "GesturePerformer.letterChordUsages("))
+        let chordMatch = try XCTUnwrap(pressKey.range(of: "GesturePerformer.hidKeyUsages("))
         let chordEnd = try XCTUnwrap(pressKey.range(of: "#endif", range: chordMatch.upperBound ..< pressKey.endIndex))
         let chordBlock = pressKey[simulatorGate.lowerBound ..< chordEnd.upperBound]
         XCTAssertTrue(chordBlock.contains("try await pressKeyboardChordViaHID(usages: usages, key: key)"))
