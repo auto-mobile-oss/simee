@@ -50,7 +50,7 @@ job = sys.argv[1]
 s = dict(l.rstrip("\n").split("=", 1) for l in open(sys.argv[2]) if "=" in l)
 t = s.get("tests", "")
 old = {  # the conditions the jobs carried while they needed `plan`
-    "linux": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
+    "linux": s["linux"] == "true", "linux-lint": s["linux"] == "true", "linux-tls-off": s["linux"] == "true", "linux-coverage": s["linux"] == "true",
     "ondevice-android": s["ondevice"] == "true", "kvm-arm64-smoke": s["arm64"] == "true",
     "mac-cross-lint": s["lint"] == "true" or s["desktop"] == "true",
     "wasm": t == "all" or " simee-core " in " %s " % t or " simee-body " in " %s " % t,
