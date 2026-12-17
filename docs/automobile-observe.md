@@ -24,16 +24,16 @@ storage, system and gesture. This table takes them in that order.
 
 | CtrlProxy capability | simee | Status |
 | --- | --- | --- |
-| Hierarchy (`request_hierarchy`) | `observe`: every window, focus and the display, from the `app_process` UiAutomation reader | planned, #2121 (reader #2104) |
-| Freshness (`request_hierarchy_if_stale`, `set_hierarchy_interval`, `hierarchy_update` pushes) | `watch`: a long poll on a cursor that answers debounced diffs | planned, #2121 |
-| Hit test (`request_hit_test`) | `a11y_element` answers from a `uiautomator` dump; on an observe frame the client walks the bounds itself | today (`a11y_element`); planned on the reader, #2121 |
-| Current focus and traversal order (`get_current_focus`, `get_traversal_order`) | the frame's `focus` and each node's `order` | planned, #2121 |
-| Accessibility audit | `contrast_check` judges contrast from pixels; a node-level audit reads the observe frame | today (`contrast_check`); node audit planned, #2121 |
+| Hierarchy (`request_hierarchy`) | `observe`: every window, focus and the display, from the `app_process` UiAutomation reader | today (#2121, reader #2104) |
+| Freshness (`request_hierarchy_if_stale`, `set_hierarchy_interval`, `hierarchy_update` pushes) | `watch`: a long poll on a cursor that answers debounced diffs | today (#2121) |
+| Hit test (`request_hit_test`) | `a11y_element` answers from a `uiautomator` dump; on an observe frame the client walks the bounds itself | today (`a11y_element`; on an observe frame the client walks the bounds) |
+| Current focus and traversal order (`get_current_focus`, `get_traversal_order`) | the frame's `focus` and each node's `order` | today (#2121) |
+| Accessibility audit | `contrast_check` judges contrast from pixels; `a11y_audit` is the node-level audit | today (`contrast_check`; `a11y_audit` runs WCAG rules over the tree) |
 | Screenshots (`request_screenshot`) | `screenshot`: emu's framebuffer, read on the host, no call into the device | today |
 | Gestures (tap, swipe, two-finger swipe, drag, pinch, gesture start/move/end) | `tap`, `swipe`, `scroll`, `pinch`, `multi_touch`, `drag_path`, `drag_and_drop`, and `touch` for one raw sample at a time | today |
-| Node actions (`request_action`: click, long click, scroll, focus, set text, copy, paste, ...) | `act {device, window, key, action, args}` | planned, #2115 |
-| Global actions (`request_global_action`: back, home, recents, notifications) | `global_action`; `button` already presses back and home as keys | planned, #2115 (`button` today) |
-| Text entry (`request_set_text`, `request_insert_text`) | `type` (keys or paste), `key`, `select`; `act` with `set_text` | today (`type`); `set_text` planned, #2115 |
+| Node actions (`request_action`: click, long click, scroll, focus, set text, copy, paste, ...) | `act {device, window, key, action, args}` | today (#2115) |
+| Global actions (`request_global_action`: back, home, recents, notifications) | `global_action`; `button` already presses back and home as keys | today (#2429, #2115) |
+| Text entry (`request_set_text`, `request_insert_text`) | `type` (keys or paste), `key`, `select`; `act` with `set_text` | today (`type`; `act` with `set_text`, #2115) |
 | Clipboard (`request_clipboard`) | `clipboard_get`, `clipboard_set`: emu's clipboard pipe | today |
 | Rotate, shake, location, fingerprint | `rotate`, `shake`, `location` and `location_route`, `biometric`: emu's console (`console` sends any other console command) | today |
 | Settings (`request_settings_get`, `put`, `list`) | `exec` running `settings`; `accessibility`, `locale`, `display_density` and `appearance` for the common ones | today (no dedicated settings method) |
