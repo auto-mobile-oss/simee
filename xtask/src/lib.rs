@@ -840,10 +840,11 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
         }
     }
     let cpus = std::thread::available_parallelism().map_or(2, std::num::NonZero::get);
+    let all_tests = std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0");
     let outcomes = lanes::schedule(
         steps,
         lanes::light_workers(cpus),
-        &|step: &Step| match scoped_tests(step, scope.get()) {
+        &|step: &Step| match scoped_tests(step, scope.get(), all_tests) {
             Some(narrowed) => run_step(root, &narrowed),
             None => run_step(root, step),
         },
@@ -886,9 +887,9 @@ fn execute(root: &Path, steps: &[Planned], scope: &lanes::LazyScope<impl Fn() ->
 
 /// The tests step narrowed to the crates `ci-scope.py` says the change reaches, or `None` to run
 /// it as planned: not a scoped (`Mode::Changed`) run, no list (`all`, empty, unparsable), or
-/// `SIMEE_CHECK_ALL_TESTS` set. CI's `linux` job keeps testing the whole workspace.
-fn scoped_tests(step: &Step, scope: &lanes::Scope) -> Option<Step> {
-    if step.label != "tests" || step.gate.is_none() || std::env::var_os(lanes::ALL_TESTS_VAR).is_some_and(|v| !v.is_empty() && v != "0") {
+/// `all_tests` (`SIMEE_CHECK_ALL_TESTS` set, read once by the caller). CI's `linux` job keeps testing the whole workspace.
+fn scoped_tests(step: &Step, scope: &lanes::Scope, all_tests: bool) -> Option<Step> {
+    if step.label != "tests" || step.gate.is_none() || all_tests {
         return None;
     }
     // A Linux host's list also keeps the crates only Linux builds; a Mac's is `tests=`.
@@ -1605,7 +1606,7 @@ mod tests {
         let step = scoped_tests_step();
         let run = |line: &str| {
             let scope = lanes::Scope::parse(&format!("linux=true\nlint=true\n{line}\n")).expect("scope");
-            scoped_tests(&step, &scope).map(|s| s.args)
+            scoped_tests(&step, &scope, false).map(|s| s.args)
         };
         let has = |args: &Option<Vec<String>>, a: &str| args.as_ref().is_some_and(|v| v.iter().any(|x| x == a));
         // crates/sim-prototype/src/contract.rs
@@ -1633,26 +1634,32 @@ mod tests {
     fn a_mac_reads_tests_and_a_linux_host_reads_tests_linux() {
         let scope = lanes::Scope::parse("linux=true\nlint=true\ntests=a\ntests_linux=all\n").expect("scope");
         let linux_step = scoped_tests_step();
-        assert!(scoped_tests(&linux_step, &scope).is_none());
+        assert!(scoped_tests(&linux_step, &scope, false).is_none());
         let mac_step = Step { gate: Some(lanes::Gate::Lint), ..linux_step };
-        assert!(scoped_tests(&mac_step, &scope).is_some_and(|s| s.args.iter().any(|a| a == "a")));
+        assert!(scoped_tests(&mac_step, &scope, false).is_some_and(|s| s.args.iter().any(|a| a == "a")));
     }
 
     #[test]
     fn only_a_scoped_tests_step_is_narrowed() {
         let scope = lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope");
         let step = scoped_tests_step();
-        assert!(scoped_tests(&step, &scope).is_some());
+        assert!(scoped_tests(&step, &scope, false).is_some());
         // `--all` plans no gate, and runs everything.
         let all = plan(Mode::All, &linux(), &all_tools(), &[]);
         let all_step = all.iter().find_map(|p| match p {
             Planned::Run(s) if s.label == "tests" => Some(s),
             _ => None,
         });
-        assert!(all_step.is_some_and(|s| scoped_tests(s, &scope).is_none()));
+        assert!(all_step.is_some_and(|s| scoped_tests(s, &scope, false).is_none()));
         // Another step's `--workspace` is none of this function's business.
         let clippy = Step { label: "clippy".into(), ..step };
-        assert!(scoped_tests(&clippy, &scope).is_none());
+        assert!(scoped_tests(&clippy, &scope, false).is_none());
+    }
+
+    #[test]
+    fn all_tests_runs_the_step_as_planned() {
+        let scope = lanes::Scope::parse("linux=true\nlint=true\ntests_linux=simee-prototype\n").expect("scope");
+        assert!(scoped_tests(&scoped_tests_step(), &scope, true).is_none());
     }
 
     #[test]
