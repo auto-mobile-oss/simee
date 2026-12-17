@@ -27,7 +27,7 @@ pub fn usage() -> String {
      check            what the change needs (the pre-push hook runs this)\n  \
      check --quick    linters, fmt, host clippy and tests only\n  \
      check --all      every step, whatever changed\n  \
-     docs             rewrite the generated blocks of docs/api.md and docs/mcp.md, and the clients' method file and wrappers, from the method table\n{}",
+     docs             rewrite the generated docs (docs/api/methods/, a block of docs/mcp.md), and the clients' method file and wrappers, from the method table\n{}",
         desktop_app::USAGE
     )
 }
@@ -57,7 +57,7 @@ pub fn docs_command() -> (&'static str, Vec<&'static str>) {
 }
 
 /// The generated doc files `cargo xtask docs` may rewrite, under the repository root.
-const DOC_FILES: [&str; 4] = ["docs/api.md", "docs/mcp.md", "clients/methods.json", "clients/python/src/simee/_methods.py"];
+const DOC_FILES: [&str; 4] = ["docs/api/methods", "docs/mcp.md", "clients/methods.json", "clients/python/src/simee/_methods.py"];
 
 /// The environment the generator test runs with: bless mode, and the checkout to write into. The
 /// test's own `CARGO_MANIFEST_DIR` is a path baked in when it was built, which a moved or reused
@@ -77,8 +77,19 @@ pub fn changed_docs<'a>(before: &[Option<String>], after: &[Option<String>], nam
     names.iter().zip(before.iter().zip(after)).filter(|(_, (b, a))| b != a).map(|(n, _)| *n).collect()
 }
 
+/// What a generated path holds: a file's text, or for a directory every file's name and text in
+/// name order (so a page added, removed or changed shows as a change).
+fn read_doc(path: &Path) -> Option<String> {
+    if !path.is_dir() {
+        return std::fs::read_to_string(path).ok();
+    }
+    let mut names: Vec<_> = std::fs::read_dir(path).ok()?.flatten().map(|e| e.path()).collect();
+    names.sort();
+    Some(names.iter().map(|p| format!("{}\n{}", p.display(), std::fs::read_to_string(p).unwrap_or_default())).collect())
+}
+
 fn read_docs(root: &Path) -> Vec<Option<String>> {
-    DOC_FILES.iter().map(|f| std::fs::read_to_string(root.join(f)).ok()).collect()
+    DOC_FILES.iter().map(|f| read_doc(&root.join(f))).collect()
 }
 
 fn regenerate_docs(root: &Path) -> Result<(), Failure> {
@@ -95,8 +106,8 @@ fn regenerate_docs(root: &Path) -> Result<(), Failure> {
         return Err(Failure::Check);
     }
     match changed_docs(&before, &read_docs(root), &DOC_FILES).as_slice() {
-        [] => println!("docs/api.md, docs/mcp.md and clients/: generated files are current"),
-        files => println!("rewrote the generated blocks in {}", files.join(", ")),
+        [] => println!("docs/api/methods/, docs/mcp.md and clients/: generated files are current"),
+        files => println!("rewrote the generated docs in {}", files.join(", ")),
     }
     Ok(())
 }

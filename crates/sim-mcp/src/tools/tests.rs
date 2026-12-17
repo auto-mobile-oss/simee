@@ -510,7 +510,12 @@ fn the_docs_name_every_tool_and_resource() {
     let docs = std::fs::read_to_string(root.join("docs/mcp.md")).expect("docs/mcp.md");
     for tool in all() {
         let name = tool["name"].as_str().expect("name");
-        assert!(docs.contains(&format!("`{name}`")), "docs/mcp.md doesn't name the tool `{name}`: add it to the tool table");
+        // A method's page (docs/api/methods/, generated) names its tool; the view is no method.
+        let paged = root.join("docs/api/methods").join(format!("{name}.md")).is_file();
+        assert!(
+            paged || docs.contains(&format!("`{name}`")),
+            "docs/mcp.md doesn't name the tool `{name}` and it has no page: run `cargo xtask docs`, or name it in the tool table"
+        );
     }
     for uri in
         [crate::resources::DEVICES, crate::resources::RUNTIMES, crate::resources::DEVICE_TYPES, crate::resources::FORM_FACTORS, app::URI]
@@ -526,8 +531,10 @@ fn the_docs_name_every_tool_and_resource() {
     {
         assert!(docs.contains(&format!("`{uri}`")), "docs/mcp.md doesn't name the resource `{uri}`");
     }
+    // The tools that run as tasks say so on their pages.
     for method in LONG_RUNNING {
-        assert!(docs.contains(&format!("`{method}`")), "{method}");
+        let page = std::fs::read_to_string(root.join("docs/api/methods").join(format!("{method}.md"))).unwrap_or_default();
+        assert!(page.contains("**MCP task:** yes"), "docs/api/methods/{method}.md doesn't say it runs as a task: run `cargo xtask docs`");
     }
     // Each toolset, and the default one's tools.
     for name in Toolsets::names().split(", ") {
