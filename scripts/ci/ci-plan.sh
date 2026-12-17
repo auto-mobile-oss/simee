@@ -36,7 +36,7 @@ filtered() {
 
 add runner-scope true "no if: it always runs"
 add mac-route true "no if: it always runs"
-for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint wasm; do
+for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.
   filtered "$j" "the job runs; its steps read job-scope.sh"
 done

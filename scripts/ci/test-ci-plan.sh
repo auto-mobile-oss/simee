@@ -102,7 +102,7 @@ has() {
   grep -qF -- "$2" <<<"$b"
 }
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
-for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
+for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
   # shellcheck disable=SC2059
   check "$j's if: has the dispatch filter" "$(has "$j" "$(printf "$filter" "$j")" && echo ok || echo missing)"
 done
