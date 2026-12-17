@@ -1275,6 +1275,17 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             steps: [{index: number, tool: string, status: string, attempts: number, error?: string, skip_reason?: string}]}}]}"#,
     ),
     (
+        "plan_suite",
+        r#"{suite: string, device: string, dir: string, status: "passed"|"failed", total: number, passed: number, skipped: number, failed: number,
+            errors: number, canceled: number, interrupted: number, not_run: number, started_ms: number, duration_ms: number, reruns: [string],
+            report: string, results: [{index: number, plan: string, path: string, name?: string, run?: string,
+            status: "passed"|"skipped"|"failed"|"canceled"|"interrupted"|"error"|"not_run", duration_ms?: number, record?: string, error?: string, rerun?: string}]}"#,
+    ),
+    (
+        "plan_list",
+        r#"{dir: string, count: number, plans: [{plan: string, path: string, name?: string, steps?: number, error?: string}]}"#,
+    ),
+    (
         "plan_status",
         r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string,
             started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,

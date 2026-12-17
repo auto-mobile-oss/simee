@@ -33,6 +33,49 @@ simee plan-cancel <run>
   `hold_ms`. Until `plan_run` drives more than one device (below), a section with a `deviceCount`
   above 1 times out there.
 
+## A folder of plans, for CI (#4118)
+
+`plan_suite` runs every plan in a directory on one device, in the order of their paths, and answers
+one report. `plan_list` names what it would run. Over the CLI, `plan-run` given a directory is the
+suite:
+
+```
+simee plan-list plans/ --recursive
+simee plan-run emulator-5554 plans/ --recursive --filter smoke --report plan-report.jsonl
+```
+
+- `.yaml` and `.yml` files count; a name starting with `_` or `.` is a fragment for `include:` and
+  is left out. `recursive` reads the subdirectories; `filter` keeps the paths containing its text.
+  A directory with no plan, or none matching, is refused: an empty suite is not a pass.
+- Each plan is a `plan_run` named `<suite>_<nnn>` (`suite` names it), so its record and failure
+  captures are where `plan_status` reads them. `params` and `screenshots` go to every plan.
+- A failing plan doesn't stop the rest; `fail_fast` stops at the first one and the others are
+  `not_run`. A plan that can't be read or mapped is an `error`; a canceled plan stops the suite.
+- Each result has the plan's path, `name`, `status` (`passed`, `skipped`, `failed`, `canceled`,
+  `interrupted`, `error`, `not_run`), `duration_ms` and `record` (the path of its `record.json`).
+- The report is the call's answer, and is kept as `report.json` and `report.jsonl` (a line per plan
+  and a last `summary` line) under `<state dir>/broker/plan-suites/<suite>/`; `--report <file>`
+  writes the lines where CI keeps its artifacts.
+- The exit code is 0 when every plan passed or was skipped (a plan whose `requires:` the device
+  doesn't meet), 1 when any plan failed, errored, was canceled or was left out. Stderr has the
+  command that reruns each plan that didn't pass, with its `secretParameters` left out.
+
+A CI job (a macOS runner with an emulator or simulator booted):
+
+```yaml
+- name: Run the plans
+  run: simee plan-run "$DEVICE" plans/ --recursive --report plan-report.jsonl
+- name: Keep the report
+  if: always()
+  uses: actions/upload-artifact@v4
+  with:
+    name: plan-report
+    path: plan-report.jsonl
+```
+
+A failure prints, for example, `rerun: simee plan-run emulator-5554 /work/plans/login.yaml`, to
+paste on a laptop. Not yet: plans running in parallel on several devices.
+
 ## Conditions, included plans and requirements (#4117)
 
 Three keys let one plan cover a phone and a tablet and keep its login steps in one place. `sim-plan`

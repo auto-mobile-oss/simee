@@ -674,6 +674,18 @@ class Methods:
         params.update(extra)
         return self.call("plan_run", {k: v for k, v in params.items() if v is not None})
 
+    def plan_suite(self, *, device: str, dir: str, fail_fast: Optional[bool] = None, filter: Optional[str] = None, owner: Optional[str] = None, params: Optional[Dict[str, Any]] = None, platform: Optional[Literal["ios", "android"]] = None, recursive: Optional[bool] = None, report: Optional[str] = None, screenshots: Optional[Literal["on_failure", "never"]] = None, suite: Optional[str] = None, **extra: Any) -> Any:
+        """Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params` and `screenshots` go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, error?, rerun?}]}: `rerun` is the `simee plan-run` command for a plan that didn't pass, its `secretParameters` left out, and `error` is a plan that could not be read. The report is also written as JSON lines (a line per plan, then the summary) to `report`, an absolute path, and under `<state dir>/broker/plan-suites/<suite>/`. Blocks until the suite ends Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "dir": dir, "fail_fast": fail_fast, "filter": filter, "owner": owner, "params": params, "platform": platform, "recursive": recursive, "report": report, "screenshots": screenshots, "suite": suite}
+        params.update(extra)
+        return self.call("plan_suite", {k: v for k, v in params.items() if v is not None})
+
+    def plan_list(self, *, dir: str, filter: Optional[str] = None, recursive: Optional[bool] = None, **extra: Any) -> Any:
+        """The plans `plan_suite` would run in a directory, in its order (#4118): {dir, count, plans: [{plan, path, name?, steps?, error?}]}, `error` for a file that does not read as a plan. Runs nothing. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"dir": dir, "filter": filter, "recursive": recursive}
+        params.update(extra)
+        return self.call("plan_list", {k: v for k, v in params.items() if v is not None})
+
     def plan_status(self, *, run: str, **extra: Any) -> Any:
         """The record of a plan run (#3339): its status (`running`, `passed`, `failed`, `canceled` or `interrupted`) and its steps. A run whose process is gone reads as `interrupted` and is never resumed. An unknown run is refused. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"run": run}
@@ -2065,6 +2077,8 @@ METHOD_NAMES = (
     "screen_compare",
     "gym_check",
     "plan_run",
+    "plan_suite",
+    "plan_list",
     "plan_status",
     "plan_cancel",
     "sdk_capabilities",
