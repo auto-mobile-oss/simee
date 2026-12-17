@@ -1670,9 +1670,11 @@ again.
   run on main, which is hosted, runs those tests.
 - **The machines.** The `simee-runners` app (in `iad`, beside grotz) has 4 `performance-8x`
   machines with a 150 GB volume each. The image is `ci/fly-runner/`: Ubuntu 24.04, the Actions
-  runner (pinned by version and SHA-256), rustup, mold, nasm, ffmpeg, clang and build-essential.
+  runner (pinned by version and SHA-256), rustup, mold, nasm, ffmpeg, clang and build-essential. Jobs
+  run as the `runner` user (uid 1001, passwordless sudo), as on GitHub's hosted runners, because
+  tests that check file permissions pass as root.
 - **Idle stops and starts.** A machine stops itself after 10 minutes with no job
-  (`ci/fly-runner/entrypoint.sh`), and Fly bills a stopped machine only for its volume.
+  (`ci/fly-runner/runner.sh`), and Fly bills a stopped machine only for its volume.
   `runner-scope` starts the stopped machines through the Machines API on every pull request run,
   with the `FLY_RUNNERS_TOKEN` secret, a deploy token scoped to the app. Without that secret, the
   machines run with `IDLE_SECONDS=0` and never stop. Before

@@ -24,7 +24,12 @@ RUN mkdir -p /opt/runner && cd /opt/runner \
  && tar xzf runner.tgz && rm runner.tgz \
  && echo "${RUNNER_VERSION}" > /opt/runner/VERSION
 
-COPY entrypoint.sh job-started.sh job-completed.sh /opt/simee/
+# Jobs run as `runner` (uid 1001, passwordless sudo), as on GitHub's hosted runners: tests that
+# check permissions pass as root when they should fail.
+RUN useradd --create-home --uid 1001 --shell /bin/bash runner \
+ && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner && chmod 440 /etc/sudoers.d/runner
+
+COPY entrypoint.sh runner.sh job-started.sh job-completed.sh /opt/simee/
 RUN chmod +x /opt/simee/*.sh
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/simee/entrypoint.sh"]
