@@ -28,6 +28,7 @@ pub struct StorageArgs {
     /// List without measuring sizes: no directory is walked, so it answers at once.
     #[arg(long)]
     pub no_sizes: bool,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
 }
@@ -75,6 +76,7 @@ pub struct ReclaimArgs {
     /// Answer the prompt: a person already agreed.
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
     /// Set by `main`: this command's `--set ''` overrides an environment that names a set, so a
@@ -104,6 +106,7 @@ pub struct MarkArgs {
     /// Tag who created them (`test`, `lane`); an empty value clears the tag.
     #[arg(long)]
     pub created_by: Option<String>,
+    /// Print the result as one JSON document.
     #[arg(long)]
     pub json: bool,
 }
