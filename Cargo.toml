@@ -90,6 +90,13 @@ fancy-regex = { version = "0.16", default-features = false, features = ["std", "
 # Property tests (sim-prototype): no shrinking forks or persistence, so they run anywhere.
 proptest = { version = "1", default-features = false, features = ["std"] }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# Feature pins (sim-core): crates no workspace code names, whose feature set differs between the
+# commands CI runs in turn, so the next command rebuilt them and everything above them (#4293).
+# `num-traits/i128` is turned on by the codec crates behind simee's `hevc`/`vp9`/`av1`, and `regex-syntax`
+# gets its default features from proptest, a dev-dependency that doc and `-p` builds don't select.
+# scripts/check-feature-unification.py fails when another case appears.
+num-traits = { version = "0.2", default-features = false, features = ["i128"] }
+regex-syntax = "0.8"
 serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 thiserror = "2"
 crc32fast = { version = "1", default-features = false, features = ["std"] }

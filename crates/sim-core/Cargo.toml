@@ -41,6 +41,10 @@ roxmltree.workspace = true
 unicode-segmentation.workspace = true
 # `logview`: the Logs pane's find and highlight rules.
 regex.workspace = true
+# Feature pins, unused here (#4293): every command builds these two with the features the codec crates and
+# proptest turn on elsewhere, so clippy, doc and the tests share their units. See the root Cargo.toml.
+num-traits.workspace = true
+regex-syntax.workspace = true
 # `gym::task`: task files are YAML, parsed with the position of each node.
 serde-saphyr.workspace = true
 # `perf::budget`: budget documents written in TOML.
