@@ -41,6 +41,8 @@ use serde_json::{Value, json};
 
 use crate::backend::Backend;
 use crate::rpc::{self, INVALID_REQUEST, Incoming, LEGACY, META_SUBSCRIPTION, MODERN, PARSE_ERROR};
+use crate::safety::Safety;
+use crate::scope::{self, Scope, Scopes, Scoping};
 use crate::server::{Server, Timing};
 use crate::tasks::Sink;
 use crate::tools::Toolsets;
@@ -138,6 +140,9 @@ pub struct Config {
     /// Bearer tokens, one per line (default: [`default_token_file`], created if missing). Every
     /// request must carry one unless [`Config::no_auth`].
     pub token_file: Option<PathBuf>,
+    /// Where `session_open`'s scoped tokens' files go (default: `mcp-sessions` in the state
+    /// directory; `None` there too means no scoped tokens).
+    pub scope_dir: Option<PathBuf>,
     /// Serve without authentication: refused unless the bind is loopback. Any local user or
     /// process (and anything a reverse proxy on this host forwards) can then drive the devices.
     pub no_auth: bool,
@@ -164,7 +169,7 @@ pub struct Config {
 pub(crate) struct Clock(Arc<AtomicU64>);
 
 impl Clock {
-    fn now(&self) -> Instant {
+    pub(crate) fn now(&self) -> Instant {
         Instant::now() + Duration::from_millis(self.0.load(Ordering::SeqCst))
     }
 
@@ -180,6 +185,7 @@ impl Config {
             addr,
             last_port: addr.port(),
             token_file: None,
+            scope_dir: None,
             no_auth: false,
             insecure_remote: false,
             tls: None,
@@ -313,7 +319,19 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
     let addr = listener.local_addr()?;
     let router = Arc::new(Router::default());
     let viewer = Viewer::new(stream_origin(addr, tls.is_some()));
-    let viewer = Arc::new(if tokens.is_some() || oauth.is_some() { viewer.authenticated() } else { viewer });
+    let authenticated = tokens.is_some() || oauth.is_some();
+    let viewer = Arc::new(if authenticated { viewer.authenticated() } else { viewer });
+    // `session_open`'s `mcp` mints a scoped token and `session_close` revokes it, in front of the real backend.
+    let scopes = Arc::new(Scopes::default());
+    let backend: Arc<dyn Backend> = Arc::new(Scoping {
+        inner: backend,
+        scopes: scopes.clone(),
+        base: Safety::shared(),
+        url: format!("{}{ENDPOINT}", stream_origin(addr, tls.is_some())),
+        dir: config.scope_dir.clone().or_else(|| state_dir().map(|d| d.join(scope::DIR))),
+        authenticated,
+        clock: config.clock.clone(),
+    });
     let stateless = Server::with_timing(backend.clone(), sink(router.clone(), None), config.timing, config.toolsets.clone())
         .with_viewer(viewer.clone());
     let shared = Arc::new(Shared {
@@ -322,6 +340,7 @@ pub fn start(backend: Arc<dyn Backend>, config: Config) -> io::Result<Running> {
         loopback: addr.ip().is_loopback(),
         config,
         tokens,
+        scopes,
         oauth,
         tls,
         router,
@@ -497,7 +516,7 @@ fn euid() -> u32 {
 
 /// Makes the token file's directory if it is missing (0700), and refuses one that another user
 /// owns or that others can write: they could plant a token file of their own, or a link.
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     if !dir.exists() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -696,12 +715,12 @@ impl Tokens {
     }
 }
 
-fn bearer(header: &str) -> Option<&str> {
+pub(crate) fn bearer(header: &str) -> Option<&str> {
     let (scheme, token) = header.trim().split_once(' ')?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim()).filter(|t| !t.is_empty())
 }
 
-fn same(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -1011,6 +1030,8 @@ struct Session {
     cancels: Mutex<HashMap<String, String>>,
     /// The token that opened it (`None` without authentication): only that token can use it.
     owner: Option<String>,
+    /// The scope of the scoped token that opened it: the session ends with the token.
+    scope: Option<Arc<Scope>>,
 }
 
 impl Session {
@@ -1020,6 +1041,9 @@ impl Session {
 
     /// No request running, and none for `idle`.
     fn expired(&self, idle: Duration) -> bool {
+        if self.scope.as_ref().is_some_and(|s| s.ended(self.clock.now())) {
+            return true;
+        }
         self.requests.load(Ordering::SeqCst) == 0 && self.clock.now().saturating_duration_since(*lock(&self.last_used)) >= idle
     }
 
@@ -1063,6 +1087,8 @@ struct Shared {
     /// Whether the bind is loopback, so `Host` must be too.
     loopback: bool,
     tokens: Option<Tokens>,
+    /// The tokens `session_open` minted for one device each ([`crate::scope`]).
+    scopes: Arc<Scopes>,
     /// OAuth access tokens, when configured.
     oauth: Option<oauth::Validator>,
     /// The TLS configuration, when the server speaks TLS.
@@ -1078,14 +1104,30 @@ struct Shared {
 }
 
 impl Shared {
-    /// Who an `Authorization` header names, if it is a token of the file or a valid access token.
-    fn authenticate(&self, authorization: Option<&str>) -> Result<String, oauth::Refusal> {
+    /// Who an `Authorization` header names, if it is a token of the file or a valid access token,
+    /// or a live scoped token (then with its scope, which is all it may do).
+    fn authenticate(&self, authorization: Option<&str>) -> Result<(String, Option<Arc<Scope>>), oauth::Refusal> {
+        if let Some(scope) = self.scopes.check(authorization, self.config.clock.now()) {
+            return Ok((scope.token().to_owned(), Some(scope)));
+        }
         let by_token = self.tokens.as_ref().and_then(|t| t.check(authorization));
         match (by_token, &self.oauth) {
-            (Some(token), _) => Ok(token),
-            (None, Some(oauth)) => oauth.check(authorization).map(|grant| grant.principal),
+            (Some(token), _) => Ok((token, None)),
+            (None, Some(oauth)) => oauth.check(authorization).map(|grant| (grant.principal, None)),
             (None, None) => Err(oauth::Refusal::Missing),
         }
+    }
+
+    /// The server for a scoped token's requests that name no session.
+    fn scoped_stateless(&self, scope: &Arc<Scope>) -> Server {
+        Server::with_safety(
+            self.backend.clone(),
+            sink(self.router.clone(), None),
+            self.config.timing,
+            self.config.toolsets.clone(),
+            scope.safety().clone(),
+        )
+        .with_viewer(self.viewer.clone())
     }
 
     /// The sessions that haven't expired (expired ones are only dropped when looked up or when
@@ -1124,7 +1166,7 @@ impl Shared {
     /// A new session for `principal`, if there is room: expired sessions are closed, then, if the
     /// table is still full, `principal`'s own least recently used one with no request running.
     /// Another token's sessions are never closed to make room.
-    fn open_session(&self, principal: Option<&str>) -> io::Result<Option<(String, Arc<Session>)>> {
+    fn open_session(&self, principal: Option<&str>, scope: Option<&Arc<Scope>>) -> io::Result<Option<(String, Arc<Session>)>> {
         let id = random_hex(16)?;
         let limits = &self.config.limits;
         let mut sessions = lock(&self.sessions);
@@ -1147,11 +1189,12 @@ impl Shared {
             }
         }
         let standalone: Arc<Standalone> = Arc::default();
-        let server = Server::with_timing(
+        let server = Server::with_safety(
             self.backend.clone(),
             sink(self.router.clone(), Some(standalone.clone())),
             self.config.timing,
             self.config.toolsets.clone(),
+            scope.map_or_else(Safety::shared, |s| s.safety().clone()),
         )
         .with_viewer(self.viewer.clone());
         let session = Arc::new(Session {
@@ -1162,6 +1205,7 @@ impl Shared {
             requests: AtomicUsize::new(0),
             cancels: Mutex::default(),
             owner: principal.map(str::to_owned),
+            scope: scope.cloned(),
         });
         sessions.insert(id.clone(), session.clone());
         Ok(Some((id, session)))
@@ -1610,7 +1654,7 @@ fn connection(shared: &Arc<Shared>, slot: &mut Slot, stream: TcpStream, accepted
                 break;
             }
         };
-        let keep = Exchange { shared, slot, reader: &mut reader, head: &head, principal: None }.serve() && head.keep_alive();
+        let keep = Exchange { shared, slot, reader: &mut reader, head: &head, principal: None, scope: None }.serve() && head.keep_alive();
         if !keep || shared.stopping.load(Ordering::SeqCst) {
             break;
         }
@@ -1627,6 +1671,8 @@ struct Exchange<'a> {
     head: &'a Head,
     /// The token the request carried (`None` without authentication).
     principal: Option<String>,
+    /// The scope, when the token is a scoped one: the server it gets is its own.
+    scope: Option<Arc<Scope>>,
 }
 
 /// How a request says its body is framed.
@@ -1711,8 +1757,9 @@ impl Exchange<'_> {
         if self.shared.tokens.is_some() || self.shared.oauth.is_some() {
             let authorization = head.header("authorization");
             match self.shared.authenticate(authorization) {
-                Ok(principal) => {
+                Ok((principal, scope)) => {
                     self.principal = Some(principal);
+                    self.scope = scope;
                     self.slot.release_peer();
                 }
                 Err(refusal) => {
@@ -1908,7 +1955,7 @@ impl Exchange<'_> {
                     return self.fail(404, INVALID_REQUEST, "no such session (it ended or expired): open a new one with initialize", &[]);
                 }
             },
-            None if is_request && method == "initialize" => match self.shared.open_session(principal) {
+            None if is_request && method == "initialize" => match self.shared.open_session(principal, self.scope.as_ref()) {
                 Ok(Some((id, session))) => {
                     created = Some(id);
                     Some(session)
@@ -1926,7 +1973,12 @@ impl Exchange<'_> {
                 return self.fail(400, INVALID_REQUEST, &message, &[]);
             }
         };
-        let server = session.as_ref().map_or(&self.shared.stateless, |s| &s.server).clone();
+        let server = match (&session, &self.scope) {
+            (Some(s), _) => s.server.clone(),
+            // A scoped token is never served by the stateless server, which has the server's own rules.
+            (None, Some(scope)) => scope.stateless(|| self.shared.scoped_stateless(scope)).clone(),
+            (None, None) => self.shared.stateless.clone(),
+        };
         match incoming {
             Incoming::Notification { method, mut params } => {
                 if method == "notifications/cancelled" {

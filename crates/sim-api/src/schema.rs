@@ -256,6 +256,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // session_open, session_close, sessions (#3434): the requirement, the lease's seconds, a session's id, closed ones too.
         "requirements" if method == "session_open" => Obj,
         "ttl_s" if method == "session_open" => Int,
+        // session_open's scoped MCP endpoint (#4282): {toolsets?, tools_disabled?}, served by `simee mcp --http`.
+        "mcp" if method == "session_open" => Obj,
         // session_open's hosted device (#4122): the provider's name in providers.json.
         "provider" if method == "session_open" => Str,
         "session" if method == "session_close" => Str,

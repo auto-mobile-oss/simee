@@ -267,6 +267,12 @@ pub(crate) fn open(t: &mut dyn Methods, state: &Path, p: &Value, now_ms: u64) ->
 fn open_with(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers, p: &Value, now_ms: u64) -> Result<Value, String> {
     let store = Store::new(state);
     recover(t, &store, providers, now_ms)?;
+    if p.get("mcp").is_some_and(|m| !m.is_null()) {
+        return Err(refuse(
+            Code::InvalidRequirement,
+            "`mcp` asks for a session-scoped MCP endpoint, which only `simee mcp --http` serves: open the session through its tool",
+        ));
+    }
     let wire = p.get("requirements").ok_or("missing `requirements`: session_open needs {platform, form_factor?, hardware?, os?}")?;
     // AutoMobile's `SessionDeviceRequirement` names its `schemaVersion`; simee's own form doesn't.
     let req = if wire.get("schemaVersion").is_some() { from_automobile_v1(wire) } else { Requirement::from_json(wire) }
