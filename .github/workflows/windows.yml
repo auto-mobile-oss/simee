@@ -1,12 +1,8 @@
 name: Windows
 
-# The Windows build (#243): the workspace builds, lints and runs its device-free tests on
-# `windows-latest` (x86_64-pc-windows-msvc). Its own workflow, so ci.yml's jobs and its macOS
-# scoping stay as they are; the checks are `cargo xtask check` (xtask/), the program that does
-# what scripts/check.sh does where there is no bash. Android devices only: iOS stays macOS, and
-# booting a guest on Windows (a hypervisor backend) is a separate issue, so no test boots one.
-# `windows-openh264` lints and tests the OpenH264 build beside it, on its own runner, so the
-# `windows` job's wall time (the slowest pull request check) doesn't wait for it.
+# The Windows build (#243) is ci.yml's `windows` and `windows-openh264` jobs (#2789): every pull
+# request check is one workflow, these two gated on its core. What stays here is not a pull request
+# check.
 # `from-source` checks the from-source install (`cargo install --locked` of simee and emu) with
 # only rustup's toolchain and the MSVC build tools: no nasm, CMake, clang or Perl on PATH. It runs
 # on main and by hand, not on pull requests: hosted runners are shared by every job of the account,
@@ -15,28 +11,7 @@ name: Windows
 on:
   push:
     branches: [main]
-  # A pull request that changes only what this job doesn't build or run skips it: the docs, the
-  # website and the desktop (their own workspaces; ci.yml's `desktop-windows` checks the desktop
-  # on Windows, #2009).
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "website/**"
-      - "desktop/**"
-      - "**/*.md"
-  # Two trials, measured by hand before either becomes what pull requests run: dispatch the branch
-  # with each on and off (`gh workflow run windows.yml --ref <branch> -f nextest=true -f lld=false`)
-  # and compare the `windows` job. Pull requests and main run the defaults.
   workflow_dispatch:
-    inputs:
-      nextest:
-        description: "cargo xtask check runs the tests through cargo-nextest (NEXTEST_PROFILE=ci)"
-        type: boolean
-        default: false
-      lld:
-        description: "The windows job links with rust-lld (lld-link) instead of MSVC's link.exe"
-        type: boolean
-        default: false
   # `ci-dispatch.yml` calls this workflow to run one job at any commit (docs/development.md
   # "Running one job at a commit").
   workflow_call:
@@ -67,112 +42,6 @@ env:
   RUSTUP_MAX_RETRIES: 10
 
 jobs:
-  windows:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,'))
-    runs-on: windows-latest
-    # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
-    # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
-    # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
-    timeout-minutes: 60
-    steps:
-      # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.event.client_payload.ref }}
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: ./.github/actions/rust-toolchain
-      # No nasm here: only OpenH264 (`windows-openh264`) assembles with it. aws-lc-sys links its
-      # prebuilt NASM objects without one (root Cargo.toml, `prebuilt-nasm`), as `from-source` proves.
-      # Saved by main and restored by pull requests, like ci.yml's entries. The entry holds the
-      # dependencies' builds, about 220 MB; with it the workspace build took 41 s instead of 104 s.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows
-          # Inputs are empty on push, so main's pushes still save; a trial dispatch never does (it
-          # would install cargo-nextest or link with lld into main's entry).
-          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && !inputs.nextest && !inputs.lld }}
-          # Same value in both jobs (cache paths are part of the cache version), and the nextest
-          # trial's cargo-nextest.exe stays out of the entry (docs/development.md "CI cache").
-          cache-bin: false
-      # Trial (`lld` input): link with the toolchain's rust-lld (lld-link), no install. After
-      # rust-cache, so the entry restored is main's (it keys on the `CARGO_*` variables it sees), and
-      # in this job only: `from-source`, release.yml and the desktop workflows keep link.exe, so a
-      # dependency that links only with link.exe still fails on main's next run.
-      - name: rust-lld
-        if: ${{ inputs.lld }}
-        shell: pwsh
-        run: '"CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8'
-      # Trial (`nextest` input): `cargo xtask check` runs the tests through nextest when it is
-      # installed, with the `ci` profile's one retry (.config/nextest.toml; emu-whpx's guest tests
-      # one at a time there, #2256). Without it, plain `cargo test`, its output streamed (#509).
-      - if: ${{ inputs.nextest }}
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest
-      # clippy -D warnings and the workspace's tests, with the tests that need a Unix socket,
-      # `/bin/sh` or a hypervisor compiled out. No separate build first: `cargo build` leaves the
-      # dev-dependencies' `testing` features off, so the test build recompiled most of what it built
-      # (25 of 38 workspace crates); `windows-openh264` type-checks that feature set instead.
-      # SIMEE_CHECK_NEUTRAL_ELSEWHERE skips fmt and both lockfile checks, which ci.yml's `checks`
-      # runs on every pull request: about 14 s for fmt and 50 s for the lockfiles (the first
-      # `cargo metadata` outside the root workspace fetches what rust-cache pruned).
-      # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
-      # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
-      - run: cargo xtask check
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-          NEXTEST_PROFILE: ci
-          SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
-
-  # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain, off in the
-  # workspace checks (`--no-default-features`), linted and tested here. Beside `windows`, not in
-  # it: these took about 3.4 min of its wall time (median of 40 pull request runs, 2026-12-11).
-  # Restore-only from `windows`'s entry, so it adds no cache entry (docs/development.md "CI
-  # cache"); OpenH264's C++ is not in it and builds each run, well inside `windows`'s time.
-  windows-openh264:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,'))
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.event.client_payload.ref }}
-          persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # OpenH264's x86 assembly (#2024): without nasm `openh264-sys2` skips it silently and the encoder
-      # is about 2.4x slower. windows-latest doesn't ship it.
-      - name: Install nasm
-        shell: pwsh
-        run: |
-          choco install nasm -y --no-progress
-          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: nasm version
-        shell: pwsh
-        run: |
-          $env:PATH = "C:\Program Files\NASM;$env:PATH"
-          nasm -v
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows
-          save-if: false
-          cache-bin: false
-      # The workspace with the dev-dependencies' `testing` features off (no test targets), which
-      # every other Windows build turns on: Windows code that calls a `#[cfg(any(test, feature =
-      # "testing"))]` item fails here. `windows` built this before its checks until 2026-12-11.
-      - run: cargo check --workspace --locked
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-      - if: ${{ !cancelled() }}
-        run: cargo test --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
-
   # A from-source install the way a Windows user without our CI's extras does it: rustup's
   # toolchain and the MSVC build tools, nothing else. No nasm step, and every PATH directory that
   # holds nasm, cmake, clang, clang-cl or perl (windows-latest ships CMake, LLVM, Strawberry Perl
@@ -184,7 +53,7 @@ jobs:
   # Not on pull requests (see the top): a dependency change that needs a new build tool shows up on
   # main's next run.
   from-source:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',from-source,')) && (github.event_name != 'pull_request' && !inputs.nextest && !inputs.lld)
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',from-source,'))
     runs-on: windows-latest
     # A cold release build of simee and then emu, no cache (the release profile's dependencies
     # are in no entry here).

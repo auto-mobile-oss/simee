@@ -9,9 +9,8 @@
 #   workflow  ci, windows, post-merge-desktop-linux, post-merge-desktop-windows,
 #             post-merge-kvm-x86 or post-merge-mediamtx: the event type the workflow listens for
 #   jobs      comma-separated job ids without spaces (ci: checks, linux, linux-tls-off,
-#             linux-coverage, ondevice-android, kvm-arm64-smoke, mac-cross-lint, lint-test,
-#             lint-intel, emu-release; windows: windows, windows-openh264,
-#             from-source), or "all"
+#             linux-coverage, ondevice-android, kvm-arm64-smoke, windows, windows-openh264,
+#             mac-cross-lint, lint-test, lint-intel, emu-release; windows: from-source), or "all"
 #   ref       branch, tag or commit; default: main. A short or local commit is expanded to its full SHA.
 #
 # A dispatched run has a concurrency group of its own, so it never cancels or waits for main's run,

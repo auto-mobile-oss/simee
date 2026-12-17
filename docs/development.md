@@ -214,11 +214,12 @@ Arm stay unverified until someone walks them on Windows 11; record the date and 
 ## Windows
 
 The workspace builds for `x86_64-pc-windows-msvc` and CI's `windows` job
-(`.github/workflows/windows.yml`, on `windows-latest`) builds it, lints it with
+(`.github/workflows/ci.yml`, on `windows-latest`) builds it, lints it with
 `clippy -D warnings` and runs its tests; its `windows-openh264` job, on a runner of its own beside
 it, lints and tests OpenH264's build and type-checks the workspace with the dev-dependencies'
 `testing` features off. Its `from-source` job, a `cargo install` with none of
-CI's extra build tools, runs on main and by hand only, not on pull requests. This is the first step of
+CI's extra build tools, runs on main and by hand only, not on pull requests (it is the one job
+left in `windows.yml`). This is the first step of
 [#243](https://github.com/auto-mobile-oss/simee/issues/243): the target for Windows is Android devices
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
 compiled to a clear "not on Windows yet" answer instead of being left out of the build.
@@ -244,9 +245,10 @@ and website lockfile checks: they come out the same on every host, ci.yml's `che
 on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
 path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
 workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). Two trials sit behind `windows.yml`'s `workflow_dispatch` inputs, off for
-pull requests until measured: `nextest` (the tests through cargo-nextest with the `ci` profile; emu-whpx's tests one at
-a time, `.config/nextest.toml`) and `lld` (link with rust-lld, [build.md](build.md#ci-linker)).
+after the desktop's). The two trials that sat behind `windows.yml`'s `workflow_dispatch` inputs
+(`nextest`: the tests through cargo-nextest with the `ci` profile; `lld`: link with rust-lld,
+[build.md](build.md#ci-linker)) went when the job moved into `ci.yml` (#2789): a trial now is a
+branch that sets them in the job.
 
 A test that reads files at run time is invisible to the module trees, so `ci-scope.py` names them:
 a changed `desktop/src/**/*.rs` that quotes a `` `simee ...` `` command in shipped code reaches `linux`
@@ -281,7 +283,7 @@ long, and the run fails. Ctrl-C (SIGINT or SIGTERM) on unix kills the running st
 | `sim-core`, `sim-bundle`, `sim-debug`, `sim-camera`, `sim-mcp`, `emu-ext4`, `emu-fdt` | build and test | |
 | `emu-sparse` | builds and tests; `punch_hole` marks the file sparse and takes `FSCTL_SET_ZERO_DATA` (NTFS, ReFS), and `allocated_bytes(&File)` reads the allocation size (`tooling_cleanup`'s compaction measures with it; `hostfs::allocated_bytes` still reports the length there); FAT and shares answer `Unsupported`, which callers treat as a filesystem without holes | |
 | `emu-sdk` | builds and tests; an install downloads with System32's `curl.exe` (by absolute path) and unpacks in-process (the `zip` crate, as on every host), so `-provision` and the install tests run there; disk images are written sparse (`punch_hole` marks the file sparse) | [#3671](https://github.com/auto-mobile-oss/simee/issues/3671) |
-| `sim-encode` | with `--features openh264` (`windows.yml`'s `windows-openh264` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
+| `sim-encode` | with `--features openh264` (`ci.yml`'s `windows-openh264` job lints and tests it): OpenH264's encoder and decoder build and run; no frame source, so `available()` is false and Share and recording stay off | [#250](https://github.com/auto-mobile-oss/simee/issues/250), [#2024](https://github.com/auto-mobile-oss/simee/issues/2024) |
 | `emu-hvf` | guest RAM (`VirtualAlloc`), `SharedMap` (a file mapping) and `host::process_alive`; no hypervisor | [#247](https://github.com/auto-mobile-oss/simee/issues/247) |
 | `emu-vmm` | the device models build and test; disks use `sim_core::hostfs` positional I/O; the NAT (`net::Nat`) and the adb bridge (`pipe::adb`) run on WinSock (`WSAPoll` through rustix) with `notify`'s loopback wakeup in place of a socket pair; the NAT drops ICMP echo to outside addresses (no unprivileged ICMP socket) and has no system resolver (`Dns::System` finds none), `net-segment` stays `Unsupported` (Unix datagram sockets), and no machine runs; the eventfd doorbells of `vhost_user`, `vfio_user` and KVM stay Linux-only (no Windows peer) | [#247](https://github.com/auto-mobile-oss/simee/issues/247), [#248](https://github.com/auto-mobile-oss/simee/issues/248) |
 | `emu-avd` | builds and tests; the SDK and AVD homes follow Android Studio's Windows defaults (`%USERPROFILE%`, then `HOME`, for the home; `%LOCALAPPDATA%\Android\Sdk` for the SDK; `ANDROID_AVD_HOME`, `ANDROID_EMULATOR_HOME` and `ANDROID_USER_HOME` as on any host), and the SDK's `adb` is `platform-tools\adb.exe`; `clone_file` is a plain copy (no clone, holes not kept), the `.ini` cache stores nothing | [#245](https://github.com/auto-mobile-oss/simee/issues/245) |
@@ -1100,11 +1102,35 @@ The Linux `mac-cross-lint` job (macOS clippy, rustdoc and the desktop's clippy c
 runs run everything.
 
 On a pull request (and a merge queue group) the jobs are `plan`, `mac-route`, `checks`, `linux`,
-`linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `mac-cross-lint`, `ondevice-android`, the
-macOS `lint-test` and `ci-ok`,
+`linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `windows`, `windows-openh264`, `mac-cross-lint`,
+`ondevice-android`, the macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
-(`windows.yml` and the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`). The jobs
-listed in "What runs after a merge" below run only on main.
+(the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #4318 moves them in). `windows` and
+`windows-openh264` start only after `checks` and `linux` pass (a failed core never starts a
+Windows runner), and `plan`'s `windows` scope (`scripts/ci/windows-scope.sh`) skips them for a change
+of only `docs/`, `website/`, `desktop/` and Markdown, as `windows.yml`'s `paths-ignore` did. `ci-ok`
+waits for both. The jobs listed in "What runs after a merge" below run only on main.
+
+**One workflow per pull request (#2789).** `windows` and `windows-openh264` were `windows.yml`'s
+pull request jobs: a second workflow, path-filtered on its own, that started beside `ci.yml` and used
+hosted Windows runners even when `ci.yml`'s core failed. They are `ci.yml` jobs now, `needs: [plan,
+checks, linux]`, so a pull request that fails the format checks or `linux` never starts one (the
+others, `adb-arm64.yml`, `website-media.yml` and the `windows-*.yml` probes, still start their own
+workflows: #4318 moves them). The cost of the gate is that Windows starts after `linux`
+(median 5 min 42 s), not at once. Measured 2026-12-17 on GitHub-hosted runners, not a quiet host:
+
+| Pull request runs, before the move | Value |
+|---|---|
+| `ci.yml`, 30 latest successful runs, created to `ci-ok` (`python3 -I scripts/ci/pr-wall-time.py --runs 30`) | median 7 min 38 s, p90 16 min 11 s |
+| `windows.yml`, 46 runs created 2026-12-15 to 2026-12-17 (35 green, 11 red), first job created to last job done (`gh run list --workflow windows.yml --event pull_request --limit 60 --json databaseId,conclusion,createdAt`, then `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs?filter=latest`) | median 12 min 48 s, p90 15 min 6 s |
+| `windows.yml` runner minutes per run | median 18.8 (892 over the 46 runs) |
+| Longest of the two workflows, what a merge waited for | about 12 min 48 s (`windows.yml`) |
+
+After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 42 s + 12 min 48 s,
+so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
+(the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
+pull requests that never started a Windows runner because the core failed) are recorded here once
+about 30 runs of the new workflow exist; tracked in #4318.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
@@ -1145,7 +1171,7 @@ permissions), `plan`, `mac-route`, `lint-test`, `ci-ok`, a desktop, on-device or
 (their scopes also start `lint-test`), a job the table doesn't name, a YAML anchor or alias, or
 a run with no base to compare, scopes everything. Scripts and actions `lint-test` calls are
 scoped by their own paths, as before. `scripts/test-ci-scope.sh` pins
-the scope of representative paths. `windows.yml` scopes itself with `paths`/`paths-ignore`, and
+the scope of representative paths. The Windows jobs scope by `plan`'s `windows` output, and
 `software-mode.yml` its runs on main with `paths` (`ci-scope.py check` keeps them whole).
 
 **Skipping the Mac.** `lint-test` runs on a pull request only when `mac`, `desktop_mac`,
@@ -1298,12 +1324,12 @@ workflow's token starts no CI, and the repository has no App token. Both run
 ## Running one job at a commit
 
 Bisecting a red main needs one job at one commit, without a push. `ci-dispatch.yml` runs any job
-of `ci.yml`, `windows.yml` or a `post-merge-*.yml` workflow that way, by `repository_dispatch`
+of `ci.yml` (the Windows jobs included), `windows.yml` (`from-source`) or a `post-merge-*.yml` workflow that way, by `repository_dispatch`
 (Contents write, which an agent session has) or its "Run workflow" button (`workflow`, `jobs`, `ref`):
 
 ```bash
 scripts/ci/dispatch.sh ci linux <sha>            # only `linux`, at <sha>
-scripts/ci/dispatch.sh windows windows <branch>
+scripts/ci/dispatch.sh ci windows <branch>
 scripts/ci/dispatch.sh post-merge-kvm-x86 kvm-x86 <sha>
 ```
 
@@ -1365,7 +1391,7 @@ dependencies (#1768). The rules:
   entry, and keeping that one would delete the entry main has just saved. It has to run after
   the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
   Gradle cache among them), and
-  `cache-prune.yml` runs after each finished run on main of `windows.yml`, `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
+  `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
   run (a pending one a newer push replaced: it never started) start none, so a push gets two

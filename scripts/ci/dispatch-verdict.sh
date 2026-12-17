@@ -10,7 +10,7 @@
 set -uo pipefail
 # The job ids of ci.yml that take part in `jobs` and are in `ci-ok`'s needs (scripts/ci/test-dispatch.sh
 # checks the list against the workflow).
-known="checks linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint wasm lint-test lint-intel emu-release"
+known="checks linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke windows windows-openh264 mac-cross-lint wasm lint-test lint-intel emu-release"
 jobs=${DISPATCH_JOBS:-all}
 [[ $jobs == all ]] || jobs=${jobs// /}
 
