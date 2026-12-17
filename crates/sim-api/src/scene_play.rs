@@ -53,6 +53,21 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     let plan = plan_of(p)?;
     if opt_bool(p, "dry_run")?.unwrap_or(false) {
+        // A dry run says what a real one would do, so a device it would refuse is refused here.
+        for d in plan.devices() {
+            let mut q = json!({"device": d});
+            for k in ["platform", "set"] {
+                if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
+                    q[k] = v.clone();
+                }
+            }
+            let check = |s: &mut Session| {
+                let (platform, id) = crate::methods::resolve(s, &q)?;
+                crate::methods::ios_device_exists(s, platform, &id)?;
+                crate::methods::ios_state_id(s, platform, &id).map(drop)
+            };
+            check(s).map_err(|e| format!("device `{d}`: {e}"))?;
+        }
         return Ok(describe(&plan, "planned", 0));
     }
     let run_id;
