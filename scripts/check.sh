@@ -10,7 +10,7 @@
 #
 # Steps: the script and docs linters (scripts/lint.sh: each one installed here, else a skip
 # line, a loud warning at the end, and under --all a failure: CI's checks job requires every
-# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job names its script tests one by one until #4027's workflow half lands:
+# one); the script tests (scripts/script-tests.sh) when a script, a workflow or a hook changed (CI's checks job runs them on every change:
 # docs/development.md "What a pull request runs"); rustfmt; sim-core for wasm32-unknown-unknown, as the website builds it, when that std is
 # installed (`rustup target add wasm32-unknown-unknown`; a skip line otherwise); that desktop/'s and
 # website/'s Cargo.lock still match the root crates they link (`cargo metadata --locked`); clippy for this host; rustdoc with warnings denied, plain as CI runs it and then with private items; clippy for the other platform's target when its std is

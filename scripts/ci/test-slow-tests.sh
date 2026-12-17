@@ -4,6 +4,8 @@
 #
 #   bash scripts/ci/test-slow-tests.sh
 set -uo pipefail
+# The cases that need annotations set GITHUB_ACTIONS themselves; CI's own value must not leak in.
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY
 here=$(cd "$(dirname "$0")" && pwd)
 script="$here/slow-tests.py"
 data="$here/testdata/slow-tests"

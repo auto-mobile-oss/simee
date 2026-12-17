@@ -1241,10 +1241,9 @@ line saying so, on a host without the tool; `SCRIPT_TESTS_STRICT=1` runs it anyw
 coverage tests (`linux` job), `test-windows-matrix-summary.sh` (`windows-matrix.yml`), `test-renderer-compare.sh`
 (`renderer-compare.yml`), `test-linux-history.sh` (`bench-linux.yml`) and `test-x86-boot-stage.sh` (`windows-x86-boot.yml`).
 
-CI is not there yet: `ci.yml`'s `checks` job still names its script tests one by one, so 24 of the 54 script tests
-(on a5a24b5f1) ran in no workflow, and a new test runs there only when someone adds its line. Replacing those lines
-with one `bash scripts/script-tests.sh` is the workflows owner's half of #4027. Until then, `scripts/check.sh` (and the
-pre-push hook) is where every script test runs.
+CI's `checks` job runs the same step on every change (not scoped like `linux`: a fragment-only change still
+needs `test-release-changelog.sh`), with `SCRIPT_TESTS_STRICT=1` so a missing tool fails, and prints the step's
+seconds in the job summary.
 
 ## What runs after a merge
 
