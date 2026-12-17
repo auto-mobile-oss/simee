@@ -728,11 +728,11 @@ jobs:
           { echo '### KVM smoke (arm64 KVM in an emulated EL2 machine)'; echo '```text'; grep -E 'kvm-smoke|boot_kernel' "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   windows:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    needs: [plan, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
+    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -780,11 +780,11 @@ jobs:
   # Restore-only from `windows`'s entry, so it adds no cache entry (docs/development.md "CI
   # cache"); OpenH264's C++ is not in it and builds each run, well inside `windows`'s time.
   windows-openh264:
-    needs: [plan, checks, linux]
-    # After the core (`checks`, `linux`) passes, never before: a skipped one counts (a dispatched run
+    needs: [plan, checks, linux-lint, linux]
+    # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `plan`'s `windows`
     # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
-    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
+    if: ${{ !cancelled() && needs.plan.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
