@@ -33,6 +33,7 @@ hasnt() { ! grep -qF -- "$1" <<<"$2"; }
 # --- the fake host -----------------------------------------------------------------------------
 real_getconf=$(command -v getconf)
 real_id=$(command -v id)
+real_date=$(command -v date)
 mkdir -p "$work/bin" "$work/proc" "$work/sys"
 stub() { # name, body
   printf '#!/usr/bin/env bash\n%s\n' "$2" >"$work/bin/$1"
@@ -97,6 +98,22 @@ reasons() { "$here/quiet.sh" check; }
 reset_host
 gate
 check "a quiet Linux host passes" "$([ "$rc" = 0 ] && [ "$out" = passed ] && echo ok)"
+
+# A quiet first look is not a wait, even when it ends in the next whole second: this clock moves
+# one second per read, so the look always spans one (the gate's clock is whole seconds).
+reset_host
+mkdir -p "$work/tick"
+cat >"$work/tick/date" <<TICK
+#!/usr/bin/env bash
+case "\$*" in
+  +%s) n=\$(cat "$work/tick/now" 2>/dev/null || echo 1000); echo "\$n"; echo \$((n + 1)) >"$work/tick/now" ;;
+  *) exec "$real_date" "\$@" ;;
+esac
+TICK
+chmod +x "$work/tick/date"
+out=$(PATH="$work/tick:$PATH" BENCH_QUIET_WAIT=0 "$here/quiet.sh" gate 2>/dev/null)
+rc=$?
+check "a quiet first look passes, though its clock ends in the next second" "$([ "$rc" = 0 ] && [ "$out" = passed ] && echo ok)"
 
 echo "13.40 12.00 9.00 4/900 999" >"$work/proc/loadavg"
 gate
