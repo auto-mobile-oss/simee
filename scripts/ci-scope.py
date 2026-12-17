@@ -1169,7 +1169,7 @@ EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo
 # `ci-ok`; the desktop, ondevice and mac-* jobs whose scopes also start `lint-test`; a job
 # this table doesn't know) scopes everything, as does a YAML anchor or alias in a changed block.
 LINUX_BLOCKS = {"linux": {"linux"}, "linux-tls-off": {"linux"}, "linux-coverage": {"linux"},
-                "kvm-arm64-smoke": {"arm64"}, "checks": set(),
+                "kvm-arm64-smoke": {"arm64"}, "checks": set(), "lock-rules": set(),
                 # They run on pushes, the nightly run and manual runs only, which scope everything.
                 "cache-usage": set(), "lint-intel": set(), "emu-release": set()}
 CI_JOB = re.compile(r"^  ([\w-]+):\s*(?:#.*)?$")
