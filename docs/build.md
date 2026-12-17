@@ -1067,3 +1067,21 @@ to `crates/sim-api/src/lib.rs`, then the same command, three runs:
 
 The win is smaller than steps 2b and 2c (about 4% of an edit rebuild against 15%), as the moved
 module is a fifth the size of theirs. The clean build row is unchanged within the VM's spread.
+
+## Critical path and feature unification (2026-12-17, #4293)
+
+The full log, commands and tables are in [research/cargo-critical-path.md](research/cargo-critical-path.md).
+On a 4-CPU Linux VM, cold, the commands of `linux` in order (first clippy 426 s, rustdoc 275 s, codec
+clippy 403 s, test build 714 s; the instrumented workspace test build 1169 s) kept 3.1 to 3.7 of 4 units
+active: they are bound by CPU, and the chain matters in the last seconds, where `simee-api`'s test
+unit runs with about two units beside it. The chain also runs through two C and C++ build scripts
+(`aws-lc-sys` 132 s, `openh264-sys2` 243 s). A Mac was not measured; the host was shared, so wall times
+carry about 20% noise.
+
+Feature unification was the one rebuild between commands: `num-traits/i128` (turned on by the codec
+crates) and `regex-syntax`'s `default` (turned on by proptest) differed between clippy, the codec
+clippy and rustdoc, so the codec clippy re-checked 26 workspace crates (836 s of unit time, 68 units).
+Both features are now named on `simee-core`'s normal dependencies (root `Cargo.toml`, "Feature pins"),
+and the same step re-checks 8 (369 s, 42 units). `scripts/check-feature-unification.py` compares the
+commands' unit graphs and fails on a new case; CI's `checks` job runs it. `ci` does not force a second
+build in any job. The follow-ups are filed under #3309.

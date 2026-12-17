@@ -148,6 +148,9 @@ for t in "${tests[@]}"; do
   else
     printf 'FAIL %3ss  %s (exit %s)\n' "$secs" "$t" "$rc"
     failed+=("$t")
+    # The lines that say what failed first (a long test's tail can leave them out, #4340), then
+    # the end of its output.
+    grep -E '^(FAIL|not ok)\b' "$f.log" 2>/dev/null | head -20 | sed 's/^/    ! /'
     sed 's/^/    | /' "$f.log" 2>/dev/null | tail -40
   fi
 done
