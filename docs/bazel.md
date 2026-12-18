@@ -49,12 +49,12 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
-  port stays closed (another action on the build machine can take it), and the tests that run
+  port stays closed (another test thread can take it), and the tests that run
   `curl` (in 4 crates), which grotz's build machine image lacks.
-- **Each test binary gets a TMPDIR of its own.** `:unit` is `bazel/test.sh` running `:unit_bin`
-  with a fresh `mktemp -d` directory. A build machine shares `/tmp` between actions, and their PID
-  namespaces give tests the same small process ids, so scratch directories named `<tag>-<pid>-<n>`
-  collided. Bazel's own `TEST_TMPDIR` is too long for the Unix socket paths some tests bind.
+- **Tests share a process.** A Bazel test target runs its crate's tests as `cargo test` does, on
+  threads of one process; CI's `cargo nextest` gives each test a process. Tests that hold a file
+  lock or a port while another test spawns a child can flake under threads
+  (`pool_runner`'s busy pool, `launchd_env`'s lock), as they would under `cargo test`.
 - **Crate names.** A crate's Bazel `crate_name` is the name the workspace uses for it (`sim_core`),
   not the package name (`simee_core`).
 - **Features.** A library and its tests build with the features Cargo turns on for the whole

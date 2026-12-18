@@ -5,7 +5,6 @@ module(name = "simee")
 
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_rust", version = "0.75.0")
-bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "toolchains_buildbuddy", version = "0.0.4")
 
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")

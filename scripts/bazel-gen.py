@@ -39,7 +39,7 @@ SKIP = {
         "sdk_arm::tests::sdk_arm_writes_the_channel_file_through_run_as_shaped_like_the_golden",
         # Lists demos/ by file type, and a local Bazel's runfiles are symlinks, not files.
         "demo_list::tests::the_shipped_clips_are_valid",
-        # Checks a closed port stays closed, which another action on a shared build machine can bind.
+        # Checks a closed port stays closed, which another test thread of the same process can bind.
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
     ],
     "simee": [
