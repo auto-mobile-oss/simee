@@ -1,10 +1,11 @@
 // What mek (tinkworks/mek) checks on a pull request to simee, beside ci.yml (tinkworks/mek#158).
-// Shadow only: mek posts these checks and nothing requires them. `ci-ok` stays the required check
-// until simee hands mek one ci.yml job at a time (tinkworks/mek#161).
+// simee hands mek one ci.yml job at a time (tinkworks/mek#161), and `ci-ok` stays the required check:
+// it takes `mek / lockRules` for the lock-rules job (scripts/ci/mek-check.sh). The plan and repoRules
+// are still shadows, compared with ci.yml's.
 //
 // mek runs this on the files as they would be after the merge. Only the functions that need no
-// machine are here: the plan, repo-rules and lock-rules. They read the repository through GitHub's
-// API: nothing builds and no script runs.
+// machine are here: the plan, repo-rules and lock-rules. They read the files from mek's git mirror of
+// simee: nothing builds and no script runs.
 await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
@@ -38,6 +39,10 @@ await plan({
 
 await Promise.all([
   repoRules(),
-  // As ci.yml's `lock-rules` job: duplicates and sources warn, in all four lock files.
-  lockRules({ second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"] }),
+  // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
+  // desktop/Cargo.lock stays in step with the root one (`lock-rules stale`) when a lockfile changed.
+  lockRules({
+    second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
+    stale: "desktop/Cargo.lock",
+  }),
 ]);
