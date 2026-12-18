@@ -11,13 +11,13 @@
 # that is down or over its limit costs time, never a red `ci-ok`.
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), MEK_APP_ID (mek-tinkworks),
-#      MEK_WAIT (seconds, default 120; mek answers in about 10), GITHUB_STEP_SUMMARY.
+#      MEK_WAIT (seconds, default 60; mek answers in about 10 after a push, and ci-ok starts minutes later), GITHUB_STEP_SUMMARY.
 # With CHECK_RUNS_JSON (a saved `check-runs` answer) it reads that once and never calls GitHub: the tests.
 set -uo pipefail
 fn=${1:?usage: mek-check.sh FUNCTION [CHECK_RUNS_JSON]}
 file=${2:-}
 app=${MEK_APP_ID:-6201009}
-wait=${MEK_WAIT:-120}
+wait=${MEK_WAIT:-60}
 repo=${GITHUB_REPOSITORY:-}
 head=${HEAD_SHA:-}
 

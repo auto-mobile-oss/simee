@@ -1717,7 +1717,7 @@ machine (tinkworks/mek#217). `ci-ok` stays the required check. simee hands mek o
 a time, each only after mek agreed with it and answered faster (tinkworks/mek#161):
 
 - `lock-rules` (2026-12-18): `ci-ok` takes `mek / lockRules` from mek's App, and only that App
-  (`scripts/ci/mek-check.sh`). When mek posts no finished check within 2 minutes, `ci-ok` runs
+  (`scripts/ci/mek-check.sh`). When mek posts no finished check within a minute, `ci-ok` runs
   lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
 
 Jobs that compile wait for mek's machines (tinkworks/mek#49).

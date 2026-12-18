@@ -1596,7 +1596,7 @@ jobs:
       # What a pull request does to the four Cargo.lock files (#4105) is mek's job now (tinkworks/mek#161):
       # its `mek / lockRules` check, from mek's App and no other, stands for the lock-rules job this file ran
       # (lock-rules beside `stale`, the same options; mek/pull-request.js). When mek posts no finished check
-      # within 2 minutes, this job runs lock-rules itself, so a mek that is down costs time, never a red
+      # within a minute, this job runs lock-rules itself, so a mek that is down costs time, never a red
       # `ci-ok`. A failed check is red after the verdict below has written its summary.
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
