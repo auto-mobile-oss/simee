@@ -351,6 +351,33 @@ is about 4 s shorter.
   daemon 1.0 GB and `emu` 0.46 GB. The 16 GB VM holds all of it with room to spare; 3.8 GiB would not
   (the guest alone is 2.9 GB resident). spectra's `load` tool errored on its schema, so it was not used.
 
+### Frame rate and jank
+
+Asked after the first round: what frame rate does a guest here give? The same device (`dev36`) was
+booted again from its own userdata (`emu -avd dev36 -accel off`): the warm boot listed the device in
+66 s and reached `sys.boot_completed` in 157 s (the gated run's 146 s median), and 4 minutes after the
+first ANR dialog was dismissed (below) the host showed `qemu` at 35% of a core. I scrolled the Notes list with
+`simee scroll --dy 600` and read `simee frames --json --window 5` (the emu frame monitor, source
+"emu: guest posts") in the middle of each 8-stroke scroll, and `dumpsys gfxinfo` for the app. 3 rounds each,
+not quiet-gated, one VM:
+
+| Run | fps | frames in 5 s | long frames | interval p50 / p95 / p99 |
+| --- | --- | --- | --- | --- |
+| First try, the launcher's ANR dialog on screen ([16](cloud-hosts/2026-12-hive-16gb/16-anr-while-scrolling.png)) | 48, 52, 51 | 149, 246, 260 | 4, 8, 5 | 16.1 / 45 / 68 ms |
+| Dialogs hidden, the app really scrolling ([17](cloud-hosts/2026-12-hive-16gb/17-scroll-after-hide-dialogs.png)) | 0, 0, 4 | 3, 7, 12 | 0, 1, 1 | 16.1 / 18 to 853 ms / up to 853 ms |
+
+The first row is **not** the app: the scroll gestures made the guest's launcher and System UI stop
+responding ("Quickstep isn't responding", then "System UI isn't responding", [16](cloud-hosts/2026-12-hive-16gb/16-anr-while-scrolling.png)),
+the dialog covered the app, and the 50 fps is that dialog animating (`gfxinfo` for the app: 0 frames). I
+read it first and mistook it for the app's scroll; it is kept so nobody else does. After
+`settings put global hide_error_dialogs 1` and `simee system-alert --press wait`, the list scrolled
+([17](cloud-hosts/2026-12-hive-16gb/17-scroll-after-hide-dialogs.png)): the app's `gfxinfo` counted 22 frames, 20 of them janky (90.9%), with 18 missed vsyncs
+and 20 slow-UI-thread frames, and the monitor saw runs of long frames of 0.6 to 0.85 s. So: **a Compose list
+scrolls at about 0 to 4 frames a second under TCG here, with the frame spacing up to 0.85 s**; a single
+frame is 16 ms apart when the guest draws at all. The monitor's own `vsync_hz` reads 30 (the `software-lite` display
+profile's 30 Hz cap). Nothing in this table is gated, so none of it is in docs/benchmarks.md. A static screen costs the guest about 35%
+of a core, and the monitor reports it idle.
+
 ### Verdict, by use
 
 - **Building: yes.** A cold Compose app build is 2 min 15 s, an edit is 4.6 s, with the guest running.
@@ -362,7 +389,8 @@ is about 4 s shorter.
   so a script polls `observe` and does not sleep.
 - **The edit-build-install loop: yes, about 28 s a turn** (4.6 s of Gradle, 7 s of `simee install` or 2.4 s of
   `adb install`, 17 s of launch). The launch is the cost: it is the guest's, not the host's.
-- **Interactive use: no.** There is no window, no GPU and no KVM; a human would wait 2 to 17 s
+- **Interactive use: no.** A scrolling Compose list ran at 0 to 4 frames a second with 91% janky frames, and
+  gestures in bulk provoked ANR dialogs from the launcher and System UI. There is no window, no GPU and no KVM; a human would wait 2 to 17 s
   after each tap. What this supports is an agent writing, running and looking at an Android app, one turn per half minute.
 
 What was not done: a second 16 GB VM or a quiet-gated run of the dev loop (the dev loop's numbers are
