@@ -255,6 +255,11 @@ jobs:
       actions: read # the running pull request runs' jobs: how many already wait for the Mac
     outputs:
       mac_lint_test: ${{ (vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')) && steps.route.outputs.lint_test == 'self-hosted' && 'self-hosted' || 'hosted' }}
+      # The Linux jobs' pools (scripts/ci/linux-pool-routing.sh): `linux_pool` is fly, ns or hosted
+      # (empty keeps the earlier route), `ns_jobs` the lint jobs Namespace takes. Owner-only, as
+      # each job's `runs-on` checks again.
+      linux_pool: ${{ (github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.linux-route.outputs.linux_pool || '' }}
+      ns_jobs: ${{ (github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && steps.linux-route.outputs.ns_jobs || ',' }}
     steps:
       # The base branch's routing script and nothing else, so the pull request can't change the
       # script, its environment or its outputs. Neither step can fail the run: a failed step
@@ -264,7 +269,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}
-          sparse-checkout: scripts/ci/mac-pool-routing.sh
+          sparse-checkout: |
+            scripts/ci/mac-pool-routing.sh
+            scripts/ci/linux-pool-routing.sh
           sparse-checkout-cone-mode: false
       - id: route
         if: vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && (github.event_name == 'schedule' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc')
@@ -275,6 +282,17 @@ jobs:
           SIMEE_MAC_RUNNER_READ_TOKEN: ${{ secrets.SIMEE_MAC_RUNNER_READ_TOKEN }}
           MAC_QUEUE_READ_TOKEN: ${{ github.token }}
         run: bash scripts/ci/mac-pool-routing.sh
+      - id: linux-route
+        if: (vars.SIMEE_NS_POOL_ENABLED == 'true' || vars.SIMEE_FLY_POOL_ENABLED == 'true') && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc'
+        continue-on-error: true
+        env:
+          SIMEE_NS_POOL_ENABLED: ${{ vars.SIMEE_NS_POOL_ENABLED }}
+          SIMEE_FLY_POOL_ENABLED: ${{ vars.SIMEE_FLY_POOL_ENABLED }}
+          SIMEE_NS_POOL_SLOTS: ${{ vars.SIMEE_NS_POOL_SLOTS }}
+          SIMEE_FLY_POOL_SLOTS: ${{ vars.SIMEE_FLY_POOL_SLOTS }}
+          ELIGIBLE: "true" # this step runs only when the expression above holds
+          QUEUE_READ_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/linux-pool-routing.sh
 
   # The shared core, the API, the CLI and the Android device models build everywhere; the
   # macOS-only backends (and the VMM's hypervisor half) compile to nothing here, so this job checks
@@ -288,8 +306,9 @@ jobs:
   # time. Its own cache entry (`-lint-`): clippy's metadata and the test build share only build
   # scripts and proc macros.
   linux-lint:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
@@ -393,12 +412,13 @@ jobs:
   # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
   # change, under those features, and the repository's test-script checks.
   linux:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,'))
     # The owner's pull requests run on the Fly runners when SIMEE_FLY_POOL_ENABLED is set: their
     # volume keeps the last job's `target`, so cargo builds only what changed (docs/development.md
     # "Fly runners"). Steps marked `(!startsWith(runner.name, 'simee-fly'))` are the hosted runner's
     # cache restores and installs, which the Fly image and volume already have.
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && needs.mac-route.outputs.linux_pool == 'ns' && fromJSON('["nscloud-ubuntu-26.04-amd64-8x16-with-cache","nscloud-cache-tag-simee-linux"]') || (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && needs.mac-route.outputs.linux_pool != 'hosted' && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
     env:
@@ -416,6 +436,14 @@ jobs:
           clean: ${{ (!startsWith(runner.name, 'simee-fly')) }}
       - id: scope
         run: bash scripts/ci/job-scope.sh linux
+      # Namespace: the job's temporary files on the cache volume, a real disk (storage_dedupe's tests
+      # fail on the image's /tmp), owned by the job and private (emu's netsim logs need 0700).
+      - if: startsWith(runner.name, 'nsc-') && (steps.scope.outputs.run == 'true')
+        run: |
+          sudo mkdir -p /cache/tmp
+          sudo chown "$(id -u):$(id -g)" /cache /cache/tmp
+          chmod 0700 /cache/tmp
+          echo "TMPDIR=/cache/tmp" >> "$GITHUB_ENV"
       - name: Clean all but target (Fly runner)
         if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: git clean -ffdx -e /target
@@ -556,8 +584,9 @@ jobs:
   # 56 s of compile and 88 s of `linux` when it ran there. Restore-only from `linux`'s entry, whose
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-tls-off,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
@@ -811,8 +840,9 @@ jobs:
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-24.04' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',kvm-arm64-smoke,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
@@ -993,8 +1023,9 @@ jobs:
   # the one entry `mac-cross` that only main saves (a pull request restores it, or runs cold):
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',mac-cross-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       # The cross target lives in this job's own cached toolchain entry (`-cross-`): added after a
@@ -1088,8 +1119,9 @@ jobs:
   # after the merge (`windows`). Same flags as AGENTS.md and scripts/check.sh. The cross target lives
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
+    needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',windows-cross-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
