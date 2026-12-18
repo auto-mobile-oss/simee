@@ -1,0 +1,677 @@
+{
+ "benchmark": "android-boot",
+ "args": "--image system-images/android-36/default/x86_64 --lcd 720x1280@320 --port 5720 --rounds 3 --out bench/results-stock --no-quiet-gate",
+ "note": "Image: /home/runner/work/_temp/stock-sdk/system-images/android-36/default/x86_64 (AVD created fresh, -no-golden), 4 vCPUs, 2048 MB. Boots with -no-window -no-audio -no-boot-anim -no-snapshot-save (scripts/android-bench.sh); per-boot logs in bench/.",
+ "host_start": {
+  "date": "2026-12-18T11:07:54Z",
+  "model": "Virtual Machine",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1024-azure)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1024-azure",
+  "cpus": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.6,
+  "kvm": true,
+  "load1": 1.88,
+  "load_source": "loadavg",
+  "thermal": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "9fe0ef0"
+ },
+ "host_end": {
+  "date": "2026-12-18T11:15:58Z",
+  "model": "Virtual Machine",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1024-azure)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1024-azure",
+  "cpus": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.6,
+  "kvm": true,
+  "load1": 3.92,
+  "load_source": "loadavg",
+  "thermal": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "9fe0ef0"
+ },
+ "record": {
+  "bench": "android-boot",
+  "bench_version": "android-boot.sh@c1c779631090",
+  "rounds": 3,
+  "args": "--image system-images/android-36/default/x86_64 --lcd 720x1280@320 --port 5720 --rounds 3 --out bench/results-stock --no-quiet-gate",
+  "date": "2026-12-18T11:07:54Z",
+  "commit": "9fe0ef0",
+  "model": "Virtual Machine",
+  "chip": "AMD EPYC 7763 64-Core Processor",
+  "cores": 4,
+  "cores_physical": 2,
+  "mem_gb": 15.6,
+  "os": "Ubuntu 26.04.1 LTS (kernel 7.0.0-1024-azure)",
+  "os_version": "Ubuntu 26.04.1 LTS, kernel 7.0.0-1024-azure",
+  "kvm": true,
+  "load1_start": 1.88,
+  "load1_end": 3.92,
+  "load_source": "loadavg",
+  "thermal_start": "nominal",
+  "thermal_end": "nominal",
+  "thermal_detail": "/sys/class/thermal: no zone at or over 85 C, no processor throttled",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "disabled (--no-quiet-gate)",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (disabled (--no-quiet-gate))",
+   "noisy: warm: adb shell echo, s (emu) IQR/p50 0.12 over its budget 0.10; warm: guest 100k shell loop, s (emu) IQR/p50 0.20 over its budget 0.10; warm: adb shell echo, s (SDK emulator) IQR/p50 0.25 over its budget 0.10; warm: guest 100k shell loop, s (SDK emulator) IQR/p50 0.16 over its budget 0.10"
+  ],
+  "noisy": [
+   "warm: adb shell echo, s (emu) IQR/p50 0.12 over its budget 0.10",
+   "warm: guest 100k shell loop, s (emu) IQR/p50 0.20 over its budget 0.10",
+   "warm: adb shell echo, s (SDK emulator) IQR/p50 0.25 over its budget 0.10",
+   "warm: guest 100k shell loop, s (SDK emulator) IQR/p50 0.16 over its budget 0.10"
+  ]
+ },
+ "arms": [
+  "emu",
+  "SDK emulator"
+ ],
+ "medians": {
+  "emu": {
+   "cold: launch until sys.boot_completed, s": 34.9,
+   "cold: launch until adb lists the device, s": 22.0,
+   "cold: peak RSS of the process tree, MB": 2277.0,
+   "warm: launch until sys.boot_completed, s": 18.2,
+   "warm: launch until adb lists the device, s": 8.5,
+   "warm: peak RSS of the process tree, MB": 1879.0,
+   "warm: adb shell echo, s": 0.08,
+   "warm: guest 100k shell loop, s": 1.0,
+   "warm: guest 4x md5 of 64 MiB, s": 0.62
+  },
+  "SDK emulator": {
+   "cold: launch until sys.boot_completed, s": 34.3,
+   "cold: launch until adb lists the device, s": 21.8,
+   "cold: peak RSS of the process tree, MB": 3005.0,
+   "warm: launch until sys.boot_completed, s": 22.0,
+   "warm: launch until adb lists the device, s": 11.4,
+   "warm: peak RSS of the process tree, MB": 2017.0,
+   "warm: adb shell echo, s": 0.06,
+   "warm: guest 100k shell loop, s": 1.03,
+   "warm: guest 4x md5 of 64 MiB, s": 0.6
+  }
+ },
+ "spread": {
+  "emu": {
+   "cold: launch until sys.boot_completed, s": {
+    "n": 3,
+    "p50": 34.9,
+    "p95": 35.89,
+    "iqr": 0.8500000000000085,
+    "stddev": 0.8621678104251722,
+    "rel_iqr": 0.0243553008595991,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold: launch until adb lists the device, s": {
+    "n": 3,
+    "p50": 22.0,
+    "p95": 22.36,
+    "iqr": 0.1999999999999993,
+    "stddev": 0.2309401076758495,
+    "rel_iqr": 0.00909090909090906,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold: peak RSS of the process tree, MB": {
+    "n": 3,
+    "p50": 2277.0,
+    "p95": 2286.9,
+    "iqr": 12.0,
+    "stddev": 12.013880860626733,
+    "rel_iqr": 0.005270092226613966,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: launch until sys.boot_completed, s": {
+    "n": 3,
+    "p50": 18.2,
+    "p95": 18.740000000000002,
+    "iqr": 0.3500000000000014,
+    "stddev": 0.3785938897200183,
+    "rel_iqr": 0.019230769230769308,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: launch until adb lists the device, s": {
+    "n": 3,
+    "p50": 8.5,
+    "p95": 8.5,
+    "iqr": 0.3000000000000007,
+    "stddev": 0.34641016151377524,
+    "rel_iqr": 0.035294117647058906,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: peak RSS of the process tree, MB": {
+    "n": 3,
+    "p50": 1879.0,
+    "p95": 1892.5,
+    "iqr": 38.0,
+    "stddev": 40.253364248635584,
+    "rel_iqr": 0.020223523150612027,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: adb shell echo, s": {
+    "n": 3,
+    "p50": 0.08,
+    "p95": 0.08,
+    "iqr": 0.009999999999999995,
+    "stddev": 0.011547005383792518,
+    "rel_iqr": 0.12499999999999993,
+    "budget": 0.1,
+    "noisy": true
+   },
+   "warm: guest 100k shell loop, s": {
+    "n": 3,
+    "p50": 1.0,
+    "p95": 1.144,
+    "iqr": 0.20000000000000007,
+    "stddev": 0.2013289182738866,
+    "rel_iqr": 0.20000000000000007,
+    "budget": 0.1,
+    "noisy": true
+   },
+   "warm: guest 4x md5 of 64 MiB, s": {
+    "n": 3,
+    "p50": 0.62,
+    "p95": 0.6829999999999999,
+    "iqr": 0.050000000000000044,
+    "stddev": 0.051316014394468826,
+    "rel_iqr": 0.08064516129032265,
+    "budget": 0.1,
+    "noisy": false
+   }
+  },
+  "SDK emulator": {
+   "cold: launch until sys.boot_completed, s": {
+    "n": 3,
+    "p50": 34.3,
+    "p95": 35.11,
+    "iqr": 0.6000000000000014,
+    "stddev": 0.6244997998398418,
+    "rel_iqr": 0.017492711370262433,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold: launch until adb lists the device, s": {
+    "n": 3,
+    "p50": 21.8,
+    "p95": 22.25,
+    "iqr": 0.3000000000000007,
+    "stddev": 0.32145502536643233,
+    "rel_iqr": 0.013761467889908289,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "cold: peak RSS of the process tree, MB": {
+    "n": 3,
+    "p50": 3005.0,
+    "p95": 3011.3,
+    "iqr": 26.0,
+    "stddev": 28.219378684395824,
+    "rel_iqr": 0.008652246256239601,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: launch until sys.boot_completed, s": {
+    "n": 3,
+    "p50": 22.0,
+    "p95": 22.18,
+    "iqr": 0.6000000000000014,
+    "stddev": 0.6429100507328634,
+    "rel_iqr": 0.027272727272727337,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: launch until adb lists the device, s": {
+    "n": 3,
+    "p50": 11.4,
+    "p95": 11.4,
+    "iqr": 0.049999999999998934,
+    "stddev": 0.05773502691896237,
+    "rel_iqr": 0.004385964912280608,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: peak RSS of the process tree, MB": {
+    "n": 3,
+    "p50": 2017.0,
+    "p95": 2026.0,
+    "iqr": 35.5,
+    "stddev": 38.43175770115127,
+    "rel_iqr": 0.01760039662865642,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "warm: adb shell echo, s": {
+    "n": 3,
+    "p50": 0.06,
+    "p95": 0.078,
+    "iqr": 0.015000000000000006,
+    "stddev": 0.015275252316519466,
+    "rel_iqr": 0.2500000000000001,
+    "budget": 0.1,
+    "noisy": true
+   },
+   "warm: guest 100k shell loop, s": {
+    "n": 3,
+    "p50": 1.03,
+    "p95": 1.174,
+    "iqr": 0.1649999999999998,
+    "stddev": 0.16502525059315415,
+    "rel_iqr": 0.16019417475728137,
+    "budget": 0.1,
+    "noisy": true
+   },
+   "warm: guest 4x md5 of 64 MiB, s": {
+    "n": 3,
+    "p50": 0.6,
+    "p95": 0.654,
+    "iqr": 0.05500000000000005,
+    "stddev": 0.05507570547286102,
+    "rel_iqr": 0.09166666666666676,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 34.9,
+   "load1": 4.08
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 22.0,
+   "load1": 4.08
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 2264,
+   "load1": 4.08
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 35.2,
+   "load1": 3.81
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 22.3,
+   "load1": 3.81
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 2960,
+   "load1": 3.81
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 18.8,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 8.5,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 1818,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.08,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 0.76,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "emu",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.62,
+   "load1": 3.72
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 22.2,
+   "load1": 4.42
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 11.4,
+   "load1": 4.42
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 2017,
+   "load1": 4.42
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.05,
+   "load1": 4.42
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 1.19,
+   "load1": 4.42
+  },
+  {
+   "round": 1,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.55,
+   "load1": 4.42
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 34.3,
+   "load1": 4.94
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 21.8,
+   "load1": 4.94
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 3005,
+   "load1": 4.94
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 36.0,
+   "load1": 4.52
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 22.4,
+   "load1": 4.52
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 2288,
+   "load1": 4.52
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 22.0,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 11.3,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 2027,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.06,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 0.86,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.6,
+   "load1": 4.09
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 18.1,
+   "load1": 4.34
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 8.5,
+   "load1": 4.34
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 1894,
+   "load1": 4.34
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.08,
+   "load1": 4.34
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 1.0,
+   "load1": 4.34
+  },
+  {
+   "round": 2,
+   "arm": "emu",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.59,
+   "load1": 4.34
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 34.3,
+   "load1": 4.03
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 22.0,
+   "load1": 4.03
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 2277,
+   "load1": 4.03
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until sys.boot_completed, s",
+   "value": 34.0,
+   "load1": 3.9
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "cold: launch until adb lists the device, s",
+   "value": 21.7,
+   "load1": 3.9
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "cold: peak RSS of the process tree, MB",
+   "value": 3012,
+   "load1": 3.9
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 18.2,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 7.9,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 1879,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.06,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 1.16,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "emu",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.69,
+   "load1": 3.91
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until sys.boot_completed, s",
+   "value": 21.0,
+   "load1": 3.92
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: launch until adb lists the device, s",
+   "value": 11.4,
+   "load1": 3.92
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: peak RSS of the process tree, MB",
+   "value": 1956,
+   "load1": 3.92
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: adb shell echo, s",
+   "value": 0.08,
+   "load1": 3.92
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 100k shell loop, s",
+   "value": 1.03,
+   "load1": 3.92
+  },
+  {
+   "round": 3,
+   "arm": "SDK emulator",
+   "metric": "warm: guest 4x md5 of 64 MiB, s",
+   "value": 0.66,
+   "load1": 3.92
+  }
+ ]
+}
