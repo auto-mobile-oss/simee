@@ -7,4 +7,7 @@ simee_library(
     name = "simee-emu-proto",
     crate_name = "emu_proto",
     crate_features = ["testing"],
+    deps = [
+        "//crates/emu-guestclock:simee-emu-guestclock",
+    ],
 )
