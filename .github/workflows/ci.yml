@@ -321,7 +321,7 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh linux-lint
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -451,7 +451,7 @@ jobs:
       - name: Toolchain (Fly runner)
         if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: rustup show
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -599,7 +599,7 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh linux-tls-off
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -689,7 +689,7 @@ jobs:
       - name: Toolchain (Fly runner)
         if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: rustup show
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           skip: deps
@@ -853,7 +853,7 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh kvm-arm64-smoke
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -1038,7 +1038,7 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh mac-cross-lint
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -1131,7 +1131,7 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh windows-cross-lint
-      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
@@ -1528,10 +1528,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The checkout and lock-rules itself, the version and SHA-256 ci-setup's release pins
+      # (its tools.json); no toolchain and no cache, since lock-rules compiles nothing.
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
-          persist-credentials: false
           fetch-depth: 2 # the merge commit, and the main it was merged into
+          skip: toolchain deps
+          tools: lock-rules
       # The checkout is the pull request's merge commit, so HEAD^1 is the base it merges into.
       - id: locks
         run: |
@@ -1541,19 +1544,11 @@ jobs:
             locks=true
           fi
           echo "locks=$locks" >> "$GITHUB_OUTPUT"
-      # The release tarball, checked against the release's SHA-256 (its `.sha256` asset).
       - name: lock-rules
         if: steps.locks.outputs.locks == 'true'
-        env:
-          VERSION: 0.5.1
-          SHA256: ca8f4272f9975f0fc5211da7e0541620d40ee366d385a8897f75157799539d74
         run: |
-          archive="lock-rules-x86_64-unknown-linux-musl-v$VERSION.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/tinkworks/lock-rules/releases/download/v$VERSION/$archive"
-          echo "$SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --quiet
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" lock-rules
-          "$RUNNER_TEMP/lock-rules" --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
-          "$RUNNER_TEMP/lock-rules" stale --lock desktop/Cargo.lock --with Cargo.lock --github
+          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
 
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
