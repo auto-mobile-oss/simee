@@ -48,7 +48,8 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
   `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
-  `demos/` by file type, which a local Bazel's symlinked runfiles fail, and the tests that run
+  `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
+  port stays closed (another action on the build machine can take it), and the tests that run
   `curl` (in 4 crates), which grotz's build machine image lacks.
 - **Each test binary gets a TMPDIR of its own.** `:unit` is `bazel/test.sh` running `:unit_bin`
   with a fresh `mktemp -d` directory. A build machine shares `/tmp` between actions, and their PID

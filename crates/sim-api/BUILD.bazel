@@ -53,5 +53,6 @@ simee_library(
         "demo_list::tests::a_relative_dir_and_no_dir_resolve_from_the_working_directory",
         "sdk_arm::tests::sdk_arm_writes_the_channel_file_through_run_as_shaped_like_the_golden",
         "demo_list::tests::the_shipped_clips_are_valid",
+        "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
     ],
 )

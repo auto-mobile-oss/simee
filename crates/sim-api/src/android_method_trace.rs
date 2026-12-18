@@ -176,7 +176,9 @@ mod tests {
             write_script(&tools.join("adb"), FAKE_METHOD_TRACE_ADB);
             std::fs::write(tools.join("pid"), "4321\n").expect("pid");
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-trace/testdata/art-trace/compose-tiny.trace");
-            std::fs::copy(fixture, tools.join("trace")).expect("fixture");
+            // Written, not copied: a copy keeps the fixture's mode, read-only where a build machine
+            // hands the test its inputs, and tests write over it.
+            std::fs::write(tools.join("trace"), std::fs::read(fixture).expect("fixture")).expect("trace");
             let emulator = fake_emulator(&android, "phone");
             Rig { root, android, _emulator: emulator }
         }
