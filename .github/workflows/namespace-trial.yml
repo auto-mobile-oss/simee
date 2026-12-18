@@ -22,6 +22,8 @@ env:
   CARGO_HOME: /cache/cargo
   CARGO_INCREMENTAL: "0"
   SIMEE_REQUIRE_FFMPEG: "1"
+  # storage_dedupe's tests need a real filesystem under TMPDIR; /tmp here is an overlay (as on Fly).
+  TMPDIR: /cache/tmp
 
 jobs:
   ns-linux:

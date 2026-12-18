@@ -7,6 +7,7 @@ set -euo pipefail
 start=$(date +%s)
 sudo mkdir -p /cache
 sudo chown "$(id -u):$(id -g)" /cache
+mkdir -p /cache/tmp
 if [ "$#" -gt 0 ]; then
   scripts/ci/apt-install.sh "$@"
 fi
