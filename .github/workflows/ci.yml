@@ -346,8 +346,8 @@ jobs:
       # selection (only what a feature reaches is checked again) and one test run of the crates
       # they change. One selection, not one per feature: each `-p` selection resolves its
       # dependencies' features its own way, so each compiled its own copy of the crates it
-      # shares with the others (57 s of this job). The coverage run below has every feature
-      # off, so it runs the tests that exist only without one.
+      # shares with the others (57 s of this job). The tests that exist only without one run
+      # in `linux-tls-off`; `linux-coverage` runs the rest with these features on.
       # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
       #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
       #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
@@ -472,8 +472,8 @@ jobs:
       # selection (only what a feature reaches is checked again) and one test run of the crates
       # they change. One selection, not one per feature: each `-p` selection resolves its
       # dependencies' features its own way, so each compiled its own copy of the crates it
-      # shares with the others (57 s of this job). The coverage run below has every feature
-      # off, so it runs the tests that exist only without one.
+      # shares with the others (57 s of this job). The tests that exist only without one run
+      # in `linux-tls-off`; `linux-coverage` runs the rest with these features on.
       # - `openh264`: the Linux H.264 encoder (`simee-encode`), simee-api's and simee's Linux
       #   stream path, and `simee-camera`'s H.264 `video:` decoder, which `simee-emu-vmm`,
       #   `simee-emu` and `simee-api` forward. Off by default because it builds OpenH264's C++
@@ -498,9 +498,26 @@ jobs:
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
+      # A pull request or merge group runs every test of the workspace here, once, without
+      # instrumentation and with the off-by-default features: `linux-coverage` runs after the merge
+      # only (owner decision, 2026-12-18; scripts/ci/job-scope.sh). The tests that exist only
+      # without `openh264` run in `linux-tls-off`. After a merge this job runs its own crates'
+      # tests, which builds the crates its cache entry keeps for the other jobs, and coverage runs
+      # every test.
+      - name: Every workspace test (pull request)
+        if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-        if: steps.scope.outputs.run == 'true'
+        if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
+        run: scripts/ci/flaky-report.sh
+      # x86_64 hosted runners expose /dev/kvm: emu-kvm's tests that drive real KVM guests, which
+      # `linux-coverage` runs after the merge (the Fly runners have no /dev/kvm).
+      - uses: ./.github/actions/enable-kvm
+        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
         run: scripts/ci/flaky-report.sh
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -595,7 +612,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
         if: steps.scope.outputs.run == 'true'
-      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api --cargo-profile ci --hide-progress-bar --test-threads 8
+      - run: cargo nextest run --locked -p simee-netshape -p simee-mcp -p simee-api -p simee-api-stream -p simee-camera --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -651,8 +668,8 @@ jobs:
       # Added to the restored toolchain on every run; `linux` is the job that saves the toolchain.
       - run: rustup component add llvm-tools-preview
         if: steps.scope.outputs.run == 'true'
-      # No nasm: no OpenH264 here (the coverage run has every off-by-default feature off).
-      - run: scripts/ci/apt-install.sh mold
+      # nasm: OpenH264's x86_64 assembly (the coverage run has the off-by-default features on).
+      - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
         if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
@@ -684,7 +701,11 @@ jobs:
       # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
-      - run: cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
+      # After a merge only (scripts/ci/job-scope.sh skips it on pull requests and merge groups,
+      # whose `linux` runs every test uninstrumented), with `linux`'s off-by-default features
+      # (`openh264`, `hevc`, `vp9`, `av1`). The tests that exist only without `openh264` run in
+      # `linux-tls-off`.
+      - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
