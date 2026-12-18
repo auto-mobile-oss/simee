@@ -39,6 +39,7 @@ done
 
 # The crates Aeneas translates: crate directory, Lean module directory, Lean namespace.
 crates=(
+  "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
 )
 
@@ -107,6 +108,12 @@ for entry in "${crates[@]}"; do
     cat "$work/$name.log" >&2
     exit 1
   }
+  # A template means Aeneas met a function it has no model of: the translation would rest on an axiom.
+  if ls "$work/out/$module/Code/"*External_Template.lean >/dev/null 2>&1; then
+    echo "verify.sh: Aeneas has no model of these, used by $crate; rewrite the Rust without them:" >&2
+    grep -h '^/-- \[' "$work/out/$module/Code/"*External_Template.lean >&2 || true
+    exit 1
+  fi
   if [ "$mode" = regen ]; then
     rm -rf "verify/$module/Code"
     mkdir -p "verify/$module"

@@ -194,6 +194,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-hostclock`: `mono_ns()`, the host's raw monotonic clock; modules in [crates/sim-hostclock/MAP.md](crates/sim-hostclock/MAP.md).
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
+- `crates/emu-diskmath`: a virtual disk's guest-controlled range arithmetic (the bounds check, sectors, DISCARD/WRITE_ZEROES segments, chunk pieces, hole-punch interiors), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `disk` and `virtio::blk` call it; modules in [crates/emu-diskmath/MAP.md](crates/emu-diskmath/MAP.md).
 - `crates/emu-virtq`: the split virtqueue's guest-controlled arithmetic (ring addresses, the event-idx rule, the bounded descriptor-chain walk), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::queue` calls it; modules in [crates/emu-virtq/MAP.md](crates/emu-virtq/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).

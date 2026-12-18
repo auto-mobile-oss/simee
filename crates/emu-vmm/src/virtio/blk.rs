@@ -26,7 +26,7 @@ const S_OK: u8 = 0;
 const S_IOERR: u8 = 1;
 const S_UNSUPP: u8 = 2;
 
-const SECTOR: u64 = 512;
+use emu_diskmath::SECTOR;
 const QUEUE_SIZE: u16 = 256;
 const SEG_MAX: u32 = 126;
 
@@ -216,7 +216,7 @@ impl Worker {
         let result: Result<(), u8> = (|| match typ {
             // The data buffers go to the disk as one vectored request (one preadv/pwritev).
             T_IN | T_OUT => {
-                let off = sector.checked_mul(SECTOR).ok_or(S_IOERR)?;
+                let off = emu_diskmath::sector_offset(sector).ok_or(S_IOERR)?;
                 let want_write = typ == T_IN;
                 self.segs.clear();
                 for d in data {
@@ -285,14 +285,14 @@ impl Worker {
             let sector = u64::from_le_bytes(seg[0..8].try_into().map_err(|_| S_IOERR)?);
             let num = u32::from_le_bytes(seg[8..12].try_into().map_err(|_| S_IOERR)?);
             let flags = u32::from_le_bytes(seg[12..16].try_into().map_err(|_| S_IOERR)?);
-            if flags & !allowed_flags != 0 {
-                return Err(S_UNSUPP);
-            }
-            match sector.checked_add(u64::from(num)) {
-                Some(end) if num <= MAX_DWZ_SECTORS && end <= self.capacity_sectors => {}
-                _ => return Err(S_IOERR),
-            }
-            ranges.push((sector * SECTOR, u64::from(num) * SECTOR));
+            // Inside the disk's whole sectors, or refused (proved in verify/).
+            let range = emu_diskmath::dwz_segment(sector, num, flags, allowed_flags, MAX_DWZ_SECTORS, self.capacity_sectors).map_err(
+                |e| match e {
+                    emu_diskmath::SegError::IoErr => S_IOERR,
+                    emu_diskmath::SegError::Unsupp => S_UNSUPP,
+                },
+            )?;
+            ranges.push(range);
         }
         let mut disk = self.disk.lock().map_err(|_| S_IOERR)?;
         for (offset, len) in ranges {

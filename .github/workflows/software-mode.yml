@@ -35,6 +35,7 @@ on:
       - "crates/emu-sdk/**"
       - "crates/emu-sparse/**"
       - "crates/emu-virtq/**"
+      - "crates/emu-diskmath/**"
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"
       - "crates/sim-api/**"
