@@ -2005,6 +2005,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-netpkt"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-proto"
 version = "0.5.1"
 dependencies = [
@@ -2061,6 +2065,7 @@ dependencies = [
  "simee-emu-gfxstream",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-netpkt",
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-virtq",
