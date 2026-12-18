@@ -1,0 +1,21 @@
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-core",
+    crate_name = "sim_core",
+    # Its tests include files above crates/ (docs/, ondevice/), which grotz's buildfarm workers can't
+    # reach: they link each top-level input directory in, so `crates/../docs` leaves the input tree
+    # (tinkworks/grotz issue). Built and run here, with grotz's cache, until that changes.
+    test_tags = ["no-remote-exec"],
+    test_data = [
+        "//:sim_core_test_files",
+        "//crates/sim-a11y:testdata",
+    ],
+    deps = [
+        "//crates/emu-proto:simee-emu-proto",
+        "//crates/sim-a11y:simee-a11y",
+        "//crates/sim-trace:simee-trace",
+    ],
+)

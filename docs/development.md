@@ -1647,3 +1647,9 @@ cancelled the run. It never cancels anything and always passes; rerun the job.
 (`gh api -X POST repos/auto-mobile-oss/simee/actions/runners/remove-token --jq .token`), then delete its
 directory (its `simee-ci.noindex` goes with it). To take the Mac out of CI for a
 while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
+
+## Bazel pilot
+
+A Bazel build of `simee-core` and the three crates below it runs beside Cargo, with grotz as its
+remote cache and build machine, so the two can be compared. `.github/workflows/bazel.yml` runs it,
+and it isn't part of `ci-ok`. [docs/bazel.md](bazel.md) covers how to run it and what it covers.

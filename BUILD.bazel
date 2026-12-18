@@ -1,0 +1,15 @@
+exports_files([
+    "Cargo.toml",
+    "Cargo.lock",
+])
+
+# Files outside simee-core that its tests read (docs it checks against, ondevice and sim-debug fixtures).
+filegroup(
+    name = "sim_core_test_files",
+    srcs = [
+        "crates/sim-debug/fixtures/ios27.2-springboard-injected.procargs",
+        "docs/api.md",
+        "docs/development.md",
+    ] + glob(["ondevice/test/fixtures/**"]),
+    visibility = ["//crates/sim-core:__pkg__"],
+)

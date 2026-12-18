@@ -1,0 +1,8 @@
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-trace",
+    crate_name = "sim_trace",
+)

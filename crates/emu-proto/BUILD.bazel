@@ -1,0 +1,11 @@
+load("//bazel:crate.bzl", "simee_library")
+
+exports_files(["Cargo.toml"])
+
+simee_library(
+    name = "simee-emu-proto",
+    crate_name = "emu_proto",
+    # On for the library too: simee-core's tests use `testing` items, and its library and tests must
+    # link the same simee-emu-proto.
+    crate_features = ["testing"],
+)
