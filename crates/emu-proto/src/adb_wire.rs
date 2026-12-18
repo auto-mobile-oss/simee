@@ -157,9 +157,9 @@ impl Decoder {
             return Err(WireError::BadMagic { command, magic });
         }
         let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::HEADER, len, self.max_payload) {
-            emu_adbframe::Frame::Refused => return Err(WireError::TooLong { len, max: self.max_payload }),
-            emu_adbframe::Frame::Partial => return Ok(None),
-            emu_adbframe::Frame::Complete { end } => end as usize,
+            emu_adbframe::Framing::Refused => return Err(WireError::TooLong { len, max: self.max_payload }),
+            emu_adbframe::Framing::Partial => return Ok(None),
+            emu_adbframe::Framing::Complete { end } => end as usize,
         };
         let payload = self.buf[HEADER..end].to_vec();
         self.buf.drain(..end);
@@ -393,7 +393,8 @@ impl ShellReader {
         }
         let len = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]);
         // Counted in u64: `5 + len` overflows a 32-bit usize (the website's wasm build).
-        let emu_adbframe::Frame::Complete { end } = emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SHELL_HEADER, len, u32::MAX)
+        let emu_adbframe::Framing::Complete { end } =
+            emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SHELL_HEADER, len, u32::MAX)
         else {
             return None;
         };
@@ -542,11 +543,11 @@ pub mod sync {
                     let len = word(&self.buf, 4);
                     let max = (DATA_MAX.max(PATH_MAX) * 4) as u32;
                     let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SYNC_HEADER, len, max) {
-                        emu_adbframe::Frame::Refused => {
+                        emu_adbframe::Framing::Refused => {
                             return Err(WireError::Unexpected(format!("a sync {} of {len} bytes", String::from_utf8_lossy(&id))));
                         }
-                        emu_adbframe::Frame::Partial => return Ok(None),
-                        emu_adbframe::Frame::Complete { end } => end as usize,
+                        emu_adbframe::Framing::Partial => return Ok(None),
+                        emu_adbframe::Framing::Complete { end } => end as usize,
                     };
                     let data = self.buf[8..end].to_vec();
                     let reply = if &id == DATA { Reply::Data(data) } else { Reply::Fail(String::from_utf8_lossy(&data).into_owned()) };

@@ -43,95 +43,96 @@ def magic_ok (command : Std.U32) (magic : Std.U32) : Result Bool := do
   let i ← lift (command ^^^ 4294967295#u32)
   ok (magic = i)
 
-/-- [simee_emu_adbframe::{impl core::fmt::Debug for simee_emu_adbframe::Frame}::fmt]:
+/-- [simee_emu_adbframe::{impl core::fmt::Debug for simee_emu_adbframe::Framing}::fmt]:
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:9-34:14
     Visibility: public -/
-def Frame.Insts.CoreFmtDebug.fmt
-  (self : Frame) (f : core.fmt.Formatter) :
+def Framing.Insts.CoreFmtDebug.fmt
+  (self : Framing) (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
   match self with
-  | Frame.Refused => core.fmt.Formatter.write_str f (toStr "Refused")
-  | Frame.Partial => core.fmt.Formatter.write_str f (toStr "Partial")
-  | Frame.Complete __self_0 =>
+  | Framing.Refused => core.fmt.Formatter.write_str f (toStr "Refused")
+  | Framing.Partial => core.fmt.Formatter.write_str f (toStr "Partial")
+  | Framing.Complete __self_0 =>
     let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_0
     core.fmt.Formatter.debug_struct_field1_finish f (toStr "Complete end")
       __self_01
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::fmt::Debug for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::fmt::Debug for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:9-34:14 -/
 @[reducible]
-def Frame.Insts.CoreFmtDebug : core.fmt.Debug Frame := {
-  fmt := Frame.Insts.CoreFmtDebug.fmt
+def Framing.Insts.CoreFmtDebug : core.fmt.Debug Framing := {
+  fmt := Framing.Insts.CoreFmtDebug.fmt
 }
 
-/-- [simee_emu_adbframe::{impl core::clone::Clone for simee_emu_adbframe::Frame}::clone]:
+/-- [simee_emu_adbframe::{impl core::clone::Clone for simee_emu_adbframe::Framing}::clone]:
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:16-34:21
     Visibility: public -/
-def Frame.Insts.CoreCloneClone.clone (self : Frame) : Result Frame := do
+def Framing.Insts.CoreCloneClone.clone (self : Framing) : Result Framing := do
   ok self
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::clone::Clone for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::clone::Clone for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:16-34:21 -/
 @[reducible]
-def Frame.Insts.CoreCloneClone : core.clone.Clone Frame := {
-  clone := Frame.Insts.CoreCloneClone.clone
+def Framing.Insts.CoreCloneClone : core.clone.Clone Framing := {
+  clone := Framing.Insts.CoreCloneClone.clone
 }
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::marker::Copy for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::marker::Copy for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:23-34:27 -/
 @[reducible]
-def Frame.Insts.CoreMarkerCopy : core.marker.Copy Frame := {
-  cloneInst := Frame.Insts.CoreCloneClone
+def Framing.Insts.CoreMarkerCopy : core.marker.Copy Framing := {
+  cloneInst := Framing.Insts.CoreCloneClone
 }
 
-/-- [simee_emu_adbframe::{impl core::cmp::PartialEq<simee_emu_adbframe::Frame> for simee_emu_adbframe::Frame}::eq]:
+/-- [simee_emu_adbframe::{impl core::cmp::PartialEq<simee_emu_adbframe::Framing> for simee_emu_adbframe::Framing}::eq]:
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:29-34:38
     Visibility: public -/
-def Frame.Insts.CoreCmpPartialEqFrame.eq
-  (self : Frame) (other : Frame) : Result Bool := do
+def Framing.Insts.CoreCmpPartialEqFraming.eq
+  (self : Framing) (other : Framing) : Result Bool := do
   let self1 := read_discriminant self
   let other1 := read_discriminant other
   if self1 = other1
   then
     match self with
-    | Frame.Refused => ok true
-    | Frame.Partial => ok true
-    | Frame.Complete __self_0 =>
+    | Framing.Refused => ok true
+    | Framing.Partial => ok true
+    | Framing.Complete __self_0 =>
       match other with
-      | Frame.Refused => ok true
-      | Frame.Partial => ok true
-      | Frame.Complete __arg1_0 =>
+      | Framing.Refused => ok true
+      | Framing.Partial => ok true
+      | Framing.Complete __arg1_0 =>
         lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
   else ok false
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::cmp::PartialEq<simee_emu_adbframe::Frame> for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::cmp::PartialEq<simee_emu_adbframe::Framing> for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:29-34:38 -/
 @[reducible]
-def Frame.Insts.CoreCmpPartialEqFrame : core.cmp.PartialEq Frame Frame := {
-  eq := Frame.Insts.CoreCmpPartialEqFrame.eq
+def Framing.Insts.CoreCmpPartialEqFraming : core.cmp.PartialEq Framing Framing
+  := {
+  eq := Framing.Insts.CoreCmpPartialEqFraming.eq
 }
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::marker::StructuralPartialEq for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::marker::StructuralPartialEq for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:29-34:38 -/
 @[reducible]
-def Frame.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
-  Frame := {
+def Framing.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq Framing := {
 }
 
-/-- [simee_emu_adbframe::{impl core::cmp::Eq for simee_emu_adbframe::Frame}::assert_fields_are_eq]:
+/-- [simee_emu_adbframe::{impl core::cmp::Eq for simee_emu_adbframe::Framing}::assert_fields_are_eq]:
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:40-34:42
     Visibility: public -/
-def Frame.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : Frame) : Result Unit := do
+def Framing.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : Framing) : Result Unit := do
   ok ()
 
-/-- Trait implementation: [simee_emu_adbframe::{impl core::cmp::Eq for simee_emu_adbframe::Frame}]
+/-- Trait implementation: [simee_emu_adbframe::{impl core::cmp::Eq for simee_emu_adbframe::Framing}]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 34:40-34:42 -/
 @[reducible]
-def Frame.Insts.CoreCmpEq : core.cmp.Eq Frame := {
-  partialEqInst := Frame.Insts.CoreCmpPartialEqFrame
-  assert_fields_are_eq := Frame.Insts.CoreCmpEq.assert_fields_are_eq
+def Framing.Insts.CoreCmpEq : core.cmp.Eq Framing := {
+  partialEqInst := Framing.Insts.CoreCmpPartialEqFraming
+  assert_fields_are_eq := Framing.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
 /-- [simee_emu_adbframe::framed]:
@@ -139,17 +140,17 @@ def Frame.Insts.CoreCmpEq : core.cmp.Eq Frame := {
     Visibility: public -/
 def framed
   (buffered : Std.U64) (header : Std.U32) (len : Std.U32) (max : Std.U32) :
-  Result Frame
+  Result Framing
   := do
   if len > max
-  then ok Frame.Refused
+  then ok Framing.Refused
   else
     let i ← lift (UScalar.cast .U64 header)
     let i1 ← lift (UScalar.cast .U64 len)
     let «end» ← i + i1
     if buffered < «end»
-    then ok Frame.Partial
-    else ok (Frame.Complete «end»)
+    then ok Framing.Partial
+    else ok (Framing.Complete «end»)
 
 /-- [simee_emu_adbframe::sum_byte]:
     Source: 'crates/emu-adbframe/src/lib.rs', lines 56:0-58:1

@@ -20,13 +20,13 @@ set_option maxRecDepth 2048
 
 namespace simee.adbframe
 
-/-- [simee_emu_adbframe::Frame]
+/-- [simee_emu_adbframe::Framing]
     Source: 'crates/emu-adbframe/src/lib.rs', lines 35:0-42:1
     Visibility: public -/
 @[discriminant isize]
-inductive Frame where
-| Refused : Frame
-| Partial : Frame
-| Complete : Std.U64 → Frame
+inductive Framing where
+| Refused : Framing
+| Partial : Framing
+| Complete : Std.U64 → Framing
 
 end simee.adbframe

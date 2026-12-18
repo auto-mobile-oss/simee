@@ -32,7 +32,7 @@ pub fn magic_ok(command: u32, magic: u32) -> bool {
 
 /// What a buffer starting with a frame's header says about the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Frame {
+pub enum Framing {
     /// The length is over the maximum: not this protocol, or a peer to stop reading.
     Refused,
     /// The payload isn't all here yet: wait for more.
@@ -44,12 +44,12 @@ pub enum Frame {
 /// The frame at the start of `buffered` bytes whose `header`-byte header says its payload is
 /// `len` bytes, with payloads over `max` refused. Counted in `u64`, so `header + len` never
 /// overflows a 32-bit `usize`.
-pub fn framed(buffered: u64, header: u32, len: u32, max: u32) -> Frame {
+pub fn framed(buffered: u64, header: u32, len: u32, max: u32) -> Framing {
     if len > max {
-        return Frame::Refused;
+        return Framing::Refused;
     }
     let end = header as u64 + len as u64;
-    if buffered < end { Frame::Partial } else { Frame::Complete { end } }
+    if buffered < end { Framing::Partial } else { Framing::Complete { end } }
 }
 
 /// One more byte of adb's payload checksum: the running sum plus the byte, modulo 2^32.
