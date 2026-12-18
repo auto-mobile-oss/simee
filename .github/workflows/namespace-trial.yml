@@ -1,10 +1,7 @@
 name: Namespace trial
 
-# A trial of Namespace's 8 vCPU, 16 GB Linux runners (the trial plan's largest) against the Fly runners (perf-8x), on this branch
-# only: `linux`'s and `linux-coverage`'s test runs and emu-kvm's real-KVM tests, each with its own
-# Namespace cache volume (mounted at /cache), which keeps the toolchain, cargo's registry and the
-# target directory between runs. The first run is cold; a rerun is warm. Each job writes its
-# step times to the summary. Not part of ci-ok.
+# Which Ubuntu images Namespace offers: GitHub's ubuntu-latest is 26.04, and a job that restores
+# a cache it built needs the same glibc. Not part of ci-ok.
 on:
   push:
     branches: [claude/namespace-trial]
@@ -12,121 +9,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: namespace-trial-${{ github.ref }}
-  cancel-in-progress: false
-
-env:
-  CARGO_TERM_COLOR: never
-  RUSTUP_HOME: /cache/rustup
-  CARGO_HOME: /cache/cargo
-  CARGO_INCREMENTAL: "0"
-  SIMEE_REQUIRE_FFMPEG: "1"
-  # storage_dedupe's tests need a real filesystem under TMPDIR; /tmp here is an overlay (as on Fly).
-  TMPDIR: /cache/tmp
-
 jobs:
-  ns-linux:
-    if: vars.NS_TRIAL_ALL == 'true'
-    runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-tag-simee-ns-linux
-    timeout-minutes: 40
-    env:
-      CARGO_TARGET_DIR: /cache/target
+  ns-2604:
+    runs-on: nscloud-ubuntu-26.04-amd64-8x16
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup
-        run: bash scripts/ci/namespace-setup.sh nasm mold
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      - name: Tests (linux's selection and features)
-        run: |
-          start=$(date +%s)
-          cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-          echo "| linux tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        run: df -h /cache
-
-  ns-linux-coverage:
-    if: vars.NS_TRIAL_ALL == 'true'
-    runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-tag-simee-ns-coverage
-    timeout-minutes: 50
-    env:
-      CARGO_TARGET_DIR: /cache/target
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup
-        run: bash scripts/ci/namespace-setup.sh mold
-      - run: rustup component add llvm-tools-preview
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov@0.9.2,cargo-nextest@0.9.152
-      - name: Coverage tests (linux-coverage's run)
-        run: |
-          start=$(date +%s)
-          cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
-          echo "| coverage tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        run: df -h /cache
-
-  ns-kvm:
-    if: vars.NS_TRIAL_ALL == 'true'
-    runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-tag-simee-ns-kvm
-    timeout-minutes: 40
-    env:
-      CARGO_TARGET_DIR: /cache/target
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: /dev/kvm
-        run: |
-          ls -l /dev/kvm || { echo "::error::no /dev/kvm on this runner"; exit 1; }
-          sudo chmod 0666 /dev/kvm
-          grep -c -E 'vmx|svm' /proc/cpuinfo | sed 's/^/CPUs with vmx or svm: /'
-      - name: Setup
-        run: bash scripts/ci/namespace-setup.sh
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      # The tests linux-coverage runs on hosted runners' KVM: real guests on /dev/kvm.
-      - name: emu-kvm's KVM tests
-        run: |
-          start=$(date +%s)
-          cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-          echo "| emu-kvm KVM tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
-      - name: notify_cost (post-merge-kvm-x86's measure)
-        run: cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tail -20
-
-  # Every workspace test without instrumentation, with linux's features: what a pull request
-  # would run if coverage moved to after the merge.
-  ns-workspace:
-    runs-on:
-      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-tag-simee-ns-workspace
-    timeout-minutes: 40
-    env:
-      CARGO_TARGET_DIR: /cache/target
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Setup
-        run: bash scripts/ci/namespace-setup.sh nasm mold
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-nextest@0.9.152
-      - name: Workspace tests, no instrumentation
-        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 -E 'not package(simee-whep-tests)'
-      - if: always()
-        run: df -h /cache
+      - run: grep PRETTY /etc/os-release; ldd --version | head -1
