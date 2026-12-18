@@ -2064,12 +2064,17 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-virtq",
+ "simee-emu-vsockcredit",
  "simee-emu-whpx",
  "simee-hostclock",
  "simee-trace",
  "smoltcp",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "simee-emu-vsockcredit"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-whpx"

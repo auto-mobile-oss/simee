@@ -41,6 +41,7 @@ done
 crates=(
   "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
+  "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
 )
 
 tag=$(cat verify/aeneas-release)

@@ -226,8 +226,9 @@ impl Conn {
         }
     }
 
-    fn credit(&self) -> usize {
-        self.peer_buf_alloc.saturating_sub(self.tx_cnt.wrapping_sub(self.peer_fwd_cnt)) as usize
+    /// What the guest's buffer has left for this stream (proved in verify/).
+    fn credit(&self) -> u32 {
+        emu_vsockcredit::tx_credit(self.peer_buf_alloc, self.peer_fwd_cnt, self.tx_cnt)
     }
 
     /// Has data for the guest and the guest has room for it.
@@ -443,7 +444,7 @@ impl Worker {
                 let len = payload.len() as u32;
                 // A guest may only send what it was told it may; one that doesn't is reset
                 // (as Linux and Firecracker do) rather than buffered without bound.
-                if conn.rx_cnt.wrapping_add(len).wrapping_sub(conn.advertised_fwd) > BUF_ALLOC {
+                if !emu_vsockcredit::rx_fits(conn.rx_cnt, conn.advertised_fwd, len, BUF_ALLOC) {
                     eprintln!("emu: vsock: guest port {} sent past its credit; resetting", key.0);
                     self.close(key, true);
                     return;
@@ -527,10 +528,10 @@ impl Worker {
     fn refresh_credit(&mut self, key: Key) {
         let Some(c) = self.conns.get_mut(&key) else { return };
         let backlog = c.handler.as_ref().map_or(0, |h| h.backlog());
-        // Never backwards, whatever a handler reports.
-        let backlog = (backlog as u64).min(u64::from(c.rx_cnt.wrapping_sub(c.fwd_cnt))) as u32;
-        c.fwd_cnt = c.rx_cnt.wrapping_sub(backlog);
-        let freed = c.fwd_cnt.wrapping_sub(c.advertised_fwd);
+        // Never backwards and never past rx_cnt, whatever a handler reports (proved in verify/).
+        c.fwd_cnt = emu_vsockcredit::forwarded(c.rx_cnt, c.fwd_cnt, backlog as u64);
+        let backlog = emu_vsockcredit::in_flight(c.rx_cnt, c.fwd_cnt);
+        let freed = emu_vsockcredit::in_flight(c.fwd_cnt, c.advertised_fwd);
         let drained = c.held && backlog == 0;
         c.held = backlog > 0;
         // Linux guests never ask for credit (a blocked sender waits for any packet with a newer
@@ -642,7 +643,8 @@ impl Worker {
                         *used = true;
                         continue;
                     };
-                    let n = c.out.len().min(c.credit()).min(cap).min(MAX_PKT);
+                    // Never past the guest's credit (proved in verify/).
+                    let n = emu_vsockcredit::send_len(c.out.len(), c.credit(), cap, MAX_PKT as u32) as usize;
                     c.tx_cnt = c.tx_cnt.wrapping_add(n as u32);
                     c.advertised_fwd = c.fwd_cnt;
                     let hdr = reply(self.guest_cid, key, OP_RW, n as u32, c.fwd_cnt).encode();

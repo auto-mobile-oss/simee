@@ -12,6 +12,7 @@ offset computed wrong (the host reads or writes the wrong bytes), and a loop tha
 | Crate | Called from | Proved (`verify/Simee/<Module>/Proofs.lean`) |
 |---|---|---|
 | `crates/emu-diskmath` | `emu-vmm`'s `disk` (every bounds check, the chunk loops of ephemeral and shadowed disks, hole punching) and `virtio::blk` (request offsets, DISCARD and WRITE_ZEROES segments) | `range_end` accepts a range exactly when all of it lies inside the disk. `dwz_segment` accepts a segment exactly when its flags are allowed, it is no longer than advertised and its sectors (and their bytes) fit, and then returns exactly those bytes, inside the disk's whole sectors. `piece` names a non-empty slice inside one aligned chunk that starts at the cursor, so `chunk[start..start + len]` never panics; `cover_spec`: the chunk loops cover exactly the requested range and end. `aligned_interior` gives block-aligned bounds inside the range, leaving less than a block at each edge, and `None` only when no whole block fits, so a punched hole frees nothing outside the range (#4377). |
+| `crates/emu-vsockcredit` | `emu-vmm`'s `virtio::vsock` (the host's send credit, the receive check, the forward count it advertises) | The 32-bit counters wrap and the guest sets `buf_alloc` and `fwd_cnt` to anything, and nothing panics. `tx_credit` is the peer's buffer less the bytes in flight, counted across a wrap, and 0 rather than a wrapped huge credit when the guest claims more in flight than its buffer holds. `send_len` is the least of the credit, the packet limit, what is pending and the guest's room, and `send_keeps_credit`: sending it adds exactly that to what is in flight, which stays within the guest's buffer. `rx_fits` accepts a packet exactly when it fits the buffer advertised to the guest. `forwarded` holds back exactly the bytes still queued and never moves the forward count backwards or past the receive count (#4378). |
 | `crates/emu-virtq` | `emu-vmm`'s `virtio::queue`, for every virtio device | Ring addresses (`desc_addr`, `avail_slot`, `used_elem`, `used_event_addr`, `avail_event_addr`) never panic, a size of 0 included, and return `base + offset` or `None` exactly when that overflows 64 bits; a slot stays inside its ring; with a power-of-two size the 16-bit indices wrap onto the next slot. `need_event` is true exactly when the index moved past `event`. The descriptor-chain walk, against a guest that may rewrite any descriptor at any time, reads at most `size` descriptors, each inside the table, so a looping chain ends in `LoopOrTooLong`. |
 
 Every theorem uses Aeneas's `f x ⦃ r => P r ⦄` form: `f x` returns (no panic, no overflow, no
@@ -86,26 +87,23 @@ Ranked by what a wrong answer costs and how much a guest or peer controls the in
 Each has an issue; the first step for each is the same as for `emu-virtq`: move the arithmetic into a pure
 crate the caller uses, then prove it.
 
-1. **vsock credit accounting** (#4378) (`virtio/vsock.rs`): `buf_alloc`, `fwd_cnt` and `rx_cnt` with
-   wrapping 32-bit counters; the peer's free space never goes negative and never exceeds what it
-   advertised.
-2. **The userspace network stack's header math** (#4379) (`emu-vmm` `net/packet.rs`): IPv4/TCP/UDP header
+1. **The userspace network stack's header math** (#4379) (`emu-vmm` `net/packet.rs`): IPv4/TCP/UDP header
    lengths, total lengths and checksums on guest frames; every slice stays inside the frame.
-3. **virtio-gpu rectangles and strides** (#4380) (`virtio/gpu.rs`): transfer and flush rectangles against
+2. **virtio-gpu rectangles and strides** (#4380) (`virtio/gpu.rs`): transfer and flush rectangles against
    resource sizes, `stride * height` and offset math; no overflow, every copy inside both buffers.
-4. **The guest clock** (#4381) (`emu-proto` `guest_time.rs`): guest time never goes backwards under
+3. **The guest clock** (#4381) (`emu-proto` `guest_time.rs`): guest time never goes backwards under
    freeze, step and rate changes, and each transition's offset keeps it continuous.
-5. **Goldfish pipe and the pipe services' framing** (#4382) (`emu-vmm` `pipe/`, `devices/goldfish_pipe.rs`):
+4. **Goldfish pipe and the pipe services' framing** (#4382) (`emu-vmm` `pipe/`, `devices/goldfish_pipe.rs`):
    command buffer offsets and lengths from the guest.
-6. **vhost-user and vfio-user message parsing** (#4383) (`vhost_user.rs`, `vfio_user.rs`): peers on a Unix
+5. **vhost-user and vfio-user message parsing** (#4383) (`vhost_user.rs`, `vfio_user.rs`): peers on a Unix
    socket send region tables and ring addresses; region lookups and address translation stay in
    bounds.
-7. **adb's wire format** (#4384) (`emu-proto` `adb_wire.rs`): header length and checksum, `shell,v2` and
+6. **adb's wire format** (#4384) (`emu-proto` `adb_wire.rs`): header length and checksum, `shell,v2` and
    `sync:` packet lengths.
-8. **Sparse images and ext4/EROFS editing** (#4385) (`emu-sparse`, `emu-ext4`): hole and zero-run ranges
+7. **Sparse images and ext4/EROFS editing** (#4385) (`emu-sparse`, `emu-ext4`): hole and zero-run ranges
    cover exactly the zero bytes; block and inode bitmap math; extent ranges never overlap. A wrong
    range here loses user data in an AVD image.
-9. **Android Auto frames** (#4386) (`sim-aap` `frame.rs`): fragment reassembly lengths from a network
+8. **Android Auto frames** (#4386) (`sim-aap` `frame.rs`): fragment reassembly lengths from a network
     peer.
 
 Pure, well-tested logic with no untrusted input (gestures, key maps, pixel conversion, geometry in

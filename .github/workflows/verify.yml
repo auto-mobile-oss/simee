@@ -10,6 +10,7 @@ on:
     paths:
       - crates/emu-diskmath/**
       - crates/emu-virtq/**
+      - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh
       - rust-toolchain.toml
@@ -19,6 +20,7 @@ on:
     paths:
       - crates/emu-diskmath/**
       - crates/emu-virtq/**
+      - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh
       - .github/workflows/verify.yml
