@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn the_docs_list_every_code_as_the_table_has_it() {
-        let docs = crate::repo_file("docs/api.md");
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/api.md")).expect("docs/api.md");
         for line in table_markdown().lines() {
             assert!(docs.contains(line), "docs/api.md lacks `{line}`; regenerate the table from error_detail::table_markdown()");
         }

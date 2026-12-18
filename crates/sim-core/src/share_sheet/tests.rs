@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use super::*;
 
 fn capture(file: &str) -> Value {
-    let answer: Value = serde_json::from_str(&crate::repo_file(&format!("ondevice/test/fixtures/shareSheet/{file}"))).unwrap();
+    let path = format!("{}/../../ondevice/test/fixtures/shareSheet/{file}", env!("CARGO_MANIFEST_DIR"));
+    let answer: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let text = answer["content"][0]["text"].as_str().unwrap();
     serde_json::from_str::<Value>(text).unwrap()["viewHierarchy"].clone()
 }

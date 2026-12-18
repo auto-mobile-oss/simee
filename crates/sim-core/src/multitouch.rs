@@ -883,7 +883,8 @@ mod tests {
     // code and checked by its Swift and Kotlin runners; they are not captured on a device.
 
     fn golden(name: &str) -> Vec<serde_json::Value> {
-        let v: serde_json::Value = serde_json::from_str(&crate::repo_file(&format!("ondevice/test/fixtures/{name}"))).unwrap();
+        let path = format!("{}/../../ondevice/test/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         v["vectors"].as_array().unwrap().clone()
     }
 

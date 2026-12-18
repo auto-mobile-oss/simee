@@ -68,7 +68,7 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
 - **Nothing climbs above `crates/` at compile time.** grotz's buildfarm workers link each
   top-level input directory into the work tree, so an `include_str!("../../../docs/api.md")`
   leaves the input tree there: `crates/..` is the link's parent, not the work tree. Tests read such
-  files at run time instead (`sim_core::repo_file`, or `CARGO_MANIFEST_DIR` joined), where the
+  files at run time instead (`CARGO_MANIFEST_DIR` joined, which `scripts/ci-scope.py` follows), where the
   whole runfiles tree is one directory. The one exception, `simee-whep-tests` (its `#[path]` module
   from `simee-rtc` includes `tests/mediamtx/mediamtx.yml`), is tagged `no-remote-exec` and builds
   on the client.

@@ -76,6 +76,9 @@ def literals(path):
     # A `format!` path ("ondevice/test/fixtures/{name}") stands for the files of its directory.
     out = []
     for lit in re.findall(r'"([A-Za-z0-9_./{}-]+)"', text):
+        # `format!("{}/../../x", env!("CARGO_MANIFEST_DIR"))`: the hole is the crate's directory.
+        if lit.startswith("{}/"):
+            lit = lit[3:]
         if "{" in lit:
             head = lit[: lit.index("{")]
             if "/" in head:

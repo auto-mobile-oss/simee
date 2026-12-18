@@ -97,9 +97,9 @@ fn every_starter_passes_the_validator() {
 
 #[test]
 fn starters_equal_the_reference_concepts_they_copy() {
-    // Read at run time from the checkout, not included: under Bazel `crates/` may be a link on the
-    // build machine, where `crates/../ondevice` leaves the input tree (docs/bazel.md).
-    let concepts = crate::docs_gen::repo_root().join("ondevice/test/fixtures/prototype-concepts");
+    // Read at run time, not included: under Bazel `crates/` may be a link on the build machine,
+    // where `crates/..` at compile time leaves the input tree (docs/bazel.md).
+    let concepts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ondevice/test/fixtures/prototype-concepts");
     let originals = [("chat", "ping"), ("ride", "hop"), ("band", "pulse")];
     assert_eq!(originals.len(), STARTERS.len());
     for (name, dir) in originals {
