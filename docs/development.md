@@ -1708,6 +1708,15 @@ only as a real disk for `TMPDIR` (storage_dedupe's tests fail on the image's `/t
 trial plan a volume holding a build came back empty on every rerun, so each job builds from
 GitHub's dependency cache, with twice a hosted runner's cores.
 
+## mek
+
+[mek](https://github.com/tinkworks/mek) posts its own checks on every pull request beside
+`ci.yml`, and nothing requires them: `ci-ok` stays the required check. Its pipeline is
+`mek/pull-request.js`: the crates a change reaches (compared with `scripts/ci-scope.py`),
+repo-rules and lock-rules, all read through GitHub's API with no machine. A job moves from
+`ci.yml` to mek only while mek answers it faster (tinkworks/mek#157); jobs that compile wait
+for mek's machines (tinkworks/mek#49).
+
 ## Fly runners
 
 The owner's pull requests can run `linux` and `linux-coverage` on Linux runners on Fly Machines
