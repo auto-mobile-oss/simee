@@ -13,6 +13,7 @@ offset computed wrong (the host reads or writes the wrong bytes), and a loop tha
 |---|---|---|
 | `crates/emu-diskmath` | `emu-vmm`'s `disk` (every bounds check, the chunk loops of ephemeral and shadowed disks, hole punching) and `virtio::blk` (request offsets, DISCARD and WRITE_ZEROES segments) | `range_end` accepts a range exactly when all of it lies inside the disk. `dwz_segment` accepts a segment exactly when its flags are allowed, it is no longer than advertised and its sectors (and their bytes) fit, and then returns exactly those bytes, inside the disk's whole sectors. `piece` names a non-empty slice inside one aligned chunk that starts at the cursor, so `chunk[start..start + len]` never panics; `cover_spec`: the chunk loops cover exactly the requested range and end. `aligned_interior` gives block-aligned bounds inside the range, leaving less than a block at each edge, and `None` only when no whole block fits, so a punched hole frees nothing outside the range (#4377). |
 | `crates/emu-vsockcredit` | `emu-vmm`'s `virtio::vsock` (the host's send credit, the receive check, the forward count it advertises) | The 32-bit counters wrap and the guest sets `buf_alloc` and `fwd_cnt` to anything, and nothing panics. `tx_credit` is the peer's buffer less the bytes in flight, counted across a wrap, and 0 rather than a wrapped huge credit when the guest claims more in flight than its buffer holds. `send_len` is the least of the credit, the packet limit, what is pending and the guest's room, and `send_keeps_credit`: sending it adds exactly that to what is in flight, which stays within the guest's buffer. `rx_fits` accepts a packet exactly when it fits the buffer advertised to the guest. `forwarded` holds back exactly the bytes still queued and never moves the forward count backwards or past the receive count (#4378). |
+| `crates/emu-gpumath` | `emu-vmm`'s `virtio::gpu`: every `SET_SCANOUT` and `SET_SCANOUT_BLOB`, and the buffer of every `RESOURCE_FLUSH` | `scanout_layout` never panics or overflows for any width, height and stride the guest names. It accepts a scanout exactly when both sides are at most 16384 pixels, its stride (the packed row for 0) holds a whole row of 4-byte pixels and fits `u32`, and the buffer is at most 1 GiB, and then returns exactly `stride * height` bytes; `rows_fit`: every row the renderer writes ends inside that buffer. Transfer boxes go to gfxstream as the guest wrote them: checking them is gfxstream's C++, outside what Aeneas translates (#4380). |
 | `crates/emu-netpkt` | `emu-vmm`'s `net::packet`, for every frame the guest sends and every IPv4 packet the NAT builds for it | Nothing panics for any header bytes the guest writes. `ipv4_span` accepts an IPv4 header exactly when its IHL and total length are consistent and fit the frame, and `udp_end` a UDP length exactly when it covers the header and fits, so the slices `parse` takes are in bounds; `ipv4_clamped`, `tcp_no_payload` and `ip_payload_start` likewise for `is_control` and ICMP socket reads. `fragment` takes at most 1480 bytes, sets "more fragments" exactly when bytes remain and writes the exact total length and, for any datagram up to 64 KiB, the exact fragment offset; `fragment_walk`: `fragments` steps cover the payload once. `fold` is the Internet checksum of its sum, 0 only for a zero sum. The checksum's summing loop (`packet::sum`) is not proved yet (#4379). |
 | `crates/emu-virtq` | `emu-vmm`'s `virtio::queue`, for every virtio device | Ring addresses (`desc_addr`, `avail_slot`, `used_elem`, `used_event_addr`, `avail_event_addr`) never panic, a size of 0 included, and return `base + offset` or `None` exactly when that overflows 64 bits; a slot stays inside its ring; with a power-of-two size the 16-bit indices wrap onto the next slot. `need_event` is true exactly when the index moved past `event`. The descriptor-chain walk, against a guest that may rewrite any descriptor at any time, reads at most `size` descriptors, each inside the table, so a looping chain ends in `LoopOrTooLong`. |
 
@@ -88,21 +89,19 @@ Ranked by what a wrong answer costs and how much a guest or peer controls the in
 Each has an issue; the first step for each is the same as for `emu-virtq`: move the arithmetic into a pure
 crate the caller uses, then prove it.
 
-1. **virtio-gpu rectangles and strides** (#4380) (`virtio/gpu.rs`): transfer and flush rectangles against
-   resource sizes, `stride * height` and offset math; no overflow, every copy inside both buffers.
-2. **The guest clock** (#4381) (`emu-proto` `guest_time.rs`): guest time never goes backwards under
+1. **The guest clock** (#4381) (`emu-proto` `guest_time.rs`): guest time never goes backwards under
    freeze, step and rate changes, and each transition's offset keeps it continuous.
-3. **Goldfish pipe and the pipe services' framing** (#4382) (`emu-vmm` `pipe/`, `devices/goldfish_pipe.rs`):
+2. **Goldfish pipe and the pipe services' framing** (#4382) (`emu-vmm` `pipe/`, `devices/goldfish_pipe.rs`):
    command buffer offsets and lengths from the guest.
-4. **vhost-user and vfio-user message parsing** (#4383) (`vhost_user.rs`, `vfio_user.rs`): peers on a Unix
+3. **vhost-user and vfio-user message parsing** (#4383) (`vhost_user.rs`, `vfio_user.rs`): peers on a Unix
    socket send region tables and ring addresses; region lookups and address translation stay in
    bounds.
-5. **adb's wire format** (#4384) (`emu-proto` `adb_wire.rs`): header length and checksum, `shell,v2` and
+4. **adb's wire format** (#4384) (`emu-proto` `adb_wire.rs`): header length and checksum, `shell,v2` and
    `sync:` packet lengths.
-6. **Sparse images and ext4/EROFS editing** (#4385) (`emu-sparse`, `emu-ext4`): hole and zero-run ranges
+5. **Sparse images and ext4/EROFS editing** (#4385) (`emu-sparse`, `emu-ext4`): hole and zero-run ranges
    cover exactly the zero bytes; block and inode bitmap math; extent ranges never overlap. A wrong
    range here loses user data in an AVD image.
-7. **Android Auto frames** (#4386) (`sim-aap` `frame.rs`): fragment reassembly lengths from a network
+6. **Android Auto frames** (#4386) (`sim-aap` `frame.rs`): fragment reassembly lengths from a network
     peer.
 
 Pure, well-tested logic with no untrusted input (gestures, key maps, pixel conversion, geometry in

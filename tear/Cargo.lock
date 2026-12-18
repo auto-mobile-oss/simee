@@ -1984,6 +1984,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-gpumath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-hvf"
 version = "0.5.1"
 dependencies = [
@@ -2063,6 +2067,7 @@ dependencies = [
  "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
+ "simee-emu-gpumath",
  "simee-emu-hvf",
  "simee-emu-kvm",
  "simee-emu-netpkt",
