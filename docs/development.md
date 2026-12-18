@@ -1711,12 +1711,16 @@ GitHub's dependency cache, with twice a hosted runner's cores.
 ## mek
 
 [mek](https://github.com/tinkworks/mek) posts its own checks on every pull request beside
-`ci.yml`, and nothing requires them: `ci-ok` stays the required check. Its pipeline is
-`mek/pull-request.js`: the crates a change reaches (compared with `scripts/ci-scope.py`),
-repo-rules and lock-rules, read from mek's git mirror of simee with no machine
-(tinkworks/mek#217). A job moves from
-`ci.yml` to mek only while mek answers it faster (tinkworks/mek#157); jobs that compile wait
-for mek's machines (tinkworks/mek#49).
+`ci.yml`. Its pipeline is `mek/pull-request.js`: the crates a change reaches (compared with
+`scripts/ci-scope.py`), repo-rules and lock-rules, read from mek's git mirror of simee with no
+machine (tinkworks/mek#217). `ci-ok` stays the required check. simee hands mek one `ci.yml` job at
+a time, each only after mek agreed with it and answered faster (tinkworks/mek#161):
+
+- `lock-rules` (2026-12-18): `ci-ok` takes `mek / lockRules` from mek's App, and only that App
+  (`scripts/ci/mek-check.sh`). When mek posts no finished check within 2 minutes, `ci-ok` runs
+  lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
+
+Jobs that compile wait for mek's machines (tinkworks/mek#49).
 
 ## Fly runners
 

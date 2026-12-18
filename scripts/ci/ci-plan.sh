@@ -2,8 +2,8 @@
 # needs: jq
 # What `ci-ok` expects of every job it needs, as one line of JSON for `ci-verdict result --plan` (#4116):
 # {"checks":{"linux":{"run":true,"why":"..."},"lint-test":{"run":false,"why":"..."}}}.
-# A job planned to run but skipped, or missing, is red; a job left out of the plan (`lock-rules` off a
-# pull request) may be skipped. `runner-scope` runs this after its scope steps and writes `plan=` to its
+# A job planned to run but skipped, or missing, is red; a job left out of the plan may be skipped.
+# lock-rules is mek's (tinkworks/mek#161): `ci-ok` reads mek's check for it, so it is no job here. `runner-scope` runs this after its scope steps and writes `plan=` to its
 # outputs. scripts/ci-scope.py stays the one thing that knows crates and `cfg`s: the scopes come in as
 # `runner-scope`'s step outputs, and this only restates each job's own `if:` in ci.yml, so a typo in
 # one of them reads as red. scripts/ci/test-ci-plan.sh checks the two against each other.
@@ -18,7 +18,7 @@ dispatch=${DISPATCH_JOBS:-all}
 dispatch=${dispatch// /}
 outs=$(jq -cs 'map(select(type == "object")) | add // {}' <<<"${STEP_OUTPUTS:-}" 2>/dev/null) || outs='{}'
 
-# Jobs with the `inputs.jobs` filter in their `if:`: every job but runner-scope, mac-route and lock-rules.
+# Jobs with the `inputs.jobs` filter in their `if:`: every job but runner-scope and mac-route.
 asked() { # JOB: a dispatch names it, or this is not a dispatch asking for a subset
   [[ $event != workflow_dispatch && $event != repository_dispatch ]] && return 0
   [[ $dispatch == all || ",$dispatch," == *",$1,"* ]]
@@ -47,7 +47,6 @@ for j in windows windows-openh264; do
     add "$j" false "a dispatch that names other jobs"
   else add "$j" false "windows scope is off: nothing it reads changed"; fi
 done
-if [[ $event == pull_request ]]; then add lock-rules true "a pull request"; else add lock-rules false "only on a pull request"; fi
 
 # A push to main never runs it here: post-merge-mac.yml does (#4289).
 mac=false
