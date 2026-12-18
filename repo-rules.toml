@@ -49,6 +49,16 @@ at = [
   { file = "tear/Cargo.toml", pattern = '^rust-version = "(.+)"' },
 ]
 
+# scripts/verify.sh translates with the Aeneas release verify/aeneas-release names, and verify/'s Lean
+# project checks the proofs against that commit's Lean library: a mismatch breaks the generated code.
+[[agree]]
+id = "aeneas"
+why = "the Aeneas binaries and its Lean library come from one commit (docs/verification.md)"
+at = [
+  { file = "verify/aeneas-release", pattern = '^nightly-[\d.]+-([0-9a-f]{7})$' },
+  { file = "verify/lakefile.lean", pattern = 'aeneas" @ "([0-9a-f]{7})' },
+]
+
 [[agree]]
 id = "rune-rev"
 why = "bump every Rune rev together, in desktop/ and website/ (and every [patch.crates-io] entry)"

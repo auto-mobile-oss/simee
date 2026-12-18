@@ -2036,6 +2036,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-virtq"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-vmm"
 version = "0.5.1"
 dependencies = [
@@ -2054,6 +2058,7 @@ dependencies = [
  "simee-emu-kvm",
  "simee-emu-proto",
  "simee-emu-sparse",
+ "simee-emu-virtq",
  "simee-emu-whpx",
  "simee-hostclock",
  "simee-trace",
