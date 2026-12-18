@@ -47,8 +47,15 @@ while kill -0 "$run" 2>/dev/null; do
   last=$(cat "$work/last-job" 2>/dev/null || echo 0)
   if [ "$idle" -gt 0 ] && [ $(($(date +%s) - last)) -ge "$idle" ]; then
     echo "fly-runner: idle ${idle}s, stopping"
-    kill -INT "$run" 2>/dev/null || true
-    wait "$run" || true
+    # TERM, not INT: bash starts a background job with SIGINT ignored, and run.sh can't trap a
+    # signal ignored on entry, so INT never reached the runner and the machine kept running.
+    # run.sh traps TERM and stops the runner's process group. Exit within a minute either way:
+    # the machine stops when this script ends.
+    kill -TERM "$run" 2>/dev/null || true
+    for _ in $(seq 60); do
+      kill -0 "$run" 2>/dev/null || break
+      sleep 1
+    done
     exit 0
   fi
 done
