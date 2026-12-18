@@ -813,11 +813,18 @@ jobs:
       # Every module's tests: Bazel's cache skips the ones a change can't affect.
       # A progress line a minute and a profile, so a slow or stuck run says where it is; the step's
       # own timeout leaves time to upload the profile and the test logs.
+      # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+        if: steps.scope.outputs.run == 'true'
       - name: Build the debug APKs and run the unit tests
         timeout-minutes: 45
         env:
           GROTZ: ${{ steps.grotz.outputs.flags }}
         run: |
+          # Disk and memory once a minute: the first Linux runs stopped with no log.
+          (while sleep 60; do echo "host: $(df -h / | awk 'NR==2{print $4" free"}'), $(free -m | awk '/Mem:/{print $7" MB available"}')"; done) &
           export BAZEL_FLAGS="$GROTZ --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/bazel-profile.json.gz --test_output=errors"
           scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" android
         if: steps.scope.outputs.run == 'true'

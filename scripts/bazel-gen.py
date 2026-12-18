@@ -11,7 +11,7 @@ root BUILD.bazel gets one filegroup per crate for the files above `crates/` (doc
   scripts/bazel-gen.py --check    # exit 1 when a BUILD file is stale
   scripts/bazel-gen.py --packages # `-p <crate>` for each crate it covers, for the same `cargo test`
 """
-import json, os, re, subprocess, sys
+import difflib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
@@ -258,6 +258,10 @@ def main():
         old = open(full).read() if os.path.exists(full) else None
         if old != text:
             stale.append(path)
+            if check:
+                # What differs, so a check that fails only on another host (CI) says why.
+                sys.stdout.writelines(difflib.unified_diff(
+                    (old or "").splitlines(True), text.splitlines(True), f"a/{path}", f"b/{path}"))
             if not check:
                 with open(full, "w") as f:
                     f.write(text)
