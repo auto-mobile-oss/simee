@@ -3,11 +3,13 @@
 # from the jobs API answer (`jq -s '[.[].jobs[]]'` over `gh api --paginate .../jobs`). Needs jq.
 
 # first_failing_step JOBS_JSON [JOB]: the lowest-numbered failed step of job JOB (of the first
-# failed job when JOB is empty), as markdown; empty when no job failed or JOB isn't in the run.
+# failed job when JOB is empty; a matrix job `JOB (half)` counts as JOB), as markdown; empty when no job failed or JOB isn't in the run.
 first_failing_step() {
   jq -r --arg job "${2:-}" '
     def failed: .conclusion == "failure";
-    ([.[] | select(.name == $job)] | first) as $named
+    # A matrix job is named `JOB (value)`: its failed half first, else its first.
+    [.[] | select(.name == $job or (.name | startswith($job + " (")))] as $all
+    | (([$all[] | select(failed)] | first) // ($all | first)) as $named
     | (if $job != "" then $named else ([.[] | select(failed)] | first) end) as $j
     | ( [($j.steps // [])[] | select(failed)] | sort_by(.number) | first | .name ) as $s
     | if $j == null then empty

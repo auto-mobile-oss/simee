@@ -1511,7 +1511,9 @@ arm64 leg builds cold and `demo-render.yml` restores the x86_64 entry without sa
 
 ## Self-hosted macOS runners
 
-A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted in `post-merge-mac.yml`; the nightly run adds
+A pull request runs one macOS job, `lint-test`, in two halves at once (`crates`: the macOS crates'
+tests, the WHEP tests and the native lints; `apps`: the desktop workspace and the on-device iOS
+build), both on the route below (a push to main that reaches the Mac runs it hosted in `post-merge-mac.yml`; the nightly run adds
 `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
