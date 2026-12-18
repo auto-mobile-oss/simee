@@ -577,13 +577,13 @@ check "ci.yml: mac-route may read Actions" "$(is grep -qE '^      actions: read'
 check "ci.yml: the runner-listing secret is named once" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$ci")" = 1)"
 check "ci.yml: the secret is in the mac-route job" "$(is grep -q 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' <<<"$route_job")"
 check "ci.yml: the pull request's scope script runs in another job" "$(is test -n "$(grep 'ci-scope.py' <<<"$changes_job")" -a -z "$(grep -e 'ci-scope' -e '^ *- id: scope$' <<<"$route_job")")"
-# The route job runs no pull request code: two steps, a checkout of the base commit's routing
-# script alone, then that script.
+# The route job runs no pull request code: a checkout of the base commit's routing scripts alone,
+# then the Mac route, then the Linux pools' route (linux-pool-routing.sh).
 steps=$(grep -E '^      - ' <<<"$route_job")
-check "ci.yml: mac-route has two steps, checkout then route" "$(is test "${steps// \# v7.0.1/}" = "$(printf '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: route')")"
+check "ci.yml: mac-route has three steps, checkout then the two routes" "$(is test "${steps// \# v7.0.1/}" = "$(printf '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: route\n      - id: linux-route')")"
 # shellcheck disable=SC2016 # a workflow expression, matched literally
 check "ci.yml: mac-route checks out the base commit" "$(is grep -qF 'ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.sha }}' <<<"$route_job")"
-check "ci.yml: mac-route checks out only the routing script" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
+check "ci.yml: mac-route checks out only the routing scripts" "$(is test "$(grep -A3 -x '          sparse-checkout: |' <<<"$route_job" | sed 1d | head -2)" = "$(printf '            scripts/ci/mac-pool-routing.sh\n            scripts/ci/linux-pool-routing.sh')")"
 check "ci.yml: mac-route runs the routing script" "$(is grep -qx '        run: bash scripts/ci/mac-pool-routing.sh' <<<"$route_job")"
 # The mac_* outputs: in mac-route only, reading its route step (and `changes`' lint), never the
 # pull request's scope step.
