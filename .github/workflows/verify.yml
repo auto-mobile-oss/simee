@@ -10,6 +10,7 @@ on:
     paths:
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
+      - crates/emu-guestclock/**
       - crates/emu-netpkt/**
       - crates/emu-virtq/**
       - crates/emu-vsockcredit/**
@@ -22,6 +23,7 @@ on:
     paths:
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
+      - crates/emu-guestclock/**
       - crates/emu-netpkt/**
       - crates/emu-virtq/**
       - crates/emu-vsockcredit/**

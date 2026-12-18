@@ -3473,12 +3473,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-guestclock"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-proto"
 version = "0.5.1"
 dependencies = [
  "base64",
  "serde",
  "serde_json",
+ "simee-emu-guestclock",
 ]
 
 [[package]]
