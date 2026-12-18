@@ -1338,7 +1338,11 @@ jobs:
         run: |
           . scripts/xcode-env.sh
           if [[ $RUNNER_KIND == self-hosted ]]; then
-            export BAZEL_STARTUP_FLAGS=--max_idle_secs=600 BAZEL_FLAGS="--config=ci"
+            # The output base (and its repository cache) persists beside the runner's Cargo
+            # state, under its cap; the job's HOME is emptied after every job. The server stops
+            # with the step, so no process outlives the job.
+            export BAZEL_STARTUP_FLAGS="--output_user_root=$RUNNER_WORKSPACE/simee-ci.noindex/bazel" BAZEL_FLAGS="--config=ci"
+            trap 'bazel $BAZEL_STARTUP_FLAGS shutdown || true' EXIT
             scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" ios
           else
             command -v xcodegen >/dev/null || brew install xcodegen

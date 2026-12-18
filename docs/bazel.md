@@ -90,8 +90,9 @@ tests, features other than the workspace's resolution, doctests (off in the work
 
 Bazel builds `ondevice/ios` too: CtrlProxy's XCTest runner in its four variants, the placeholder
 fixture, and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
-it through `scripts/ondevice-build.sh --bazel --test ios` on the self-hosted Mac, whose output base
-outlives a run. xcodegen and `xcodebuild` stay: they make the `.xctestrun` that `ctrlproxy` reads,
+it through `scripts/ondevice-build.sh --bazel --test ios` on the self-hosted Mac, with its output base in
+`$RUNNER_WORKSPACE/simee-ci.noindex/bazel` beside the runner's Cargo state, so it outlives a run and
+counts toward the same cap (the job's `HOME` is emptied after every job). xcodegen and `xcodebuild` stay: they make the `.xctestrun` that `ctrlproxy` reads,
 a GitHub-hosted Mac (which starts cold) and `post-merge-mac.yml` still build that way, and a build
 with no `--bazel` is unchanged.
 

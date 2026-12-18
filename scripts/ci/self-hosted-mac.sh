@@ -99,6 +99,8 @@ enforce_cap() { # when (for the notice)
   echo "$root: $((used_kb / 1048576)) GB after removing all incremental state"
   ((used_kb > max_kb)) && {
     echo "::notice::$root is over ${max_gb} GB $when: emptying it, so the next build there starts from scratch"
+    # Bazel's output base (bazel/) holds read-only files and directories, which rm can't enter.
+    chmod -R u+w -- "$root"
     rm -rf -- "$root"
   }
   return 0
@@ -209,6 +211,9 @@ cleanup() {
     echo "::warning::processes still running from this job's directories are listed above"
   fi
   rm -f -- "$left"
+  # Writable first: a tool that left read-only files under HOME (Bazel's output base does) would
+  # make rm fail the job.
+  chmod -R u+w -- "$RUNNER_TEMP/simee-job" 2>/dev/null || true
   rm -rf -- "$RUNNER_TEMP/simee-job"
   # This job may have grown the directory past the cap: empty it now, not when the next job
   # starts, so two runners can't sit over their caps between jobs.
