@@ -289,7 +289,7 @@ jobs:
   # scripts and proc macros.
   linux-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
@@ -398,7 +398,7 @@ jobs:
     # volume keeps the last job's `target`, so cargo builds only what changed (docs/development.md
     # "Fly runners"). Steps marked `(!startsWith(runner.name, 'simee-fly'))` are the hosted runner's
     # cache restores and installs, which the Fly image and volume already have.
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
     env:
@@ -557,7 +557,7 @@ jobs:
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
@@ -812,7 +812,7 @@ jobs:
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-24.04' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
@@ -994,7 +994,7 @@ jobs:
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       # The cross target lives in this job's own cached toolchain entry (`-cross-`): added after a
@@ -1089,7 +1089,7 @@ jobs:
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

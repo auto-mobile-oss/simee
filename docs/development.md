@@ -1680,7 +1680,7 @@ while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
 
 With the repository variable `SIMEE_NS_POOL_ENABLED` set to `true`, the owner's pull requests run
 `linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and
-`kvm-arm64-smoke` on Namespace's `nscloud-ubuntu-24.04-amd64-8x16` runners (8 vCPU, 16 GB; the
+`kvm-arm64-smoke` on Namespace's `nscloud-ubuntu-26.04-amd64-8x16` runners (8 vCPU, 16 GB; the
 Namespace GitHub App is installed on this repository). The rule is the Fly one: a same-repository
 pull request opened and run by the owner. Every other run, and every job after a merge, stays where
 it was: `linux` on the Fly runners when `SIMEE_FLY_POOL_ENABLED` is set, else GitHub's.
@@ -1690,7 +1690,9 @@ apt, ffmpeg) run there. The `linux` job tells the Fly runners apart by name
 (`startsWith(runner.name, 'simee-fly')`), not by `runner.environment`, which is `self-hosted` on
 both. No Namespace cache volume is used: on the trial plan a volume holding a build (about 5 GB)
 came back empty on every rerun, so each job builds from GitHub's dependency cache, as on a hosted
-runner, with twice the cores. Unset the variable to move the jobs back.
+runner, with twice the cores. The image is Ubuntu 26.04, as GitHub's `ubuntu-latest` is: that cache's build
+scripts and test binaries need its glibc (2.43; on the 24.04 image a restored test binary failed to
+load). Unset the variable to move the jobs back.
 
 ## Fly runners
 
