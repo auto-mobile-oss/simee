@@ -13,4 +13,9 @@ simee_library(
     test_data = [
         "//crates/sim-core:testdata",
     ],
+    test_skip = [
+        "runtime_fetch::tests::curl_downloads_from_a_local_server_and_bounds_the_size",
+        "runtime_fetch::tests::curl_resumes_a_partial_file",
+        "runtime_fetch::tests::fetch_text_reads_a_bounded_document",
+    ],
 )

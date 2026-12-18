@@ -16,6 +16,21 @@ import json, os, re, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
 ROOTS = ["simee", "simee-api"]
+# Tests that run `curl`, which grotz's build machine image (Ubuntu 24.04, by digest in MODULE.bazel)
+# doesn't have.
+CURL = {
+    "simee-apple-tooling": [
+        "runtime_fetch::tests::curl_downloads_from_a_local_server_and_bounds_the_size",
+        "runtime_fetch::tests::curl_resumes_a_partial_file",
+        "runtime_fetch::tests::fetch_text_reads_a_bounded_document",
+    ],
+    "simee-android": ["ctrlproxy_apk::tests::"],
+    "simee-emu-sdk": ["tests::installs_system_images_with_sparse_disks"],
+    "simee-api-tooling": [
+        "tooling::apple_change::tests::native_sources::",
+        "tooling::change::tests::staging_without_the_license_accepted_is_refused_naming_it_and_downloads_nothing",
+    ],
+}
 # Unit tests Bazel skips, each with why.
 SKIP = {
     "simee-api": [
@@ -194,8 +209,9 @@ def main():
             args.append("    test_data = [\n" + "".join(f'        "{x}",\n' for x in sorted(data)) + "    ],")
         if n in LOCAL:
             args.append('    tags = ["no-remote-exec"],')
-        if n in SKIP:
-            args.append("    test_skip = [\n" + "".join(f'        "{x}",\n' for x in SKIP[n]) + "    ],")
+        skip = SKIP.get(n, []) + CURL.get(n, [])
+        if skip:
+            args.append("    test_skip = [\n" + "".join(f'        "{x}",\n' for x in skip) + "    ],")
         macro = "simee_library" if lib else "simee_binary"
         builds[os.path.join(d, "BUILD.bazel")] = (
             HEADER + f'load("//bazel:crate.bzl", "{macro}")\n\nexports_files(["Cargo.toml"])\n\n'

@@ -6,6 +6,7 @@ scripts/bazel-gen.py writes each crate's call from Cargo's metadata; docs/bazel.
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//cargo:defs.bzl", "extract_cargo_lints")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 def _common(test_skip):
     extract_cargo_lints(
@@ -68,11 +69,10 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         deps = all_crate_deps(normal = True) + deps,
     )
     rust_test(
-        name = "unit",
+        name = "unit_bin",
         size = "medium",
-        tags = tags + test_tags,
+        tags = tags + test_tags + ["manual"],
         aliases = aliases(normal_dev = True, proc_macro_dev = True),
-        args = args,
         crate = ":" + name,
         # The test compiles the library's sources again, with features of its own: the library's.
         crate_features = crate_features + test_features,
@@ -84,18 +84,20 @@ def simee_library(name, crate_name, deps = [], dev_deps = [], test_data = [], ta
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),
         deps = all_crate_deps(normal_dev = True) + dev_deps,
     )
+    _unit(args, files + test_data, tags + test_tags, test_env)
 
-def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], test_tags = [], test_skip = [], crate_features = []):
+def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tags = [], test_tags = [], test_skip = [], crate_features = []):
     """A binary crate (`src/main.rs`) and its `:unit` tests; the arguments are `simee_library`'s."""
     files, src_files, env, test_env, args = _common(test_skip)
     rust_binary(
         name = name,
         srcs = native.glob(["src/**/*.rs"]),
         aliases = aliases(),
-        compile_data = files + src_files,
+        compile_data = files + src_files + test_data,
         crate_features = crate_features,
         crate_name = crate_name,
         crate_root = "src/main.rs",
+        tags = tags,
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro = True),
         rustc_env = env,
@@ -103,11 +105,10 @@ def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tes
         deps = all_crate_deps(normal = True) + deps,
     )
     rust_test(
-        name = "unit",
+        name = "unit_bin",
         size = "medium",
-        tags = test_tags,
+        tags = tags + test_tags + ["manual"],
         aliases = aliases(normal = True, normal_dev = True, proc_macro_dev = True),
-        args = args,
         crate_features = crate_features,
         crate_name = crate_name,
         crate_root = "src/main.rs",
@@ -119,4 +120,17 @@ def simee_binary(name, crate_name, deps = [], dev_deps = [], test_data = [], tes
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
         deps = all_crate_deps(normal = True, normal_dev = True) + deps + dev_deps,
+    )
+    _unit(args, files + test_data, tags + test_tags, test_env)
+
+def _unit(args, data, tags, env):
+    """`:unit`, `:unit_bin` run by bazel/test.sh, which gives it a TMPDIR of its own."""
+    sh_test(
+        name = "unit",
+        size = "medium",
+        srcs = ["//bazel:test.sh"],
+        args = ["$(rootpath :unit_bin)"] + args,
+        data = [":unit_bin"] + data,
+        env = env,
+        tags = tags,
     )

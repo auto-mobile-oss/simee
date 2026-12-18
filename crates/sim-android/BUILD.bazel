@@ -25,4 +25,7 @@ simee_library(
         "//crates/sim-core:testdata",
         "//crates/sim-trace:testdata",
     ],
+    test_skip = [
+        "ctrlproxy_apk::tests::",
+    ],
 )

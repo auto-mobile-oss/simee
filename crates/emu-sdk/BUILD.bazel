@@ -12,4 +12,7 @@ simee_library(
         "//crates/sim-apple-tooling:simee-apple-tooling",
         "//crates/sim-core:simee-core",
     ],
+    test_skip = [
+        "tests::installs_system_images_with_sparse_disks",
+    ],
 )

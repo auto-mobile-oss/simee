@@ -45,10 +45,15 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   `rust-toolchain.toml` pins. The two workspace build scripts (`simee-encode`, `simee`) do nothing
   on Linux, so Bazel doesn't run them.
 - **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates
-  (`scripts/bazel-gen.py --packages`). Bazel skips 4 tests, listed with their reasons in
+  (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
   `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
-  directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), and one lists
-  `demos/` by file type, which a local Bazel's symlinked runfiles fail.
+  directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
+  `demos/` by file type, which a local Bazel's symlinked runfiles fail, and the tests that run
+  `curl` (in 4 crates), which grotz's build machine image lacks.
+- **Each test binary gets a TMPDIR of its own.** `:unit` is `bazel/test.sh` running `:unit_bin`
+  with a fresh `mktemp -d` directory. A build machine shares `/tmp` between actions, and their PID
+  namespaces give tests the same small process ids, so scratch directories named `<tag>-<pid>-<n>`
+  collided. Bazel's own `TEST_TMPDIR` is too long for the Unix socket paths some tests bind.
 - **Crate names.** A crate's Bazel `crate_name` is the name the workspace uses for it (`sim_core`),
   not the package name (`simee_core`).
 - **Features.** A library and its tests build with the features Cargo turns on for the whole

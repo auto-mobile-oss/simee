@@ -25,4 +25,8 @@ simee_library(
         "//crates/sim-apple-tooling:testdata",
         "//crates/sim-core:testdata",
     ],
+    test_skip = [
+        "tooling::apple_change::tests::native_sources::",
+        "tooling::change::tests::staging_without_the_license_accepted_is_refused_naming_it_and_downloads_nothing",
+    ],
 )
