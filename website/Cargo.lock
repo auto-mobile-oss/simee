@@ -3473,6 +3473,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-adbframe"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-guestclock"
 version = "0.5.1"
 
@@ -3483,6 +3487,7 @@ dependencies = [
  "base64",
  "serde",
  "serde_json",
+ "simee-emu-adbframe",
  "simee-emu-guestclock",
 ]
 
