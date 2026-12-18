@@ -1,0 +1,107 @@
+name: Namespace trial
+
+# A trial of Namespace's 16 vCPU Linux runners against the Fly runners (perf-8x), on this branch
+# only: `linux`'s and `linux-coverage`'s test runs and emu-kvm's real-KVM tests, each with its own
+# Namespace cache volume (mounted at /cache), which keeps the toolchain, cargo's registry and the
+# target directory between runs. The first run is cold; a rerun is warm. Each job writes its
+# step times to the summary. Not part of ci-ok.
+on:
+  push:
+    branches: [claude/namespace-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: namespace-trial-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTUP_HOME: /cache/rustup
+  CARGO_HOME: /cache/cargo
+  CARGO_INCREMENTAL: "0"
+  SIMEE_REQUIRE_FFMPEG: "1"
+
+jobs:
+  ns-linux:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-simee-ns-linux
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: /cache/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup
+        run: bash scripts/ci/namespace-setup.sh nasm mold
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Tests (linux's selection and features)
+        run: |
+          start=$(date +%s)
+          cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 16
+          echo "| linux tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: df -h /cache
+
+  ns-linux-coverage:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-simee-ns-coverage
+    timeout-minutes: 50
+    env:
+      CARGO_TARGET_DIR: /cache/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup
+        run: bash scripts/ci/namespace-setup.sh mold
+      - run: rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.2,cargo-nextest@0.9.152
+      - name: Coverage tests (linux-coverage's run)
+        run: |
+          start=$(date +%s)
+          cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 16
+          echo "| coverage tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        run: df -h /cache
+
+  ns-kvm:
+    runs-on:
+      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-cache-size-50gb
+      - nscloud-cache-tag-simee-ns-kvm
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: /cache/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: /dev/kvm
+        run: |
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm on this runner"; exit 1; }
+          sudo chmod 0666 /dev/kvm
+          grep -c -E 'vmx|svm' /proc/cpuinfo | sed 's/^/CPUs with vmx or svm: /'
+      - name: Setup
+        run: bash scripts/ci/namespace-setup.sh
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-nextest@0.9.152
+      # The tests linux-coverage runs on hosted runners' KVM: real guests on /dev/kvm.
+      - name: emu-kvm's KVM tests
+        run: |
+          start=$(date +%s)
+          cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+          echo "| emu-kvm KVM tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
+      - name: notify_cost (post-merge-kvm-x86's measure)
+        run: cargo test --locked --release -p simee-emu-kvm notify_cost -- --ignored --nocapture | tail -20

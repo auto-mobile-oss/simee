@@ -3,3 +3,5 @@ self-hosted-runner:
   labels:
     # An arm64 Linux host with /dev/kvm: .github/workflows/kvm-arm64.yml.
     - kvm-arm64
+    # Namespace runners and their cache-volume labels: .github/workflows/namespace-trial.yml.
+    - nscloud-*
