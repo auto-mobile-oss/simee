@@ -1,6 +1,6 @@
 name: Namespace trial
 
-# A trial of Namespace's 16 vCPU Linux runners against the Fly runners (perf-8x), on this branch
+# A trial of Namespace's 8 vCPU, 16 GB Linux runners (the trial plan's largest) against the Fly runners (perf-8x), on this branch
 # only: `linux`'s and `linux-coverage`'s test runs and emu-kvm's real-KVM tests, each with its own
 # Namespace cache volume (mounted at /cache), which keeps the toolchain, cargo's registry and the
 # target directory between runs. The first run is cold; a rerun is warm. Each job writes its
@@ -26,7 +26,7 @@ env:
 jobs:
   ns-linux:
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-linux
     timeout-minutes: 40
@@ -44,14 +44,14 @@ jobs:
       - name: Tests (linux's selection and features)
         run: |
           start=$(date +%s)
-          cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 16
+          cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
           echo "| linux tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: df -h /cache
 
   ns-linux-coverage:
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-coverage
     timeout-minutes: 50
@@ -70,14 +70,14 @@ jobs:
       - name: Coverage tests (linux-coverage's run)
         run: |
           start=$(date +%s)
-          cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 16
+          cargo llvm-cov nextest --locked --workspace --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
           echo "| coverage tests | $(($(date +%s) - start)) s |" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         run: df -h /cache
 
   ns-kvm:
     runs-on:
-      - nscloud-ubuntu-24.04-amd64-16x32-with-cache
+      - nscloud-ubuntu-24.04-amd64-8x16-with-cache
       - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-kvm
     timeout-minutes: 40
