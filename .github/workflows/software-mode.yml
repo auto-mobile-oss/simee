@@ -39,6 +39,7 @@ on:
       - "crates/emu-gpumath/**"
       - "crates/emu-guestclock/**"
       - "crates/emu-netpkt/**"
+      - "crates/emu-pipeframe/**"
       - "crates/emu-vsockcredit/**"
       - "crates/emu-vmm/**"
       - "crates/sim-android/**"

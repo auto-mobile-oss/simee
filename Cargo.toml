@@ -57,6 +57,7 @@ emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockc
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.5.1" }
 emu-gpumath = { package = "simee-emu-gpumath", path = "crates/emu-gpumath", version = "=0.5.1" }
 emu-guestclock = { package = "simee-emu-guestclock", path = "crates/emu-guestclock", version = "=0.5.1" }
+emu-pipeframe = { package = "simee-emu-pipeframe", path = "crates/emu-pipeframe", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
