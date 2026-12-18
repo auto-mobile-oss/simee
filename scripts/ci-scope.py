@@ -1148,6 +1148,8 @@ def desktop_profile_errors(crates):
 
 REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 
+# The Bazel build's files (docs/bazel.md): its own workflow, bazel.yml, reads them; no ci.yml job does.
+BAZEL = re.compile(r"(^|/)(BUILD\.bazel|MODULE\.bazel(\.lock)?|\.bazelrc|\.bazelversion|\.bazelignore|user\.bazelrc)$|^bazel/")
 # Paths no job here reads: docs, the rest of .github (other workflows, templates, configs: only
 # its actions and this workflow run here, and the linters that read them all run on every
 # change), the website (its own workspace and workflow, website.yml), tear/ (no pull request job
@@ -1155,7 +1157,7 @@ REFERENCED = re.compile(r'"(?:\.\./)*((?:docs|scripts)/[A-Za-z0-9_./-]+)"')
 # and docs linters' configs, and scripts nothing below names.
 NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.githooks/|\.local/|LICENSE$|\.gitignore$"
                   r"|Makefile$|bacon\.toml$|rustfmt\.toml$|\.editorconfig$|\.shellcheckrc$|\.yamllint\.yml$"
-                  r"|lychee\.toml$|_typos\.toml$|ondevice/|tear/)|\.md$|^scripts/")
+                  r"|lychee\.toml$|_typos\.toml$|ondevice/|tear/)|\.md$|^scripts/|" + BAZEL.pattern)
 # Scripts only the `checks` job (the linters) runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
@@ -1533,7 +1535,7 @@ def tree_scopes(paths):
                 if p.startswith("desktop/src/") and p.endswith(".rs") and names_simee_command(read(p)):
                     hit.add("linux")
         elif owner:
-            if not p.endswith(".md"):
+            if not (p.endswith(".md") or BAZEL.search(p)):
                 if p.endswith(".rs") and p in on_mac:
                     if on_mac[p]:
                         mac_skip = "lint" not in hit and not mac_reach(p, owner)

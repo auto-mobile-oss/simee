@@ -759,6 +759,16 @@ jobs:
           restore-keys: ondevice-gradle-
         if: steps.scope.outputs.run == 'true'
       # A pull request tests the modules it changes (and their dependents); main tests them all.
+      # Gradle's build cache (org.gradle.caching): the task outputs of main's last build, so a pull
+      # request rebuilds only the modules it changes (it ran 750 of 848 tasks, 11.5 min, without
+      # it). Saved under main's commit after every main build, restored from the newest.
+      - id: gradle-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: ondevice-gradle-build-${{ github.sha }}
+          restore-keys: ondevice-gradle-build-
+        if: steps.scope.outputs.run == 'true'
       - name: Build the debug APKs and run the unit tests
         env:
           EVENT: ${{ github.event_name }}
@@ -781,6 +791,12 @@ jobs:
       - name: Size the Gradle caches
         if: steps.scope.outputs.run == 'true' && github.ref == 'refs/heads/main'
         run: du -sm ~/.gradle/caches/* ~/.gradle/wrapper | sort -rn | sed 's/^/gradle cache (MB) /'
+      - name: Save the Gradle build cache
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: ondevice-gradle-build-${{ github.sha }}
       - name: Save the Gradle cache
         if: steps.scope.outputs.run == 'true' && (steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
