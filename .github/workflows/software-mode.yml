@@ -37,6 +37,7 @@ on:
       - "crates/emu-virtq/**"
       - "crates/emu-diskmath/**"
       - "crates/emu-gpumath/**"
+      - "crates/emu-guestclock/**"
       - "crates/emu-netpkt/**"
       - "crates/emu-vsockcredit/**"
       - "crates/emu-vmm/**"

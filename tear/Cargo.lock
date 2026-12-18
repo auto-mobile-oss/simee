@@ -1988,6 +1988,10 @@ name = "simee-emu-gpumath"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-guestclock"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-hvf"
 version = "0.5.1"
 dependencies = [
@@ -2019,6 +2023,7 @@ dependencies = [
  "base64 0.23.1",
  "serde",
  "serde_json",
+ "simee-emu-guestclock",
 ]
 
 [[package]]
