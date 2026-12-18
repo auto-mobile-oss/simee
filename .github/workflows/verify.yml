@@ -8,6 +8,7 @@ name: verify
 on:
   pull_request:
     paths:
+      - crates/emu-adbframe/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
@@ -23,6 +24,7 @@ on:
   push:
     branches: [main]
     paths:
+      - crates/emu-adbframe/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**

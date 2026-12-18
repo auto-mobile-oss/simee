@@ -8,6 +8,7 @@ simee_library(
     crate_name = "emu_proto",
     crate_features = ["testing"],
     deps = [
+        "//crates/emu-adbframe:simee-emu-adbframe",
         "//crates/emu-guestclock:simee-emu-guestclock",
     ],
 )

@@ -310,3 +310,14 @@ fn adbds_handshake_messages_come_with_zero_sums_and_decode_unchecked() {
     d.feed(&wire);
     assert_eq!(d.message().expect("unchecked").map(|m| (m.command, m.arg0)), Some((A_AUTH, AUTH_TOKEN)));
 }
+
+#[test]
+fn a_shell_packet_of_the_largest_length_waits_instead_of_overflowing() {
+    // `5 + len` overflows a 32-bit usize (the website's wasm build); the length is counted in u64.
+    let mut r = ShellReader::default();
+    r.feed(&[1, 0xff, 0xff, 0xff, 0xff, b'x']);
+    assert_eq!(r.packet(), None, "waits for the rest");
+    let mut r = ShellReader::default();
+    r.feed(&ShellPacket::encode(shell_id::STDOUT, b"ok"));
+    assert_eq!(r.packet().map(|p| p.data), Some(b"ok".to_vec()));
+}

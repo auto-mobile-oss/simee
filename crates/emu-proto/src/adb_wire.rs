@@ -89,7 +89,7 @@ pub fn command_name(command: u32) -> String {
 
 /// adb's payload checksum: the sum of its bytes.
 pub fn checksum(payload: &[u8]) -> u32 {
-    payload.iter().fold(0u32, |sum, &b| sum.wrapping_add(u32::from(b)))
+    payload.iter().fold(0u32, |sum, &b| emu_adbframe::sum_byte(sum, b))
 }
 
 /// One adb message.
@@ -153,20 +153,19 @@ impl Decoder {
         }
         let word = |i: usize| u32::from_le_bytes([self.buf[i * 4], self.buf[i * 4 + 1], self.buf[i * 4 + 2], self.buf[i * 4 + 3]]);
         let (command, arg0, arg1, len, sum, magic) = (word(0), word(1), word(2), word(3), word(4), word(5));
-        if magic != command ^ 0xffff_ffff {
+        if !emu_adbframe::magic_ok(command, magic) {
             return Err(WireError::BadMagic { command, magic });
         }
-        if len > self.max_payload {
-            return Err(WireError::TooLong { len, max: self.max_payload });
-        }
-        let end = HEADER + len as usize;
-        if self.buf.len() < end {
-            return Ok(None);
-        }
+        let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::HEADER, len, self.max_payload) {
+            emu_adbframe::Framing::Refused => return Err(WireError::TooLong { len, max: self.max_payload }),
+            emu_adbframe::Framing::Partial => return Ok(None),
+            emu_adbframe::Framing::Complete { end } => end as usize,
+        };
         let payload = self.buf[HEADER..end].to_vec();
         self.buf.drain(..end);
-        if self.check && checksum(&payload) != sum {
-            return Err(WireError::BadChecksum { want: sum, got: checksum(&payload) });
+        let got = if self.check { checksum(&payload) } else { sum };
+        if !emu_adbframe::checksum_ok(self.check, sum, got) {
+            return Err(WireError::BadChecksum { want: sum, got });
         }
         Ok(Some(Message { command, arg0, arg1, payload }))
     }
@@ -392,12 +391,16 @@ impl ShellReader {
         if self.buf.len() < 5 {
             return None;
         }
-        let len = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]) as usize;
-        if self.buf.len() < 5 + len {
+        let len = u32::from_le_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]);
+        // Counted in u64: `5 + len` overflows a 32-bit usize (the website's wasm build).
+        let emu_adbframe::Framing::Complete { end } =
+            emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SHELL_HEADER, len, u32::MAX)
+        else {
             return None;
-        }
-        let packet = ShellPacket { id: self.buf[0], data: self.buf[5..5 + len].to_vec() };
-        self.buf.drain(..5 + len);
+        };
+        let end = end as usize;
+        let packet = ShellPacket { id: self.buf[0], data: self.buf[5..end].to_vec() };
+        self.buf.drain(..end);
         Some(packet)
     }
 }
@@ -537,16 +540,18 @@ pub mod sync {
                 DONE => (Reply::Done, 8),
                 OKAY => (Reply::Okay, 8),
                 DATA | FAIL => {
-                    let len = word(&self.buf, 4) as usize;
-                    if len > DATA_MAX.max(PATH_MAX) * 4 {
-                        return Err(WireError::Unexpected(format!("a sync {} of {len} bytes", String::from_utf8_lossy(&id))));
-                    }
-                    if self.buf.len() < 8 + len {
-                        return Ok(None);
-                    }
-                    let data = self.buf[8..8 + len].to_vec();
+                    let len = word(&self.buf, 4);
+                    let max = (DATA_MAX.max(PATH_MAX) * 4) as u32;
+                    let end = match emu_adbframe::framed(self.buf.len() as u64, emu_adbframe::SYNC_HEADER, len, max) {
+                        emu_adbframe::Framing::Refused => {
+                            return Err(WireError::Unexpected(format!("a sync {} of {len} bytes", String::from_utf8_lossy(&id))));
+                        }
+                        emu_adbframe::Framing::Partial => return Ok(None),
+                        emu_adbframe::Framing::Complete { end } => end as usize,
+                    };
+                    let data = self.buf[8..end].to_vec();
                     let reply = if &id == DATA { Reply::Data(data) } else { Reply::Fail(String::from_utf8_lossy(&data).into_owned()) };
-                    (reply, 8 + len)
+                    (reply, end)
                 }
                 _ => return Err(WireError::Unexpected(format!("sync reply {:?}", String::from_utf8_lossy(&id)))),
             };

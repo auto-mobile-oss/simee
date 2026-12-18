@@ -47,6 +47,7 @@ crates=(
   "crates/emu-netpkt Simee/Netpkt simee.netpkt"
   "crates/emu-pipeframe Simee/Pipeframe simee.pipeframe"
   "crates/emu-peermem Simee/Peermem simee.peermem"
+  "crates/emu-adbframe Simee/Adbframe simee.adbframe"
 )
 
 tag=$(cat verify/aeneas-release)
