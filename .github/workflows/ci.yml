@@ -1518,38 +1518,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci/cache-usage.sh
 
-  # What a pull request does to the four Cargo.lock files (#4105), from lock-rules, which reads two
-  # lockfiles and compiles nothing: a changed checksum under an unchanged version fails; a crate in
-  # more versions or from a new source warns; every crate that came, went or changed version is
-  # listed. `stale` fails when desktop/Cargo.lock no longer matches what the root crates need.
-  # Pull requests only, and only when the change touches a lockfile (its first step looks, #4218).
-  lock-rules:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      # The checkout and lock-rules itself, the version and SHA-256 ci-setup's release pins
-      # (its tools.json); no toolchain and no cache, since lock-rules compiles nothing.
-      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
-        with:
-          fetch-depth: 2 # the merge commit, and the main it was merged into
-          skip: toolchain deps
-          tools: lock-rules
-      # The checkout is the pull request's merge commit, so HEAD^1 is the base it merges into.
-      - id: locks
-        run: |
-          locks=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-            [ -n "$(git diff --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock)" ]; then
-            locks=true
-          fi
-          echo "locks=$locks" >> "$GITHUB_OUTPUT"
-      - name: lock-rules
-        if: steps.locks.outputs.locks == 'true'
-        run: |
-          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
-          lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
-
   # One check that sums up the run, for the merge loop and branch protection: green when every
   # job passed or was skipped because the change can't reach it, red when any failed or was
   # canceled (a failed `runner-scope` fails it too, though the jobs after it show as skipped). It also runs
@@ -1560,12 +1528,13 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, checks, lock-rules, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, checks, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read # the run's jobs, for the lost-runner check
+      checks: read # mek's checks, for the jobs mek owns
     steps:
       # Advisory: says (a warning and the job summary) if `lint-test` ran on a simee-mac runner and
       # ended with no failed step, the sign of a runner stopped mid-job (scripts/ci/mac-runner-lost.sh,
@@ -1624,6 +1593,40 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
+      # What a pull request does to the four Cargo.lock files (#4105) is mek's job now (tinkworks/mek#161):
+      # its `mek / lockRules` check, from mek's App and no other, stands for the lock-rules job this file ran
+      # (lock-rules beside `stale`, the same options; mek/pull-request.js). When mek posts no finished check
+      # within a minute, this job runs lock-rules itself, so a mek that is down costs time, never a red
+      # `ci-ok`. A failed check is red after the verdict below has written its summary.
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/mek-check.sh
+          sparse-checkout-cone-mode: false
+      - id: mek-lock-rules
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          rc=0
+          bash scripts/ci/mek-check.sh lockRules || rc=$?
+          case $rc in 0) result=pass ;; 3) result=none ;; *) result=fail ;; esac
+          echo "result=$result" >>"$GITHUB_OUTPUT"
+      # mek posted nothing: the job as this file ran it, on the merge commit, with lock-rules as ci-setup pins it.
+      - if: steps.mek-lock-rules.outputs.result == 'none'
+        uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          fetch-depth: 2 # the merge commit, and the main it was merged into
+          skip: toolchain deps
+          tools: lock-rules
+      - if: steps.mek-lock-rules.outputs.result == 'none'
+        run: |
+          if [ -n "$(git diff --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock)" ]; then
+            lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+            lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
+          fi
       # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
       # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or
       # missing, so a typo in a job's `if:` can't pass as green. The release and its checksum are pinned;
@@ -1642,3 +1645,8 @@ jobs:
           printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      # mek's lockRules check failed: red, after the verdict has written its summary.
+      - if: always() && steps.mek-lock-rules.outputs.result == 'fail'
+        run: |
+          echo "::error::mek / lockRules failed: see that check on this pull request"
+          exit 1

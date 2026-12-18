@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# needs: jq
+# Tests for scripts/ci/mek-check.sh against saved `check-runs` answers:
+#
+#   bash scripts/ci/test-mek-check.sh
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/test-mek-check.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+fails=0
+check() { # description, expected exit, expected text, check runs (JSON array)
+  printf '{"check_runs":%s}' "$4" >"$work/c.json"
+  out=$(MEK_APP_ID=6201009 bash "$here/mek-check.sh" lockRules "$work/c.json" 2>&1)
+  rc=$?
+  if [ "$rc" = "$2" ] && [[ $out == *"$3"* ]]; then echo "ok   $1"; else
+    echo "FAIL $1 (exit $rc): $out"
+    fails=$((fails + 1))
+  fi
+}
+run() { # name, app id, status, conclusion, started
+  printf '{"name":"%s","app":{"id":%s},"status":"%s","conclusion":%s,"started_at":"%s","html_url":"https://example.test/%s"}' "$1" "$2" "$3" "$4" "$5" "$2"
+}
+mek=6201009
+args='mek / lockRules [{\"second\":[\"desktop/Cargo.lock\"]}]'
+check "a passed check with its arguments in the name passes" 0 "success" "[$(run "$args" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+check "a bare name passes too" 0 "neutral" "[$(run "mek / lockRules" $mek completed '"neutral"' 2026-12-18T21:00:00Z)]"
+check "a failed check fails" 1 "::error::mek / lockRules: failure" "[$(run "$args" $mek completed '"failure"' 2026-12-18T21:00:00Z)]"
+check "a timed-out check fails" 1 "timed_out" "[$(run "$args" $mek completed '"timed_out"' 2026-12-18T21:00:00Z)]"
+check "the newest of two counts" 0 "success" "[$(run "$args" $mek completed '"failure"' 2026-12-18T20:00:00Z),$(run "$args" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+check "a check still running is no answer yet" 3 "" "[$(run "$args" $mek in_progress null 2026-12-18T21:00:00Z)]"
+check "no check is no answer" 3 "" "[]"
+check "another App's check of the same name doesn't count" 3 "" "[$(run "$args" 15368 completed '"success"' 2026-12-18T21:00:00Z)]"
+check "another function's check doesn't count" 3 "" "[$(run "mek / lockRulesX" $mek completed '"success"' 2026-12-18T21:00:00Z),$(run "mek / repoRules" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+check "mek's verdict isn't the job's check" 3 "" "[$(run "mek" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+[ "$fails" = 0 ] || {
+  echo "$fails failed"
+  exit 1
+}

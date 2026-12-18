@@ -35,7 +35,7 @@ expect "a docs-only pull request skips lint-test" "$p" lint-test false
 expect "a docs-only pull request skips windows" "$p" windows false
 expect "a pull request always runs checks" "$p" checks true
 expect "a pull request always runs linux (it scopes itself)" "$p" linux true
-expect "a pull request runs lock-rules" "$p" lock-rules true
+expect "a pull request leaves lock-rules to mek" "$p" lock-rules missing
 expect "a pull request skips lint-intel" "$p" lint-intel false
 expect "a pull request skips emu-release" "$p" emu-release false
 expect "runner-scope is always planned" "$p" runner-scope true
@@ -46,7 +46,7 @@ expect "a change reaching the Mac runs lint-test" "$p" lint-test true
 expect "a change reaching windows runs windows-openh264" "$p" windows-openh264 true
 p=$(plan merge_group "" "$mac")
 expect "a merge group is scoped like a pull request" "$p" lint-test true
-expect "a merge group skips lock-rules" "$p" lock-rules false
+expect "a merge group leaves lock-rules to mek" "$p" lock-rules missing
 for one in desktop_mac streaming_mac ondevice; do
   p=$(plan pull_request "" "$(jq -c --arg k "$one" '.[$k]="true"' <<<"$none")")
   expect "$one alone runs lint-test" "$p" lint-test true
@@ -56,7 +56,7 @@ done
 p=$(plan push "" "$(jq -c '.mac="true"' <<<"$none")")
 expect "a push skips lint-test even when mac=true" "$p" lint-test false
 expect "a push skips lint-intel" "$p" lint-intel false
-expect "a push skips lock-rules" "$p" lock-rules false
+expect "a push leaves lock-rules to mek" "$p" lock-rules missing
 
 p=$(plan schedule "" "$mac")
 expect "a scheduled run runs lint-intel" "$p" lint-intel true
@@ -114,7 +114,8 @@ check "lint-test's if: reads the scopes the plan reads, and not on a push" "$(
 for j in lint-intel emu-release; do
   check "$j's if: is schedule or a dispatch" "$(has "$j" "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'" && echo ok || echo no)"
 done
-check "lock-rules runs only on a pull request" "$(has lock-rules "if: github.event_name == 'pull_request'" && echo ok || echo no)"
+check "ci-ok takes mek's lockRules check on a pull request" "$(has ci-ok 'bash scripts/ci/mek-check.sh lockRules' && has ci-ok 'checks: read' && echo ok || echo no)"
+check "ci-ok runs lock-rules itself when mek posts nothing" "$(has ci-ok "steps.mek-lock-rules.outputs.result == 'none'" && has ci-ok 'lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock' && echo ok || echo no)"
 check "windows reads the windows scope" "$(has windows "needs.runner-scope.outputs.windows == 'true'" && echo ok || echo no)"
 check "runner-scope has no if:" "$(no_if runner-scope && echo ok)"
 check "mac-route has no if:" "$(no_if mac-route && echo ok)"
