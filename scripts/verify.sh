@@ -42,6 +42,11 @@ crates=(
   "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
   "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
+  "crates/emu-gpumath Simee/Gpumath simee.gpumath"
+  "crates/emu-guestclock Simee/Guestclock simee.guestclock"
+  "crates/emu-netpkt Simee/Netpkt simee.netpkt"
+  "crates/emu-pipeframe Simee/Pipeframe simee.pipeframe"
+  "crates/emu-peermem Simee/Peermem simee.peermem"
 )
 
 tag=$(cat verify/aeneas-release)

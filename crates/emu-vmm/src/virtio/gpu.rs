@@ -398,12 +398,14 @@ fn write_words(mem: &GuestRam, backing: &[(u64, u32)], words: &[u32]) -> bool {
     rest.is_empty()
 }
 
+/// The scanout the guest set, checked with [`emu_gpumath::scanout_layout`]: `layout` sizes the
+/// buffer every flush reads it into.
 #[derive(Clone, Copy)]
 struct Scanout {
     resource: u32,
     width: u32,
     height: u32,
-    stride: u32,
+    layout: emu_gpumath::Layout,
     format: u32,
 }
 
@@ -1070,21 +1072,23 @@ impl Worker {
                     return cmd::ERR_INVALID_SCANOUT_ID;
                 }
                 let id = le32(req, 44);
-                self.scanout = if id == 0 {
-                    None
-                } else if h.typ == cmd::SET_SCANOUT_BLOB {
-                    Some(Scanout {
-                        resource: id,
-                        width: le32(req, 48),
-                        height: le32(req, 52),
-                        format: le32(req, 56),
-                        stride: le32(req, 64),
-                    })
+                if id == 0 {
+                    self.scanout = None;
+                    return ok;
+                }
+                let (width, height, format, stride) = if h.typ == cmd::SET_SCANOUT_BLOB {
+                    (le32(req, 48), le32(req, 52), le32(req, 56), le32(req, 64))
                 } else {
                     let res = self.resources.get(&id);
                     let (w, hgt, fmt) = res.map_or((self.cfg.width, self.cfg.height, 1), |r| (r.width, r.height, r.format));
-                    Some(Scanout { resource: id, width: w, height: hgt, format: fmt, stride: w * 4 })
+                    (w, hgt, fmt, 0)
                 };
+                // The guest's sizes size the host buffer of every flush: refuse what the host
+                // won't hold, or a stride shorter than the rows the renderer writes.
+                let Some(layout) = emu_gpumath::scanout_layout(width, height, stride) else {
+                    return cmd::ERR_INVALID_PARAMETER;
+                };
+                self.scanout = Some(Scanout { resource: id, width, height, layout, format });
                 ok
             }
             cmd::RESOURCE_FLUSH => {
@@ -1156,7 +1160,7 @@ impl Worker {
     /// Reads the flushed scanout straight into the display's buffer: one copy, not a readback
     /// into a staging frame and a second copy into the store.
     fn present(&mut self, s: Scanout) {
-        let stride = if s.stride == 0 { s.width * 4 } else { s.stride };
+        let stride = s.layout.stride;
         let b = Box3 { x: 0, y: 0, z: 0, w: s.width, h: s.height, d: 1 };
         let renderer = &self.cfg.renderer;
         self.cfg

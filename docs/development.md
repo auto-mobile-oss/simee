@@ -505,6 +505,7 @@ scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another director
 scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
 scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
 scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
+scripts/ondevice-build.sh --bazel --test ios      # the iOS half with Bazel, as CI builds it (docs/bazel.md "On-device iOS")
 ```
 
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and

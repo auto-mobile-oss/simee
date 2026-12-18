@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the on-device projects (ondevice/, #2453) and prints where the artifacts are:
 #
-#   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios | ios:VARIANT,...]   # default: every platform this host can build
+#   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [--bazel] [android] [ios | ios:VARIANT,...]   # default: every platform this host can build
 #
 #   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
 #            DIR/android/ (a module in a subdirectory by its path: playground/app is
@@ -26,6 +26,12 @@
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
 #            with each variant's simulator platform installed, and xcodegen only. With --test,
 #            also runs control-proxy's and sdk-wire's SwiftPM unit tests on the Mac.
+#            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device iOS"): the same
+#            apps and UI-test bundles (`ios:<variant>,...` narrows them; the prototype agent still
+#            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
+#            incrementally in persistent workers, and no xcodegen. It lists each .app and .xctest
+#            bundle; the .xctestrun that `ctrlproxy` reads comes only from xcodebuild. BAZEL_FLAGS
+#            and BAZEL_STARTUP_FLAGS add flags to every bazel command.
 #
 # DIR defaults to ondevice/out (not tracked). Prints one `<kind> <path>` line per artifact on
 # stdout; build output goes to stderr. Exit 2 for a usage error, 1 for a failed or unavailable build.
@@ -34,6 +40,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/ondevice/out"
 run_tests=0
+use_bazel=0
 changed_since=
 targets=()
 ios_variants=
@@ -59,6 +66,10 @@ while [[ $# -gt 0 ]]; do
       changed_since=$2
       shift 2
       ;;
+    --bazel)
+      use_bazel=1
+      shift
+      ;;
     android | ios)
       targets+=("$1")
       shift
@@ -69,11 +80,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [android] [ios | ios:VARIANT,...]" >&2
+      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [--bazel] [android] [ios | ios:VARIANT,...]" >&2
       exit 2
       ;;
   esac
@@ -258,7 +269,7 @@ build_ios() {
     return 1
   fi
   # xcodegen generates the placeholder's and CtrlProxy's projects; the prototype agent alone needs none.
-  if [[ ${ios_variants//,/ } != prototype-agent ]] && ! command -v xcodegen >/dev/null; then
+  if ((! use_bazel)) && [[ ${ios_variants//,/ } != prototype-agent ]] && ! command -v xcodegen >/dev/null; then
     echo "ios: xcodegen not found (brew install xcodegen)" >&2
     return 1
   fi
@@ -292,6 +303,10 @@ build_ios() {
   fi
   mkdir -p "$out/ios"
   local wanted=${ios_variants//,/ }
+  if ((use_bazel)); then
+    build_ios_bazel "$xcode" "$wanted"
+    return
+  fi
   if [[ -z $wanted ]]; then
     local dd="$out/ios/DerivedData"
     (
@@ -334,6 +349,53 @@ build_ios() {
       swift test --package-path "$root/ondevice/ios/$pkg" --scratch-path "$out/ios/spm-$pkg" >&2
     done
   fi
+}
+
+# The iOS build with Bazel: every app and UI-test bundle of the wanted variants (all of them and the
+# placeholder by default) and, with --test, every Mac test of ondevice/ios. Bazel's cache picks
+# what reruns. The prototype agent, when asked for, builds as without --bazel.
+build_ios_bazel() {
+  local xcode=$1 wanted=$2 v name targets=() cmd=build
+  if [[ " $wanted " == *" prototype-agent "* ]]; then
+    build_prototype_agent "$out/ios/prototype-agent"
+    wanted=${wanted//prototype-agent/}
+    [[ -n ${wanted// /} || $run_tests == 1 ]] || return 0
+  fi
+  if [[ -z ${wanted// /} ]]; then
+    targets=(//ondevice/ios/...)
+  else
+    for v in $wanted; do
+      IFS=: read -r name _ < <(grep "^$v:" <<<"$CTRLPROXY_VARIANTS")
+      targets+=("//ondevice/ios/control-proxy:$(bazel_ios_target "$name")")
+    done
+  fi
+  if ((run_tests)); then
+    cmd="test"
+    targets+=(//ondevice/ios/...)
+  fi
+  # shellcheck disable=SC2086 # BAZEL_FLAGS is a list of flags
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} --xcode_version="$xcode" \
+    --test_tag_filters=-simulator "${targets[@]}") >&2
+  local f
+  # shellcheck disable=SC2086 # BAZEL_FLAGS is a list of flags
+  while IFS= read -r f; do
+    case $f in
+      *.app | *.xctest) echo "ios-bazel ${root}/$f" ;;
+      *) ;;
+    esac
+  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --xcode_version="$xcode" --output=files \
+    "kind('(ios|tvos|visionos|watchos)_(application|ui_test)', set(${targets[*]}))" 2>/dev/null | sort -u)
+}
+
+# A variant's UI-test target (its host app builds with it).
+bazel_ios_target() {
+  case $1 in
+    iphone) echo CtrlProxyUITests ;;
+    tvos) echo CtrlProxyTVUITests ;;
+    visionos) echo CtrlProxyVisionUITests ;;
+    watchos) echo CtrlProxyWatchUITests ;;
+    *) return 1 ;;
+  esac
 }
 
 for t in "${targets[@]}"; do

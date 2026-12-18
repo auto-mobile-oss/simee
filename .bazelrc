@@ -5,6 +5,22 @@ build --incompatible_strict_action_env
 build --host_compilation_mode=fastbuild
 test --test_output=errors
 
+# --- On-device iOS (docs/bazel.md "On-device iOS") ---------------------------------------------
+# The Xcode is DEVELOPER_DIR's (else xcode-select's); scripts/ondevice-build.sh --bazel also pins
+# its version with --xcode_version. Swift compiles in persistent workers, one per core, and a
+# worker compiles incrementally: an edit recompiles the sources it affects. File hashing keeps a
+# fresh checkout's timestamps from invalidating that state. Worker state isn't part of action
+# keys, so incremental and clean builds share cache entries.
+build --strategy=SwiftCompile=worker
+build --worker_max_instances=SwiftCompile=HOST_CPUS
+build --features=swift.incremental_file_hashing
+# Bundles as directories, not zipped: no archive step, and a simulator installs them as they are.
+build --define=apple.experimental.tree_artifact_outputs=1
+# CI: plain output, no progress lines.
+common:ci --color=no
+common:ci --curses=no
+common:ci --noshow_progress
+
 # grotz (tinkworks/grotz): the remote cache and x86_64 Linux build machine. Its address and key go
 # in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
 build:cache --remote_timeout=10m

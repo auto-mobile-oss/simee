@@ -3581,6 +3581,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-gpumath"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-guestclock"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-hvf"
 version = "0.5.1"
 dependencies = [
@@ -3602,12 +3610,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-netpkt"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-peermem"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-pipeframe"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-proto"
 version = "0.5.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
  "serde_json",
+ "simee-emu-guestclock",
 ]
 
 [[package]]
@@ -3657,8 +3678,12 @@ dependencies = [
  "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
+ "simee-emu-gpumath",
  "simee-emu-hvf",
  "simee-emu-kvm",
+ "simee-emu-netpkt",
+ "simee-emu-peermem",
+ "simee-emu-pipeframe",
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-virtq",
