@@ -29,7 +29,6 @@ jobs:
   ns-linux:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-linux
     timeout-minutes: 40
     env:
@@ -54,7 +53,6 @@ jobs:
   ns-linux-coverage:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-coverage
     timeout-minutes: 50
     env:
@@ -80,7 +78,6 @@ jobs:
   ns-kvm:
     runs-on:
       - nscloud-ubuntu-24.04-amd64-8x16-with-cache
-      - nscloud-cache-size-50gb
       - nscloud-cache-tag-simee-ns-kvm
     timeout-minutes: 40
     env:
