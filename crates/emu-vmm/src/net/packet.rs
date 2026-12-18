@@ -2,12 +2,11 @@
 //! goes through smoltcp, which needs only to see the frame.
 use std::net::{Ipv4Addr, SocketAddrV4};
 
+use emu_netpkt::{FRAGMENT, Span};
+pub use emu_netpkt::{IP_HDR, MTU, UDP_HDR, fold, fragments};
+
 pub const ETH_HDR: usize = 14;
-pub const IP_HDR: usize = 20;
-pub const UDP_HDR: usize = 8;
 pub const ICMP_HDR: usize = 8;
-/// The guest's MTU: no GSO, so no IP packet in either direction is larger.
-pub const MTU: usize = 1500;
 
 const ETHERTYPE_IPV4: u16 = 0x0800;
 const ETHERTYPE_ARP: u16 = 0x0806;
@@ -83,11 +82,12 @@ pub fn is_control(frame: &[u8]) -> bool {
     match be16(frame, 12) {
         ETHERTYPE_ARP => true,
         ETHERTYPE_IPV4 if b.len() >= IP_HDR && b[0] >> 4 == 4 && b[9] == PROTO_TCP => {
-            let ihl = usize::from(b[0] & 0x0f) * 4;
-            let total = usize::from(be16(b, 2)).min(b.len());
-            match b.get(ihl..total) {
-                Some(l4) if l4.len() >= 20 => l4.len() <= usize::from(l4[12] >> 4) * 4,
-                _ => false,
+            match emu_netpkt::ipv4_clamped(b.len(), b[0], be16(b, 2)) {
+                Some(Span { start, end }) => {
+                    let l4 = &b[start..end];
+                    l4.len() >= emu_netpkt::TCP_HDR && emu_netpkt::tcp_no_payload(l4.len(), l4[12])
+                }
+                None => false,
             }
         }
         _ => false,
@@ -116,14 +116,12 @@ fn parse_arp(b: &[u8]) -> Frame<'_> {
 }
 
 fn parse_ipv4(b: &[u8]) -> Frame<'_> {
-    if b.len() < IP_HDR || b[0] >> 4 != 4 {
+    if b.len() < IP_HDR {
         return Frame::Other;
     }
-    let ihl = usize::from(b[0] & 0x0f) * 4;
-    let total = usize::from(be16(b, 2));
-    if ihl < IP_HDR || total < ihl || total > b.len() {
+    let Some(Span { start: ihl, end: total }) = emu_netpkt::ipv4_span(b.len(), b[0], be16(b, 2)) else {
         return Frame::Other;
-    }
+    };
     // Fragments: the guest's TCP stays under the MSS and its datagrams under the MTU in practice.
     if be16(b, 6) & 0x3fff != 0 {
         return Frame::Other;
@@ -145,10 +143,9 @@ fn parse_ipv4(b: &[u8]) -> Frame<'_> {
             }
         }
         PROTO_UDP if l4.len() >= UDP_HDR => {
-            let len = usize::from(be16(l4, 4));
-            if len < UDP_HDR || len > l4.len() {
+            let Some(len) = emu_netpkt::udp_end(l4.len(), be16(l4, 4)) else {
                 return Frame::Other;
-            }
+            };
             Frame::Udp { src: SocketAddrV4::new(src, be16(l4, 0)), dst: SocketAddrV4::new(dst, be16(l4, 2)), payload: &l4[UDP_HDR..len] }
         }
         PROTO_ICMP if l4.len() >= ICMP_HDR && l4[0] == ICMP_ECHO_REQUEST && l4[1] == 0 => {
@@ -173,13 +170,6 @@ pub fn sum(data: &[u8], mut acc: u32) -> u32 {
         acc += u32::from(*last) << 8;
     }
     acc
-}
-
-pub fn fold(mut acc: u32) -> u16 {
-    while acc >> 16 != 0 {
-        acc = (acc & 0xffff) + (acc >> 16);
-    }
-    !(acc as u16)
 }
 
 fn pseudo_sum(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, len: usize) -> u32 {
@@ -218,33 +208,25 @@ pub struct Link {
     pub guest_mac: [u8; 6],
 }
 
-/// Payload bytes per fragment: what the MTU leaves after the IP header, a multiple of 8.
-const FRAGMENT: usize = (MTU - IP_HDR) & !7;
-
-/// How many frames [`ipv4_frames`] makes of an `len`-byte IP payload.
-pub fn fragments(len: usize) -> usize {
-    len.div_ceil(FRAGMENT).max(1)
-}
-
 /// The most frames one datagram (at most 64 KiB) takes.
 pub const MAX_FRAGMENTS: usize = (u16::MAX as usize).div_ceil(FRAGMENT);
 
-/// Wraps an IPv4 payload (`l4`, header included) in frames for the guest, fragmented to its MTU.
+/// Wraps an IPv4 payload (`l4`, header included, at most 64 KiB) in frames for the guest,
+/// fragmented to its MTU: [`fragments`] of them.
 pub fn ipv4_frames(out: &mut Vec<Vec<u8>>, link: Link, src: Ipv4Addr, dst: Ipv4Addr, proto: u8, id: u16, l4: &[u8]) {
     let mut offset = 0;
     loop {
-        let chunk = &l4[offset..l4.len().min(offset + FRAGMENT)];
-        let more = offset + chunk.len() < l4.len();
+        let frag = emu_netpkt::fragment(l4.len(), offset);
+        let chunk = &l4[offset..frag.end];
         let mut f = Vec::with_capacity(ETH_HDR + IP_HDR + chunk.len());
         f.extend_from_slice(&link.guest_mac);
         f.extend_from_slice(&link.gateway_mac);
         f.extend_from_slice(&ETHERTYPE_IPV4.to_be_bytes());
-        let flags_frag = (if more { 0x2000 } else { 0 }) | (offset / 8) as u16;
         let mut ip = [0u8; IP_HDR];
         ip[0] = 0x45;
-        ip[2..4].copy_from_slice(&((IP_HDR + chunk.len()) as u16).to_be_bytes());
+        ip[2..4].copy_from_slice(&frag.total_len.to_be_bytes());
         ip[4..6].copy_from_slice(&id.to_be_bytes());
-        ip[6..8].copy_from_slice(&flags_frag.to_be_bytes());
+        ip[6..8].copy_from_slice(&frag.flags_offset.to_be_bytes());
         ip[8] = 64;
         ip[9] = proto;
         ip[12..16].copy_from_slice(&src.octets());
@@ -254,8 +236,8 @@ pub fn ipv4_frames(out: &mut Vec<Vec<u8>>, link: Link, src: Ipv4Addr, dst: Ipv4A
         f.extend_from_slice(&ip);
         f.extend_from_slice(chunk);
         out.push(f);
-        offset += chunk.len();
-        if !more {
+        offset = frag.end;
+        if !frag.more {
             break;
         }
     }
@@ -264,12 +246,8 @@ pub fn ipv4_frames(out: &mut Vec<Vec<u8>>, link: Link, src: Ipv4Addr, dst: Ipv4A
 /// The IPv4 payload of an ICMP datagram socket's read: Darwin includes the IP header, Linux
 /// doesn't.
 pub fn strip_ip_header(b: &[u8]) -> Option<&[u8]> {
-    if b.first().is_some_and(|v| v >> 4 == 4) {
-        let ihl = usize::from(b[0] & 0x0f) * 4;
-        b.get(ihl..)
-    } else {
-        Some(b)
-    }
+    let start = emu_netpkt::ip_payload_start(b.len(), b.first().copied().unwrap_or(0))?;
+    Some(&b[start..])
 }
 
 #[cfg(test)]

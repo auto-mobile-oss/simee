@@ -35,6 +35,7 @@ emu-hvf.workspace = true
 emu-sparse.workspace = true
 emu-virtq.workspace = true
 emu-vsockcredit.workspace = true
+emu-netpkt.workspace = true
 flate2.workspace = true
 gdbstub.workspace = true
 gdbstub_arch.workspace = true
