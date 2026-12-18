@@ -72,6 +72,10 @@ entry() { # id, key, created_at, ref, last_accessed_at
   entry 28 deps-Linux-X64-linux-ca46dc2f37b98696-d7134170aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-8323988014bc41d2 2026-12-01T00:00:00Z
   printf ,
   entry 29 deps-Linux-X64-linux-ca46dc2f37b98696-e8245281bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-9a34c0d1e2f3a4b5 2026-12-05T00:00:00Z
+  printf ,
+  entry 30 ondevice-gradle-build-1111111111111111111111111111111111111111 2026-12-01T00:00:00Z
+  printf ,
+  entry 31 ondevice-gradle-build-2222222222222222222222222222222222222222 2026-12-05T00:00:00Z
   printf ']}'
 } >"$work/caches.json"
 out=$(bash "$here/cache-prune.sh" "$work/caches.json" 2>&1)
@@ -108,8 +112,11 @@ has "an older system image version goes" "would delete 20 "
 for id in 21 22; do lacks "the newest system image per tag and ABI stays ($id)" "delete $id "; done
 has "an older ci-setup toolchain goes" "would delete 26 "
 has "an older ci-setup dependency entry goes" "would delete 28 "
+has "an older Gradle build cache goes" "would delete 30 "
+lacks "the newest Gradle build cache stays" "delete 31 "
+lacks "the build cache is its own family: the dependency cache's newest stays" "delete 19 "
 for id in 27 29; do lacks "the newest ci-setup entry per family stays ($id)" "delete $id "; done
-has "reports the total" "11.00 GB"
+has "reports the total" "12.00 GB"
 echo '{"actions_caches":[]}' >"$work/empty.json"
 out=$(bash "$here/cache-prune.sh" "$work/empty.json" 2>&1)
 rc=$?
