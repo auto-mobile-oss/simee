@@ -61,6 +61,11 @@ jobs:
             echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
             echo "config=" >> "$GITHUB_OUTPUT"
           fi
+      # grotz's C++ toolchain links with `-fuse-ld=gold`. simee-core's tests run on this runner
+      # (`no-remote-exec`, docs/bazel.md), so it needs gold too, which ubuntu-latest lacks.
+      - name: gold linker
+        if: steps.grotz.outputs.config != ''
+        run: command -v ld.gold || scripts/ci/apt-install.sh binutils-gold
       # ubuntu-latest has bazelisk as `bazel`; .bazelversion picks the release.
       - name: bazel test
         env:
