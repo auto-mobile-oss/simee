@@ -1713,7 +1713,8 @@ GitHub's dependency cache, with twice a hosted runner's cores.
 [mek](https://github.com/tinkworks/mek) posts its own checks on every pull request beside
 `ci.yml`, and nothing requires them: `ci-ok` stays the required check. Its pipeline is
 `mek/pull-request.js`: the crates a change reaches (compared with `scripts/ci-scope.py`),
-repo-rules and lock-rules, all read through GitHub's API with no machine. A job moves from
+repo-rules and lock-rules, read from mek's git mirror of simee with no machine
+(tinkworks/mek#217). A job moves from
 `ci.yml` to mek only while mek answers it faster (tinkworks/mek#157); jobs that compile wait
 for mek's machines (tinkworks/mek#49).
 
