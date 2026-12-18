@@ -144,3 +144,67 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
 
 Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with `swiftc` and the
 Metal toolchain as before) and the `.xctestrun` files.
+## On-device Android
+
+Bazel also builds `ondevice/android`, the Gradle build of CtrlProxy, the SDK and the fixture apps,
+and CI's `ondevice-android` job uses it. Gradle stays the build for Android Studio and for
+`scripts/ondevice-build.sh` without `--bazel`; the two read the same sources.
+
+```bash
+bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
+bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
+scripts/ondevice-build.sh --bazel --test android     # CI's job: the APKs, copied with Gradle's names, and the tests
+scripts/ondevice-bazel-pin.py                        # after a dependency change in Gradle: re-pin Maven
+python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
+```
+
+It needs an Android SDK with platform 37.1 and build-tools 37.0.0 (`ANDROID_HOME`). Bazel brings
+its own JDK 21, Kotlin and Maven artifacts. `--config=android` picks platform 37.1, Gradle's
+compileSdk; it is a config, not a default, because the flag names a target of the SDK's repository,
+which has none on a machine with no Android SDK.
+
+- **Rules.** `ondevice/android/android.MODULE.bazel`, which the root `MODULE.bazel` includes:
+  rules_android 0.8.3, rules_jvm_external 7.3, rules_robolectric 4.18.1 and rules_kotlin 2.5.0
+  with Kotlin 2.5.0 (language and API 2.3, JVM target 21, as the Gradle build). rules_kotlin's
+  release has the Build Tools API but not incremental compilation in its worker, so the module
+  pins rules_kotlin's 2.5.0 line at a commit that adds it (`archive_override`).
+- **Workers.** `.bazelrc` runs Kotlin and Java compiles in multiplexed persistent workers, as many
+  as the host has cores, with the Build Tools API and incremental compilation on, and Android's
+  resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
+  only what Kotlin's incremental compiler says changed.
+- **Maven from Gradle.** `scripts/ondevice-bazel-pin.py` runs Gradle with
+  `ondevice/android/bazel/resolved-deps.init.gradle`, takes the highest version of each artifact
+  any module's debug or unit-test classpath resolves, and writes `ondevice/android/maven.MODULE.bazel`;
+  `maven_install.json` is the lock. Kotlin Multiplatform roots point at their `-android` variant
+  (their `-jvm` one for test libraries such as MockK), since Bazel reads POMs, not Gradle's module
+  metadata. `--check` fails when Gradle's versions moved.
+- **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
+  `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
+  A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
+  version from `Cargo.toml`, as `ondevice-build.sh` passes Gradle.
+- **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
+  since they read files beside it by relative path. JVM modules run on the JUnit Platform
+  (`bazel/android/testing/ShardedTestRunner.java`); Android modules run under Robolectric on the SDKs
+  their tests ask for. The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
+  `manual`. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
+  test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
+  rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
+  `android.jar` made as the Android Gradle plugin makes it (`bazel/android/testing/MockableJar.java`:
+  methods throw, or return defaults where the module sets `unitTests.isReturnDefaultValues`). An
+  app module's tests use the app's manifest, as Gradle's do.
+- **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
+  (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
+  namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and
+  ProtoViewer's pseudolocales (`bazel/android/pseudolocalize.py`, en-XA and ar-XB as aapt2 writes
+  them) and AboutLibraries notices (copied from Gradle's build by the pin script) are generated as
+  Gradle's plugins do. The only known difference: the template app has no baseline profile.
+- **Patches.** `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
+  check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
+  Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  friend paths into two modules, as control-proxy's tests do under Gradle.
+- **CI.** The job restores Bazel's repository cache, then builds and tests with `--config=cache`:
+  grotz caches every action, so a pull request recompiles and retests only the modules its change
+  reaches. The actions run on the runner, which has the Android SDK; grotz's build machine doesn't. A
+  warm run is about 5,600 cache lookups, so the job runs with `--jobs=64`: the lookups wait on the
+  network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
+  that the runner ran out of space.

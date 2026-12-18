@@ -1,0 +1,36 @@
+load("//bazel/android:defs.bzl", "android_jvm_module")
+
+# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+android_jvm_module(
+    junit_platform = True,
+    # The tests that start a daemon find CtrlProxy's debug APK, the daemon's version (VERSION_NAME
+    # in gradle.properties, without -SNAPSHOT) and the repository through these, as Gradle's test
+    # task sets them.
+    test_data = ["//ondevice/android/control-proxy:control-proxy.apk"],
+    test_jvm_flags = [
+        "-Dautomobile.ctrl.proxy.apk.path=$${TEST_SRCDIR}/$(rlocationpath //ondevice/android/control-proxy:control-proxy.apk)",
+        "-Dautomobile.daemon.package.version=0.0.97",
+        "-Dautomobile.daemon.force.restart=true",
+        "-Dautomobile.daemon.local.project.path=$${TEST_SRCDIR}/_main/ondevice",
+    ],
+    serialization = True,
+    exports = ["//ondevice/android/test-plan-validation"],
+    test_deps = [
+        "@maven//:io_mockk_mockk",
+        "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlin_kotlin_test",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+        "@maven//:org_junit_jupiter_junit_jupiter",
+        "@maven//:org_junit_vintage_junit_vintage_engine",
+    ],
+    deps = [
+        "@maven//:com_networknt_json_schema_validator",
+        "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+        "@maven//:org_junit_jupiter_junit_jupiter_api",
+        "@maven//:org_junit_jupiter_junit_jupiter_engine",
+        "@maven//:org_yaml_snakeyaml",
+    ],
+)

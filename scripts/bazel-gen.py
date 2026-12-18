@@ -11,7 +11,7 @@ root BUILD.bazel gets one filegroup per crate for the files above `crates/` (doc
   scripts/bazel-gen.py --check    # exit 1 when a BUILD file is stale
   scripts/bazel-gen.py --packages # `-p <crate>` for each crate it covers, for the same `cargo test`
 """
-import json, os, re, subprocess, sys
+import difflib, json, os, re, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET = "x86_64-unknown-linux-gnu"
@@ -60,6 +60,20 @@ EXTRA = {
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
+
+def exists_exact(rel):
+    """Whether ROOT/rel exists with this exact case: macOS's file system ignores case and Linux's
+    doesn't, so a path a test spells differently (`demos/Net`) must not count here either."""
+    cur = ROOT
+    for part in rel.split("/"):
+        try:
+            if part not in os.listdir(cur):
+                return False
+        except NotADirectoryError:
+            return False
+        cur = os.path.join(cur, part)
+    return True
+
 def metadata():
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--filter-platform", TARGET, "--locked"],
@@ -104,7 +118,7 @@ def outside_files(pkg_dir):
                 for start in (base, os.path.join(ROOT, pkg_dir), ROOT):
                     p = os.path.normpath(os.path.join(start, lit[:-2] if star else lit))
                     rel = os.path.relpath(p, ROOT)
-                    if rel.startswith("..") or rel == "." or not os.path.exists(p):
+                    if rel.startswith("..") or rel == "." or not exists_exact(rel):
                         continue
                     if rel == pkg_dir or rel.startswith(pkg_dir + "/"):
                         break
@@ -232,6 +246,12 @@ def main():
         "filegroup(\n    name = \"ondevice_test_data\",\n"
         '    srcs = glob([\n        "ondevice/benchmark/**",\n        "ondevice/schemas/**",\n        "ondevice/test/**",\n    ]),\n'
         '    visibility = ["//ondevice:__subpackages__"],\n)\n'
+        "\n# The JSON schemas the Android protocol module carries as Java resources.\n"
+        "filegroup(\n    name = \"ondevice_schemas\",\n"
+        '    srcs = [\n'
+        + "".join(f'        "ondevice/schemas/prototype-{n}.json",\n' for n in ("asset-contract", "platform-permissions", "spec-contract"))
+        + "    ],\n"
+        '    visibility = ["//ondevice/android/protocol:__pkg__"],\n)\n'
     )
     for g, (srcs, d) in sorted(root_groups.items()):
         literal = [s for s in srcs if s.startswith('"')]
@@ -252,6 +272,10 @@ def main():
         old = open(full).read() if os.path.exists(full) else None
         if old != text:
             stale.append(path)
+            if check:
+                # What differs, so a check that fails only on another host (CI) says why.
+                sys.stdout.writelines(difflib.unified_diff(
+                    (old or "").splitlines(True), text.splitlines(True), f"a/{path}", f"b/{path}"))
             if not check:
                 with open(full, "w") as f:
                     f.write(text)

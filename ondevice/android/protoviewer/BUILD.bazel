@@ -1,0 +1,40 @@
+load("//bazel/android:defs.bzl", "android_app_module")
+
+# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+android_app_module(
+    package = "dev.jasonpearson.automobile.protoviewer",
+    application_id = "dev.jasonpearson.automobile.protoviewer",
+    min_sdk = 26,
+    application_id_suffix = ".dev",
+    test_data = ["//ondevice/android:LICENSE"],
+    compose = True,
+    # AboutLibraries' notices, copied from Gradle's build by scripts/ondevice-bazel-pin.py.
+    res = ["bazel/res/raw/aboutlibraries.json"],
+    pseudo_locales = True,
+    serialization = True,
+    opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
+    robolectric_sdks = [26, 34],
+    test_deps = [
+        "@maven//:androidx_compose_ui_ui_test_junit4",
+        "@maven//:io_mockk_mockk",
+        "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test",
+        "@maven//:org_robolectric_robolectric",
+    ],
+    deps = [
+        "//ondevice/android/protocol",
+        "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-saved",
+        "@maven//:androidx_activity_activity_compose",
+        "@maven//:androidx_compose_foundation_foundation",
+        "@maven//:androidx_compose_material3_material3",
+        "@maven//:androidx_compose_ui_ui_test_manifest",
+        "@maven//:androidx_compose_ui_ui_tooling",
+        "@maven//:androidx_core_core_ktx",
+        "@maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@maven//:com_squareup_okhttp3_okhttp",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+)

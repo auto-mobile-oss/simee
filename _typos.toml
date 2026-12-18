@@ -4,6 +4,8 @@
 [files]
 extend-exclude = [
   "Cargo.lock",
+  # AboutLibraries' generated notices, copied from Gradle's build: its schema's own field names.
+  "ondevice/android/protoviewer/bazel/res/raw/aboutlibraries.json",
   "*.png",
   # Captured from real devices and SDK repositories: process names and XML as the tools print them.
   "crates/sim-debug/fixtures/",
@@ -95,6 +97,8 @@ extend-ignore-re = [
 ]
 
 [default.extend-identifiers]
+# rules_kotlin's kt_kotlinc_options attribute for Kotlin's -opt-in (bazel/android/kotlin/BUILD.bazel).
+x_optin = "x_optin"
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
 # The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
