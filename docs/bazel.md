@@ -186,7 +186,25 @@ which has none on a machine with no Android SDK.
   since they read files beside it by relative path. JVM modules run on the JUnit Platform
   (`bazel/android/testing/ShardedTestRunner.java`); Android modules run under Robolectric on the SDKs
   their tests ask for. The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
-  `manual`.
+  `manual`. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
+  test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
+  rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
+  `android.jar` made as the Android Gradle plugin makes it (`bazel/android/testing/MockableJar.java`:
+  methods throw, or return defaults where the module sets `unitTests.isReturnDefaultValues`). An
+  app module's tests use the app's manifest, as Gradle's do.
+- **Matching Gradle's APKs.** Libraries' `uses-permission` merge into an app's manifest
+  (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
+  namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and
+  ProtoViewer's pseudolocales (`bazel/android/pseudolocalize.py`, en-XA and ar-XB as aapt2 writes
+  them) and AboutLibraries notices (copied from Gradle's build by the pin script) are generated as
+  Gradle's plugins do. The only known difference: the template app has no baseline profile.
+- **Patches.** `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
+  check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
+  Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
+  friend paths into two modules, as control-proxy's tests do under Gradle.
 - **CI.** The job restores Bazel's repository cache, then builds and tests with `--config=cache`:
   grotz caches every action, so a pull request recompiles and retests only the modules its change
-  reaches. The actions run on the runner, which has the Android SDK; grotz's build machine doesn't.
+  reaches. The actions run on the runner, which has the Android SDK; grotz's build machine doesn't. A
+  warm run is about 5,600 cache lookups, so the job runs with `--jobs=64`: the lookups wait on the
+  network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
+  that the runner ran out of space.
