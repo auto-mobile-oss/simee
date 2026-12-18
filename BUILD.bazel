@@ -67,7 +67,6 @@ filegroup(
 filegroup(
     name = "simee_core_repo_files",
     srcs = [
-        "demos/Net/shaping.yaml",
         "demos/net/shaping.yaml",
         "demos/scene/spin.yaml",
         "docs/api.md",
