@@ -1320,18 +1320,30 @@ jobs:
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
       - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
-      # The on-device iOS projects (ondevice/ios, #2453, #2455): xcodegen, then build-for-testing for
-      # the simulator: the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
-      # watchOS variants (0.8 min on the self-hosted Mac), then the runner's and sdk-wire's SwiftPM
-      # unit tests (--test). scripts/xcode-env.sh picks the Xcode the other macOS steps use (an
-      # explicit DEVELOPER_DIR wins). A step of this job, not a job of its own, so a pull request
-      # still runs one macOS job; the Android half is the Linux `ondevice-android` job.
+      # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
+      # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
+      # watchOS variants for the simulator, and the runner's and sdk-wire's SwiftPM unit tests on
+      # the Mac (--test). Swift compiles incrementally in persistent workers, and the self-hosted
+      # Mac keeps Bazel's output base between runs, so a run rebuilds only what changed; its Bazel
+      # server exits after 10 idle minutes. A GitHub-hosted Mac starts cold, where Bazel is slower
+      # than xcodebuild (docs/bazel.md "On-device iOS"), so it builds with xcodegen and xcodebuild.
+      # scripts/xcode-env.sh picks the Xcode the other macOS steps use (an explicit DEVELOPER_DIR
+      # wins). A step of this job, not a job of its own, so a pull request still runs one macOS
+      # job; the Android half is the Linux `ondevice-android` job. post-merge-mac.yml keeps
+      # building with xcodebuild, which makes the .xctestrun simee reads.
       - name: On-device iOS build
         if: ${{ !cancelled() && needs.runner-scope.outputs.ondevice == 'true' }}
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
         run: |
-          command -v xcodegen >/dev/null || brew install xcodegen
           . scripts/xcode-env.sh
-          scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" ios
+          if [[ $RUNNER_KIND == self-hosted ]]; then
+            export BAZEL_STARTUP_FLAGS=--max_idle_secs=600 BAZEL_FLAGS="--config=ci"
+            scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" ios
+          else
+            command -v xcodegen >/dev/null || brew install xcodegen
+            scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" ios
+          fi
       - if: always() && runner.environment == 'self-hosted'
         uses: ./.github/actions/self-hosted-mac
         with:

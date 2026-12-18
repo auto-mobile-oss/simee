@@ -1,1 +1,4 @@
-exports_files(["rules_rust-build-script-data.patch"])
+exports_files([
+    "rules_apple-visionos-ui-test-constraints.patch",
+    "rules_rust-build-script-data.patch",
+])

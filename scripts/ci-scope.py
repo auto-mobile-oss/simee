@@ -1161,7 +1161,11 @@ NONE = re.compile(r"^(docs/|website/|\.github/(?!actions/|workflows/ci\.yml$)|\.
 # Scripts only the `checks` job (the linters) runs: it runs on every change, so they reach no scoped job.
 LINT_ONLY = {"scripts/lint.sh"}
 # The on-device builds (#2453): ci.yml names the script, but only the `ondevice` scope reads it.
-ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$)")
+# Bazel builds the iOS half (docs/bazel.md "On-device iOS"): its rules, the module file, the flags
+# it shares with the Rust pilot and the root package (which serves ondevice's shared test data) are
+# inputs too.
+ONDEVICE = re.compile(r"^(ondevice/|scripts/ondevice-build\.sh$|bazel/"
+                      r"|MODULE\.bazel$|BUILD\.bazel$|\.bazelrc$|\.bazelversion$|\.bazelignore$)")
 CI_YML = ".github/workflows/ci.yml"
 EVERYTHING = re.compile(r"^(\.github/workflows/ci\.yml|\.github/actions/|\.cargo/|rust-toolchain\.toml$|Cargo\.toml$"
                         r"|scripts/ci-scope\.py$)")

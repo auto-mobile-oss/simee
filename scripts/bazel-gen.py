@@ -224,6 +224,15 @@ def main():
         )
 
     root = HEADER + 'exports_files([\n    "Cargo.toml",\n    "Cargo.lock",\n])\n'
+    # The on-device builds' tests read the shared fixtures, schemas and benchmark specs at the paths
+    # AutoMobile's modules expect. A BUILD file at ondevice/ would take those files from the groups
+    # below, so the root package serves them (docs/bazel.md "On-device iOS").
+    root += (
+        "\n# Files the on-device builds' tests read outside their own packages (ondevice/MAP.md).\n"
+        "filegroup(\n    name = \"ondevice_test_data\",\n"
+        '    srcs = glob([\n        "ondevice/benchmark/**",\n        "ondevice/schemas/**",\n        "ondevice/test/**",\n    ]),\n'
+        '    visibility = ["//ondevice:__subpackages__"],\n)\n'
+    )
     for g, (srcs, d) in sorted(root_groups.items()):
         literal = [s for s in srcs if s.startswith('"')]
         globs = [s for s in srcs if not s.startswith('"')]
