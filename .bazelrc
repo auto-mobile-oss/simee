@@ -27,8 +27,10 @@ common --java_runtime_version=remotejdk_21
 common --tool_java_runtime_version=remotejdk_21
 common --java_language_version=21
 common --tool_java_language_version=21
-# compileSdk 37.1 (build-android-compileSdk).
-common --@androidsdk//:api_level=37.1
+# compileSdk 37.1 (build-android-compileSdk). Only with --config=android (scripts/ondevice-build.sh
+# passes it): the flag names a target of @androidsdk, which has none where no Android SDK is
+# installed (the Rust pilot's runners). Without it, the build compiles against the newest platform.
+common:android --@androidsdk//:api_level=37.1
 # Merge the libraries' uses-permission into an app's manifest, as Gradle does (rules_android
 # drops them by default: ProtoViewer would lose prototype-compose's USE_BIOMETRIC).
 build --@rules_android//flags:merge_android_manifest_permissions

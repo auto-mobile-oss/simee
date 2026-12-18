@@ -151,15 +151,17 @@ and CI's `ondevice-android` job uses it. Gradle stays the build for Android Stud
 `scripts/ondevice-build.sh` without `--bazel`; the two read the same sources.
 
 ```bash
-bazel build //ondevice/android:apks                  # the 10 debug APKs CI uploads
-bazel test //ondevice/android/protocol:tests         # one module's unit tests
+bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
+bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
 scripts/ondevice-build.sh --bazel --test android     # CI's job: the APKs, copied with Gradle's names, and the tests
 scripts/ondevice-bazel-pin.py                        # after a dependency change in Gradle: re-pin Maven
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
 It needs an Android SDK with platform 37.1 and build-tools 37.0.0 (`ANDROID_HOME`). Bazel brings
-its own JDK 21, Kotlin and Maven artifacts.
+its own JDK 21, Kotlin and Maven artifacts. `--config=android` picks platform 37.1, Gradle's
+compileSdk; it is a config, not a default, because the flag names a target of the SDK's repository,
+which has none on a machine with no Android SDK.
 
 - **Rules.** `ondevice/android/android.MODULE.bazel`, which the root `MODULE.bazel` includes:
   rules_android 0.8.3, rules_jvm_external 7.3, rules_robolectric 4.18.1 and rules_kotlin 2.5.0

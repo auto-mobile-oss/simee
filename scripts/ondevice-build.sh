@@ -198,13 +198,14 @@ build_android() {
 build_android_bazel() {
   local targets=(//ondevice/android:apks) cmd=build m
   if ((run_tests)); then
-    cmd=test
+    cmd='test'
     for m in $(changed_since='' test_modules); do targets+=("//ondevice/android/$m:tests"); done
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
-  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} "${targets[@]}") >&2
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2
   mkdir -p "$out/android"
   local apk module name
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   while IFS= read -r apk; do
     module=${apk#bazel-out/*/bin/ondevice/android/}
     module=${module%/*}
@@ -215,7 +216,7 @@ build_android_bazel() {
     cp "$root/$apk" "$out/android/$name"
     chmod u+w "$out/android/$name"
     echo "android-apk $out/android/$name"
-  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
+  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery --config=android ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
 }
 
 # The Xcode versions (major.minor) the iOS projects are built and tested with: the runner's

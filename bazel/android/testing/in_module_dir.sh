@@ -9,6 +9,7 @@
 # (--singlejar), and Robolectric's test_config.properties, whose paths are relative to the
 # runfiles root, is rewritten with absolute ones ahead of the jar on the classpath.
 set -euo pipefail
+: "${TEST_SRCDIR:?run by bazel test}"
 bin="$TEST_SRCDIR/$1"
 dir="$TEST_SRCDIR/$2"
 shift 2

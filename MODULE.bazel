@@ -4,6 +4,8 @@
 module(name = "simee")
 
 bazel_dep(name = "platforms", version = "1.1.0")
+# Both on-device builds load it (an included module file may not name a dependency another names).
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_rust", version = "0.75.0")
 # Every rustc action got the whole crate tree of every dependency with a build script as input:
 # bazel/rules_rust-build-script-data.patch keeps that to the crate's own build script (docs/bazel.md).

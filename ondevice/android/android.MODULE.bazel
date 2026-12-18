@@ -2,7 +2,6 @@
 # with Kotlin 2.5.0 compiled incrementally in persistent workers, the Android SDK and Robolectric.
 # The Maven artifacts are in maven.MODULE.bazel (generated). Included by the root MODULE.bazel.
 
-bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external", version = "7.3")
 bazel_dep(name = "rules_android", version = "0.8.3")
