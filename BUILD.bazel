@@ -4,6 +4,17 @@ exports_files([
     "Cargo.lock",
 ])
 
+# Files the on-device builds' tests read outside their own packages (ondevice/MAP.md).
+filegroup(
+    name = "ondevice_test_data",
+    srcs = glob([
+        "ondevice/benchmark/**",
+        "ondevice/schemas/**",
+        "ondevice/test/**",
+    ]),
+    visibility = ["//ondevice:__subpackages__"],
+)
+
 # Files above crates/ that crates/sim-android's tests read.
 filegroup(
     name = "simee_android_repo_files",

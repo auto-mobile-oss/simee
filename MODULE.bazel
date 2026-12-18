@@ -39,3 +39,6 @@ buildbuddy.platform(
     container_image = "docker://gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75",
 )
 buildbuddy.gcc_toolchain(gcc_major_version = "13")
+
+# The on-device iOS build (docs/bazel.md "On-device iOS"): its rules and toolchains.
+include("//ondevice/ios:apple.MODULE.bazel")

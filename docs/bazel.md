@@ -85,3 +85,62 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
 
 Not covered: the other crates (the emulator, desktop, website), macOS-only code, integration
 tests, features other than the workspace's resolution, doctests (off in the workspace), and clippy.
+
+## On-device iOS
+
+Bazel builds `ondevice/ios` too: CtrlProxy's XCTest runner in its four variants, the placeholder
+fixture, and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
+it through `scripts/ondevice-build.sh --bazel --test ios` on the self-hosted Mac, with its output base in
+`$RUNNER_WORKSPACE/simee-ci.noindex/bazel` beside the runner's Cargo state, so it outlives a run and
+counts toward the same cap (the job's `HOME` is emptied after every job). xcodegen and `xcodebuild` stay: they make the `.xctestrun` that `ctrlproxy` reads,
+a GitHub-hosted Mac (which starts cold) and `post-merge-mac.yml` still build that way, and a build
+with no `--bazel` is unchanged.
+
+The step's time, measured 2026-12-18 on the self-hosted Mac (Apple silicon, Xcode 27.2, a load
+average of 13 to 21 from other work), each the whole `--test ios` run:
+
+| Build | Time |
+| --- | --- |
+| xcodegen and `xcodebuild`, cold DerivedData (CI's step before; median 72 s over 25 PR runs) | 78 s |
+| Bazel, new output base | 144 s |
+| Bazel, nothing changed | under 1 s |
+| Bazel, one line added to a CtrlProxy source | 4 s |
+
+```bash
+scripts/ondevice-build.sh --bazel --test ios       # every app, UI-test bundle and Mac test
+bazel build //ondevice/ios/control-proxy:CtrlProxyUITests   # one variant: the iPhone runner and its host
+bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests on the Mac
+```
+
+- **Rules.** `ondevice/ios/apple.MODULE.bazel`, which the root `MODULE.bazel` includes, takes
+  rules_apple 5.5.0, rules_swift 4.5.0 and apple_support 2.14.0. rules_swift's `system_sdk`
+  extension is configured for every SDK the runners build for (iOS, tvOS, visionOS, watchOS and
+  macOS), so it precompiles each SDK's modules once per Xcode.
+- **The Xcode.** `DEVELOPER_DIR`, else `xcode-select`'s; the script picks it as it does for
+  `xcodebuild` and passes its version as `--xcode_version`. Nothing downloads a toolchain.
+- **Swift workers.** `SwiftCompile` runs in persistent workers, up to one per core
+  (`.bazelrc`'s "On-device iOS" section). A worker compiles incrementally: after an edit, swiftc
+  recompiles only the files the edit affects, and `swift.incremental_file_hashing` keeps a fresh
+  checkout's timestamps from invalidating that state. Bundles are directories
+  (`apple.experimental.tree_artifact_outputs`), with no zip step.
+- **One BUILD file per project.** `ondevice/ios/control-proxy/BUILD.bazel` mirrors both
+  `Package.swift` (the libraries, `AXBridge`, and one `swift_test` per test target) and
+  `project.yml` (each variant's host app and UI-test bundle, with the same bundle IDs, deployment
+  targets and source lists). `sdk-wire/BUILD.bazel` and `ondevice/ios/BUILD.bazel` (the placeholder)
+  do the same for theirs. A runner's sources build only inside its bundle, which sets the platform
+  (`target_compatible_with`), so `bazel build //ondevice/ios/...` skips them on the Mac.
+- **Mac tests as SwiftPM runs them.** `mac_swift_test` (`ondevice/ios/bazel/swift.bzl`) defines
+  `SWIFT_PACKAGE`, gives a test the files it reads at the paths its `#filePath` expects (the
+  shared `ondevice/test/fixtures` through `//:ondevice_test_data`, fixtures, sources), and adds run
+  paths to the build's Xcode: rules_swift finds XCTest through `xcode-select`, which names the
+  Command Line Tools on simee's self-hosted Mac. `CtrlProxyTests` gets the `Bundle.module` SwiftPM
+  generates from `ondevice/ios/bazel/CtrlProxyTestsBundle.swift`.
+- **UI tests build, never run here.** The UI-test targets carry the `simulator` tag, and the script
+  passes `--test_tag_filters=-simulator`: they need a booted simulator and simee's harness, as with
+  `build-for-testing`.
+- **rules_apple is patched** (`bazel/rules_apple-visionos-ui-test-constraints.patch`): 5.5.0's
+  visionOS UI-test bundle rule lacks the platform constraint attributes its unit-test rule has, so
+  analysis fails before it can tell its CPU.
+
+Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with `swiftc` and the
+Metal toolchain as before) and the `.xctestrun` files.
