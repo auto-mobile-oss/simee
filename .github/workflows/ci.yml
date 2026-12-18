@@ -498,12 +498,26 @@ jobs:
       # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
       # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
-      # Not on pull requests: there `linux-coverage` runs these tests with the same features
-      # (every test of the workspace, once). After a merge they run here too, which builds the
-      # crates this job's cache entry keeps for the other jobs.
+      # A pull request or merge group runs every test of the workspace here, once, without
+      # instrumentation and with the off-by-default features: `linux-coverage` runs after the merge
+      # only (owner decision, 2026-12-18; scripts/ci/job-scope.sh). The tests that exist only
+      # without `openh264` run in `linux-tls-off`. After a merge this job runs its own crates'
+      # tests, which builds the crates its cache entry keeps for the other jobs, and coverage runs
+      # every test.
+      - name: Every workspace test (pull request)
+        if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
-        if: steps.scope.outputs.run == 'true' && (github.event_name != 'pull_request')
-      - if: steps.scope.outputs.run == 'true' && (github.event_name != 'pull_request') && (!cancelled())
+        if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
+      - if: steps.scope.outputs.run == 'true' && (!cancelled())
+        run: scripts/ci/flaky-report.sh
+      # x86_64 hosted runners expose /dev/kvm: emu-kvm's tests that drive real KVM guests, which
+      # `linux-coverage` runs after the merge (the Fly runners have no /dev/kvm).
+      - uses: ./.github/actions/enable-kvm
+        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
         run: scripts/ci/flaky-report.sh
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -687,9 +701,10 @@ jobs:
       # The tests run once, instrumented. After a merge (push, nightly, dispatch), per-file coverage
       # goes to the job summary and the job fails when line coverage drops under the floor: raise
       # it as coverage grows, never lower it to get green. Pull requests run the tests only.
-      # With `linux`'s off-by-default features (`openh264`, `hevc`, `vp9`, `av1`), so a pull
-      # request runs each test once: `linux` skips its own run there. The tests that exist only
-      # without `openh264` run in `linux-tls-off`.
+      # After a merge only (scripts/ci/job-scope.sh skips it on pull requests and merge groups,
+      # whose `linux` runs every test uninstrumented), with `linux`'s off-by-default features
+      # (`openh264`, `hevc`, `vp9`, `av1`). The tests that exist only without `openh264` run in
+      # `linux-tls-off`.
       - run: cargo llvm-cov nextest --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --no-report --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())

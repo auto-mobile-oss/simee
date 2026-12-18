@@ -42,7 +42,7 @@ wait
 n=0
 for row in "${table[@]}"; do
   for job in "${jobs[@]}"; do
-    got=$(bash "$script" --decide "$job" <"$work/scopes.$n")
+    got=$(GITHUB_EVENT_NAME=push bash "$script" --decide "$job" <"$work/scopes.$n")
     want=$(
       python3 -I - "$job" "$work/scopes.$n" <<'PY'
 import sys
@@ -64,6 +64,14 @@ PY
   n=$((n + 1))
 done
 [[ $fail == 0 ]] && ok "the table's decisions match the old conditions (${#table[@]} changes, ${#jobs[@]} jobs)"
+# Coverage runs after the merge only: a pull request or merge group skips it, whatever it changes;
+# a push still runs it.
+for event in pull_request merge_group; do
+  got=$(echo linux=true | GITHUB_EVENT_NAME=$event bash "$script" --decide linux-coverage)
+  check "a $event skips linux-coverage" "$([[ $got == run=false ]] && echo ok || echo "$got")"
+done
+got=$(echo linux=true | GITHUB_EVENT_NAME=push bash "$script" --decide linux-coverage)
+check "a push runs linux-coverage" "$([[ $got == run=true ]] && echo ok || echo "$got")"
 # The table has to tell jobs apart: some job runs and some is skipped for at least one change.
 runs=$(cat "$work"/scopes.* | grep -c '^linux=true' || true)
 skips=$(cat "$work"/scopes.* | grep -c '^linux=false' || true)

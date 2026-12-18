@@ -14,7 +14,7 @@
 #
 # Usage: bash scripts/ci/job-scope.sh [job]     (from the repository root, after a checkout of depth 2)
 #        bash scripts/ci/job-scope.sh --decide JOB < scopes     (`run=` for the scope lines on stdin: the tests)
-# Env:   GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
+# Env:   GITHUB_EVENT_NAME (pull_request and merge_group skip linux-coverage), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
 #        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list).
 set -uo pipefail
 
@@ -28,7 +28,16 @@ decide() {
   reaches() { [[ $tests == all || " $tests " == *" $1 "* ]]; }
   case $job in
     "") echo true ;;
-    linux | linux-lint | linux-tls-off | linux-coverage) is linux && echo true || echo false ;;
+    linux | linux-lint | linux-tls-off) is linux && echo true || echo false ;;
+    # Coverage runs after the merge only (owner decision, 2026-12-18): a pull request or merge
+    # group runs every test without instrumentation in `linux` instead.
+    linux-coverage)
+      if [[ ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == merge_group ]]; then
+        echo false
+      else
+        is linux && echo true || echo false
+      fi
+      ;;
     ondevice-android) is ondevice && echo true || echo false ;;
     kvm-arm64-smoke) is arm64 && echo true || echo false ;;
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;

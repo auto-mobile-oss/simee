@@ -276,8 +276,8 @@ failed script), and when the list is `all` (a lockfile, `.config/`, a script CI 
 `linux` scope is open: a crate only another host builds (`emu-kvm`, `emu-whpx`, `sim-winpipe`) has no
 dependents in this host's `cargo metadata`, so an empty list is never read as "no tests". A change
 that reaches no CI scope (docs only) skips the step, as before. Windows, which has no gate, runs the
-whole workspace. CI's `linux` and `linux-coverage` jobs still test every crate on every change that
-reaches them. `scripts/test-ci-scope.sh` pins the `tests_linux=` and `linux=` lines for eleven sample changes (two of them a Linux-only crate paired with sim-prototype),
+whole workspace. CI still tests every crate on every change that reaches the Linux jobs: `linux` on a
+pull request, `linux-coverage` after the merge. `scripts/test-ci-scope.sh` pins the `tests_linux=` and `linux=` lines for eleven sample changes (two of them a Linux-only crate paired with sim-prototype),
 and xtask's tests (`the_tests_step_runs_what_ci_scope_says_the_change_reaches`) the same rows from the
 planning side.
 
@@ -735,10 +735,13 @@ prose is written `argv\[0\]`. Docs of macOS-only code are built by the macOS job
 
 ## Coverage
 
-CI's `linux-coverage` job runs the tests once, instrumented, beside the `linux` job. After a merge
-(push, nightly, dispatch) it also reports coverage and fails under its `--fail-under-lines` floor
-(raise it with coverage, never lower it); pull requests run only the instrumented tests, since the
-report never failed on its own (#2789) and a drop under the floor is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
+CI's `linux-coverage` job runs after a merge only (push, nightly, dispatch): the tests once,
+instrumented, then the report, which fails under its `--fail-under-lines` floor (raise it with
+coverage, never lower it). A pull request or merge group skips it (`scripts/ci/job-scope.sh`, owner
+decision 2026-12-18): its `linux` job runs every workspace test without instrumentation, with the
+off-by-default codec features, and emu-kvm's real-KVM tests on hosted runners. A pull request ran
+only the instrumented tests before, never the report (#2789), so it loses no check; an instrumented
+build failing where a plain one passes, or a drop under the floor, is forward-fixed on main. The step is `scripts/ci/coverage-report.sh`: one
 `cargo llvm-cov report`, and only when it fails, `scripts/coverage-prune.sh` drops any `.profraw`
 that `llvm-profdata` can't read (#758), checking them in parallel, one job per CPU, and the report
 runs once more; the second report's status is the step's. A child killed while its profile runtime
