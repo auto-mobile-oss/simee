@@ -102,6 +102,8 @@ POM_LICENCE_NAME = "POM_LICENCE_NAME"
 POM_LICENCE_URL = "POM_LICENCE_URL"
 
 [default.extend-words]
+# mek (tinkworks/mek), the CI service whose checks mek/pull-request.js describes.
+mek = "mek"
 # AARE, the Android Auto reverse-engineering project (prototux/AARE), cited in docs/research/car-head-unit-arm64.md.
 AARE = "AARE"
 # iOS's Spotlight index daemon, `com.apple.searchd` (the slim profile, crates/sim-trace/src/launchd_profiles.rs).
