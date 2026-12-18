@@ -1,0 +1,66 @@
+load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_library")
+
+# How the on-device Android modules' unit tests run (docs/bazel.md "On-device Android"): each
+# module's tests in one JVM per shard, like Gradle's test task, started in the module's directory.
+
+# Kotlin/JVM modules: the JUnit Platform (JUnit 4 through the vintage engine, and Jupiter).
+java_library(
+    name = "runner",
+    testonly = True,
+    srcs = ["ShardedTestRunner.java"],
+    visibility = ["//visibility:public"],
+    runtime_deps = [
+        "@maven//:org_junit_jupiter_junit_jupiter_engine",
+        "@maven//:org_junit_vintage_junit_vintage_engine",
+    ],
+    deps = [
+        "@maven//:org_junit_platform_junit_platform_engine",
+        "@maven//:org_junit_platform_junit_platform_launcher",
+    ],
+)
+
+# Android modules: one JUnit 4 suite of the module's test classes for Bazel's own test runner,
+# which android_local_test requires (Robolectric's resources and SDK jars come with it).
+java_library(
+    name = "module_suite",
+    testonly = True,
+    srcs = ["ModuleSuite.java"],
+    visibility = ["//visibility:public"],
+    deps = ["@maven//:junit_junit"],
+)
+
+# The android.jar a module's plain JVM tests (not Robolectric's) run against: AGP's mockable jar,
+# methods that throw "not mocked" or, as auto-mobile-sdk's isReturnDefaultValues asks, return 0,
+# false or null, where the SDK's stub jar throws "Stub!" even in a constructor.
+java_binary(
+    name = "mockable_jar",
+    srcs = ["MockableJar.java"],
+    main_class = "dev.simee.bazel.testing.MockableJar",
+    deps = [
+        "@maven//:org_ow2_asm_asm",
+        "@maven//:org_ow2_asm_asm_tree",
+    ],
+)
+
+[
+    genrule(
+        name = "mockable_android_jar" + suffix,
+        srcs = ["@rules_android//tools/android:android_jar"],
+        outs = ["mockable-android" + suffix + ".jar"],
+        cmd = "$(location :mockable_jar) " + flag + " $< $@",
+        tools = [":mockable_jar"],
+    )
+    for suffix, flag in [("", ""), ("_defaults", "--return-default-values")]
+]
+
+[
+    java_import(
+        name = "mockable_android" + suffix,
+        testonly = True,
+        jars = [":mockable_android_jar" + suffix],
+        visibility = ["//visibility:public"],
+    )
+    for suffix in ["", "_defaults"]
+]
+
+exports_files(["in_module_dir.sh"])

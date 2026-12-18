@@ -759,9 +759,10 @@ jobs:
       - if: steps.scope.outputs.run == 'true' && (github.event_name != 'pull_request')
         run: scripts/ci/coverage-report.sh target/llvm-cov-target
 
-  # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, on the runner image's
-  # JDK 21 and Android SDK. The iOS half is a step of `lint-test`. The Gradle cache is restored
-  # on pull requests and saved only on main (docs/development.md "CI cache").
+  # The on-device Android build (ondevice/android, #2453): the debug APKs and the modules' unit tests, built by
+  # Bazel on the runner image's Android SDK. The iOS half is a step of `lint-test`. Bazel's
+  # repository cache is restored on pull requests and saved only on main (docs/development.md
+  # "CI cache"); the actions' outputs come from grotz's remote cache.
   ondevice-android:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
     runs-on: ubuntu-latest
@@ -771,41 +772,51 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh ondevice-android
-      - name: JDK 21
-        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      # Bazel builds the APKs and runs the unit tests (docs/bazel.md "On-device Android"): Kotlin
+      # 2.5.0 in incremental, multiplexed persistent workers, every action in grotz's remote cache
+      # when GROTZ_APP and GROTZ_KEY are set. The compile and the tests run on this runner, which
+      # has the Android SDK; grotz only caches. Without the secrets (a fork) it builds uncached.
+      - name: grotz cache
+        id: grotz
+        env:
+          GROTZ_APP: ${{ secrets.GROTZ_APP }}
+          GROTZ_KEY: ${{ secrets.GROTZ_KEY }}
+        run: |
+          if [ -n "$GROTZ_APP" ] && [ -n "$GROTZ_KEY" ]; then
+            umask 077
+            {
+              printf 'build:cache --remote_cache=grpcs://%s.fly.dev\n' "$GROTZ_APP"
+              printf 'build:cache --remote_header=x-grotz-key=%s\n' "$GROTZ_KEY"
+              printf 'build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/ci\n'
+            } > user.bazelrc
+            echo "flags=--config=cache" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
+            echo "flags=" >> "$GITHUB_OUTPUT"
+          fi
         if: steps.scope.outputs.run == 'true'
-      - id: gradle-cache
+      # compileSdk 37.1 and build-tools 37.0.0, which the runner's SDK may not have yet.
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.1" "build-tools;37.0.0" > /dev/null
+        if: steps.scope.outputs.run == 'true'
+      # Bazel's repository cache (the Maven jars, Kotlin, the JDK): keyed by the lock files.
+      - id: bazel-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/jars-*
-            ~/.gradle/wrapper
-          key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: ondevice-gradle-
+          path: ~/.cache/bazel-repo
+          key: ondevice-bazel-repo-${{ hashFiles('MODULE.bazel', 'ondevice/android/*.MODULE.bazel', 'ondevice/android/maven_install.json') }}
+          restore-keys: ondevice-bazel-repo-
         if: steps.scope.outputs.run == 'true'
-      # A pull request tests the modules it changes (and their dependents); main tests them all.
-      # Gradle's build cache (org.gradle.caching): the task outputs of main's last build, so a pull
-      # request rebuilds only the modules it changes (it ran 750 of 848 tasks, 11.5 min, without
-      # it). Saved under main's commit after every main build, restored from the newest.
-      - id: gradle-build-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/caches/build-cache-1
-          key: ondevice-gradle-build-${{ github.sha }}
-          restore-keys: ondevice-gradle-build-
-        if: steps.scope.outputs.run == 'true'
+      # Every module's tests: Bazel's cache skips the ones a change can't affect.
       - name: Build the debug APKs and run the unit tests
         env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.base_ref }}
+          GROTZ: ${{ steps.grotz.outputs.flags }}
         run: |
-          since=()
-          if [[ $EVENT == pull_request ]]; then since=(--changed-since "origin/$BASE"); fi
-          scripts/ondevice-build.sh --test "${since[@]}" --out "$RUNNER_TEMP/ondevice" android
+          export BAZEL_FLAGS="$GROTZ --config=ci --repository_cache=$HOME/.cache/bazel-repo"
+          scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" android
         if: steps.scope.outputs.run == 'true'
       # The fixture and other debug APKs, for the harness and device lanes to install (#2487).
       - name: Upload the APKs
@@ -816,25 +827,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
-      # What `~/.gradle/caches` holds, by size, so the next trim of the entry is measured (#1977).
-      - name: Size the Gradle caches
-        if: steps.scope.outputs.run == 'true' && github.ref == 'refs/heads/main'
-        run: du -sm ~/.gradle/caches/* ~/.gradle/wrapper | sort -rn | sed 's/^/gradle cache (MB) /'
-      - name: Save the Gradle build cache
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+      - name: Save the Bazel repository cache
+        if: steps.scope.outputs.run == 'true' && (steps.bazel-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.gradle/caches/build-cache-1
-          key: ondevice-gradle-build-${{ github.sha }}
-      - name: Save the Gradle cache
-        if: steps.scope.outputs.run == 'true' && (steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/jars-*
-            ~/.gradle/wrapper
-          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
+          path: ~/.cache/bazel-repo
+          key: ${{ steps.bazel-cache.outputs.cache-primary-key }}
 
   # The arm64 KVM backend boots a Linux guest on the stock board (scripts/kvm-smoke.sh): KVM runs
   # inside an emulated arm64 machine with EL2, since no hosted arm64 runner exposes /dev/kvm. It
@@ -1493,7 +1491,7 @@ jobs:
   # this job deletes the older one first (`cache-prune.sh`, #1977). It waits for every job here
   # that saves an entry, so it prunes this run's saves too: started with the run, it deleted
   # only the previous run's, and each key kept two entries between runs (#1977).
-  # `ondevice-android` saves the Gradle cache (3.3 GB, a new key whenever its inputs change), so
+  # `ondevice-android` saves Bazel's repository cache (a new key whenever its inputs change), so
   # it is in `needs` too: the old entry goes in the same run. cache-prune.yml does the same after
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
   # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.

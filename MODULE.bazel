@@ -42,3 +42,7 @@ buildbuddy.gcc_toolchain(gcc_major_version = "13")
 
 # The on-device iOS build (docs/bazel.md "On-device iOS"): its rules and toolchains.
 include("//ondevice/ios:apple.MODULE.bazel")
+# The on-device Android build (docs/bazel.md "On-device Android"): its rules and toolchains, and
+# its Maven artifacts pinned to Gradle's resolution (scripts/ondevice-bazel-pin.py writes them).
+include("//ondevice/android:android.MODULE.bazel")
+include("//ondevice/android:maven.MODULE.bazel")

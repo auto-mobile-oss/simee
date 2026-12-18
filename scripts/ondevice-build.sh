@@ -10,6 +10,10 @@
 #            modules' unit tests (`testDebugUnitTest` for the Android modules, `test` for the JVM ones).
 #            Gradle runs with its daemon, which stays up after the build (`./gradlew --stop` ends it);
 #            with CI set it runs `--no-daemon`.
+#            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device Android"): the
+#            same APKs and tests, Kotlin's incremental persistent workers, and the remote cache
+#            with `--config=cache` in BAZEL_FLAGS. Bazel's cache picks the tests to run, so it
+#            ignores --changed-since.
 #            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
 #            all of them when the build, the catalog or the shared data changed.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
@@ -80,7 +84,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -148,6 +152,10 @@ build_android() {
     echo "android: no Android SDK: set ANDROID_HOME (docs/development.md \"On-device projects\")" >&2
     return 1
   fi
+  if ((use_bazel)); then
+    build_android_bazel
+    return
+  fi
   local tasks=(assembleDebug)
   # Debug variants only: the release unit tests run R8 and the baseline-profile checks (minutes).
   if ((run_tests)); then
@@ -184,6 +192,30 @@ build_android() {
     cp "$apk" "$out/android/$name"
     echo "android-apk $out/android/$name"
   done < <(find "$root/ondevice/android" \( -path '*/build/outputs/apk/debug/*.apk' -o -path '*/build/outputs/apk/base/debug/*.apk' \) -type f | sort)
+}
+
+# The APKs and tests with Bazel. Each APK is copied under the name Gradle's build gives it.
+build_android_bazel() {
+  local targets=(//ondevice/android:apks) cmd=build m
+  if ((run_tests)); then
+    cmd=test
+    for m in $(changed_since='' test_modules); do targets+=("//ondevice/android/$m:tests"); done
+  fi
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} "${targets[@]}") >&2
+  mkdir -p "$out/android"
+  local apk module name
+  while IFS= read -r apk; do
+    module=${apk#bazel-out/*/bin/ondevice/android/}
+    module=${module%/*}
+    case $module in
+      prototype-app-shell) name=prototype-app-shell-base-debug.apk ;; # its one flavor, `base`
+      *) name=${module//\//-}-debug.apk ;;
+    esac
+    cp "$root/$apk" "$out/android/$name"
+    chmod u+w "$out/android/$name"
+    echo "android-apk $out/android/$name"
+  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
 }
 
 # The Xcode versions (major.minor) the iOS projects are built and tested with: the runner's
@@ -373,7 +405,7 @@ build_ios_bazel() {
     cmd="test"
     targets+=(//ondevice/ios/...)
   fi
-  # shellcheck disable=SC2086 # BAZEL_FLAGS is a list of flags
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" ${BAZEL_FLAGS:-} --xcode_version="$xcode" \
     --test_tag_filters=-simulator "${targets[@]}") >&2
   local f

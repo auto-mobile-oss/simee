@@ -1,0 +1,15 @@
+load("@rules_java//java:defs.bzl", "java_import")
+
+# The on-device Android build's macros (defs.bzl), toolchain (kotlin/), test runner (testing/) and
+# simee's version (version.bzl). docs/bazel.md "On-device Android".
+
+# The compile SDK's android.jar, to compile an Android module's unit tests against (the test
+# runtime has it already: android_local_test adds it).
+java_import(
+    name = "android_jar_neverlink",
+    jars = ["@rules_android//tools/android:android_jar"],
+    neverlink = True,
+    visibility = ["//visibility:public"],
+)
+
+exports_files(["pseudolocalize.py"])

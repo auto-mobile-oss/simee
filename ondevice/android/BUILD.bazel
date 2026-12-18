@@ -1,0 +1,25 @@
+# The on-device Android build's root (docs/bazel.md "On-device Android"). Each module's BUILD.bazel
+# mirrors its build.gradle.kts through //bazel/android:defs.bzl.
+
+exports_files([
+    "LICENSE",
+    "maven_install.json",
+    "settings.gradle.kts",
+])
+
+# Every debug APK CI publishes (the ondevice-android-apks artifact).
+filegroup(
+    name = "apks",
+    srcs = [
+        "//ondevice/android/automotive-fixture",
+        "//ondevice/android/control-proxy",
+        "//ondevice/android/glasses-fixture",
+        "//ondevice/android/killprofile-fixture",
+        "//ondevice/android/leanback-fixture",
+        "//ondevice/android/playground/app",
+        "//ondevice/android/protoviewer",
+        "//ondevice/android/prototype-app-shell",
+        "//ondevice/android/tv-fixture",
+        "//ondevice/android/wear-fixture",
+    ],
+)
