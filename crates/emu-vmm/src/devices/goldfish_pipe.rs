@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use emu_hvf::GuestRam;
+use emu_pipeframe::{CB_BUFFERS_COUNT, CB_CMD, CB_CONSUMED, CB_PTRS, CB_SIZES, CB_STATUS};
 
 use crate::bus::{MmioDevice, le_value, set_le};
 use crate::irq::IrqLine;
@@ -44,15 +45,6 @@ const ERR_IO: i32 = -4;
 const WAKE_CLOSED: u32 = 1;
 const WAKE_READ: u32 = 2;
 const WAKE_WRITE: u32 = 4;
-
-const MAX_BUFFERS: usize = 336;
-/// Offsets in the per-pipe command page.
-const CB_CMD: u64 = 0;
-const CB_STATUS: u64 = 8;
-const CB_BUFFERS_COUNT: u64 = 16;
-const CB_CONSUMED: u64 = 20;
-const CB_PTRS: u64 = 24;
-const CB_SIZES: u64 = CB_PTRS + 8 * MAX_BUFFERS as u64;
 
 struct Pipe {
     /// The id the guest named it by, and which open of that id this is (the driver reuses
@@ -135,16 +127,22 @@ impl GoldfishPipe {
     }
 
     /// The command's (address, length) buffers: its pointer and size arrays read in one go each,
-    /// not two guest reads per buffer.
-    fn buffers(&self, cb: u64) -> Vec<(u64, usize)> {
-        let n = (self.rd32(cb + CB_BUFFERS_COUNT) as usize).min(MAX_BUFFERS);
+    /// not two guest reads per buffer. `None` when they add up to more than one command can move
+    /// (`emu_pipeframe::MAX_TRANSFER`): the command is refused before anything is allocated.
+    fn buffers(&self, cb: u64) -> Option<Vec<(u64, usize)>> {
+        let n = emu_pipeframe::buffer_count(self.rd32(cb + CB_BUFFERS_COUNT)) as usize;
         let (mut ptrs, mut sizes) = (vec![0u8; 8 * n], vec![0u8; 4 * n]);
         if self.mem.read(cb + CB_PTRS, &mut ptrs).is_err() || self.mem.read(cb + CB_SIZES, &mut sizes).is_err() {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        let ptrs = ptrs.as_chunks::<8>().0.iter().map(|p| u64::from_le_bytes(*p));
-        let sizes = sizes.as_chunks::<4>().0.iter().map(|z| u32::from_le_bytes(*z) as usize);
-        ptrs.zip(sizes).collect()
+        let mut total = 0;
+        let mut bufs = Vec::with_capacity(n);
+        for (p, z) in ptrs.as_chunks::<8>().0.iter().zip(sizes.as_chunks::<4>().0) {
+            let len = u32::from_le_bytes(*z);
+            total = emu_pipeframe::add_transfer(total, len)?;
+            bufs.push((u64::from_le_bytes(*p), len as usize));
+        }
+        Some(bufs)
     }
 
     fn command(&self, s: &mut State, id: u32) {
@@ -159,6 +157,10 @@ impl GoldfishPipe {
                 cb
             }
         };
+        // A page that would wrap past 2^64 has no fields to answer in.
+        if !emu_pipeframe::page_fits(cb) {
+            return;
+        }
         let cmd = self.rd32(cb + CB_CMD) as i32;
         let (status, consumed) = match cmd {
             CMD_OPEN => {
@@ -233,7 +235,7 @@ impl GoldfishPipe {
     }
 
     fn pipe_write(&self, s: &mut State, id: u32, cb: u64) -> (i32, i32) {
-        let bufs = self.buffers(cb);
+        let Some(bufs) = self.buffers(cb) else { return (ERR_INVAL, 0) };
         let mut data = Vec::with_capacity(bufs.iter().map(|&(_, len)| len).sum());
         for (addr, len) in bufs {
             if self.mem.read_append(addr, len, &mut data).is_err() {
@@ -292,7 +294,7 @@ impl GoldfishPipe {
     }
 
     fn pipe_read(&self, s: &mut State, id: u32, cb: u64) -> (i32, i32) {
-        let bufs = self.buffers(cb);
+        let Some(bufs) = self.buffers(cb) else { return (ERR_INVAL, 0) };
         let Some(p) = s.pipes.get_mut(&id) else { return (ERR_INVAL, 0) };
         if p.inbound.is_empty() {
             return if p.closed_by_host { (0, 0) } else { (ERR_AGAIN, 0) };
@@ -305,8 +307,10 @@ impl GoldfishPipe {
             }
             // Straight from the queue's (at most two) slices.
             let (front, back) = p.inbound.as_slices();
-            let (a, b) = if n <= front.len() { (&front[..n], &[][..]) } else { (front, &back[..n - front.len()]) };
-            if self.mem.write(addr, a).is_err() || (!b.is_empty() && self.mem.write(addr + a.len() as u64, b).is_err()) {
+            let (na, nb) = emu_pipeframe::split(n as u64, front.len() as u64);
+            let (a, b) = (&front[..na as usize], &back[..nb as usize]);
+            let second = emu_pipeframe::offset(addr, na);
+            if self.mem.write(addr, a).is_err() || (nb > 0 && second.is_none_or(|at| self.mem.write(at, b).is_err())) {
                 return (ERR_INVAL, done as i32);
             }
             p.inbound.drain(..n);
@@ -365,10 +369,11 @@ impl MmioDevice for GoldfishPipe {
         let v = match offset {
             REG_VERSION => DEVICE_VERSION,
             REG_GET_SIGNALLED => {
-                let n = (s.signal_count as usize).min(s.signaled.len()).min(64);
+                let n = emu_pipeframe::signal_batch(s.signal_count, s.signaled.len() as u64);
                 for i in 0..n {
-                    if let Some((id, flags)) = s.signaled.pop_front() {
-                        let at = s.signal_buffer + 8 * i as u64;
+                    if let Some((id, flags)) = s.signaled.pop_front()
+                        && let Some(at) = emu_pipeframe::signal_slot(s.signal_buffer, i)
+                    {
                         let mut b = [0u8; 8];
                         b[..4].copy_from_slice(&id.to_le_bytes());
                         b[4..].copy_from_slice(&flags.to_le_bytes());
@@ -379,7 +384,7 @@ impl MmioDevice for GoldfishPipe {
                     s.level = false;
                     self.irq.set(false);
                 }
-                n as u32
+                n
             }
             _ => s.regs.get(&offset).copied().unwrap_or(0),
         };
@@ -661,6 +666,34 @@ mod tests {
         mem.read(r2, &mut reply[3..]).expect("r2");
         assert_eq!(u64::from_le_bytes(reply), 1, "the first process id, whole");
         assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_READ, &[(r1, 8)]).0, ERR_AGAIN, "all consumed");
+    }
+
+    #[test]
+    fn oversized_and_wrapping_commands_are_refused() {
+        let mem = Arc::new(GuestRam::new(RAM, 0x10_0000).expect("ram"));
+        let mut reg = PipeRegistry::default();
+        reg.register("GLProcessPipe", Box::new(GlProcess::numbered_from_one(None)));
+        let d = GoldfishPipe::new(mem.clone(), Arc::new(reg), Arc::new(TestLine::default()));
+        wr(&d, REG_VERSION, 4);
+        let (open_buf, cb) = (RAM + 0x1000, RAM + 0x3000);
+        wr(&d, REG_OPEN_BUFFER_HIGH, 0);
+        wr(&d, REG_OPEN_BUFFER, open_buf as u32);
+        mem.write(open_buf, &cb.to_le_bytes()).expect("w");
+        assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_OPEN, &[]).0, 0);
+        // 336 buffers of 4 GiB each asked the device to reserve 1.4 TB before reading any of them.
+        let huge = vec![(RAM + 0x8000, u32::MAX); emu_pipeframe::MAX_BUFFERS as usize];
+        assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_WRITE, &huge), (ERR_INVAL, 0));
+        assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_READ, &huge), (ERR_INVAL, 0));
+        // One byte past the cap is refused; the cap itself is read from guest memory as usual.
+        let over = emu_pipeframe::MAX_TRANSFER as u32 + 1;
+        assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_WRITE, &[(RAM + 0x8000, over)]), (ERR_INVAL, 0));
+        // The pipe still works.
+        mem.write(RAM + 0x8000, b"pipe:GLProcessPipe\0").expect("w");
+        assert_eq!(run_bufs(&d, &mem, 5, cb, CMD_WRITE, &[(RAM + 0x8000, 19)]), (19, 19));
+        // A command page that would wrap past 2^64 is ignored, not read or written.
+        mem.write(open_buf, &(u64::MAX - 8).to_le_bytes()).expect("w");
+        wr(&d, REG_CMD, 6);
+        assert!(!d.lock().pipes.contains_key(&6));
     }
 
     /// Opens pipe `id` (command page `cb`) on `name`.
