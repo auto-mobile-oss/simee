@@ -299,7 +299,7 @@ fn handle(f: &mut dyn Function, dma: &mut Dma, m: &mut Msg) -> Result<std::resul
         }
         cmd::REGION_READ => {
             let (offset, region, count) = (u64_at(p, 0)?, u32_at(p, 8)?, u32_at(p, 12)? as usize);
-            if count > MAX_XFER {
+            if count > MAX_XFER || !emu_peermem::access(offset, count as u64, f.region(region).size) {
                 return Ok(Err(EINVAL));
             }
             let mut out = p.get(..16).ok_or_else(|| protocol("REGION_READ header"))?.to_vec();
@@ -311,6 +311,9 @@ fn handle(f: &mut dyn Function, dma: &mut Dma, m: &mut Msg) -> Result<std::resul
         cmd::REGION_WRITE => {
             let (offset, region, count) = (u64_at(p, 0)?, u32_at(p, 8)?, u32_at(p, 12)? as usize);
             let data = p.get(16..16 + count).ok_or_else(|| protocol("REGION_WRITE data"))?;
+            if !emu_peermem::access(offset, count as u64, f.region(region).size) {
+                return Ok(Err(EINVAL));
+            }
             f.write(region, offset, data);
             Ok(p[..16].to_vec())
         }
@@ -730,6 +733,15 @@ mod tests {
         assert_eq!(c.region(None, CONFIG_REGION, 0, 4), [0xff; 4], "hidden from the OS");
         assert_eq!(c.call(cmd::DEVICE_RESET, &[], None).0 & FLAG_ERROR, 0);
         assert_eq!(c.region(None, CONFIG_REGION, 0, 4), 0xf154_607du32.to_le_bytes(), "back for the next boot's firmware");
+        // Accesses past a region's end are refused, whatever the offset: no wrap, no panic.
+        for (region, offset) in [(CONFIG_REGION, 254), (CONFIG_REGION, u64::MAX - 1), (0, crate::layout::GOLDFISH_PIPE_SIZE), (5, 0)] {
+            let mut p = offset.to_le_bytes().to_vec();
+            p.extend_from_slice(&region.to_le_bytes());
+            p.extend_from_slice(&4u32.to_le_bytes());
+            assert_ne!(c.call(cmd::REGION_READ, &p, None).0 & FLAG_ERROR, 0, "read {region} at {offset:#x}");
+            p.extend_from_slice(&[0; 4]);
+            assert_ne!(c.call(cmd::REGION_WRITE, &p, None).0 & FLAG_ERROR, 0, "write {region} at {offset:#x}");
+        }
         drop(c);
         server.join().expect("join").expect("clean end");
     }

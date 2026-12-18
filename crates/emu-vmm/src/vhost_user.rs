@@ -216,9 +216,10 @@ struct Pending {
 }
 
 impl Memory {
-    /// A frontend address as a guest-physical one.
-    fn gpa(&self, uaddr: u64) -> Option<u64> {
-        self.regions.iter().find(|r| uaddr >= r.uaddr && uaddr - r.uaddr < r.size).map(|r| r.gpa + (uaddr - r.uaddr))
+    /// The guest-physical address of the `len` bytes at a frontend address, through the first
+    /// region that holds all of them: a ring that only starts in a region isn't translated.
+    fn gpa(&self, uaddr: u64, len: u64) -> Option<u64> {
+        self.regions.iter().find_map(|r| emu_peermem::translate(r.gpa, r.size, r.uaddr, uaddr, len))
     }
 }
 
@@ -226,11 +227,16 @@ impl Memory {
 fn map_ram(fd: &OwnedFd, spans: &[(u64, u64, u64)], file_size: u64) -> Result<GuestRam> {
     let page = u64::from(host_page());
     let end = spans.iter().map(|&(gpa, size, _)| gpa.saturating_add(size)).max().unwrap_or(0);
-    if let Some(&(_, size, offset)) = spans.iter().find(|&&(_, size, offset)| offset.saturating_add(size) > file_size) {
+    if let Some(&(_, size, offset)) = spans.iter().find(|&&(_, size, offset)| !emu_peermem::fits_file(offset, size, file_size)) {
         return Err(protocol(format!("guest RAM region of {size:#x} bytes at fd offset {offset:#x} is past the fd's {file_size:#x}")));
     }
-    let spans: Vec<(u64, u64, u64)> = spans.iter().map(|&(gpa, size, offset)| (gpa, size.next_multiple_of(page), offset)).collect();
-    GuestRam::map_shared_spans(0, end.next_multiple_of(page), fd.as_fd(), &spans).map_err(|e| protocol(format!("mapping guest RAM: {e}")))
+    let past = || protocol(format!("guest RAM ending at {end:#x} doesn't fit 64 bits in whole pages"));
+    let mut paged = Vec::with_capacity(spans.len());
+    for &(gpa, size, offset) in spans {
+        paged.push((gpa, emu_peermem::round_up(size, page).ok_or_else(past)?, offset));
+    }
+    let end = emu_peermem::round_up(end, page).ok_or_else(past)?;
+    GuestRam::map_shared_spans(0, end, fd.as_fd(), &paged).map_err(|e| protocol(format!("mapping guest RAM: {e}")))
 }
 
 #[derive(Default)]
@@ -363,8 +369,16 @@ impl Session {
         for r in &self.rings {
             queues.push(match r.addr {
                 Some((desc, used, avail)) => {
-                    let gpa = |a: u64| mem.gpa(a).ok_or_else(|| protocol(format!("ring address {a:#x} outside the memory table")));
-                    Some(QueueConfig { size: r.num, desc: gpa(desc)?, avail: gpa(avail)?, used: gpa(used)? })
+                    let lens = emu_peermem::ring_lens(r.num);
+                    let gpa = |a: u64, len: u64| {
+                        mem.gpa(a, len).ok_or_else(|| protocol(format!("ring at {a:#x} ({len} bytes) outside the memory table")))
+                    };
+                    Some(QueueConfig {
+                        size: r.num,
+                        desc: gpa(desc, lens.desc)?,
+                        avail: gpa(avail, lens.avail)?,
+                        used: gpa(used, lens.used)?,
+                    })
                 }
                 None => None,
             });
@@ -387,6 +401,9 @@ impl Session {
     /// blobs, the goldfish address space), where no ring or buffer of these devices lives, and
     /// are left alone.
     fn add_region(&mut self, region: Region, offset: u64, fd: &OwnedFd) -> Result<()> {
+        if !emu_peermem::region_ok(region.gpa, region.size, region.uaddr) {
+            return Err(protocol(format!("memory region of {:#x} bytes at {:#x} (frontend {:#x})", region.size, region.gpa, region.uaddr)));
+        }
         let st = rustix::fs::fstat(fd).map_err(std::io::Error::from)?;
         let file = (st.st_dev, st.st_ino);
         match &mut self.mem {
@@ -394,11 +411,7 @@ impl Session {
                 let span = (region.gpa, region.size, offset);
                 // A region already inside a mapped span at the same guest-to-file offset is the
                 // same memory re-sliced (the firmware's PAM changes while it boots).
-                let covered = mem.spans.iter().any(|&(g, n, o)| {
-                    region.gpa >= g
-                        && (region.gpa - g).checked_add(region.size).is_some_and(|end| end <= n)
-                        && offset.wrapping_sub(o) == region.gpa - g
-                });
+                let covered = mem.spans.iter().any(|&(g, n, o)| emu_peermem::covered(g, n, o, region.gpa, region.size, offset));
                 if !covered && !mem.spans.contains(&span) {
                     if self.active.is_some() {
                         return Err(protocol("guest RAM grew while the device runs"));
@@ -545,9 +558,10 @@ impl Session {
                 let i = m.u32_at(0)?;
                 // The ring stops; the device with it (it runs all its queues or none).
                 self.deactivate();
-                let addr = self.ring(u64::from(i))?.addr;
+                let r = self.ring(u64::from(i))?;
+                let (addr, lens) = (r.addr, emu_peermem::ring_lens(r.num));
                 let used = match (&self.mem, addr) {
-                    (Some(mem), Some((_, used, _))) => mem.gpa(used).and_then(|g| mem.ram.read_u16(g + 2).ok()).unwrap_or(0),
+                    (Some(mem), Some((_, used, _))) => mem.gpa(used, lens.used).and_then(|g| mem.ram.read_u16(g + 2).ok()).unwrap_or(0),
                     _ => 0,
                 };
                 let r = self.ring(u64::from(i))?;
@@ -1181,7 +1195,7 @@ mod tests {
     }
 
     /// A re-sliced region whose end overflows `u64` (a frontend-supplied size near `u64::MAX`) is
-    /// refused with the bounds error, not a panic in debug or a wrap that counts it as covered.
+    /// refused before anything is mapped, not a panic in debug or a wrap that counts it as covered.
     #[test]
     fn a_region_whose_end_overflows_is_refused() {
         let (mut fe, be) = Frontend::new();
@@ -1200,7 +1214,7 @@ mod tests {
         fe.send(req::ADD_MEM_REG, FLAG_NEED_REPLY, &region(0x1000, u64::MAX - 0x800, 0x1000), &[&fd]);
         assert_eq!(fe.reply(req::ADD_MEM_REG), 1u64.to_le_bytes(), "a nack before the connection ends");
         let err = t.join().expect("the backend thread didn't panic").expect_err("refused");
-        assert!(err.to_string().contains("past the fd"), "{err}");
+        assert!(err.to_string().contains("memory region of"), "{err}");
     }
 
     /// The same RAM re-sliced while the device runs (the firmware's PAM changes) is accepted.
@@ -1242,9 +1256,12 @@ mod tests {
                 Region { gpa: 0xc_0000, size: 0x4_0000, uaddr: UADDR + 0xc_0000 },
             ],
         };
-        assert_eq!(mem.gpa(UADDR + 0x1000), Some(0x1000));
-        assert_eq!(mem.gpa(UADDR + 0xc_1234), Some(0xc_1234));
-        assert_eq!(mem.gpa(UADDR + 0xb_0000), None, "the hole");
-        assert_eq!(mem.gpa(UADDR + 0x10_0000), None, "past the end");
+        assert_eq!(mem.gpa(UADDR + 0x1000, 4096), Some(0x1000));
+        assert_eq!(mem.gpa(UADDR + 0xc_1234, 1), Some(0xc_1234));
+        assert_eq!(mem.gpa(UADDR + 0xb_0000, 1), None, "the hole");
+        assert_eq!(mem.gpa(UADDR + 0x10_0000, 1), None, "past the end");
+        assert_eq!(mem.gpa(UADDR + 0x9_f000, 0x1000), Some(0x9_f000), "ends at the region's end");
+        assert_eq!(mem.gpa(UADDR + 0x9_f800, 0x1000), None, "runs into the hole");
+        assert_eq!(mem.gpa(UADDR + 0xf_ff00, 0x200), None, "runs past the end");
     }
 }
