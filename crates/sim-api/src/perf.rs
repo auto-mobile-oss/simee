@@ -170,14 +170,17 @@ pub fn start_sampler() {
     match sample_interval(value.as_deref()) {
         Ok(Some(every)) => {
             if value.as_deref().and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|n| n > MAX_SAMPLE_S) {
-                eprintln!(
-                    "simee: {SAMPLE_ENV} is above {MAX_SAMPLE_S} s, the most a frame source reads back; sampling every {MAX_SAMPLE_S} s"
+                sim_core::serve_log::warn(
+                    "sim_api",
+                    &format!(
+                        "simee: {SAMPLE_ENV} is above {MAX_SAMPLE_S} s, the most a frame source reads back; sampling every {MAX_SAMPLE_S} s"
+                    ),
                 );
             }
             start_sampler_every(every)
         }
         Ok(None) => {}
-        Err(e) => eprintln!("simee: {e}"),
+        Err(e) => sim_core::serve_log::warn("sim_api", &format!("simee: {e}")),
     }
 }
 

@@ -178,7 +178,7 @@ impl Hosts<'_> {
         };
         let (links, warnings) = records::parse_file(&text, (dev.platform, &dev.id), &path.display().to_string());
         for w in warnings {
-            eprintln!("simee: {w}");
+            sim_core::serve_log::warn("sim_api", &format!("simee: {w}"));
         }
         Ok(links)
     }
@@ -353,7 +353,7 @@ pub(crate) fn reconcile(s: &mut Session) {
     static STALE: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut stale = STALE.lock().unwrap_or_else(|e| e.into_inner());
     for line in wear::reconcile_all(&mut Hosts(s)).into_iter().chain(records::reconcile_forwards(&mut Hosts(s), &mut stale)) {
-        eprintln!("simee: {line}");
+        sim_core::serve_log::warn("sim_api", &format!("simee: {line}"));
     }
 }
 
@@ -368,7 +368,7 @@ pub(crate) fn device_links_of(s: &mut Session, android: Option<Vec<sim_android::
         None => device_links(&mut h),
     };
     links.unwrap_or_else(|e| {
-        eprintln!("simee: devices' links skipped: {e}");
+        sim_core::serve_log::warn("sim_api", &format!("simee: devices' links skipped: {e}"));
         link::DeviceLinks::new()
     })
 }

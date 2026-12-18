@@ -15,6 +15,7 @@ mod doctor;
 mod fast_args;
 mod generic_cli;
 mod license_cli;
+mod log_cli;
 mod mcp_install;
 mod mcp_safety;
 mod memory_cli;
@@ -35,6 +36,18 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use sim_core::device::DeviceInfo;
 use sim_core::screenshot::Format;
+
+/// What a bare `--metrics` binds.
+const DEFAULT_METRICS_ADDR: &str = "127.0.0.1:9464";
+
+/// Starts the metrics endpoint when `--metrics` asked for it; says where, on stderr (stdout is MCP's).
+fn start_metrics(addr: Option<&str>) -> Result<()> {
+    if let Some(addr) = addr {
+        let bound = sim_api::metrics::start(addr).map_err(anyhow::Error::msg)?;
+        sim_core::serve_log::info("simee", &format!("simee metrics on http://{bound}/metrics"));
+    }
+    Ok(())
+}
 
 #[derive(Parser)]
 #[command(name = "simee", version, about = "Create, boot and drive iOS simulator and Android emulator devices")]
@@ -149,6 +162,21 @@ struct UiUpdatesArgs {
     /// (stock) or native with stock as the fallback (auto, the default).
     #[arg(long)]
     backend: Option<String>,
+    /// iOS, source trace: relaunch the app with the tracer when it isn't traced yet.
+    #[arg(long)]
+    relaunch: bool,
+    /// Keep the raw trace on the host (the result names it).
+    #[arg(long)]
+    keep_trace: bool,
+    /// Count the updates a view skipped (where the source can).
+    #[arg(long)]
+    skips: bool,
+    /// Name what caused each update (where the source can).
+    #[arg(long)]
+    causes: bool,
+    /// iOS: the app's dSYM, to name nodes from its symbols.
+    #[arg(long)]
+    dsym: Option<String>,
     /// Print the result as JSON.
     #[arg(long)]
     json: bool,
@@ -263,6 +291,9 @@ enum Cmd {
     },
     /// List device types.
     DeviceTypes {
+        /// Only this platform: android or ios.
+        #[arg(long)]
+        platform: Option<String>,
         /// Print the device types as JSON.
         #[arg(long)]
         json: bool,
@@ -2143,6 +2174,11 @@ enum Cmd {
     Serve {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        log: log_cli::LogArgs,
+        /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
+        #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
+        metrics: Option<String>,
     },
     /// Call an API method on a running server, e.g. `simee call processes '{"device":"booted"}'`; with `--in-process` (or `SIMEE_IN_PROCESS=1`) it runs here and needs no server.
     Call {
@@ -2181,6 +2217,9 @@ enum Cmd {
         /// so use a trusted network or a TLS proxy. Not needed with TLS.
         #[arg(long, alias = "insecure", requires = "http")]
         insecure_remote: bool,
+        /// Serve OpenMetrics text on `GET /metrics` at this loopback HOST:PORT (off by default; bare `--metrics` is 127.0.0.1:9464).
+        #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = DEFAULT_METRICS_ADDR)]
+        metrics: Option<String>,
         #[command(flatten)]
         // Boxed: these two make `mcp` the enum's one large variant (more so where a path is wider, as on Windows).
         safety: Box<mcp_safety::McpSafety>,
@@ -2192,6 +2231,8 @@ enum Cmd {
         tools: Box<McpTools>,
         #[command(flatten)]
         daemon: Box<McpDaemon>,
+        #[command(flatten)]
+        log: log_cli::LogArgs,
     },
     /// Read the audit log `simee mcp` keeps of every tool call: client, tool, arguments (secrets
     /// removed), how it ended and how long it took (docs/mcp-safety.md).
@@ -2440,7 +2481,7 @@ fn mcp_daemon_start(d: &McpDaemon, running: &sim_mcp::http::Running) -> std::io:
     daemon::spawn(watch, |reason| {
         // As a SIGTERM: calls in flight cancel, and a signal that came first owns the drain.
         if sim_api::shutdown::begin(15) {
-            eprintln!("simee mcp: {reason}: shutting down");
+            sim_core::serve_log::info("simee::mcp", &format!("simee mcp: {reason}: shutting down"));
             mcp_drain(15)
         }
     })?;
@@ -2651,10 +2692,12 @@ fn main() -> Result<()> {
     let in_process = cli.in_process || flag("SIMEE_IN_PROCESS");
     let autostart_wanted = sim_core::autostart::wanted(in_process, cli.autostart, flag(sim_core::autostart::ENV));
     match &cli.command {
-        Cmd::Serve { socket } => {
+        Cmd::Serve { socket, log, metrics } => {
+            log.install("serve")?;
+            start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
-            eprintln!("simee API on {}", path.display());
+            sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
             let code = sim_api::serve(&path)?;
             std::process::exit(code);
@@ -2676,7 +2719,9 @@ fn main() -> Result<()> {
             let host = mcp_install::Host::current()?;
             return with_std_streams(|out, err| mcp_install::run(action, &host, out, err));
         }
-        Cmd::Mcp { http: None, safety, tools, .. } => {
+        Cmd::Mcp { http: None, safety, tools, log, metrics, .. } => {
+            log.install("mcp")?;
+            start_metrics(metrics.as_deref())?;
             safety.install()?;
             let toolsets = tools.toolsets()?;
             mcp_shutdown_on_signal()?;
@@ -2689,7 +2734,9 @@ fn main() -> Result<()> {
             served?;
             return Ok(());
         }
-        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, .. } => {
+        Cmd::Mcp { http: Some(addr), token_file, no_auth, insecure_remote, tls, oauth, safety, tools, daemon, log, metrics, .. } => {
+            log.install("mcp")?;
+            start_metrics(metrics.as_deref())?;
             safety.install()?;
             let mut config = mcp_http_config(addr, token_file.clone(), *no_auth, *insecure_remote, tls)?;
             config.oauth = oauth.config();
@@ -3206,8 +3253,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 }
             }
         }
-        Cmd::DeviceTypes { json } => {
-            let types = call("device_types", json!({}))?;
+        Cmd::DeviceTypes { platform, json } => {
+            let types = call("device_types", platform.map_or_else(|| json!({}), |p| json!({"platform": p})))?;
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&types)?)?;
             } else {
@@ -3586,10 +3633,32 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
-        Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json }) => {
+        Cmd::UiUpdates(UiUpdatesArgs {
+            device,
+            app,
+            source,
+            duration,
+            top,
+            mapping,
+            backend,
+            relaunch,
+            keep_trace,
+            skips,
+            causes,
+            dsym,
+            json,
+        }) => {
             let mut params = ui_updates_params(&device, &app, source, duration, top, mapping);
             if let Some(backend) = backend {
                 params["backend"] = json!(backend);
+            }
+            if let Some(dsym) = dsym {
+                params["dsym"] = json!(dsym);
+            }
+            for (key, on) in [("relaunch", relaunch), ("keep_trace", keep_trace), ("skips", skips), ("causes", causes)] {
+                if on {
+                    params[key] = json!(true);
+                }
             }
             let r = call("ui_updates", params)?;
             if json {
@@ -7014,9 +7083,26 @@ mod tests {
     }
 
     #[test]
+    fn device_types_and_ui_updates_take_the_flags_their_methods_do() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(
+            matches!(parse(&["device-types", "--platform", "android"]), Ok(Cmd::DeviceTypes { platform: Some(p), .. }) if p == "android")
+        );
+        assert!(matches!(parse(&["device-types"]), Ok(Cmd::DeviceTypes { platform: None, .. })));
+        let Ok(Cmd::UiUpdates(a)) =
+            parse(&["ui-updates", "d", "app", "--relaunch", "--keep-trace", "--skips", "--causes", "--dsym", "/x.dSYM"])
+        else {
+            panic!("ui-updates parses the trace flags");
+        };
+        assert!(a.relaunch && a.keep_trace && a.skips && a.causes && a.dsym.as_deref() == Some("/x.dSYM"));
+        let Ok(Cmd::UiUpdates(a)) = parse(&["ui-updates", "d", "app"]) else { panic!("parses") };
+        assert!(!a.relaunch && !a.keep_trace && !a.skips && !a.causes && a.dsym.is_none());
+    }
+
+    #[test]
     fn ui_updates_sends_what_was_given_and_prints_nulls_as_dashes() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json })) =
+        let Ok(Cmd::UiUpdates(UiUpdatesArgs { device, app, source, duration, top, mapping, backend, json, .. })) =
             parse(&["ui-updates", "Pixel", "com.example.app", "--source", "trace", "--duration", "2.5"])
         else {
             panic!("ui-updates parses");
@@ -7564,11 +7650,13 @@ mod tests {
             token_file: None,
             no_auth: false,
             insecure_remote: false,
+            metrics: None,
             tls: Box::default(),
             oauth: Box::default(),
             safety: Default::default(),
             tools: Box::default(),
             daemon: Box::default(),
+            log: Default::default(),
         };
         let e = run(stdio, &mut transport, &mut Vec::new(), &mut Vec::new()).expect_err("served by main, not run");
         assert!(e.to_string().contains("`mcp-audit` and `ui` don't run through a transport"));

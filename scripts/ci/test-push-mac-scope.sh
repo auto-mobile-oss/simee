@@ -55,4 +55,17 @@ check "a run id that isn't a commit id runs the Mac job" true push main 'mac=fal
 check "a base that can't be fetched runs the Mac job" true push 1111111111111111111111111111111111111111 'mac=false'
 check "a pull request prints false" false pull_request "$green" 'mac=true'
 check "a schedule prints false" false schedule "$green" 'mac=true'
+
+# The scopes go to GITHUB_OUTPUT, before `push_mac`: the changes of the range when it is read, every scope when it is not.
+scoped() { # name want-line event run-sha stub-scopes
+  printf '#!/usr/bin/env python3\nimport sys\nsys.stdin.read()\nprint("""%s""")\n' "$5" >stub.py
+  : >out
+  PATH=$PWD/bin:$PATH STUB_RUN_SHA=$4 GITHUB_REPOSITORY=o/r GITHUB_EVENT_NAME=$3 GITHUB_OUTPUT=$PWD/out SCOPE_PY=$PWD/stub.py bash "$script" >/dev/null 2>&1
+  if grep -qx "$2" out && [[ $(tail -n 1 out) == push_mac=* ]]; then echo "ok: $1"; else
+    echo "FAIL: $1: out was: $(tr '\n' ' ' <out)"
+    fail=1
+  fi
+}
+scoped "the range's own tests are an output" "tests=simee-core" push "$green" $'mac=true\ntests=simee-core'
+scoped "a range it can't read runs every test" "tests=all" push "" 'mac=false'
 exit "$fail"

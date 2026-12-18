@@ -1261,7 +1261,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             // adbd forgot its reverses when the device stopped: put back the recorded ones (#168).
             // `port_reverse list` shows any that didn't take as inactive.
             for failed in crate::android_net::restore_reverses(&android, &d.info.udid) {
-                eprintln!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name);
+                sim_core::serve_log::warn(
+                    "sim_api",
+                    &format!("simee: {}: a recorded port reverse didn't come back: {failed}", d.info.name),
+                );
             }
             // An "isn't responding" dialog the boot waited out (#2403) is said; none is null as before.
             let mut r = note.map_or(Value::Null, |note| json!({"note": note}));
@@ -4650,7 +4653,7 @@ mod tests {
     #[test]
     fn logs_with_a_filter_fall_back_to_the_file_when_there_is_no_adb() {
         if std::process::Command::new("adb").arg("version").output().is_ok_and(|o| o.status.success()) {
-            eprintln!("SKIP: the host has adb on its PATH, which the device would be asked through");
+            sim_core::serve_log::warn("sim_api", "SKIP: the host has adb on its PATH, which the device would be asked through");
             return;
         }
         let (mut s, root, _adb, _emulator) = session("logsfilternoadb");

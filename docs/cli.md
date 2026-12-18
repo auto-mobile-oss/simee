@@ -375,7 +375,7 @@ and `simee status-bar --help` lists the flags. Global flags (`--in-process`, `--
 
 A command forwards to a matching `simee serve` on that socket when one listens. With
 `SIMEE_AUTOSTART=1` (or `--autostart`), the first command that finds none starts one (detached,
-its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it), so a script of
+its PID in `<state dir>/serve/autostart.pid`, its log in `serve.log` beside it, or in `$SIMEE_LOG_DIR` when set), so a script of
 repeated commands connects to the simulator service once instead of on every command. It runs
 until stopped: `kill -INT <pid>`. A server of an older build is left alone, and the command says
 how to stop it

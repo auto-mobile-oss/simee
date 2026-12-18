@@ -97,7 +97,7 @@ fn sweep(dir: &Path, age: Duration) {
         }
         let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age));
         if stale && let Err(e) = std::fs::remove_file(entry.path()) {
-            eprintln!("simee: reset: can't remove the leftover {}: {e}", entry.path().display());
+            sim_core::serve_log::warn("sim_api", &format!("simee: reset: can't remove the leftover {}: {e}", entry.path().display()));
         }
     }
 }
@@ -126,7 +126,7 @@ fn store(dir: &Path, b: &Baseline) -> Result<PathBuf, String> {
 pub(crate) fn forget(device: &str) {
     if let Some(state) = crate::state_dir() {
         for failure in forget_in(&state, device) {
-            eprintln!("simee: {failure}");
+            sim_core::serve_log::warn("sim_api", &format!("simee: {failure}"));
         }
     }
 }

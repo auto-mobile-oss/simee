@@ -70,7 +70,7 @@ impl Recorders {
             Ok(watch) => {
                 watches.insert(target.udid.clone(), watch);
             }
-            Err(e) => eprintln!("simee: {}: no rotation events in its recordings: {e}", target.name),
+            Err(e) => sim_core::serve_log::warn("sim_api", &format!("simee: {}: no rotation events in its recordings: {e}", target.name)),
         }
         drop(watches);
         drop(dead);

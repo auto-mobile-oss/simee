@@ -90,10 +90,15 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use sim_core::autostart::{Deadline, LOCK_FILE, LOG_FILE, Plan, Probe, RECORD_FILE, Record, plan};
+    use sim_core::autostart::{Deadline, LOCK_FILE, Plan, Probe, RECORD_FILE, Record, plan};
     use sim_core::hostfs::{OpenOptionsExt as _, PermissionsExt as _};
 
     use super::{Failure, HANDSHAKE};
+
+    /// The started server's log: in `SIMEE_LOG_DIR` when set (#4242), else beside the record.
+    fn log_file(dir: &Path) -> PathBuf {
+        sim_core::autostart::log_file(dir, std::env::var_os(sim_core::serve_log::DIR_ENV).map(PathBuf::from).as_deref())
+    }
 
     /// The host, as auto-start uses it.
     pub(crate) trait Launcher {
@@ -212,7 +217,7 @@ mod imp {
 
     fn start_or_wait(dir: &Path, socket: &Path, launcher: &mut dyn Launcher, deadline: &Deadline) -> Result<Option<u32>, Failure> {
         let record_path = dir.join(RECORD_FILE);
-        let log = dir.join(LOG_FILE);
+        let log = log_file(dir);
         let record = read_record(dir);
         let probe = launcher.probe(deadline.bound(launcher.now(), HANDSHAKE));
         let decided = plan(probe, record.as_ref(), socket, |p| launcher.is_server(p));
@@ -340,6 +345,9 @@ mod imp {
     /// A file only this user can read (0600 when it is made): appended to, or (`create_new`)
     /// made fresh.
     fn private_file(path: &Path, create_new: bool) -> io::Result<File> {
+        if let Some(parent) = path.parent().filter(|p| !create_new && !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
         let mut options = OpenOptions::new();
         options.mode(0o600);
         if create_new { options.write(true).create_new(true) } else { options.append(true).create(true) }.open(path)
@@ -357,7 +365,7 @@ mod imp {
 
     impl ServeLauncher {
         pub(crate) fn new(exe: PathBuf, socket: &Path, dir: &Path) -> ServeLauncher {
-            ServeLauncher { exe, socket: socket.to_owned(), log: dir.join(LOG_FILE), child: None, client: None }
+            ServeLauncher { exe, socket: socket.to_owned(), log: log_file(dir), child: None, client: None }
         }
     }
 
@@ -414,6 +422,7 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use sim_core::autostart::LOG_FILE;
         use sim_core::autostart::START_TIMEOUT;
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};

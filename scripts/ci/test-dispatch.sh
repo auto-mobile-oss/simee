@@ -132,7 +132,7 @@ check "ci-dispatch.yml calls ci.yml" "$(has "$dispatch" 'uses: ./.github/workflo
 check "no job of ci-dispatch.yml is called ci-ok" "$([[ $(grep -E '^  [a-z0-9-]+:$' "$wfs/ci-dispatch.yml") != *'ci-ok:'* ]] && echo ok)"
 check "no job of ci-dispatch.yml sets a name" "$(! grep -qE '^    name:' "$wfs/ci-dispatch.yml" && echo ok)"
 check "ci-ok runs the dispatch verdict on a dispatch" "$(has "$ci" 'bash scripts/ci/dispatch-verdict.sh')"
-check "ci-ok's lint-test wanted check is off for a dispatch" "$(has "$ci" "MAC_WANTED: \${{ github.event_name != 'push' && !contains(fromJSON('[\"workflow_dispatch\",\"repository_dispatch\"]'), github.event_name)")"
+check "ci-ok judges a dispatch against the plan, which names the jobs it asked for (test-ci-plan.sh)" "$(has "$ci" "PLAN_JSON: \${{ needs.runner-scope.outputs.plan }}")"
 # GitHub checks a called job's permissions statically: a caller that grants less than any job of the
 # called workflow (or its top level) asks for fails every dispatch at startup.
 perms=$(
@@ -182,7 +182,7 @@ PY
 )
 check "ci-dispatch.yml's caller jobs grant every permission the called jobs ask for" "$([ -z "$perms" ] && echo ok || echo "$perms")"
 # Every event type dispatch.sh accepts is one ci-dispatch.yml listens for, and a choice it offers.
-for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mediamtx; do
+for w in ci windows post-merge-desktop-linux post-merge-desktop-windows post-merge-kvm-x86 post-merge-mac post-merge-mediamtx; do
   check "ci-dispatch.yml handles $w" "$(has "$dispatch" "- $w")$(has "$dispatch" "== '$w'" | sed 's/^ok$//')"
   check "dispatch.sh accepts $w" "$(has "$(cat "$here/dispatch.sh")" "$w")"
 done
