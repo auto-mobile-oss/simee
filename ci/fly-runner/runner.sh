@@ -41,7 +41,8 @@ run=$!
 while kill -0 "$run" 2>/dev/null; do
   sleep 15
   if pgrep -f Runner.Worker >/dev/null; then
-    date +%s >"$work/last-job"; continue
+    date +%s >"$work/last-job"
+    continue
   fi
   last=$(cat "$work/last-job" 2>/dev/null || echo 0)
   if [ "$idle" -gt 0 ] && [ $(($(date +%s) - last)) -ge "$idle" ]; then
