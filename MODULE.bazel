@@ -1,4 +1,4 @@
-# The Bazel pilot (docs/bazel.md): simee-core and the crates below it, built and
+# The Bazel pilot (docs/bazel.md): `simee`, `simee-api` and the crates below them, built and
 # tested beside Cargo, so the pilot can compare the two on grotz (tinkworks/grotz). Cargo.toml and
 # Cargo.lock stay the source of truth: crate_universe reads every third-party crate from them.
 module(name = "simee")
@@ -21,13 +21,7 @@ crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(
     name = "crates",
     cargo_lockfile = "//:Cargo.lock",
-    manifests = [
-        "//:Cargo.toml",
-        "//crates/emu-proto:Cargo.toml",
-        "//crates/sim-a11y:Cargo.toml",
-        "//crates/sim-core:Cargo.toml",
-        "//crates/sim-trace:Cargo.toml",
-    ],
+    manifests = ["//:Cargo.toml"],
 )
 use_repo(crate, "crates")
 

@@ -1,18 +1,16 @@
 name: Bazel
 
-# The Bazel pilot (docs/bazel.md): simee-core and the three crates below it, built and tested by
-# Bazel beside Cargo, on grotz (tinkworks/grotz) when its address and key are in the repository
-# secrets GROTZ_APP and GROTZ_KEY. Not in `ci-ok`: the pilot measures, it gates nothing. Each run
-# writes Bazel's time and Cargo's for the same tests to its summary.
+# The Bazel pilot (docs/bazel.md): `simee`, `simee-api` and the 31 crates below them, built and
+# tested by Bazel beside Cargo, on grotz (tinkworks/grotz) when its address and key are in the
+# repository secrets GROTZ_APP and GROTZ_KEY. Not in `ci-ok`: the pilot measures, it gates nothing.
+# Each run writes Bazel's time and Cargo's for the same unit tests to its summary.
 on:
   push:
     branches: [main]
   pull_request:
     paths:
-      - "crates/sim-core/**"
-      - "crates/sim-trace/**"
-      - "crates/sim-a11y/**"
-      - "crates/emu-proto/**"
+      - "crates/**"
+      - "apps/simee/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -22,6 +20,7 @@ on:
       - ".bazelignore"
       - "**/BUILD.bazel"
       - "bazel/**"
+      - "scripts/bazel-gen.py"
       - ".github/workflows/bazel.yml"
   workflow_dispatch:
 
@@ -35,7 +34,7 @@ permissions:
 jobs:
   bazel:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,11 +60,14 @@ jobs:
             echo "::notice::no GROTZ_APP and GROTZ_KEY: Bazel builds on this runner, uncached"
             echo "config=" >> "$GITHUB_OUTPUT"
           fi
-      # grotz's C++ toolchain links with `-fuse-ld=gold`. simee-core's tests run on this runner
+      # grotz's C++ toolchain links with `-fuse-ld=gold`. simee-whep-tests builds on this runner
       # (`no-remote-exec`, docs/bazel.md), so it needs gold too, which ubuntu-latest lacks.
       - name: gold linker
         if: steps.grotz.outputs.config != ''
         run: command -v ld.gold || scripts/ci/apt-install.sh binutils-gold
+      # The BUILD files match Cargo's metadata.
+      - name: BUILD files
+        run: python3 scripts/bazel-gen.py --check
       # ubuntu-latest has bazelisk as `bazel`; .bazelversion picks the release.
       - name: bazel test
         env:
@@ -73,12 +75,15 @@ jobs:
         run: |
           start=$(date +%s)
           # shellcheck disable=SC2086 # CONFIG is one flag or none
-          bazel test $CONFIG --noshow_progress //crates/...
+          bazel test $CONFIG --noshow_progress //crates/... //apps/...
           echo "bazel=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
       - name: cargo test, the same crates
         run: |
           start=$(date +%s)
-          cargo test --locked -q -p simee-core -p simee-a11y -p simee-trace -p simee-emu-proto --lib
+          # The same unit tests: every crate's library tests and `simee`'s binary tests (Bazel runs
+          # no integration tests or doctests).
+          # shellcheck disable=SC2046 # one -p per crate
+          cargo test --locked -q $(python3 scripts/bazel-gen.py --packages) --lib --bins
           echo "cargo=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
       - name: Summary
         if: always()

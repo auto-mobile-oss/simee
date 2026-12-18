@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 use super::*;
 
 fn contract() -> Value {
-    let path = format!("{}/../../ondevice/test/fixtures/ime-commit-contract.json", env!("CARGO_MANIFEST_DIR"));
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_str(&crate::repo_file("ondevice/test/fixtures/ime-commit-contract.json")).unwrap()
 }
 
 fn payload(kind: &str, pick: impl Fn(&Value) -> bool) -> Value {

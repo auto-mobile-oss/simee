@@ -1,3 +1,4 @@
+# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.
 load("//bazel:crate.bzl", "simee_library")
 
 exports_files(["Cargo.toml"])
@@ -5,5 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-a11y",
     crate_name = "sim_a11y",
-    test_data = ["//crates/sim-core:testdata"],
+    test_data = [
+        "//crates/sim-core:testdata",
+    ],
 )

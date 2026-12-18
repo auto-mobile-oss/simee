@@ -16,6 +16,7 @@
 - `automobile-harness-android.sh` (AutoMobile drives an Android device: its tool list, then the method steps of `automobile-method-steps.sh`, #3466)
 - `automobile-harness.sh`
 - `automobile-method-steps.sh` (the harness's method steps, #3466: one row per simee method AutoMobile should call instead of adb, and the verdict that passes a step only on simee's call trace (`SIMEE_CALL_TRACE`) with no escaped call; `test-automobile-method-steps.sh` tests it)
+- `bazel-gen.py` (the Bazel pilot's BUILD files from Cargo's metadata: each crate `simee` and `simee-api` build on, its features, its workspace dependencies and the files outside it that its tests read; `--check` for CI, `--packages` for the same `cargo test`; docs/bazel.md)
 - `bench/android-balloon.sh` (a memory balloon target per Android device, #2719: the emu process's `footprint` a set time after boot with no balloon, free page reporting alone and `memory {target_mib}`, plus lowmemorykiller kills, the guest's available memory and the first app launch after the inflate; clones of the image's golden, one at a time)
 - `bench/android-boot-timeline.py` (a warm emu boot's launch and boot breakdown: `-verbose`'s `emu: launch +N ms` stages from the spawn, then the guest's `ro.boottime.*` and `boot_progress_*` on its own clock; docs/android.md "Launch and warm-boot breakdown") (#2724)
 - `bench/android-messages.sh` (Google Messages off in a golden clone, #2720: `settle`'s tail and guest CPU-s with Messages on and off, and the first and second `sms`; clones of the image's golden, one boot each)

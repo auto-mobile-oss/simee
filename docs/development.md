@@ -1650,6 +1650,7 @@ while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
 
 ## Bazel pilot
 
-A Bazel build of `simee-core` and the three crates below it runs beside Cargo, with grotz as its
-remote cache and build machine, so the two can be compared. `.github/workflows/bazel.yml` runs it,
+A Bazel build of `simee`, `simee-api` and the crates below them runs beside Cargo, with grotz as
+its remote cache and build machine, so the two can be compared. `scripts/bazel-gen.py` writes its
+BUILD files from Cargo's metadata; run it after a dependency or feature change. `.github/workflows/bazel.yml` runs it,
 and it isn't part of `ci-ok`. [docs/bazel.md](bazel.md) covers how to run it and what it covers.

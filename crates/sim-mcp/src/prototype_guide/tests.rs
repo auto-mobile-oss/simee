@@ -97,13 +97,13 @@ fn every_starter_passes_the_validator() {
 
 #[test]
 fn starters_equal_the_reference_concepts_they_copy() {
-    let originals = [
-        ("chat", include_str!("../../../../ondevice/test/fixtures/prototype-concepts/ping/today.json")),
-        ("ride", include_str!("../../../../ondevice/test/fixtures/prototype-concepts/hop/today.json")),
-        ("band", include_str!("../../../../ondevice/test/fixtures/prototype-concepts/pulse/today.json")),
-    ];
+    // Read at run time from the checkout, not included: under Bazel `crates/` may be a link on the
+    // build machine, where `crates/../ondevice` leaves the input tree (docs/bazel.md).
+    let concepts = crate::docs_gen::repo_root().join("ondevice/test/fixtures/prototype-concepts");
+    let originals = [("chat", "ping"), ("ride", "hop"), ("band", "pulse")];
     assert_eq!(originals.len(), STARTERS.len());
-    for (name, text) in originals {
+    for (name, dir) in originals {
+        let text = std::fs::read_to_string(concepts.join(dir).join("today.json")).expect("today.json");
         let s = STARTERS.iter().find(|s| s.name == name).expect("starter");
         assert_eq!(s.spec, text, "starter {name} drifted from its concept");
     }

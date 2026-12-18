@@ -315,3 +315,15 @@ pub use sim_trace::xctrace;
 pub mod xr;
 pub mod xvfb;
 pub mod yuv;
+
+/// A file of the repository's own, read by a test: `rel` is from the repository root (`docs/api.md`).
+///
+/// The root is found by trimming `CARGO_MANIFEST_DIR`, never by `..`: under Bazel the directory is
+/// relative and a remote worker may link `crates/` into its work tree, where `crates/..` leaves it
+/// (docs/bazel.md).
+#[cfg(test)]
+pub(crate) fn repo_file(rel: &str) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(std::path::Path::parent);
+    let path = root.expect("CARGO_MANIFEST_DIR is crates/sim-core").join(rel);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}

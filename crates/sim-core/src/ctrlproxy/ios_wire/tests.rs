@@ -7,12 +7,12 @@ use super::*;
 use crate::ctrlproxy::{Incoming, Kind};
 
 fn snapshots() -> Vec<Value> {
-    let text = include_str!("../../../../../ondevice/test/fixtures/ios-ctrlproxy-request-snapshots.json");
-    serde_json::from_str::<Value>(text).unwrap()["snapshots"].as_array().unwrap().clone()
+    let text = crate::repo_file("ondevice/test/fixtures/ios-ctrlproxy-request-snapshots.json");
+    serde_json::from_str::<Value>(&text).unwrap()["snapshots"].as_array().unwrap().clone()
 }
 
 fn runner() -> Value {
-    serde_json::from_str(include_str!("../../../../../ondevice/test/fixtures/ios-contract/runner-responses.json")).unwrap()
+    serde_json::from_str(&crate::repo_file("ondevice/test/fixtures/ios-contract/runner-responses.json")).unwrap()
 }
 
 #[test]
