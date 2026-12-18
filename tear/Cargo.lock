@@ -1961,6 +1961,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-diskmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
 
@@ -2052,6 +2056,7 @@ dependencies = [
  "rustix",
  "simee-camera",
  "simee-core",
+ "simee-emu-diskmath",
  "simee-emu-fdt",
  "simee-emu-gfxstream",
  "simee-emu-hvf",

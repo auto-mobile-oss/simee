@@ -183,22 +183,22 @@ impl Disk {
         let Some(overlay) = self.overlay.as_mut() else {
             return Ok(());
         };
-        let mut pos = 0;
-        while pos < data.len() {
-            let at = offset + pos as u64;
-            let chunk = at / CHUNK * CHUNK;
-            let in_chunk = (at - chunk) as usize;
-            let n = (CHUNK as usize - in_chunk).min(data.len() - pos);
-            overlay.chunk_mut(&self.file, chunk, n == CHUNK as usize)?[in_chunk..in_chunk + n].copy_from_slice(&data[pos..pos + n]);
-            pos += n;
+        // Chunk by chunk, each piece inside its chunk (proved in verify/).
+        let end = offset + data.len() as u64;
+        let mut at = offset;
+        while let Some(p) = emu_diskmath::piece(at, end, CHUNK) {
+            let (pos, start, n) = ((at - offset) as usize, p.start as usize, p.len as usize);
+            overlay.chunk_mut(&self.file, p.chunk, n == CHUNK as usize)?[start..start + n].copy_from_slice(&data[pos..pos + n]);
+            at += p.len;
         }
         Ok(())
     }
 
     fn check(&self, offset: u64, len: u64) -> io::Result<()> {
-        match offset.checked_add(len) {
-            Some(end) if end <= self.size => Ok(()),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "access beyond end of disk")),
+        // Exactly the ranges inside the disk (proved in verify/).
+        match emu_diskmath::range_end(offset, len, self.size) {
+            Some(_) => Ok(()),
+            None => Err(io::Error::new(io::ErrorKind::InvalidInput, "access beyond end of disk")),
         }
     }
 
@@ -282,17 +282,15 @@ impl Disk {
         }
         let mut off = offset;
         for &(gpa, len) in segs {
-            let mut pos = 0u64;
-            while pos < len as u64 {
-                let at = off + pos;
-                let chunk = at / CHUNK * CHUNK;
-                let in_chunk = (at - chunk) as usize;
-                let n = (CHUNK - in_chunk as u64).min(len as u64 - pos) as usize;
-                let data = overlay.chunk_mut(&self.file, chunk, n == CHUNK as usize)?;
-                mem.read(gpa + pos, &mut data[in_chunk..in_chunk + n]).map_err(mem_err)?;
-                pos += n as u64;
+            let end = off + len as u64;
+            let mut at = off;
+            while let Some(p) = emu_diskmath::piece(at, end, CHUNK) {
+                let (start, n) = (p.start as usize, p.len as usize);
+                let data = overlay.chunk_mut(&self.file, p.chunk, n == CHUNK as usize)?;
+                mem.read(gpa + (at - off), &mut data[start..start + n]).map_err(mem_err)?;
+                at += p.len;
             }
-            off += len as u64;
+            off = end;
         }
         Ok(())
     }
@@ -315,9 +313,8 @@ impl Disk {
             return Ok(());
         }
         if let Some(ov) = self.overlay.as_mut() {
-            let first = offset.next_multiple_of(CHUNK);
-            let last = end / CHUNK * CHUNK;
-            if first < last {
+            // Whole chunks inside the range are recorded as zeroed; the edges are zeroed in place.
+            if let Some((first, last)) = emu_diskmath::aligned_interior(offset, end, CHUNK) {
                 zero_overlay_bytes(ov, &self.file, offset, first)?;
                 zero_overlay_bytes(ov, &self.file, last, end)?;
                 ov.add_zeroed(first, last);
@@ -332,11 +329,10 @@ impl Disk {
     /// Zeroes `[offset, end)` of the file: a hole over the block-aligned interior where the
     /// filesystem punches one, explicit zeroes elsewhere.
     fn zero_file(&mut self, offset: u64, end: u64) -> io::Result<()> {
-        let first = offset.next_multiple_of(self.block);
-        let last = end / self.block * self.block;
-        if !self.punch || first >= last {
+        // The hole never frees a byte outside [offset, end) (proved in verify/).
+        let Some((first, last)) = emu_diskmath::aligned_interior(offset, end, self.block).filter(|_| self.punch) else {
             return write_zeroes(&self.file, offset, end);
-        }
+        };
         write_zeroes(&self.file, offset, first)?;
         write_zeroes(&self.file, last, end)?;
         match emu_sparse::punch_hole(&self.file, first, last - first) {
@@ -437,14 +433,12 @@ fn update_shadow(ov: &mut Overlay, mem: &GuestRam, offset: u64, segs: &[(u64, us
 /// Zeroes `[start, end)` of an ephemeral disk chunk by chunk (the partial chunks of a range).
 fn zero_overlay_bytes(ov: &mut Overlay, base: &File, start: u64, end: u64) -> io::Result<()> {
     let mut off = start;
-    while off < end {
-        let chunk = off / CHUNK * CHUNK;
-        let n = (chunk + CHUNK).min(end) - off;
-        if ov.chunks.contains_key(&chunk) || ov.zeroed_at(chunk).is_none() {
-            let i = (off - chunk) as usize;
-            ov.chunk_mut(base, chunk, false)?[i..i + n as usize].fill(0);
+    while let Some(p) = emu_diskmath::piece(off, end, CHUNK) {
+        if ov.chunks.contains_key(&p.chunk) || ov.zeroed_at(p.chunk).is_none() {
+            let (i, n) = (p.start as usize, p.len as usize);
+            ov.chunk_mut(base, p.chunk, false)?[i..i + n].fill(0);
         }
-        off += n;
+        off += p.len;
     }
     Ok(())
 }
