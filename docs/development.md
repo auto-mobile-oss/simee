@@ -1676,6 +1676,22 @@ cancelled the run. It never cancels anything and always passes; rerun the job.
 directory (its `simee-ci.noindex` goes with it). To take the Mac out of CI for a
 while without unregistering anything, set `SIMEE_MAC_POOL_ENABLED` to `false`.
 
+## Namespace runners
+
+With the repository variable `SIMEE_NS_POOL_ENABLED` set to `true`, the owner's pull requests run
+`linux`, `linux-lint`, `linux-tls-off`, `mac-cross-lint`, `windows-cross-lint` and
+`kvm-arm64-smoke` on Namespace's `nscloud-ubuntu-24.04-amd64-8x16` runners (8 vCPU, 16 GB; the
+Namespace GitHub App is installed on this repository). The rule is the Fly one: a same-repository
+pull request opened and run by the owner. Every other run, and every job after a merge, stays where
+it was: `linux` on the Fly runners when `SIMEE_FLY_POOL_ENABLED` is set, else GitHub's.
+
+A Namespace runner behaves like a hosted one here: the jobs' hosted steps (ci-setup's cache,
+apt, ffmpeg) run there. The `linux` job tells the Fly runners apart by name
+(`startsWith(runner.name, 'simee-fly')`), not by `runner.environment`, which is `self-hosted` on
+both. No Namespace cache volume is used: on the trial plan a volume holding a build (about 5 GB)
+came back empty on every rerun, so each job builds from GitHub's dependency cache, as on a hosted
+runner, with twice the cores. Unset the variable to move the jobs back.
+
 ## Fly runners
 
 The owner's pull requests can run `linux` and `linux-coverage` on Linux runners on Fly Machines

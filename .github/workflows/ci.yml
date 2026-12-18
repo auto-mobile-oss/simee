@@ -289,7 +289,7 @@ jobs:
   # scripts and proc macros.
   linux-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
@@ -396,9 +396,9 @@ jobs:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux,'))
     # The owner's pull requests run on the Fly runners when SIMEE_FLY_POOL_ENABLED is set: their
     # volume keeps the last job's `target`, so cargo builds only what changed (docs/development.md
-    # "Fly runners"). Steps marked `runner.environment != 'self-hosted'` are the hosted runner's
+    # "Fly runners"). Steps marked `(!startsWith(runner.name, 'simee-fly'))` are the hosted runner's
     # cache restores and installs, which the Fly image and volume already have.
-    runs-on: ${{ (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     # About 6 minutes of work, plus room for the apt step's mirror fallback (at most 10).
     timeout-minutes: 25
     env:
@@ -413,15 +413,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
           # A Fly runner keeps its checkout, and `target` in it, between jobs; a step after the scope cleans the rest.
-          clean: ${{ runner.environment != 'self-hosted' }}
+          clean: ${{ (!startsWith(runner.name, 'simee-fly')) }}
       - id: scope
         run: bash scripts/ci/job-scope.sh linux
       - name: Clean all but target (Fly runner)
-        if: runner.environment == 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: git clean -ffdx -e /target
       # The toolchain rust-toolchain.toml pins, on the volume after the first job (Fly runner).
       - name: Toolchain (Fly runner)
-        if: runner.environment == 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: rustup show
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         id: setup
@@ -434,12 +434,12 @@ jobs:
             ~/.cargo/git/db
             target
             ${{ runner.temp }}/simee-cache-stamp
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
       - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -451,7 +451,7 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
@@ -466,7 +466,7 @@ jobs:
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
       # them; the off-by-default features, all on at once: one lint over the workspace's package
       # selection (only what a feature reaches is checked again) and one test run of the crates
@@ -514,10 +514,10 @@ jobs:
       # x86_64 hosted runners expose /dev/kvm: emu-kvm's tests that drive real KVM guests, which
       # `linux-coverage` runs after the merge (the Fly runners have no /dev/kvm).
       - uses: ./.github/actions/enable-kvm
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
-      - if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+      - if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
         run: scripts/ci/flaky-report.sh
       - run: scripts/test-coverage-prune.sh
         if: steps.scope.outputs.run == 'true'
@@ -557,7 +557,7 @@ jobs:
   # dependency builds it shares, so it adds no cache entry.
   linux-tls-off:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
@@ -624,7 +624,7 @@ jobs:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-coverage,'))
     # The owner's pull requests run on the Fly runners when SIMEE_FLY_POOL_ENABLED is set: their
     # volume keeps the last job's `target`, so cargo builds only what changed (docs/development.md
-    # "Fly runners"). Steps marked `runner.environment != 'self-hosted'` are the hosted runner's
+    # "Fly runners"). Steps marked `(!startsWith(runner.name, 'simee-fly'))` are the hosted runner's
     # cache restores and installs, which the Fly image and volume already have.
     runs-on: ${{ (vars.SIMEE_FLY_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
@@ -650,28 +650,28 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
           # A Fly runner keeps its checkout, and `target` in it, between jobs; a step after the scope cleans the rest.
-          clean: ${{ runner.environment != 'self-hosted' }}
+          clean: ${{ (!startsWith(runner.name, 'simee-fly')) }}
       - id: scope
         run: bash scripts/ci/job-scope.sh linux-coverage
       - name: Clean all but target (Fly runner)
-        if: runner.environment == 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: git clean -ffdx -e /target
       # The toolchain rust-toolchain.toml pins, on the volume after the first job (Fly runner).
       - name: Toolchain (Fly runner)
-        if: runner.environment == 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
         run: rustup show
       - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           skip: deps
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # Added to the restored toolchain on every run; `linux` is the job that saves the toolchain.
       - run: rustup component add llvm-tools-preview
         if: steps.scope.outputs.run == 'true'
       # nasm: OpenH264's x86_64 assembly (the coverage run has the off-by-default features on).
       - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
       # build (#2631; Ubuntu's package was 88 packages and 40-48 s to install), else that package.
       - name: ffmpeg
@@ -683,7 +683,7 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -691,7 +691,7 @@ jobs:
         with:
           shared-key: linux-coverage
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # Workspace crates aren't cached here (#2629): the instrumented build would push the
       # repository's caches past GitHub's 10 GB cap and evict others. The `linux` job caches them.
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
@@ -712,9 +712,9 @@ jobs:
       # x86_64 runners expose /dev/kvm (root:kvm 0660): open it to the runner user, then run
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
-        if: runner.environment != 'self-hosted' && (steps.scope.outputs.run == 'true')
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
       # One report: each `cargo llvm-cov report` merges every profile (the job's merge pools, above;
@@ -812,7 +812,7 @@ jobs:
   # checks that the backend works, not how fast it is.
   kvm-arm64-smoke:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',kvm-arm64-smoke,'))
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
@@ -994,7 +994,7 @@ jobs:
   # check builds only, so the entry is small next to `linux`'s, and `cache-usage` prunes it.
   mac-cross-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',mac-cross-lint,'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       # The cross target lives in this job's own cached toolchain entry (`-cross-`): added after a
@@ -1089,7 +1089,7 @@ jobs:
   # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
   windows-cross-lint:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && 'nscloud-ubuntu-24.04-amd64-8x16' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
