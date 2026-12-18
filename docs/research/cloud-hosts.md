@@ -214,6 +214,160 @@ steal 0.01% since boot and 0.0% in the window. The workspace's tests need no GPU
 - The cold build takes 3 minutes of an agent's session and its test run another 3. A session that
   starts from a clean checkout pays both before its first result.
 
+## A Hive worker VM with 16 GB: boot, drive, build, iterate (2026-12-18)
+
+The owner's question: can someone do modern Android development inside a Hive worker with simee
+(a Kotlin and Compose app, built with Gradle, run on `emu`, driven and seen, then iterated)? The
+2026-11-28 Hive row above had 3.8 GiB; this run asked Hive for 16 GB first
+(`grow_own_session_memory`, 4096 MiB plus 12288 MiB hot-plugged) and tests whether memory was what
+made that host slow. simee at aa983a06 (main), `emu -accel off`, no Hive emulator farm and no
+hive-android tools. Everything below ran on the one VM, in this order, with the agent idle during
+the two `cloud-host.sh` runs.
+
+| Fingerprint (`scripts/bench/host-profile.sh`) | Hive worker, 16 GB (this run) | Hive worker, 3.8 GiB (2026-11-28) |
+| --- | --- | --- |
+| CPU | 4 vCPUs, Intel Xeon at 2.20 GHz (`avx512f`; no `vmx`/`svm`) | 4 vCPUs, Xeon at 2.4 GHz |
+| VM | `kvm` guest, Ubuntu 22.04, kernel 6.1.189 | Firecracker guest, the same OS and kernel |
+| Memory | 15.8 GB, no swap; cgroup limit 15.05 GB (`free` 16227 MiB) | 3.8 GiB; cgroup limit 3.47 GiB |
+| Disk | 52.8 GB ext4 on `vda`, 39.1 GB free | 10.5 GB, 4.2 GB free |
+| `/dev/kvm`, GPU | absent; software rendering only | the same |
+| Steal | 0.025% since boot, 0.01% over the runs | 0.01% |
+| Network | QEMU's 141.8 MB tarball in 0.56 s (one ungated download); image and platform-tools 17.7 s | image and platform-tools 82.1 s |
+
+### 1. Boot and the cost of a booted guest
+
+`scripts/bench/cloud-host.sh --kind hive-16gb --rounds 3 --skip-encode` ran first. Its QEMU step
+failed (Ninja and the other build dependencies were missing, and the script exited 0: [#4388](https://github.com/auto-mobile-oss/simee/issues/4388)), so it gave
+the build rows only. Its `summarize.py check` says **publishable**. I installed the dependencies and
+ran `cloud-host.sh --kind hive-16gb-boot --rounds 3 --skip-encode -- --skip-build --emu ... --simee ... --build-qemu` on binaries built in the
+checkout for the boot rows. Its check says **not publishable** (one measure, the base64
+screenshot, at IQR/p50 0.22 over its 0.15 budget), so the boot rows are not in docs/benchmarks.md; they
+are in docs/benchmarks-pending.md with the numbers here. Medians of 3 rounds, the rounds in
+parentheses; the guest was a 720x1280 API 36 `default` x86_64 phone, 4 vCPUs and 1536 MB.
+
+| Measure | 16 GB (this run) | 3.8 GiB, 2026-11-28 |
+| --- | --- | --- |
+| Cold `cargo build --release -p simee-emu`, wall / CPU | 158.3 s (158.6, 158.3, 157.9) / 600.8 s | 46.1 s / 167.5 s, at simee 9f53227: a different tree, not comparable |
+| Then `-p simee` on top, wall | 393 s (393, 389.8, 393.5) | 122.3 s, the same caveat |
+| Rebuild of `emu` after touching `main.rs` | 1.5 s (1.5, 1.5, 1.3) | 1.1 s |
+| QEMU 11.1.3 from source, wall / CPU | 206.1 s / 652.8 s, one run | 596.8 s / 2090 s, one run |
+| Cold boot (new userdata) to `sys.boot_completed` | 348.6 s (348.6, 365.7, 321.4) | 969 s |
+| Warm boot, launch until adb lists the device | 60.7 s (62.6, 60.7, 56.1) | 117.6 s |
+| Warm boot to `sys.boot_completed` | 146.0 s (147.3, 146.0, 134.8) | 374.5 s (289 to 718) |
+| Peak RSS of emu and QEMU, cold / warm boot | 2785 MB / 2561 MB | 2310 MB / 2175 MB |
+| Host CPU 60 to 120 s after the warm boot | 3.80 cores (3.80, 3.79, 3.82) | 3.79 cores |
+| Host CPU 240 to 300 s after the warm boot | 0.61 cores (0.63, 0.61, 0.54) | 3.85 cores |
+| RSS 300 s after the warm boot | 2885 MB (2900, 2885, 2866) | 2351 MB |
+| `simee` tap, median | 8.9 ms (9.0, 8.9, 8.9) | 60.9 ms (that date's 60 ms hold) |
+| `simee` screenshot to a file / base64 | 12.1 ms (12.1, 12.4, 9.5) / 15.0 ms (20.3, 15.0, 13.7), noisy | 21.8 ms / 35.4 ms |
+| `simee` tap then screenshot (file) | 22.0 ms (23.3, 21.3, 22.0) | 89.4 ms |
+| `adb exec-out screencap -p` | 2.82 s (2.82, 3.53, 2.79) | 9.9 s |
+
+Memory did what the hypothesis said. The warm boot is 2.6 times faster than on 3.8 GiB, the cold
+boot 2.8 times, and **the guest goes quiet**: the 3.8 GiB host's four cores stayed at 3.85 five
+minutes after boot, this one settles to 0.6 cores (the first two minutes are still 3.8 cores of
+launcher, package scans and dex compilation). It is not idle: `simee settle` on the device I booted for the next sections did not
+settle in 600 s (44% of a core in the foreground, [#4389](https://github.com/auto-mobile-oss/simee/issues/4389)). The
+build rows say nothing about memory; the tree, not the VM, changed between the two dates. Steal was
+0.01% again, so noise here is the guest's own.
+
+### 2. Driving the device
+
+One booted device, `dev36` (API 36 `default` x86_64, 720x1280, 3072 MB guest, 4 vCPUs; the
+`default` image is AOSP's, with Phone, Messaging, Gallery, Camera, Settings, Contacts, Clock, Files
+and no Chrome or Play), booted by hand: **311 s to `sys.boot_completed`**, with the SDK packages
+being provisioned during the first minute (one cold boot, not a gated number). The screen showed "Phone is starting..." for a while
+after that. Every call went through `simee serve` with the CLI as the client, as an agent
+would. `observe` is the accessibility read of docs/observe.md; its first call took 7.6 s, because
+it starts the UI reader in the guest (an earlier call, while the guest was still starting, failed at
+20 s: [#4389](https://github.com/auto-mobile-oss/simee/issues/4389)), then 0.38 s. One run of each step, not medians; every
+screenshot is below.
+
+| Step | simee call | Screen changed (poll `observe` for a label) | Screenshot call | Result |
+| --- | --- | --- | --- | --- |
+| Home screen | `screenshot` | | 69 ms | [01](cloud-hosts/2026-12-hive-16gb/01-home.png): the launcher with Phone, Messaging, Gallery, Camera |
+| App drawer | `swipe` 332 ms | 1.7 s | 31 ms | [02](cloud-hosts/2026-12-hive-16gb/02-drawer.png); `observe` names all 12 apps with centers |
+| Settings, first launch | `tap` 25 ms | over 10 s (up within about 15 s) | 35 ms | [03](cloud-hosts/2026-12-hive-16gb/03-settings.png); `observe` read over 30 labels, off-screen rows included |
+| Settings, into Network & internet | `tap` 20 ms | 6.0 s | 15 ms | [04](cloud-hosts/2026-12-hive-16gb/04-settings-network.png) |
+| Settings, back | `button back` 25 ms | 4.5 s | 40 ms | [05](cloud-hosts/2026-12-hive-16gb/05-settings-back.png) |
+| Home | `button home` 24 ms | 3.5 s | 38 ms | [05b](cloud-hosts/2026-12-hive-16gb/05b-home.png) |
+| Contacts, first launch | `tap` 21 ms | a notification-permission dialog first; `observe` found its two buttons | 57 ms | [06](cloud-hosts/2026-12-hive-16gb/06-contacts.png) |
+| Contacts, form | `tap` 22 ms | the create form, after an account prompt | 42 ms | [07](cloud-hosts/2026-12-hive-16gb/07-contact-form.png) |
+| Contacts, type a name | `tap` 24 ms, `type` 81 ms | immediate | 28 ms | [08](cloud-hosts/2026-12-hive-16gb/08-contact-typed.png); typing the number into the wrong field cost a retry (my tap landed on the type dropdown) |
+| Contacts, save | `tap` 22 ms | 6.0 s | 18 ms | [09](cloud-hosts/2026-12-hive-16gb/09-contact-saved.png): Ada Lovelace, (555) 123-4567 |
+| Clock | `launch` 7.5 s | 9.6 s | 43 ms | [10](cloud-hosts/2026-12-hive-16gb/10-clock.png) |
+| Files | `launch` 6.8 s | 8.8 s | 39 ms | [11](cloud-hosts/2026-12-hive-16gb/11-files.png) |
+| Notification shade | `swipe` 327 ms | up on the next read | 51 ms | [12](cloud-hosts/2026-12-hive-16gb/12-shade.png); `observe` read its tiles and two notifications |
+
+Four of my polls waited out their 90 s cap because I looked for a label the screen did not have
+(for example "Create contact" where the app says "Create new contact"); the screen had changed in
+seconds each time, and I read it with one `observe`. Those four are not step times. `observe` found
+the labeled elements in every app tried; I did not check unlabeled ones such as icons.
+The pattern: **the call returns in 20 to 80 ms and the guest takes 2 to 10 s to show the result**
+(launches of an app not yet in memory 7 to 17 s). A person looking at it would find it slow; an agent that
+polls `observe` finds it workable, at about 0.4 s a read.
+
+### 3. The dev loop
+
+- **JDK and SDK.** `emu -provision 36` (the boot run) installed platform-tools, the `default` x86_64
+  image and the renderer. `emu -provision-package build-tools;36.0.0` and `platforms;android-36`
+  installed in 1.6 s and 2.2 s, with no Java and no `sdkmanager`. The JDK is not covered by simee's
+  provisioning: `apt-get install openjdk-17-jdk-headless` took 14.7 s. Gradle 8.14.3 came from its
+  distribution zip (1 s). So simee covers the SDK; the JDK and Gradle are one apt line and one download.
+- **The app.** A scratch Gradle project outside the repo, AGP 8.11.1, Kotlin 2.2.0, Compose BOM
+  2025.06.01, Material 3, compileSdk 36: a list of 30 notes and a detail screen with a Back button,
+  one activity, and one Compose instrumented test that opens a note and goes back. The Gradle daemon had
+  `-Xmx3g`. [13](cloud-hosts/2026-12-hive-16gb/13-app-list.png) is the list and [14](cloud-hosts/2026-12-hive-16gb/14-app-detail.png) a detail.
+- **Cold `assembleDebug`.** 2 min 15 s (BUILD SUCCESSFUL) with Gradle's user home deleted first (one
+  directory raced the stopping daemon, so a few cached files may have been left) and a new daemon,
+  the emulator booted and idle beside it. An earlier attempt failed after 2 min 12 s at
+  `compileDebugKotlin` on a Java/Kotlin JVM-target mismatch (my build file, fixed with
+  `compileOptions` Java 17); it is not counted.
+- **Install, launch, look.** APK 9.3 MB. `adb install` 2.7 s; `simee install` 3.8 s the first time (the
+  app had been uninstalled), and 6.1 to 7.2 s in the loop below against adb's 2.2 to 2.7 s
+  ([#4387](https://github.com/auto-mobile-oss/simee/issues/4387)). The first launch of the app took 16.8 s through `simee launch`, 18.6 s until `observe` showed "Notes".
+- **Edit loop, 3 rounds.** A one-line text change ("Notes" to "Notes v1", "v2", "v3"), then the
+  incremental `assembleDebug` on the warm daemon, `simee install`, `adb install -r` of the same APK,
+  `simee launch`, and polling `observe` for the new text:
+
+| Step | Round 1 | Round 2 | Round 3 | Median |
+| --- | --- | --- | --- | --- |
+| Incremental `assembleDebug` | 5.2 s | 4.6 s | 4.4 s | 4.6 s |
+| `simee install` | 7.2 s | 6.1 s | 6.8 s | 6.8 s |
+| `adb install -r` | 2.7 s | 2.2 s | 2.4 s | 2.4 s |
+| `simee launch` returns | 14.5 s | 14.8 s | 15.1 s | 14.8 s |
+| Launch until the new text is on screen | 16.1 s | 16.9 s | 16.6 s | 16.6 s |
+| Edit to seen on screen (build, `simee install`, launch) | 28.5 s | 27.6 s | 27.8 s | 27.8 s |
+
+The change is in [15-v1](cloud-hosts/2026-12-hive-16gb/15-edit-v1.png), [15-v2](cloud-hosts/2026-12-hive-16gb/15-edit-v2.png) and [15-v3](cloud-hosts/2026-12-hive-16gb/15-edit-v3.png) (the headline reads "Notes v3").
+The last row is the sum of three medians per round, not a separate stopwatch; with `adb install` it
+is about 4 s shorter.
+- **Instrumented test.** `connectedDebugAndroidTest` (one Compose test: open a note, check its body,
+  press Back) passed, `BUILD SUCCESSFUL` in 1 min 25 s including the build of the test APK, after
+  `simee observe-stop` released UiAutomation. One run. No AutoMobile plan was run.
+- **Memory with Gradle and the guest together** (`free -m` every 5 s from the cold build to the test
+  run): at most 5594 MiB used and at least 6767 MiB available, 1 min load at most 5.1 on 4 vCPUs. At
+  the end, QEMU held 4.4 GB resident (3 GB of it shared guest RAM), the Gradle daemon 2.2 GB, the Kotlin
+  daemon 1.0 GB and `emu` 0.46 GB. The 16 GB VM holds all of it with room to spare; 3.8 GiB would not
+  (the guest alone is 2.9 GB resident). spectra's `load` tool errored on its schema, so it was not used.
+
+### Verdict, by use
+
+- **Building: yes.** A cold Compose app build is 2 min 15 s, an edit is 4.6 s, with the guest running.
+  The simee workspace's own release build is 2 min 38 s for `emu` and 6.5 min with the CLI.
+- **Booting: yes, in minutes.** 146 s warm, 349 s cold, a guest that settles to 0.6 cores after five
+  minutes on this host, not 5 to 12 minutes and four cores forever as on 3.8 GiB. Not gated-publishable yet.
+- **Driving: yes for an agent, no for a person.** Taps, `type`, screenshots and `observe` answer in 10 to 80 ms
+  and 0.4 s, and every stock app could be operated. The guest then takes 2 to 17 s to show the result,
+  so a script polls `observe` and does not sleep.
+- **The edit-build-install loop: yes, about 28 s a turn** (4.6 s of Gradle, 7 s of `simee install` or 2.4 s of
+  `adb install`, 17 s of launch). The launch is the cost: it is the guest's, not the host's.
+- **Interactive use: no.** There is no window, no GPU and no KVM; a human would wait 2 to 17 s
+  after each tap. What this supports is an agent writing, running and looking at an Android app, one turn per half minute.
+
+What was not done: a second 16 GB VM or a quiet-gated run of the dev loop (the dev loop's numbers are
+single sessions, not gated), the AutoMobile harness, a Gradle run with a stock emulator to compare, KVM.
+
 ## What simee on such a host is good for
 
 - **Builds: yes.** A cold release build of `emu` is 46 s, and the rebuild after a source change
