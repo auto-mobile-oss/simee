@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - crates/emu-diskmath/**
+      - crates/emu-gpumath/**
       - crates/emu-netpkt/**
       - crates/emu-virtq/**
       - crates/emu-vsockcredit/**
@@ -20,6 +21,7 @@ on:
     branches: [main]
     paths:
       - crates/emu-diskmath/**
+      - crates/emu-gpumath/**
       - crates/emu-netpkt/**
       - crates/emu-virtq/**
       - crates/emu-vsockcredit/**
