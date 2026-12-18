@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   ns-2604:
-    runs-on: nscloud-ubuntu-26.04-amd64-8x16
+    runs-on: [nscloud-ubuntu-26.04-amd64-8x16-with-cache, nscloud-cache-tag-simee-linux]
     timeout-minutes: 5
     steps:
-      - run: grep PRETTY /etc/os-release; ldd --version | head -1
+      - run: grep PRETTY /etc/os-release; df -h /cache; sudo mkdir -p /cache/tmp; sudo chown "$(id -u):$(id -g)" /cache /cache/tmp; chmod 0700 /cache/tmp; ls -ld /cache/tmp
