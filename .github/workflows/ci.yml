@@ -1188,6 +1188,15 @@ jobs:
     needs: [runner-scope, mac-route]
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
+    # Two halves on two Macs at once (each step took its turn on one before, about 4.5 minutes):
+    # `crates` is the macOS crates' tests, the WHEP browser tests and the native lints; `apps` is
+    # the desktop workspace and the on-device iOS build. Each half's steps check `matrix.part`, and
+    # a half with nothing in scope is a few seconds of setup. One job name, so `ci-ok`, the plan and
+    # the routing see one `lint-test`; both halves take the route `mac-route` picked.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [crates, apps]
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1204,35 +1213,35 @@ jobs:
           phase: setup
       # A fresh runner's CoreSimulatorService can take longer than a test's 30 s to answer its
       # first connection (#110): start it now, in the background, so it is up by the tests.
-      - if: needs.runner-scope.outputs.lint == 'true' && runner.environment != 'self-hosted'
+      - if: matrix.part == 'crates' && needs.runner-scope.outputs.lint == 'true' && runner.environment != 'self-hosted'
         run: (xcrun simctl list devices > /dev/null 2>&1 &)
       - uses: ./.github/actions/rust-toolchain
-      - if: (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
+      - if: matrix.part == 'crates' && (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') && runner.environment != 'self-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           cache-bin: false
       # Prebuilt nextest runs the test binaries in parallel (doctests are disabled in this repo).
-      - if: needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true'
+      - if: matrix.part == 'crates' && (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true') || matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
       - name: Wait for the simulator service
-        if: needs.runner-scope.outputs.lint == 'true'
+        if: matrix.part == 'crates' && needs.runner-scope.outputs.lint == 'true'
         timeout-minutes: 5
         run: time xcrun simctl list devices > /dev/null
       # simee-rtc's MediaMTX tests (Apple's DTLS backend; post-merge-mediamtx.yml runs them on Linux):
       # the pinned, SHA-256-checked release, about a second. SIMEE_REQUIRE_MEDIAMTX below makes a
       # skipped MediaMTX test a failure.
       - name: MediaMTX
-        if: needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true'
+        if: matrix.part == 'crates' && (needs.runner-scope.outputs.lint == 'true' || needs.runner-scope.outputs.streaming_mac == 'true')
         run: |
           bin=$(scripts/mediamtx-fetch.sh "$RUNNER_TEMP/mediamtx")
           "$bin" --version
           echo "MEDIAMTX_BIN=$bin" >> "$GITHUB_ENV"
       - name: Test the crates with macOS-specific code
-        if: needs.runner-scope.outputs.lint == 'true'
+        if: matrix.part == 'crates' && needs.runner-scope.outputs.lint == 'true'
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           EVENT: ${{ github.event_name }}
@@ -1276,23 +1285,23 @@ jobs:
             fi
           fi
           cargo nextest run --locked --cargo-profile ci --hide-progress-bar "${threads[@]}" "${filter[@]}" "${packages[@]}"
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && matrix.part == 'crates' }}
         run: scripts/ci/flaky-report.sh
       # The Chromium WHEP playback tests (simee-whep-tests, #268) on VideoToolbox and CryptoKit:
       # the pinned Chrome for Testing (the `chrome` action) and a minute of video, for a change
       # that can reach what only the Mac runs of it (ci-scope.py's `streaming_mac`) and nightly. Not part of the list
       # above so another crate's flaky test can't stop them, nor they it.
-      - if: needs.runner-scope.outputs.streaming_mac == 'true'
+      - if: matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
-      - if: needs.runner-scope.outputs.streaming_mac == 'true'
+      - if: matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true'
         run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
           SIMEE_WHEP_ARTIFACTS: ${{ runner.temp }}/whep
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.streaming_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true' }}
         run: scripts/ci/flaky-report.sh
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.streaming_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whep-macos
@@ -1301,24 +1310,24 @@ jobs:
       # The native lints (the `macos-lint` action), about a minute: they run even when a test above
       # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
       # pull request's runs in `mac-cross-lint` on Linux.
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.lint == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'crates' && needs.runner-scope.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' && runner.environment != 'self-hosted' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop
           shared-key: desktop
           save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo clippy --locked --all-targets --profile ci -- -D warnings
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps --profile ci
       # nextest with the `ci` profile (desktop/.config/nextest.toml): a flaky test retries.
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: cd desktop && cargo nextest run --locked --profile ci --cargo-profile ci --hide-progress-bar
-      - if: ${{ !cancelled() && needs.runner-scope.outputs.desktop_mac == 'true' }}
+      - if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.desktop_mac == 'true' }}
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
       # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
       # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
@@ -1328,11 +1337,10 @@ jobs:
       # server exits after 10 idle minutes. A GitHub-hosted Mac starts cold, where Bazel is slower
       # than xcodebuild (docs/bazel.md "On-device iOS"), so it builds with xcodegen and xcodebuild.
       # scripts/xcode-env.sh picks the Xcode the other macOS steps use (an explicit DEVELOPER_DIR
-      # wins). A step of this job, not a job of its own, so a pull request still runs one macOS
-      # job; the Android half is the Linux `ondevice-android` job. post-merge-mac.yml keeps
+      # wins). A step of this job's `apps` half; the Android half is the Linux `ondevice-android` job. post-merge-mac.yml keeps
       # building with xcodebuild, which makes the .xctestrun simee reads.
       - name: On-device iOS build
-        if: ${{ !cancelled() && needs.runner-scope.outputs.ondevice == 'true' }}
+        if: ${{ !cancelled() && matrix.part == 'apps' && needs.runner-scope.outputs.ondevice == 'true' }}
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: |
