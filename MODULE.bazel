@@ -5,6 +5,14 @@ module(name = "simee")
 
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_rust", version = "0.75.0")
+# Every rustc action got the whole crate tree of every dependency with a build script as input:
+# bazel/rules_rust-build-script-data.patch keeps that to the crate's own build script (docs/bazel.md).
+single_version_override(
+    module_name = "rules_rust",
+    patch_strip = 1,
+    patches = ["//bazel:rules_rust-build-script-data.patch"],
+    version = "0.75.0",
+)
 bazel_dep(name = "toolchains_buildbuddy", version = "0.0.4")
 
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")

@@ -72,6 +72,13 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   whole runfiles tree is one directory. The one exception, `simee-whep-tests` (its `#[path]` module
   from `simee-rtc` includes `tests/mediamtx/mediamtx.yml`), is tagged `no-remote-exec` and builds
   on the client.
+- **rules_rust is patched** (`bazel/rules_rust-build-script-data.patch`, by `single_version_override`
+  in `MODULE.bazel`). crate_universe gives each third-party build script its crate's whole tree as
+  `data`, and rules_rust 0.75 added every transitive dependency's build script data to every rustc
+  action. `simee-api`'s compile had 5,695 inputs, 4,361 of them other crates' files (tests,
+  READMEs, licenses); with the patch it has 1,383. A crate's own build script data and every
+  dependency's `OUT_DIR` are still inputs. grotz materializes every input of every action
+  (tinkworks/grotz#33), so this is most of its input setup time for simee.
 - **Not the same as Cargo's profile.** Cargo's `[profile.dev]` settings (16 codegen units, line
   tables, opt-level 2 or 3 for a few hot dependencies) aren't carried over: Bazel builds
   `fastbuild` with rules_rust's defaults.
