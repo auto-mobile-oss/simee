@@ -59,7 +59,7 @@ every later AVD of that image from a clone of it (#226).
   CPU-s, lower in 3 of 3 pairs; on API 36 the change was within noise; [android.md](android.md#post-boot-tail-of-a-golden-clone-2720)). It costs the build about
   30 s, once per image. Without adb in the SDK
   the guest gets a fixed 120 s. It is then stopped: with adb, `adb shell reboot -p` (the guest
-  syncs, unmounts user data and powers off, emu exits when it does; if it hasn't within a minute
+  syncs, unmounts user data and powers off, emu exits when it does; if it hasn't within 2 minutes
   the console stops it instead), without adb emu's console `kill` (the stock text protocol with
   `~/.emulator_console_auth_token`: the VM is stopped as `adb emu kill` does, with no guest
   shutdown). The build says which ran. Only then are its simee disks (`userdata.img`,
