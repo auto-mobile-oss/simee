@@ -1497,7 +1497,7 @@ mod tests {
     /// docs/api.md's example budget and commands work as written (the CLI's are these calls).
     #[test]
     fn the_documented_example_runs() {
-        let doc = include_str!("../../../docs/api.md");
+        let doc = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/api.md")).expect("docs/api.md");
         let start = doc.find("```toml\n# perf-budget.toml").expect("the example budget") + "```toml\n".len();
         let budget = &doc[start..start + doc[start..].find("```").expect("its end")];
         assert!(doc.contains("simee perf check Pixel_9 --budget perf-budget.toml --baseline main --app com.example.app --last 60s"));

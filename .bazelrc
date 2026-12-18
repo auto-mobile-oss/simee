@@ -1,0 +1,25 @@
+# docs/bazel.md
+common --enable_bzlmod
+build --incompatible_strict_action_env
+# Build scripts and proc macros unoptimized, like Cargo: optimizing them doubles a clean build's CPU.
+build --host_compilation_mode=fastbuild
+test --test_output=errors
+
+# grotz (tinkworks/grotz): the remote cache and x86_64 Linux build machine. Its address and key go
+# in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
+build:cache --remote_timeout=10m
+
+# The same, with compiles and tests on grotz.
+build:rbe --config=cache
+build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
+build:rbe --jobs=16
+build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe --remote_download_minimal
+
+# The address, key and who is calling (never committed; laptop or ci):
+#   build:cache --remote_cache=grpcs://<app>.fly.dev
+#   build:cache --remote_header=x-grotz-key=<key>
+#   build:cache --remote_header=x-grotz-client=auto-mobile-oss/simee/<laptop|ci>
+#   build:rbe --remote_executor=grpcs://<app>.fly.dev
+try-import %workspace%/user.bazelrc

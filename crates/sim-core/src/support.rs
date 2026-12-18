@@ -488,7 +488,7 @@ mod tests {
         let rows: Vec<_> = FLOORS.iter().map(|f| (f.id, f.macos.map(|v| v.to_string()))).collect();
         let want = [("ios", None), ("audio_capture", Some("14.2")), ("android", Some("15")), ("granule_4k", Some("26"))];
         assert_eq!(rows, want.map(|(id, v)| (id, v.map(str::to_owned))));
-        let docs = include_str!("../../../docs/development.md");
+        let docs = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/development.md")).expect("docs/development.md");
         for f in FLOORS {
             assert!(docs.contains(&format!("`{}`", f.id)), "docs/development.md's support matrix lists `{}`", f.id);
         }

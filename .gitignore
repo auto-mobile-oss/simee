@@ -36,3 +36,8 @@ __pycache__/
 /ondevice/ios/build
 *.xcuserstate
 xcuserdata/
+
+# Bazel (docs/bazel.md): its output links, and grotz's address and key.
+/bazel-*
+/user.bazelrc
+/MODULE.bazel.lock

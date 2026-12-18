@@ -1717,3 +1717,10 @@ again.
 - **Turning it off.** Set `SIMEE_FLY_POOL_ENABLED` to `false`, and every job runs hosted again.
   To remove a runner, destroy its machine and volume (`flyctl machine destroy`, `flyctl volumes
   destroy`), then delete the runner under the repository's Settings, Actions, Runners.
+
+## Bazel pilot
+
+A Bazel build of `simee`, `simee-api` and the crates below them runs beside Cargo, with grotz as
+its remote cache and build machine, so the two can be compared. `scripts/bazel-gen.py` writes its
+BUILD files from Cargo's metadata; run it after a dependency or feature change. `.github/workflows/bazel.yml` runs it,
+and it isn't part of `ci-ok`. [docs/bazel.md](bazel.md) covers how to run it and what it covers.

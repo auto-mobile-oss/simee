@@ -580,7 +580,8 @@ pub(crate) mod tests {
     /// The bundle script's Info.plist template declares what the desktop can trigger a prompt for.
     #[test]
     fn app_bundle_template_has_the_usage_descriptions() {
-        let plist = include_str!("../../../assets/macos/Info.plist.in");
+        let plist = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/macos/Info.plist.in"))
+            .expect("assets/macos/Info.plist.in");
         for key in [CAMERA_USAGE_KEY, "NSMicrophoneUsageDescription"] {
             let at = plist.find(&format!("<key>{key}</key>")).unwrap_or_else(|| panic!("{key} missing"));
             let value = plist[at..].split("<string>").nth(1).and_then(|r| r.split("</string>").next()).unwrap_or("");
