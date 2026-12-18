@@ -69,6 +69,7 @@ jobs:
       contents: read
       actions: write
       issues: write
+      checks: read # ci-ok reads mek's checks (scripts/ci/mek-check.sh)
     secrets: inherit
     with:
       jobs: ${{ inputs.jobs || github.event.client_payload.jobs || 'all' }}
