@@ -486,7 +486,7 @@ pub fn spawn(backend: Arc<dyn Backend>, spec: Spec, pace: Pace, emit: Emit) -> W
         }
     });
     if let Err(e) = spawned {
-        eprintln!("simee mcp: cannot start a watcher thread: {e}");
+        sim_core::serve_log::warn("sim_mcp", &format!("simee mcp: cannot start a watcher thread: {e}"));
     }
     Watcher { shared }
 }

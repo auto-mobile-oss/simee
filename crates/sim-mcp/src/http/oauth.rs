@@ -384,7 +384,10 @@ impl Validator {
                 // (the old ones must not stay trusted). The file is read again on the next request
                 // until it is good, so a rewrite in progress costs a few 401s, not a restart.
                 if file.error.as_ref() != Some(&e) {
-                    eprintln!("simee mcp: {}: {e}; trusting no OAuth token until it is fixed", self.config.jwks.display());
+                    sim_core::serve_log::warn(
+                        "sim_mcp",
+                        &format!("simee mcp: {}: {e}; trusting no OAuth token until it is fixed", self.config.jwks.display()),
+                    );
                     file.error = Some(e);
                 }
                 file.keys.clear();

@@ -3332,7 +3332,7 @@ fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<D
             Ok(Defaults::Printed { out, err }) => return Ok((out, err)),
             Ok(Defaults::Stock(_)) | Err(DefaultsFailure::Untouched(_)) => {}
             Err(DefaultsFailure::Start(e)) => {
-                eprintln!("simee: {udid}'s defaults run as the stock tool: {e}");
+                sim_core::serve_log::warn("sim_api", &format!("simee: {udid}'s defaults run as the stock tool: {e}"));
                 let lasts = start_failure_lasts(&e);
                 let mut skipped = NO_DEFAULTS_HELPER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 skipped.push((set.map(str::to_owned), udid.clone(), std::time::Instant::now(), lasts));
@@ -3677,12 +3677,15 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
         return Ok(json!({"swept": 0, "killed": 0}));
     }
     if device.state() == DeviceState::Booted && !carplay_before_force(device) {
-        eprintln!(
-            "simee: forced shutdown of {} ({}): CarPlay's detach didn't answer within {} s (is its launchd_sim stopped?); \
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!(
+                "simee: forced shutdown of {} ({}): CarPlay's detach didn't answer within {} s (is its launchd_sim stopped?); \
              going on without it",
-            info.name,
-            info.udid,
-            sim_core::device_stuck::FORCE_BEFORE_SWEEP.as_secs()
+                info.name,
+                info.udid,
+                sim_core::device_stuck::FORCE_BEFORE_SWEEP.as_secs()
+            ),
         );
     }
     let root = sim_coresim::procs::launchd_sim(&info.udid);
@@ -3690,16 +3693,19 @@ fn force_shutdown(device: &Device) -> Result<Value, String> {
     let swept = forced.swept;
     if swept.swept > 0 {
         // A farm's log shows the forced stop happened, and how much of the tree it took.
-        eprintln!(
-            "simee: forced shutdown of {} ({}): stopped {} of the {} processes recorded from its launchd_sim's tree (pid {}) \
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!(
+                "simee: forced shutdown of {} ({}): stopped {} of the {} processes recorded from its launchd_sim's tree (pid {}) \
              still running after the service's shutdown, {} of them with SIGKILL after {} s",
-            info.name,
-            info.udid,
-            swept.swept,
-            swept.recorded,
-            root.unwrap_or_default(),
-            swept.killed,
-            sim_core::device_stuck::FORCE_TERM_GRACE.as_secs()
+                info.name,
+                info.udid,
+                swept.swept,
+                swept.recorded,
+                root.unwrap_or_default(),
+                swept.killed,
+                sim_core::device_stuck::FORCE_TERM_GRACE.as_secs()
+            ),
         );
     }
     if forced.shut_down {

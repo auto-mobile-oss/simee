@@ -70,19 +70,17 @@ jobs:
   # `mac` is `lint` narrowed for the Mac: a Rust file that compiles there but behaves as it does on
   # Linux (no cfg that differs, in no crate whose tests the Mac keeps whole, see `mac-filter`) is
   # linted by `mac-cross-lint` and tested by `linux`, so a change made only of those skips
-  # `lint-test`; `ci-ok` fails a skipped `lint-test` when `runner-scope` wanted it.
+  # `lint-test`; `ci-ok` fails a skipped job `runner-scope`'s plan wanted (scripts/ci/ci-plan.sh).
   # `tests` names the crates whose tests the change can reach, or `all`: `lint-test` runs those
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
-  # Pushes to main, the nightly run and manual runs run everything, but a push to main runs the
-  # macOS job only when its change reaches the Mac (`push_mac`, scripts/ci/push-mac-scope.sh: the
-  # same four scopes a pull request reads): macOS runners are the scarce ones.
+  # Pushes to main, the nightly run and manual runs run everything, except the macOS job: a push's
+  # runs in post-merge-mac.yml, out of this workflow's concurrency group (#4289).
   runner-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read # push-mac-scope.sh: the last successful push run of CI
     outputs:
       lint: ${{ steps.scope.outputs.lint }}
       mac: ${{ steps.scope.outputs.mac }}
@@ -96,8 +94,9 @@ jobs:
       windows: ${{ steps.windows.outputs.windows }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
-      push_mac: ${{ steps.push-mac.outputs.push_mac }}
       tests: ${{ steps.scope.outputs.tests }}
+      # What `ci-ok` expects of every job it needs (scripts/ci/ci-plan.sh, #4116).
+      plan: ${{ steps.plan.outputs.plan }}
       # The commit a dispatched run's `ref` (a branch, tag or commit) names: ci-setup takes only a full id.
       sha: ${{ steps.scope.outputs.sha }}
     steps:
@@ -114,9 +113,13 @@ jobs:
         env:
           CHANGED_FILE: ${{ runner.temp }}/changed.txt
         run: bash scripts/ci/job-scope.sh
-      # The Windows jobs' scope (scripts/ci/windows-scope.sh): docs, website, desktop and Markdown
-      # skip them. No change list (a push, the nightly run, a dispatch) runs them.
+      # The Windows test jobs' scope (scripts/ci/windows-scope.sh, #4219): a pull request runs them
+      # for a Windows-only file or the `ci:windows` label, since `windows-cross-lint` lints shared
+      # code for Windows on Linux; pushes to main, the nightly run and manual runs always run them.
       - id: windows
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WINDOWS_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
       # Wakes the Fly runners that stopped after 10 idle minutes, for the jobs that run there
       # (docs/development.md "Fly runners"). No secret: they stay as they are.
@@ -127,11 +130,13 @@ jobs:
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_RUNNERS_TOKEN }}
         run: if [ -n "$FLY_API_TOKEN" ]; then bash scripts/ci/fly-runners.sh start; else echo "no FLY_RUNNERS_TOKEN, so the Fly runners are not started"; fi
-      # A push to main runs `lint-test` only when the push's change reaches the Mac (scripts/ci/push-mac-scope.sh).
-      - id: push-mac
+      # What `ci-ok` expects of each job: a planned job that was skipped is red there.
+      - id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/push-mac-scope.sh
+          EVENT: ${{ github.event_name }}
+          DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
+          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }}
+        run: bash scripts/ci/ci-plan.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
   # script and docs linters (scripts/lint.sh, configs at the root: shellcheck and shfmt over the shell
@@ -165,11 +170,14 @@ jobs:
       - run: python3 -I -m unittest discover -s clients/python/tests
       - run: cargo fmt --all --check
       - run: rustfmt --check --edition 2024 desktop/src/main.rs
+      # tear/ is built by no pull request job (its models run nightly); these two are its checks here (#3778, #4064).
+      - run: rustfmt --check --edition 2024 tear/src/main.rs
       # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the
       # pull request check for them on every change, which `cargo xtask check` on Windows leaves to
       # this job (windows.yml).
       - run: cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null
       - run: cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
+      - run: cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: shfmt@3.14.1,typos@1.52.2
@@ -723,7 +731,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
             ~/.gradle/wrapper
           key: ondevice-gradle-${{ hashFiles('ondevice/android/**/*.gradle.kts', 'ondevice/android/gradle/libs.versions.toml', 'ondevice/android/gradle.properties', 'ondevice/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: ondevice-gradle-
@@ -747,12 +756,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
         if: steps.scope.outputs.run == 'true'
+      # What `~/.gradle/caches` holds, by size, so the next trim of the entry is measured (#1977).
+      - name: Size the Gradle caches
+        if: steps.scope.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        run: du -sm ~/.gradle/caches/* ~/.gradle/wrapper | sort -rn | sed 's/^/gradle cache (MB) /'
       - name: Save the Gradle cache
         if: steps.scope.outputs.run == 'true' && (steps.gradle-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/jars-*
             ~/.gradle/wrapper
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
@@ -817,7 +831,7 @@ jobs:
     needs: [runner-scope, checks, linux-lint, linux]
     # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
-    # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
+    # scope: on a pull request only Windows-only files or the `ci:windows` label (#4219).
     if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
@@ -869,7 +883,7 @@ jobs:
     needs: [runner-scope, checks, linux-lint, linux]
     # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
-    # scope is what windows.yml's `paths-ignore` was (docs, website, desktop, Markdown skip it).
+    # scope: on a pull request only Windows-only files or the `ci:windows` label (#4219).
     if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
     runs-on: windows-latest
     timeout-minutes: 30
@@ -926,7 +940,7 @@ jobs:
   # them); the lints are always the whole workspace's. It also builds, lints and tests the desktop
   # workspace on macOS for a change that can reach it. It is a pull request's only macOS job, so
   # a pull request takes one of the account's macOS slots; a push to main that reaches the Mac runs
-  # it too, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
+  # it in post-merge-mac.yml, on a hosted runner (only the nightly run and the owner's pull requests use the owner's
   # Mac), and the nightly run covers main with everything. It runs on the owner's Mac when the `mac-route`
   # job routed it there; the steps marked self-hosted ready that runner and clean up after the job
   # (the `self-hosted-mac` action), and those that assume a fresh VM (rust-cache, the simulator
@@ -1031,6 +1045,82 @@ jobs:
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
+  # The Windows build checked from Linux (#4219): the workspace's clippy for x86_64-pc-windows-msvc
+  # through cargo-xwin (it fetches the MSVC headers and libraries; no Visual Studio), so a Windows
+  # compile or lint break fails a Linux job on the pull request and the Windows runner only tests
+  # after the merge (`windows`). Same flags as AGENTS.md and scripts/check.sh. The cross target lives
+  # in this job's own toolchain entry, as in `mac-cross-lint`; the MSVC sysroot (1.1 GB unpacked) has a cache key of its own.
+  windows-cross-lint:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-cross-lint,'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        run: bash scripts/ci/job-scope.sh windows-cross-lint
+      - uses: tinkworks/ci-setup@2cf63fefe32874a7b1c99499f3962d1779cee784 # v0.3.4
+        id: setup
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
+          toolchain-prefix: toolchain-${{ runner.os }}-${{ runner.arch }}-wincross-
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-windows-cross-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true' && (steps.setup.outputs.toolchain != 'hit')
+        run: rustup target add x86_64-pc-windows-msvc
+      - if: steps.scope.outputs.run == 'true'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-xwin@0.25.0
+      # cc-rs looks for `llvm-ar` (blake3's C build script) and cargo-xwin for `clang-cl`; the
+      # runner has clang but not the unversioned LLVM tools. aws-lc-sys assembles with nasm.
+      - if: steps.scope.outputs.run == 'true'
+        run: scripts/ci/apt-install.sh llvm clang lld nasm
+        timeout-minutes: 10
+      # The MSVC sysroot cargo-xwin unpacks (1.1 GB; the download took 9 m 46 s on a runner, 80 s
+      # elsewhere), kept under a key of its own: it doesn't change with the lockfile, so the deps
+      # entry would save 1.1 GB per lockfile change. Saved after a miss by any run that isn't dispatched.
+      - id: xwin
+        if: steps.scope.outputs.run == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sysroot-0.25.0
+      - name: Workspace crates' mtimes
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target x86_64-pc-windows-msvc target
+        if: steps.scope.outputs.run == 'true'
+      - if: steps.scope.outputs.run == 'true'
+        run: >-
+          cargo xwin clippy --locked --workspace --no-default-features --all-targets
+          --target x86_64-pc-windows-msvc --profile ci -- -D warnings
+        env:
+          XWIN_ACCEPT_LICENSE: "1"
+      - if: steps.scope.outputs.run == 'true' && steps.xwin.outputs.cache-hit != 'true' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin
+          key: xwin-sysroot-0.25.0
+      - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
+        uses: ./.github/actions/ci-setup-save
+        with:
+          toolchain: ${{ steps.setup.outputs.toolchain }}
+          toolchain-key: ${{ steps.setup.outputs.toolchain-key }}
+          toolchain-path: ${{ steps.setup.outputs.toolchain-path }}
+          deps: ${{ steps.setup.outputs.deps }}
+          deps-key: ${{ steps.setup.outputs.deps-key }}
+          deps-path: ${{ steps.setup.outputs.deps-path }}
+
   # sim-core and sim-body for the website's target (#3918): a module that needs threads, files or OS
   # entropy and isn't gated off wasm broke only the post-merge Website build (#3901). `tests` names
   # the crates a change reaches (the changed ones and everything that builds from them), so this
@@ -1059,7 +1149,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && ((github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')) || (github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true'))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     timeout-minutes: 45
     permissions:
@@ -1315,7 +1405,7 @@ jobs:
   # the other workflows that save (the post-merge desktop workflows among them). `actions: write`
   # is this job's alone (and cache-prune.yml's), and it runs only on main's pushes.
   cache-usage:
-    needs: [linux, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, ondevice-android]
+    needs: [linux, linux-coverage, kvm-arm64-smoke, windows, mac-cross-lint, windows-cross-lint, ondevice-android]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1382,7 +1472,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, checks, lock-rules, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, checks, lock-rules, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1446,19 +1536,21 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
-      # A skipped `lint-test` passes only when `runner-scope` said no macOS job was needed: a push to
-      # main needs one only when `push_mac` says so, a dispatch runs the jobs it names, and any other event runs it when one of
-      # these four scopes is set.
+      # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
+      # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or
+      # missing, so a typo in a job's `if:` can't pass as green. The release and its checksum are pinned;
+      # a failed download or a plan it can't read fails this job.
       - env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-          MAC_RESULT: ${{ needs.lint-test.result }}
-          MAC_WANTED: ${{ github.event_name != 'push' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') || github.event_name == 'push' && needs.runner-scope.outputs.push_mac == 'true' }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_JSON: ${{ needs.runner-scope.outputs.plan }}
+          CI_VERDICT_VERSION: v0.4.3
+          CI_VERDICT_SHA256: 015bd6df4d63a185173693a54735a956e0881c05ee582c73b54a185570d916ff
         run: |
-          echo "$RESULTS"
-          if [ "$MAC_RESULT" = skipped ] && [ "$MAC_WANTED" = true ]; then
-            echo "::error::lint-test was skipped but ci-scope said the change reaches the Mac"
-            exit 1
-          fi
-          for r in $RESULTS; do
-            case $r in success | skipped) ;; *) exit 1 ;; esac
-          done
+          set -euo pipefail
+          tgz="$RUNNER_TEMP/ci-verdict.tar.gz"
+          curl -sSfL --retry 3 -o "$tgz" "https://github.com/kaeawc/ci-verdict/releases/download/$CI_VERDICT_VERSION/ci-verdict-x86_64-unknown-linux-musl-$CI_VERDICT_VERSION.tar.gz"
+          echo "$CI_VERDICT_SHA256  $tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/ci-verdict" && tar -xzf "$tgz" -C "$RUNNER_TEMP/ci-verdict"
+          printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
+          printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
+          "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"

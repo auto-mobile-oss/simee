@@ -146,6 +146,7 @@ mod mem_artifacts;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod memtools;
 mod methods;
+pub mod metrics;
 mod perf_query;
 #[cfg(test)]
 mod prefs_tests;
@@ -898,7 +899,7 @@ pub fn serve(path: &Path) -> std::io::Result<i32> {
             // Out of handles, say: keep serving, without spinning, and say so once.
             Err(e) => {
                 if !std::mem::replace(&mut said, true) {
-                    eprintln!("simee: accepting a connection failed ({e}); still serving");
+                    sim_core::serve_log::warn("sim_api", &format!("simee: accepting a connection failed ({e}); still serving"));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }

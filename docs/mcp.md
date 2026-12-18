@@ -44,6 +44,13 @@ What the server keeps on disk (its audit log, the HTTP token and a development c
 in simee's state directory: `$SIMEE_STATE_DIR`, else `~/Library/Application Support/simee` on macOS
 and `$XDG_STATE_HOME/simee` or `~/.local/state/simee` elsewhere. `SIMEE_MCP_AUDIT_DIR` moves only
 the audit log; `--audit-log PATH` comes before both ([mcp-safety.md](mcp-safety.md#the-audit-log)).
+Logs: `simee mcp` (and `simee serve`) take `--log-format text|json`, `--log-sink stderr|file|both`,
+`--log-level` (a level or `RUST_LOG`-style directives such as `warn,sim_mcp=debug`) and `--log-dir`,
+or `SIMEE_LOG_FORMAT`, `SIMEE_LOG_SINK`, `SIMEE_LOG_LEVEL` and `SIMEE_LOG_DIR`. The default is the
+text on stderr it always was. With `json`, every line on stderr is one object with `time`, `level`,
+`target` and `message`. Nothing is ever logged to stdout. The file is `simee-mcp.log` in the log
+directory (default `<state dir>/serve`).
+
 A test or smoke run sets `SIMEE_STATE_DIR` (or `SIMEE_MCP_AUDIT_DIR`, or passes `--no-audit-log`) so
 its calls stay out of the user's own log.
 

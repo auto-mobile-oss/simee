@@ -19,6 +19,7 @@ fi
 cd "$runner"
 cat >.env <<ENV
 HOME=$work/home
+TMPDIR=$work/tmp
 PATH=$work/home/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 SIMEE_FLY_RUNNER=1
 ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/simee/job-started.sh

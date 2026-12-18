@@ -32,6 +32,7 @@ decide() {
     ondevice-android) is ondevice && echo true || echo false ;;
     kvm-arm64-smoke) is arm64 && echo true || echo false ;;
     mac-cross-lint) { is lint || is desktop; } && echo true || echo false ;;
+    windows-cross-lint) is lint && echo true || echo false ;;
     wasm) { reaches simee-core || reaches simee-body; } && echo true || echo false ;;
     *)
       echo "job-scope: unknown job '$job': running it" >&2

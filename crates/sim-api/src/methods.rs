@@ -1340,12 +1340,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "session_open",
-        "requirements, ttl_s?, provider?, mcp?",
+        "requirements, ttl_s?, provider?, mcp?, artifacts?",
         "Open a broker session (#3434, docs/design/session-broker.md \"Session\"): match a device to `requirements` {platform, form_factor?, sub_platform?, hardware?, os?, apps?, state?} and take its \
          lease (owner `session:<id>`, `ttl_s`: 1-3600, default 3600). A booted device nobody holds is a `reuse`; a shut-down one is booted (a `create`) when the host's `farm_status` verdict admits it. A second \
          open of one requirement gets the next device. Refused with a retryable code and `retry_after_ms` when every match is held (`device_cap`), or the host is on `hold` (`host_hold`) or `backoff` \
          (`host_backoff`); `unsupported_hardware` when no device matches and `invalid_requirement` for a malformed one. Returns session, device, platform, owner, admission, lease {owner, expires_at_ms} \
-         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file, expires_at_ms}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that `session_close` or the lease's end revokes. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
+         and the receipt (`sim_core::broker::receipt`). AutoMobile's `SessionDeviceRequirement` (`schemaVersion: 1`) is accepted too. `provider` leases a hosted Android device (#4122) named in `<state dir>/broker/providers.json`: reserve, `adb connect`, lease its address; `devices` marks it `remote`, `session_close` releases it. Off unless configured. `artifacts` {dir, capture?: crashes|logs|recording} (#4283) names an absolute folder, created at open; `session_close` writes `manifest.json` there (`{version, session, device, opened_at, closed_at, files: [{path, kind, mime, device, started_at, bytes, sha256}], incidents}`, paths relative to `dir`, symlinks never followed) and returns its path under `artifacts`. Not yet: calls don't default their `path` into `dir`, `capture` is recorded but starts nothing, and `incidents` is empty. `mcp` {toolsets?, tools_disabled?} (#4282, only through `simee mcp --http`, which has the listener) also returns `mcp` {url, token_file, expires_at_ms}: a bearer token in the 0600 file that can use the MCP endpoint on this session's device only (a call without `device` goes to it; no `create`, `delete`, `pool_*`, `farm_*`, `session_*` or other fleet tool; only the toolsets asked for), and that `session_close` or the lease's end revokes. Any other front refuses `mcp`. The session is stored in `<state dir>/broker/sessions.jsonl`; a restart reattaches a live device and fails a session whose device is gone. \
          Not yet: `apps` and `state` are recorded, not installed or restored; no device is created for a requirement nothing matches; `admission: wait` queues nothing. Android and iOS",
     ),
     (
@@ -4165,12 +4165,18 @@ fn form_factor_rows() -> &'static [(FormFactor, Platform, Value)] {
 /// Dispatches one method. `boot`, `boot_many`, `create` and `clone` go through admission first.
 /// For a caller that watches (MCP), the long methods report their steps and stop at their next
 /// safe point when canceled (#297). With `SIMEE_CALL_TRACE` set, each call is traced
-/// (`call_trace`).
+/// (`call_trace`); with the metrics endpoint on, each is counted (`metrics`).
 pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
-    let Some(trace) = crate::call_trace::path() else { return call_untraced(s, method, p) };
+    let trace = crate::call_trace::path();
+    if trace.is_none() && !crate::metrics::enabled() {
+        return call_untraced(s, method, p);
+    }
     let started = std::time::Instant::now();
     let result = call_untraced(s, method, p);
-    crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
+    if let Some(trace) = trace {
+        crate::call_trace::append(&trace, &crate::call_trace::line(method, p, started.elapsed(), &result));
+    }
+    crate::metrics::record_call(method, started.elapsed(), &result);
     result
 }
 
@@ -4325,7 +4331,7 @@ fn remember_home(s: &mut Session, method: &str, made: &Value, set: &Result<Optio
 /// Says on stderr that a home could not be recorded, so the inventory's missing home has a cause.
 fn note_unrecorded(r: std::io::Result<()>) {
     if let Some(m) = unrecorded_message(&r) {
-        eprintln!("{m}");
+        sim_core::serve_log::warn("sim_api", &m);
     }
 }
 
@@ -4615,7 +4621,7 @@ fn progress(method: &str, step: &Step) {
     if step.started == 0 {
         let line =
             format!("{method}: {} waiting at {} s, admission {}: {}", step.waiting, step.at_s, verdict_name(step.verdict), step.reason);
-        eprintln!("simee: {line}");
+        sim_core::serve_log::info("sim_api", &format!("simee: {line}"));
         call_progress(&line);
     }
 }

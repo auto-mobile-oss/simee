@@ -13,6 +13,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `generic_cli.rs` (#4204: every API method without a subcommand of its own, by its hyphenated name with its parameters as typed flags; `simee <method> --help`; a test names the methods no CLI name reaches)
 - `license_cli.rs` (the Android SDK license, #3029: a `needs_license` reply is shown, asked once on a terminal and repeated with `accept_android_sdk_license`, or refused naming `--accept-android-sdk-license`; `--yes` accepts no license)
 - `mcp_install.rs` (`simee mcp install <client>` and `simee mcp config <client>`: the stdio entry merged into (or printed for) each client's config file)
+- `log_cli.rs` (`--log-format`, `--log-sink`, `--log-level` and `--log-dir` of `simee serve` and `simee mcp`, #4242: resolved with `SIMEE_LOG_*` and installed as the process logger)
 - `mcp_safety.rs` (`simee mcp`'s safety flags that become a `Policy` and an audit log, and `simee mcp-audit` reading it back (docs/mcp-safety.md))
 - `memory_cli.rs` (`simee memory-watch`, #3085: `memory_sample` on a fixed interval, one JSON line per sample with each simulator's footprint now and its peak so far, until `--count` or Ctrl+C)
 - `namespace.rs` (`SIMEE_NAMESPACE` / `--namespace`, #4243: reads the name from the flags or environment, claims the namespace's console-port block as a file, runs the command again with the derived environment, and the shared-server guard; the derivation is `sim-core`'s `namespace.rs`)

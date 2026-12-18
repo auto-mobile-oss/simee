@@ -224,6 +224,10 @@ left in `windows.yml`). This is the first step of
 only (iOS stays on macOS), and a device can't boot there yet, so everything that needs one is
 compiled to a clear "not on Windows yet" answer instead of being left out of the build.
 
+CI checks it before the merge from Linux (`windows-cross-lint`, the command below), and the
+`windows` jobs run its tests on every push to main, nightly, by hand and on a pull request that
+touches a Windows-only file or carries the `ci:windows` label (#4219).
+
 Check it from any host, without Windows: `rustup target add x86_64-pc-windows-msvc`, then
 `cargo install cargo-xwin` (it fetches the MSVC headers and libraries; no Visual Studio) and
 `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
@@ -1136,13 +1140,20 @@ On a pull request (and a merge queue group) the jobs are `runner-scope`, `mac-ro
 `linux-tls-off`, `linux-coverage`, `kvm-arm64-smoke`, `windows`, `windows-openh264`, `mac-cross-lint`,
 `ondevice-android`, the macOS `lint-test` and `ci-ok`,
 each when its scope says so, plus the path-filtered workflows that still run on pull requests
-(the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #4318 moves them in). `windows` and
-`windows-openh264` start only after `checks` and `linux` pass (a failed core never starts a
-Windows runner), and `plan`'s `windows` scope (`scripts/ci/windows-scope.sh`) skips them for a change
-of only `docs/`, `website/`, `desktop/` and Markdown, as `windows.yml`'s `paths-ignore` did. `ci-ok`
-waits for both. The jobs listed in "What runs after a merge" below run only on main.
+(the other `windows-*.yml`, `adb-arm64.yml`, `website-media.yml`: #4318 moves them in), and
+`windows-cross-lint`, which runs when `lint` does. The Windows build is linted before the merge
+and tested after it (#4219): `windows-cross-lint` runs the workspace clippy for
+`x86_64-pc-windows-msvc` on Linux (`cargo xwin clippy`, the command in "Windows"), so a change that
+breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `windows` and
+`windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
+Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it) or
+the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
+on the next push or "Re-run all jobs"), and then only after `checks` and `linux` pass (a failed core
+never starts a Windows runner). Every push to main (coalesced like the rest of `ci.yml`), the nightly
+run and a manual run start them whatever changed. `ci-ok` waits for both when they start.
+The jobs listed in "What runs after a merge" below run only on main.
 
-**One workflow per pull request (#2789).** `windows` and `windows-openh264` were `windows.yml`'s
+**One workflow per pull request (#2789), then Windows tests off the pull request path (#4219).** `windows` and `windows-openh264` were `windows.yml`'s
 pull request jobs: a second workflow, path-filtered on its own, that started beside `ci.yml` and used
 hosted Windows runners even when `ci.yml`'s core failed. They are `ci.yml` jobs now, `needs: [plan,
 checks, linux]`, so a pull request that fails the format checks or `linux` never starts one (the
@@ -1161,7 +1172,8 @@ After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 4
 so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
 (the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
 pull requests that never started a Windows runner because the core failed) are recorded here once
-about 30 runs of the new workflow exist; tracked in #4318.
+about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
+shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
@@ -1178,11 +1190,18 @@ Chrome scripts and the lockfile; the Linux `mediamtx` job, which followed the wi
 now runs after every merge (`post-merge-mediamtx.yml`).
 The desktop's tests run under nextest with the `ci` profile (`desktop/.config/nextest.toml`, its
 own workspace's file), so a flaky test retries once instead of failing the job.
-A push to main runs `lint-test` too when its change reaches the Mac (`plan`'s `push_mac`,
-`scripts/ci/push-mac-scope.sh`: the same four scopes a pull request reads, computed against the last
-successful push run of CI, so a merge whose run a newer push replaced or cancelled is still diffed;
-anything it can't read runs the job). It runs on a hosted `macos-26`, never the
-owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly. The
+A push to main runs the macOS `lint-test` in its own workflow, `post-merge-mac.yml` (#4289), not in
+`ci.yml`: on a cold hosted `macos-26` it took up to 45 minutes, and in CI's concurrency group it held
+main's Linux verdict (6-10 minutes) behind it for 80+. Its group never cancels, so a burst of merges
+coalesces into one pending run, and `ci-ok` on main reports the Linux jobs alone. Its `scope` job
+(`scripts/ci/push-mac-scope.sh`) diffs from the head of the workflow's last successful run, so a
+merge whose run was replaced is still covered, and scopes the run like a pull request: the four Mac
+scopes, the crates the range reaches (`tests`) and `ci-scope.py mac-filter`'s selection of their tests;
+anything it can't read runs everything. It runs on a hosted `macos-26`, never the
+owner's Macs, so a red macOS test lands in a run on main instead of waiting for the nightly, and it
+saves the `macos` and `desktop` rust-cache entries. Times of the cold and warm run: not yet measured
+(`docs/benchmarks-pending.md`); the done-when targets are under 20 minutes warm and a main `ci-ok`
+median under 12 minutes. The
 nightly run (`schedule`, 09:23 UTC) is the full
 safety net: `lint-test` with every test, the desktop and WHEP steps and rustdoc, no selection,
 routed to the self-hosted `simee-mac` pool (idle then; hosted `macos-26` only when no runner is
@@ -1214,9 +1233,9 @@ macOS-only crates, a dispatch point such as `simee-api`, a crate listed only thr
 other path that reaches `lint` reaches `mac`: a non-Rust file of a crate, a `Cargo.toml`, the lockfile,
 `.cargo/`, the toolchain, an `include_str!`, a script a job runs, `ci.yml` itself, and a file no module
 tree knows. A change made only of the other Rust files skips `lint-test`: the Linux `mac-cross-lint` job
-compiles and lints it for macOS, and the `linux` job tests it. A push to main runs the macOS job only when `push_mac` says its change reaches the Mac, and the
+compiles and lints it for macOS, and the `linux` job tests it. A push to main runs it in `post-merge-mac.yml` (above), and the
 nightly run scopes everything, so it still runs the full macOS suite. `ci-ok` fails a skipped `lint-test`
-when `plan` wanted it (`MAC_WANTED`: the same four scopes, or `push_mac` on a push), so a skip passes only when
+when `plan` wanted it (`MAC_WANTED`: the same four scopes; a push never wants it here), so a skip passes only when
 `ci-scope.py` said skip; `scripts/test-ci-scope.sh` pins both wirings.
 
 The rule was replayed over the 100 pull requests merged on 2026-12-09 (00:37 to 16:31 UTC; each squash
@@ -1286,6 +1305,7 @@ that failed on fewer than 5 % of pull request runs and can't be split into short
 | Workflow | Job | Pull request record | Runs on |
 |---|---|---|---|
 | `post-merge-mediamtx.yml` | `mediamtx` (simee-rtc against MediaMTX, the Chromium WHEP tests) | 0 of 131 failed, 2-3 min | push to main, nightly |
+| `post-merge-mac.yml` | `lint-test` (macOS tests, lints, desktop and on-device build, scoped to the pushed range) | new (#4289), hosted `macos-26` | push to main |
 | `post-merge-kvm-x86.yml` | `kvm-x86` (the KVM notify-cost benchmark) | 0 of 65, under a minute | push to main, nightly |
 | `mcp-conformance.yml` | `conformance` (the `linux` job runs the same test on a pull request) | 0 of 131, 1-2 min | push to main |
 | `software-mode.yml` | `boot (kvm)`, `boot (tcg)` | KVM 0 of 124, 7-8 min; TCG 1 of 133, 5-6 min | push to main that reaches its build (`paths`) |
@@ -1421,7 +1441,7 @@ dependencies (#1768). The rules:
   entry beside the old one; a toolchain or Chrome pin change does the same to the
   rust-toolchain action's `rustup-*` and the chrome action's `chrome-*` entries (macOS only: Linux downloads Chrome every time and
   `emu-release` builds cold, #1977). So does a change
-  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`, 3.3 GB), to the Windows system
+  to the on-device Gradle cache's key (`ondevice-gradle-<hash>`; 3.3 GB when it held all of `~/.gradle/caches`, now only `modules-2`, `jars-*` and the wrapper, sized by the job's "Size the Gradle caches" step), to the Windows system
   image's (`windows-sysimg-android-<api>-<tag>-<abi>-v<N>`, 1.8 GB) and to QEMU's
   (`qemu-<version>-<arch>-<OS>-v<N>`).
   `scripts/ci/cache-prune.sh` deletes the older ones (#1977): per family (`scripts/ci/cache-prefix.jq`:
@@ -1480,9 +1500,14 @@ dependencies (#1768). The rules:
   either script a saved `GITHUB_REPOSITORY=auto-mobile-oss/simee scripts/ci/cache-list.sh` answer to see
   what it would count or delete without deleting.
 
+Where the 10 GB goes (2026-12-17, `gh cache list`, 12.0 GB in 18 entries before #1977's trim): the
+Gradle entry 3.3 GB; desktop entries (Windows 1.39, Linux x86_64 1.18, Linux arm64 1.18,
+demo-render Linux 1.04); `deps-*` 0.74 and 0.58. Only the Linux x86_64 desktop entry is saved now; the
+arm64 leg builds cold and `demo-render.yml` restores the x86_64 entry without saving its own.
+
 ## Self-hosted macOS runners
 
-A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted; the nightly run adds
+A pull request runs one macOS job, `lint-test` (a push to main that reaches the Mac runs it hosted in `post-merge-mac.yml`; the nightly run adds
 `lint-intel` and `emu-release`, always hosted). It can run on the owner's Mac instead of GitHub's
 hosted `macos-26`, to share the work between the account's hosted macOS slots and that machine.
 The Mac's runners are `simee-mac-1` and `simee-mac-2` (labels `self-hosted, macOS, ARM64,
@@ -1671,8 +1696,9 @@ again.
 - **The machines.** The `simee-runners` app (in `iad`, beside grotz) has 4 `performance-8x`
   machines with a 150 GB volume each. The image is `ci/fly-runner/`: Ubuntu 24.04, the Actions
   runner (pinned by version and SHA-256), rustup, mold, nasm, ffmpeg, clang and build-essential. Jobs
-  run as the `runner` user (uid 1001, passwordless sudo), as on GitHub's hosted runners, because
-  tests that check file permissions pass as root.
+  run as the `runner` user (uid 1001, passwordless sudo), as on GitHub's hosted runners, with
+  `TMPDIR` on the volume (`/work/tmp`, emptied before each job): the machine's root is an 8 GB
+  overlay, where `simee-api-tooling`'s storage dedupe tests find no candidate files.
 - **Idle stops and starts.** A machine stops itself after 10 minutes with no job
   (`ci/fly-runner/runner.sh`), and Fly bills a stopped machine only for its volume.
   `runner-scope` starts the stopped machines through the Machines API on every pull request run,
