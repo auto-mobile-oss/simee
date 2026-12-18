@@ -75,6 +75,10 @@ for both is to match the stock tools exactly and then exceed them.
   `ErrorKind::Unsupported` and says what is missing, and a test that needs a Unix socket,
   `/bin/sh` or a hypervisor is gated `#[cfg(unix)]`, never dropped. Check a change from any host
   with `cargo xwin clippy --workspace --no-default-features --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+- Code whose inputs a guest or a peer controls and that can be pure (ring and index arithmetic,
+  bounds, parsers' length math) goes in a dependency-free crate Aeneas translates, and `verify/`
+  proves it does not panic and does what its doc says (docs/verification.md, which ranks the next
+  targets). A change to such a crate runs `scripts/verify.sh --regen` and fixes the proofs it breaks.
 - Doctests are disabled; don't rely on them for coverage.
 - `desktop/` and `website/` are separate workspaces (Rune is a large git dependency). Bump the Rune
   `rev` and every `[patch.crates-io]` entry together in both, and commit both `Cargo.lock` files.
@@ -190,6 +194,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `crates/sim-hostclock`: `mono_ns()`, the host's raw monotonic clock; modules in [crates/sim-hostclock/MAP.md](crates/sim-hostclock/MAP.md).
 - `crates/emu-sparse`: hole punching and zero-run compaction for sparse images; modules in [crates/emu-sparse/MAP.md](crates/emu-sparse/MAP.md).
 - `crates/emu-gfxstream`: `stream_renderer_*` FFI to the gfxstream renderer; modules in [crates/emu-gfxstream/MAP.md](crates/emu-gfxstream/MAP.md).
+- `crates/emu-virtq`: the split virtqueue's guest-controlled arithmetic (ring addresses, the event-idx rule, the bounded descriptor-chain walk), no dependencies, proved in Lean with Aeneas (`verify/`, docs/verification.md); `emu-vmm`'s `virtio::queue` calls it; modules in [crates/emu-virtq/MAP.md](crates/emu-virtq/MAP.md).
 - `crates/emu-fdt`: the flattened device tree writer; modules in [crates/emu-fdt/MAP.md](crates/emu-fdt/MAP.md).
 - `crates/emu-ext4`: the ext4 formatter, reader and editor, an EROFS editor, and the device tree writer; modules in [crates/emu-ext4/MAP.md](crates/emu-ext4/MAP.md).
 - `crates/sim-winpipe`: Windows only: the `unsafe` behind the pipe transport and Job Objects; modules in [crates/sim-winpipe/MAP.md](crates/sim-winpipe/MAP.md).
@@ -207,6 +212,7 @@ baseline lists those that predate it and only shrinks). A new crate gets a `MAP.
 - `desktop`: the Rune desktop app, one window for both platforms (separate workspace); modules in [desktop/MAP.md](desktop/MAP.md).
 - `tear`: Tear model tests (seeded action sequences, shrunk counterexamples, replay tokens) against real simee code: locks, queues, the mutation journal, protocol state machines and decoders (separate workspace; run with `scripts/tear.sh test`, never a bare `tear test`, which can run a stale binary; nightly in CI, not on pull requests; [docs/tear.md](docs/tear.md)); modules in [tear/MAP.md](tear/MAP.md).
 - `website`: the public site, a Rune app in web document mode (separate workspace); modules in [website/MAP.md](website/MAP.md).
+- `verify`: the Aeneas proofs: Lean models Aeneas generates from the verified crates (`<Module>/Code/`, never edited by hand) and the theorems about them; `scripts/verify.sh` regenerates and checks them (separate Lean project; [docs/verification.md](docs/verification.md)).
 - `xtask`: `cargo xtask check`: `scripts/check.sh`'s steps as a Rust program; modules in [xtask/MAP.md](xtask/MAP.md).
 - `scripts`: build, check, bench and harness scripts; modules in [scripts/MAP.md](scripts/MAP.md).
 - `docs/research/` — `network-shaping.md`, `audio-camera.md` (its microphone sample app in `mic-input/`), `swiftui-updates.md` (counting SwiftUI body evaluations; its sample app in `swiftui-updates/`), `ios-app-frames.md` (iOS `frame_stats` from Core Animation commit signposts; its janky test app in `ios-app-frames/`), `universal-links.md` (how swcd keeps iOS universal-link associations, and the override `app_links` writes; its sample app in `universal-links/`); `icon-lift.md` (home-screen icon drags, XCUITest against simee; its UI tests in `icon-lift/`); `ios-screen-identity.md` (which iOS screen is showing in any language: each signal measured, the winners; its fixture apps in `ios-screen-identity/`); `docs/automobile-tool-matrix.md`.

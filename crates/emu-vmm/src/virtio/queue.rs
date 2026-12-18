@@ -2,10 +2,8 @@
 use std::sync::atomic::{Ordering, fence};
 
 use emu_hvf::GuestRam;
-
-pub const DESC_F_NEXT: u16 = 1;
-pub const DESC_F_WRITE: u16 = 2;
-pub const DESC_F_INDIRECT: u16 = 4;
+pub use emu_virtq::{DESC_F_INDIRECT, DESC_F_NEXT, DESC_F_WRITE};
+use emu_virtq::{Walk, WalkError};
 
 /// Driver-configured queue addresses and size (from the transport registers).
 #[derive(Clone, Copy, Debug, Default)]
@@ -122,6 +120,15 @@ impl std::fmt::Display for QueueError {
 
 impl std::error::Error for QueueError {}
 
+impl From<WalkError> for QueueError {
+    fn from(e: WalkError) -> QueueError {
+        match e {
+            WalkError::BadIndex(i) => QueueError::BadIndex(i),
+            WalkError::LoopOrTooLong => QueueError::LoopOrTooLong,
+        }
+    }
+}
+
 /// Device side of one split virtqueue.
 pub struct Queue {
     cfg: QueueConfig,
@@ -162,7 +169,7 @@ impl Queue {
     }
 
     fn read_desc(&self, mem: &GuestRam, table: u64, idx: u16) -> Result<(u64, u32, u16, u16), QueueError> {
-        let base = table.checked_add(u64::from(idx) * 16).ok_or(QueueError::BadAddress(table))?;
+        let base = emu_virtq::desc_addr(table, idx).ok_or(QueueError::BadAddress(table))?;
         let mut b = [0u8; 16];
         mem.read(base, &mut b).map_err(|_| QueueError::BadAddress(base))?;
         let addr = u64::from_le_bytes(b[0..8].try_into().unwrap_or_default());
@@ -200,41 +207,32 @@ impl Queue {
         // Read ring entries and descriptors only after observing the index (pairs with the
         // driver's write barrier before it bumps avail.idx).
         fence(Ordering::Acquire);
-        let slot = self.cfg.avail.checked_add(4 + u64::from(self.next_avail % size) * 2).ok_or(QueueError::BadAddress(self.cfg.avail))?;
+        let slot = emu_virtq::avail_slot(self.cfg.avail, self.next_avail, size).ok_or(QueueError::BadAddress(self.cfg.avail))?;
         let head = mem.read_u16(slot).map_err(|_| QueueError::BadAddress(slot))?;
         self.next_avail = self.next_avail.wrapping_add(1);
-        if head >= size {
-            return Err(QueueError::BadIndex(head));
-        }
         chain.head = head;
 
-        let mut idx = head;
-        let mut budget = u32::from(size);
+        // The walk keeps every index below `size` and stops a loop after `size` descriptors
+        // (proved in verify/, docs/verification.md).
+        let mut walk = Walk::new(head, size)?;
         loop {
-            if budget == 0 {
-                return Err(QueueError::LoopOrTooLong);
-            }
-            budget -= 1;
-            if idx >= size {
-                return Err(QueueError::BadIndex(idx));
-            }
+            let idx = walk.next_index()?;
             let (addr, len, flags, next) = self.read_desc(mem, self.cfg.desc, idx)?;
             if flags & DESC_F_INDIRECT != 0 {
                 self.read_indirect(mem, addr, len, chain)?;
                 break;
             }
             chain.descs.push(Desc { addr, len, write: flags & DESC_F_WRITE != 0 });
-            if flags & DESC_F_NEXT == 0 {
+            if !walk.follow(flags, next)? {
                 break;
             }
-            idx = next;
         }
         if self.event_idx && !self.quiet {
             // Ask to be notified when the driver publishes the entry after this one, and order
             // that store before the next pop reads avail.idx (pairs with the driver's barrier
             // between bumping avail.idx and reading avail_event): otherwise both sides can miss
             // the other's store and the driver never kicks for work the device never sees.
-            if let Some(avail_event) = self.cfg.used.checked_add(4 + u64::from(size) * 8) {
+            if let Some(avail_event) = emu_virtq::avail_event_addr(self.cfg.used, size) {
                 let _ = mem.write_u16(avail_event, self.next_avail);
             }
             fence(Ordering::SeqCst);
@@ -245,17 +243,17 @@ impl Queue {
     /// Follows an indirect table: copied out of the guest in one read, then walked from entry 0.
     fn read_indirect(&mut self, mem: &GuestRam, table: u64, len: u32, chain: &mut Chain) -> Result<(), QueueError> {
         let n = len / 16;
-        if n == 0 || n > 0xffff {
+        let Ok(n) = u16::try_from(n) else { return Err(QueueError::LoopOrTooLong) };
+        if n == 0 {
             return Err(QueueError::LoopOrTooLong);
         }
         self.indirect.clear();
-        mem.read_append(table, n as usize * 16, &mut self.indirect).map_err(|_| QueueError::BadAddress(table))?;
-        let mut idx = 0u32;
-        for _ in 0..n {
-            if idx >= n {
-                return Err(QueueError::BadIndex(idx as u16));
-            }
-            let b = &self.indirect[idx as usize * 16..idx as usize * 16 + 16];
+        mem.read_append(table, usize::from(n) * 16, &mut self.indirect).map_err(|_| QueueError::BadAddress(table))?;
+        // The same walk as the descriptor table's, over the table's `n` entries from entry 0.
+        let mut walk = Walk::new(0, n)?;
+        loop {
+            let idx = usize::from(walk.next_index()?);
+            let b = &self.indirect[idx * 16..idx * 16 + 16];
             let addr = u64::from_le_bytes(b[0..8].try_into().unwrap_or_default());
             let len = u32::from_le_bytes(b[8..12].try_into().unwrap_or_default());
             let flags = u16::from_le_bytes([b[12], b[13]]);
@@ -263,12 +261,10 @@ impl Queue {
                 return Err(QueueError::NestedIndirect);
             }
             chain.descs.push(Desc { addr, len, write: flags & DESC_F_WRITE != 0 });
-            if flags & DESC_F_NEXT == 0 {
+            if !walk.follow(flags, u16::from_le_bytes([b[14], b[15]]))? {
                 return Ok(());
             }
-            idx = u32::from(u16::from_le_bytes([b[14], b[15]]));
         }
-        Err(QueueError::LoopOrTooLong)
     }
 
     /// Stops asking the driver for notifications while the device drains the queue (QEMU's
@@ -291,7 +287,7 @@ impl Queue {
     pub fn enable_notify(&mut self, mem: &GuestRam) -> bool {
         self.quiet = false;
         if self.event_idx {
-            if let Some(at) = self.cfg.used.checked_add(4 + u64::from(self.cfg.size) * 8) {
+            if let Some(at) = emu_virtq::avail_event_addr(self.cfg.used, self.cfg.size) {
                 let _ = mem.write_u16(at, self.next_avail);
             }
         } else {
@@ -333,8 +329,8 @@ impl Queue {
 
     /// Returns a chain to the driver with `len` bytes written into its buffers.
     pub fn add_used(&mut self, mem: &GuestRam, head: u16, len: u32) -> Result<(), QueueError> {
-        let size = self.cfg.size;
-        let elem = self.cfg.used.checked_add(4 + u64::from(self.next_used % size) * 8).ok_or(QueueError::BadAddress(self.cfg.used))?;
+        // `None` for a size of 0 too, which used to divide by zero here.
+        let elem = emu_virtq::used_elem(self.cfg.used, self.next_used, self.cfg.size).ok_or(QueueError::BadAddress(self.cfg.used))?;
         let mut b = [0u8; 8];
         b[..4].copy_from_slice(&u32::from(head).to_le_bytes());
         b[4..].copy_from_slice(&len.to_le_bytes());
@@ -355,12 +351,13 @@ impl Queue {
             let flags = mem.read_u16(self.cfg.avail).unwrap_or(0);
             return flags & 1 == 0; // VIRTQ_AVAIL_F_NO_INTERRUPT
         }
-        let used_event = self.cfg.avail.checked_add(4 + u64::from(self.cfg.size) * 2).and_then(|at| mem.read_u16(at).ok()).unwrap_or(0);
+        let used_event = emu_virtq::used_event_addr(self.cfg.avail, self.cfg.size).and_then(|at| mem.read_u16(at).ok()).unwrap_or(0);
         let old = self.signaled_used.replace(new);
         match old {
             None => true,
-            // vring_need_event(): notify if used_event lies in (old, new].
-            Some(old) => new.wrapping_sub(used_event).wrapping_sub(1) < new.wrapping_sub(old),
+            // vring_need_event(): notify once used.idx moved past used_event, which lies in
+            // [old, new) (proved in verify/).
+            Some(old) => emu_virtq::need_event(used_event, new, old),
         }
     }
 }

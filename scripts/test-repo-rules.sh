@@ -11,7 +11,7 @@ esac
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
 # The files the rules read, as they are now (tracked and new), in a repository of its own: repo-rules reads git's file list.
-(cd "$here" && git ls-files -z --cached --others --exclude-standard -- "*.rs" "*Cargo.toml" ".github/workflows/*.yml" scripts/cloud-env-setup.sh rust-toolchain.toml repo-rules.toml | tar --null -T - -cf -) | tar -xf - -C "$root"
+(cd "$here" && git ls-files -z --cached --others --exclude-standard -- "*.rs" "*Cargo.toml" ".github/workflows/*.yml" scripts/cloud-env-setup.sh rust-toolchain.toml repo-rules.toml verify/aeneas-release verify/lakefile.lean | tar --null -T - -cf -) | tar -xf - -C "$root"
 git -C "$root" init -q
 git -C "$root" add -A
 check() { REPO_RULES_ROOT="$root" "$here/scripts/repo-rules.sh" 2>&1; }
