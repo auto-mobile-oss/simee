@@ -60,6 +60,20 @@ EXTRA = {
 HEADER = "# Written by scripts/bazel-gen.py from Cargo's metadata; run it after a dependency or feature change.\n"
 
 
+
+def exists_exact(rel):
+    """Whether ROOT/rel exists with this exact case: macOS's file system ignores case and Linux's
+    doesn't, so a path a test spells differently (`demos/Net`) must not count here either."""
+    cur = ROOT
+    for part in rel.split("/"):
+        try:
+            if part not in os.listdir(cur):
+                return False
+        except NotADirectoryError:
+            return False
+        cur = os.path.join(cur, part)
+    return True
+
 def metadata():
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--filter-platform", TARGET, "--locked"],
@@ -104,7 +118,7 @@ def outside_files(pkg_dir):
                 for start in (base, os.path.join(ROOT, pkg_dir), ROOT):
                     p = os.path.normpath(os.path.join(start, lit[:-2] if star else lit))
                     rel = os.path.relpath(p, ROOT)
-                    if rel.startswith("..") or rel == "." or not os.path.exists(p):
+                    if rel.startswith("..") or rel == "." or not exists_exact(rel):
                         continue
                     if rel == pkg_dir or rel.startswith(pkg_dir + "/"):
                         break
