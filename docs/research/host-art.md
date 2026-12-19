@@ -254,8 +254,8 @@ the answer is bad.
   classpath. M0 and M1 redo them properly.
 - Robolectric's baseline was not measured: its `androidx.test` dependencies resolve only from
   Google's Maven (`dl.google.com`), which this container's network doesn't allow.
-- No AOSP source was read directly (`android.googlesource.com` and `ci.android.com` aren't
-  reachable from here); the cited facts come from the linked pages.
+- AOSP source was not read for sections 1 to 9 (`android.googlesource.com` was blocked then);
+  the cited facts there come from the linked pages. Section 10 reads ART at `android-16.0.0_r4`.
 
 ## 9. M1 results: a system image's framework on host ART
 
@@ -367,35 +367,41 @@ Android 16 branch. So both platforms come from one build: simee's own host ART, 
 AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
 QEMU fork is.
 
-**What macOS arm64 needs that Linux doesn't** **[inferred, to check against the source]**:
+**What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
 
-- A build outside Soong: Soong has no Darwin host target for ART any more. A CMake (or Bazel on
-  grotz) description of `libartbase`, `libdexfile`, `libart`, `libartpalette` (a host stub),
-  `libnativehelper`, `libnativeloader` and `libnativebridge` (stubs), `libbase`, `liblog`,
-  `libziparchive`, `libcutils` pieces, libcore's `libjavacore` and `libopenjdk`, ICU4C and its
-  data, zlib, lz4, and later BoringSSL for Conscrypt. `libunwindstack` is Linux-only: backtraces
-  start as a stub.
-- Linux calls with no macOS equivalent: `futex` (ART has a non-futex mutex path, `ART_USE_FUTEXES`
-  off), `/proc/self/maps`, `memfd_create`, `mremap`, `prctl`, `gettid`. Each gets a small Darwin
-  shim.
-- Mach-O instead of ELF for ART's own libraries. Boot and app oat files stay ELF: ART reads them
-  with its own ELF loader, not `dlopen`.
-- Signals: `sigchain` and the fault handler that turns SIGSEGV into null-pointer and stack-overflow
-  exceptions. The interpreter checks explicitly, so the first stage turns implicit checks off.
-- Apple's arm64 rules, for compiled code only: `x18` is reserved, JIT pages need `MAP_JIT` with
-  `pthread_jit_write_protect_np` toggling, and Apple's calling convention packs stack arguments by
-  natural size where AAPCS64 uses 8-byte slots, which changes ART's JNI and managed-to-native
-  stubs.
+- Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
+  So simee needs a build description of its own (CMake, or Bazel on grotz).
+- Remnants of ART's old Darwin x86 host support are still in 31 source files: a non-futex mutex
+  path (`ART_USE_FUTEXES` is 0 off Linux, `runtime/base/mutex.h`), Darwin thread and stack
+  queries (`runtime/thread.cc`), and oat loading that skips `dlopen` on Apple and uses ART's own
+  ELF reader (`runtime/oat/oat_file.cc`), so oat files can stay ELF on a Mach-O host.
+- ART's arm64 assembly already leaves `x18`, Apple's platform register, alone (Android reserves it
+  too, `runtime/arch/arm64/quick_entrypoints_arm64.S`).
+- Even with no JIT and no compiled code, a native call goes through assembly: the generic JNI
+  trampoline and `BuildNativeCallFrameStateMachine`
+  (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
+  AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
+  the stack, so this state machine needs an Apple variant in stage 1, not later.
+
+**Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
+`libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
+`libnativebridge` as stubs, `libbase`, `liblog`, `libziparchive`, `libcutils` pieces, libcore's
+`libjavacore` and `libopenjdk`, ICU4C and its data, zlib, lz4, later BoringSSL for Conscrypt);
+shims for `/proc/self/maps`, `memfd_create`, `mremap`, `prctl` and `gettid`; backtraces stubbed
+(`libunwindstack` is Linux-only); the arm64 `.S` files assembled as Mach-O (symbol prefixes,
+section directives, CFI); `sigchain` and the fault handler on Darwin, with implicit checks off in
+stage 1; and for the JIT, `MAP_JIT` pages with `pthread_jit_write_protect_np`.
 
 **Stages, each one usable on its own:**
 
-1. **Interpreter only.** The switch interpreter, no nterp, no JIT, no boot image (imageless boot).
+1. **Interpreter only.** The switch interpreter, no nterp, no JIT, no boot image (imageless boot),
+   the quick entrypoints and generic JNI trampoline in Mach-O with Apple's native frame layout.
    Runs the same `Suite` as `scripts/bench/host-art-tests.sh` with layoutlib's mac-arm natives.
    Slower than Linux host ART, but it answers whether the port holds together.
 2. **nterp.** ART's assembly interpreter for arm64, with its `.S` macros made Mach-O-friendly.
    Expected to close most of the gap to Linux for short test runs.
-3. **Boot image and JIT.** `dex2oat` for the boot image on macOS, then the JIT with Apple's
-   arm64 rules above.
+3. **Boot image and JIT.** `dex2oat` for the boot image on macOS, then the JIT with `MAP_JIT`
+   and Apple's frame layout in compiled JNI stubs.
 4. **The Linux build from the same tree**, replacing R8's pin and opening API 36.
 5. **Windows x86_64**, after macOS proves the build outside Soong. On top of the Darwin shims it
    needs PE/COFF libraries built with clang-cl, vectored exception handling in place of signals
