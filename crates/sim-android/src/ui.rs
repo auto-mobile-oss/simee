@@ -489,7 +489,7 @@ impl Adb {
 
     /// How long a start gets: `Deadlines::ui_start`, or `SOFTWARE_UI_START` when this device's
     /// guest runs without acceleration.
-    fn ui_start_budget(&self) -> Duration {
+    pub fn ui_start_budget(&self) -> Duration {
         let base = self.deadlines.ui_start;
         if self.software_guest() { base.max(crate::apps::SOFTWARE_UI_START) } else { base }
     }
