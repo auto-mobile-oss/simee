@@ -568,10 +568,79 @@ impl NativeAdb {
         }
     }
 
-    /// `install -r`: the APK pushed to a scratch file, `pm install -r`, the file removed.
+    /// What the device said about itself, from a kept connection or a new one (kept afterwards).
+    fn device(&self, deadline: Instant) -> Result<Device, OpError> {
+        let (conn, _) = self.conn(deadline, false)?;
+        let device = conn.device.clone();
+        self.give_back(conn);
+        Ok(device)
+    }
+
+    /// `cmd package <args>` with `local` written to its input, then its output until it closes:
+    /// `adb install`'s streamed install (#4387), with no scratch file on the device and no second
+    /// copy of it there. `None` where the device has neither `abb_exec` nor `cmd`
+    /// ([`wire::package_service`]). The output is the command's; neither service has an exit
+    /// status, so `ok` says only that the stream ran to its end.
+    pub fn package_stream(&self, args: &[String], local: &Path, limit: Duration) -> Result<Option<Ran>, OpError> {
+        let what = self.what(&format!("exec-in cmd package {} < {}", args.join(" "), local.display()));
+        let mut file = std::fs::File::open(local).map_err(|e| OpError::NotRun(format!("{}: {e}", local.display())))?;
+        let deadline = Instant::now() + limit;
+        let Some(service) = wire::package_service(&self.device(deadline)?, args) else {
+            return Ok(None);
+        };
+        let mut chan = self.open(&|_: &Device| service.clone(), deadline, &what)?;
+        let mut out = Vec::new();
+        let ran = (|| -> Result<(), IoStop> {
+            // A payload at a time: `Chan::write` cuts it to the device's size.
+            // At most the length stat'ed at open, which `-S` names: a file that grows mid-install
+            // can't overrun the count, and one that shrinks is an error, not pm waiting out `limit`.
+            let size = file.metadata().map_err(IoStop::Io)?.len();
+            let mut file = (&mut file).take(size);
+            let mut sent = 0u64;
+            let mut buf = vec![0u8; wire::MAX_PAYLOAD as usize];
+            loop {
+                let n = match file.read(&mut buf) {
+                    Ok(0) if sent < size => {
+                        return Err(IoStop::Io(std::io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            format!("{} shrank while it was installed ({sent} of {size} bytes)", local.display()),
+                        )));
+                    }
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(IoStop::Io(e)),
+                };
+                sent += n as u64;
+                // Closed early: the command stopped reading (a refused install); its output says why.
+                if !chan.write(&buf[..n])? {
+                    break;
+                }
+            }
+            while let Some(bytes) = chan.read()? {
+                out.extend_from_slice(&bytes);
+            }
+            Ok(())
+        })();
+        if let Err(e) = ran {
+            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+            return Err(self.failed(&what, limit, e));
+        }
+        self.finish(chan);
+        Ok(Some(Ran { ok: true, text: String::from_utf8_lossy(&out).into_owned() }))
+    }
+
+    /// `install -r`: the APK streamed into `cmd package install` where the device can take it
+    /// ([`NativeAdb::package_stream`]), else pushed to a scratch file, `pm install -r`, the file removed.
     pub fn install_apk(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError> {
         static N: AtomicU64 = AtomicU64::new(0);
         let deadline = Instant::now() + limit;
+        let size = std::fs::metadata(apk).map_err(|e| OpError::NotRun(format!("{}: {e}", apk.display())))?.len();
+        let args: Vec<String> = ["install", "-r", "-S"].into_iter().map(String::from).chain([size.to_string()]).collect();
+        if let Some(ran) = self.package_stream(&args, apk, limit)? {
+            // The stream has no exit status: pm's `Success` is the outcome, as for the adb binary.
+            return Ok(Ran { ok: sim_core::android_install::succeeded(&ran.text), text: ran.text });
+        }
         let tmp = format!("/data/local/tmp/simee-install-{}-{}.apk", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         // Best effort, and its failure never hides the operation's own result.
         let remove = || {
@@ -778,6 +847,10 @@ impl AdbOps for NativeAdb {
 
     fn install(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError> {
         self.install_apk(apk, limit)
+    }
+
+    fn package_stream(&self, args: &[String], local: &Path, limit: Duration) -> Result<Option<Ran>, OpError> {
+        NativeAdb::package_stream(self, args, local, limit)
     }
 }
 

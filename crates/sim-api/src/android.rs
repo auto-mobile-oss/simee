@@ -232,8 +232,9 @@ impl InstallPlan {
     }
 }
 
-/// `install`'s paths (#2441, backends #2428): native pushes the files over simee's own adb client
-/// and commits one `pm` session; stock is `adb install`, `install-multiple` and `pm install-existing`.
+/// `install`'s paths (#2441, backends #2428): native streams the files into `cmd package` over
+/// simee's own adb client, as `adb install` does (#4387); stock is `adb install`, `install-multiple`
+/// and `pm install-existing`.
 /// An `.aab` is bundletool's, which is stock's.
 fn install_native_check(plan: &InstallPlan, d: &sim_android::Device, android: &Android) -> Result<sim_android::apps::Adb, String> {
     let adb = d.adb(android)?;
@@ -3533,8 +3534,9 @@ mod tests {
     /// `install`'s options (#2441) on the stock path: each becomes its `adb install` flag, several
     /// files `install-multiple`, `existing` `pm install-existing`; a refused downgrade says how to
     /// allow it; what can't combine is refused before anything runs. `native` needs simee's own
-    /// adb client, which this session lacks: it is refused, and `auto` falls back to stock saying why.
-    /// The native session itself is tested in `sim_android::install` against a fake device.
+    /// adb client, which this session lacks (`SIMEE_ADB=binary`, as the fake pins): it is refused.
+    /// Both paths against one guest are [`install_agrees_on_both_backends`]; the native session
+    /// itself is tested in `sim_android::install` against a fake device.
     #[test]
     fn install_runs_by_either_backend() {
         let (mut s, root, adb, _emulator) = session("install-options");
@@ -3574,6 +3576,55 @@ mod tests {
             assert!(e.contains(why), "{p}: {e}");
         }
         assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `install` both ways against one guest (#4387): native streams the APK into `cmd package
+    /// install` over simee's adb client (the fake adbd hands the line to the fake adb script's
+    /// `install`, by the streamed bytes' name), stock runs `adb install -r`. They give the same
+    /// answer, say which path ran, and refuse a downgrade with the same explanation.
+    #[test]
+    fn install_agrees_on_both_backends() {
+        let (mut s, root, adb, emulator) = session("install-both");
+        // The fake emulator pins the binary because it serves no adbd; this one does. Pinned for
+        // this thread only: other tests in the process pin the binary meanwhile.
+        sim_android::adb::Mode::pin_thread(sim_android::adb::Mode::Auto);
+        let script = root.join("sdk/platform-tools/adb");
+        let adbd = emulator.adbd(move |cmd, adbd| {
+            let Some(flags) = cmd.strip_prefix("cmd package install ") else { return (Vec::new(), b"unexpected".to_vec(), 1) };
+            // The streamed APK names itself: its bytes are its file name.
+            let name = adbd.streamed.lock().expect("streamed").last().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            let mut args: Vec<String> = vec!["install".into()];
+            args.extend(flags.split(' ').take_while(|f| *f != "-S").map(String::from));
+            args.push(name);
+            let out = std::process::Command::new("/bin/sh").arg(&script).args(&args).output().expect("sh");
+            (out.stdout, out.stderr, out.status.code().map_or(255, |c| c as u8))
+        });
+        let (a, down) = (root.join("a.apk"), root.join("downgrade.apk"));
+        std::fs::write(&a, b"a.apk").expect("apk");
+        std::fs::write(&down, b"downgrade.apk").expect("apk");
+        let options = json!({"downgrade": true, "grant_all": true, "user": 10});
+        let mut answers = Vec::new();
+        for backend in ["native", "stock"] {
+            let mut p = json!({"path": a, "backend": backend});
+            p.as_object_mut().expect("object").extend(options.as_object().expect("object").clone());
+            let mut out = run(&mut s, "install", p).unwrap_or_else(|e| panic!("{backend}: {e}"));
+            assert_eq!(out["backend_used"], backend, "{out}");
+            out.as_object_mut().expect("object").remove("backend_used");
+            answers.push(out);
+            let e = run(&mut s, "install", json!({"path": down, "backend": backend})).expect_err("downgrade refused");
+            assert!(e.contains("downgrade refused: ") && e.ends_with("(INSTALL_FAILED_VERSION_DOWNGRADE)"), "{backend}: {e}");
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[0], json!({"installed": [a]}));
+        // Each ran once by its own path, with the same flags: two streams, two `adb install`s.
+        assert_eq!(*adbd.shells.lock().expect("shells"), ["cmd package install -r -d -g --user 10 -S 5", "cmd package install -r -S 13"]);
+        let calls = adb.calls();
+        assert!(calls.contains(&format!("install -r -d -g --user 10 {}", a.display())), "{calls:?}");
+        assert!(adbd.files.lock().expect("files").is_empty(), "native pushed nothing");
+        // `auto` prefers native.
+        let out = run(&mut s, "install", json!({"path": a})).expect("auto");
+        assert_eq!(out["backend_used"], "native", "{out}");
         std::fs::remove_dir_all(root).ok();
     }
 
