@@ -16,6 +16,10 @@
     "linux_glibc": "clang++-19",
     "darwin": "clang++"
   },
+  "ar": {
+    "linux_glibc": "ar crsD",
+    "darwin": "ar crs"
+  },
   "codegen": {
     "x86_64": [
       "x86",
@@ -69,6 +73,10 @@
         "-Wl,-rpath,@loader_path",
         "-Wl,-rpath,@loader_path/../lib",
         "-Wl,-undefined,error"
+      ],
+      "c_cxx_flags": [
+        "-include",
+        "{shims}/shims/darwin/simee_darwin_compat.h"
       ]
     }
   },
@@ -89,13 +97,19 @@
     "linux_glibc": ".so",
     "darwin": ".dylib"
   },
-  "drop": [
-    "libaconfig_storage_read_api_cc",
-    "librustc_demangle_static",
-    "heapprofd_client_api",
-    "libstatssocket",
-    "libstatspull"
-  ],
+  "drop": {
+    "all": [
+      "libaconfig_storage_read_api_cc",
+      "librustc_demangle_static",
+      "heapprofd_client_api",
+      "libstatssocket",
+      "libstatspull"
+    ],
+    "darwin": [
+      "libunwindstack",
+      "libprocinfo"
+    ]
+  },
   "stubs": {},
   "genrules": {
     "cpp-define-generator-asm-support": {
@@ -153,13 +167,27 @@
       "libcore/ojluni"
     ]
   },
-  "shim_includes": [
-    "shims"
-  ],
+  "shim_includes": {
+    "all": [
+      "shims"
+    ],
+    "darwin": [
+      "shims/darwin"
+    ]
+  },
   "extra_props": {
     "libart": {
       "shared_libs": [
         "libart-disassembler"
+      ]
+    }
+  },
+  "drop_srcs": {
+    "libopenjdk": {
+      "darwin": [
+        "libcore/ojluni/src/main/native/EPoll.c",
+        "libcore/ojluni/src/main/native/LinuxWatchService.c",
+        "libcore/ojluni/src/main/native/LinuxNativeDispatcher.c"
       ]
     }
   }

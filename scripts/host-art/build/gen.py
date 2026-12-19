@@ -46,6 +46,14 @@ class Gen:
         self.gen_srcs: dict[str, list[str]] = {}
         self.gen_incs: dict[str, list[str]] = {}
         self.notes: list[str] = []
+        # `drop` is a list for every host, or {"all": [...], "<os>": [...]}
+        self.drop = set(self.per_os(overrides.get("drop", [])))
+
+    def per_os(self, v):
+        """A list for every host, or a {"all": [...], "<os>": [...]} dict of lists."""
+        if isinstance(v, dict):
+            return list(v.get("all", [])) + list(v.get(self.host.os, []))
+        return list(v)
 
     # ---- module graph
 
@@ -69,7 +77,7 @@ class Gen:
         for k in keys:
             for d in p.get(k) or []:
                 d = d.split("#")[0]
-                if d in self.ov.get("drop", []) or d == name:
+                if d in self.drop or d == name:
                     continue
                 if d not in out:
                     out.append(d)
@@ -117,7 +125,7 @@ class Gen:
                 self.kind[n] = "shared"
             for k in ("shared_libs", "static_libs", "whole_static_libs", "header_libs"):
                 for d in p.get(k) or []:
-                    if d.split("#")[0] in self.ov.get("drop", []):
+                    if d.split("#")[0] in self.drop:
                         continue
                     visit(d, k)
             order.append(n)
@@ -147,7 +155,7 @@ class Gen:
         for k in reexport:
             for d in p.get(k) or []:
                 d = d.split("#")[0]
-                if d in self.ov.get("drop", []):
+                if d in self.drop:
                     continue
                 if self.bp.module(d) or d in self.ov.get("stubs", {}):
                     out += self.exported_dirs(d, seen)
@@ -170,7 +178,7 @@ class Gen:
             dirs += self.gen_incs.get(g, [])
         dirs += self.ov.get("extra_includes", {}).get(name, [])
         dirs += self.ov.get("global_includes", [])
-        dirs += [os.path.join(HERE, d) for d in self.ov.get("shim_includes", [])]
+        dirs += [os.path.join(HERE, d) for d in self.per_os(self.ov.get("shim_includes", []))]
         seen, out = set(), []
         for d in dirs:
             path = d if os.path.isabs(d) else os.path.join(self.tree, d)
@@ -312,7 +320,12 @@ class Gen:
             f += list(g["conlyflags"]) + list(p.get("conlyflags") or [])
         else:
             f += list(p.get("asflags") or [])
-        extra = self.ov.get("extra_cflags", {}).get(name, []) if src.endswith((".c", ".cc", ".cpp")) else []
+        extra = []
+        if src.endswith((".c", ".cc", ".cpp")):
+            # flags for C and C++ only (a force-included header), never assembly
+            extra = list(g.get(self.host.os, {}).get("c_cxx_flags", []))
+            extra = [x.replace("{shims}", HERE) for x in extra]
+            extra += self.ov.get("extra_cflags", {}).get(name, [])
         m = self.bp.module(name)
         if m is not None and m.type.startswith("art_cc"):
             f = list(self.ov["art_cflags"]) + f
@@ -338,7 +351,9 @@ class Gen:
             f"cxx = {self.cxx}",
             "rule cc\n  command = $cc -MD -MF $out.d $flags -c $in -o $out\n  depfile = $out.d\n  deps = gcc\n  description = CC $out",
             "rule cxx\n  command = $cxx -MD -MF $out.d $flags -c $in -o $out\n  depfile = $out.d\n  deps = gcc\n  description = CXX $out",
-            "rule ar\n  command = rm -f $out && ar crsD $out $in\n  description = AR $out",
+            f"rule ar\n  command = rm -f $out && {self.ov['ar'][self.host.os]} $out $in\n  description = AR $out",
+            # Mach-O's assembler takes no ELF directives: darwin_asm.py preprocesses and rewrites
+            f"rule darwin_asm\n  command = python3 -I {shlex.quote(os.path.join(HERE, 'darwin_asm.py'))} --cc $cc --out $out --depfile $out.d -- $flags -c $in\n  depfile = $out.d\n  deps = gcc\n  description = AS $out",
             "rule so\n  command = $cxx -shared -o $out $in $libs $ldflags\n  description = SO $out",
             "rule bin\n  command = $cxx -o $out $in $libs $ldflags\n  description = LINK $out",
         ]
@@ -361,7 +376,7 @@ class Gen:
             for g in p.get("generated_headers") or []:
                 self.genrule(g)
             files += [os.path.join(self.tree, s) for s in self.ov.get("extra_srcs", {}).get(n, [])]
-            drop = set(self.ov.get("drop_srcs", {}).get(n, []))
+            drop = set(self.per_os(self.ov.get("drop_srcs", {}).get(n, [])))
             files = list(dict.fromkeys(f for f in files if f.endswith(CC_EXT) and os.path.relpath(f, self.tree) not in drop))
             incs = " ".join("-I" + q(d) for d in self.includes(n))
             objs = []
@@ -369,6 +384,8 @@ class Gen:
                 rel = os.path.relpath(f, self.tree) if f.startswith(self.tree) else os.path.relpath(f, self.out)
                 o = os.path.join("obj", n, rel + ".o")
                 rule = "cc" if f.endswith((".c", ".S", ".s")) else "cxx"
+                if self.host.os == "darwin" and f.endswith((".S", ".s")):
+                    rule = "darwin_asm"
                 flags = " ".join(self.cflags(n, f))
                 lines.append(f"build {q(o)}: {rule} {q(f)}\n  flags = {flags} {incs}")
                 objs.append(o)
