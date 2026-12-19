@@ -34,9 +34,10 @@ fn literal(s: &str) -> String {
 }
 
 impl Filters {
-    /// The device `log` predicate for these filters: the clauses joined by `AND`, or
-    /// `TRUEPREDICATE` for none.
-    pub fn predicate(&self) -> String {
+    /// The device `log` predicate for these filters: the clauses joined by `AND`, or `None` for
+    /// none. Never the literal `TRUEPREDICATE`: an iOS 27.2 simulator's `log stream` returns nothing
+    /// for it (#4543), so an unfiltered stream passes no `--predicate`.
+    pub fn predicate(&self) -> Option<String> {
         let mut clauses = Vec::new();
         if let Some(s) = &self.subsystem {
             clauses.push(format!("subsystem == {}", literal(s)));
@@ -50,12 +51,12 @@ impl Filters {
         if let Some(p) = self.pid {
             clauses.push(format!("processID == {p}"));
         }
-        if clauses.is_empty() { "TRUEPREDICATE".to_owned() } else { clauses.join(" AND ") }
+        (!clauses.is_empty()).then(|| clauses.join(" AND "))
     }
 
     /// The arguments of the in-device `log` that streams the matching signposts.
     pub fn log_args(&self) -> Vec<String> {
-        crate::signpost::stream_args(&self.predicate())
+        crate::signpost::stream_args(self.predicate().as_deref())
     }
 
     /// Whether `line` passes the filters (the stream's predicate already did on the device).
@@ -584,14 +585,23 @@ mod tests {
 
     #[test]
     fn the_predicate_follows_the_filters() {
-        assert_eq!(Filters::default().predicate(), "TRUEPREDICATE");
+        assert_eq!(Filters::default().predicate(), None);
         let f = Filters { subsystem: Some("com.acme".into()), name: Some("say \"hi\"".into()), pid: Some(3), ..Filters::default() };
-        assert_eq!(f.predicate(), r#"subsystem == "com.acme" AND signpostName == "say \"hi\"" AND processID == 3"#);
+        assert_eq!(f.predicate(), Some(r#"subsystem == "com.acme" AND signpostName == "say \"hi\"" AND processID == 3"#.to_owned()));
         let args = f.log_args();
         assert_eq!(&args[..5], ["stream", "--signpost", "--style", "ndjson", "--predicate"]);
-        assert_eq!(args[5], f.predicate());
+        assert_eq!(Some(&args[5]), f.predicate().as_ref());
+        assert_eq!(args.len(), 6);
         let b = Filters { name: Some(r"a\\b".into()), ..Filters::default() };
-        assert_eq!(b.predicate(), r#"signpostName == "a\\\\b""#);
+        assert_eq!(b.predicate().as_deref(), Some(r#"signpostName == "a\\\\b""#));
+    }
+
+    #[test]
+    fn an_unfiltered_stream_passes_no_predicate() {
+        // iOS 27.2's `log stream` returns nothing for the literal `TRUEPREDICATE` (#4543).
+        assert_eq!(Filters::default().log_args(), ["stream", "--signpost", "--style", "ndjson"]);
+        let f = Filters { pid: Some(3), ..Filters::default() };
+        assert_eq!(f.log_args()[4..], ["--predicate", "processID == 3"]);
     }
 
     #[test]
