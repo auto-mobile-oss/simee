@@ -237,10 +237,14 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_in_the_tree_parses_and_publishes_nothing_yet() {
+    fn the_pin_in_the_tree_parses_and_names_both_linux_hosts() {
         let p = pin().expect("qemu-pin.txt parses");
-        assert!(p.assets.is_empty() && p.commit.is_empty(), "{p:?}: fill in commit and asset together");
-        assert_eq!(p.qemu, "11.1.3");
+        assert_eq!((p.release.as_str(), p.qemu.as_str()), ("simee-2026.12.19", "11.1.3"));
+        for (host, key) in [(LINUX, "linux-x86_64"), (Host { os: "linux", arch: "aarch64" }, "linux-arm64")] {
+            let a = p.asset_for(host).unwrap_or_else(|| panic!("no asset for {key}"));
+            assert_eq!(a.file, format!("qemu-{}-{}-{key}.tar.gz", p.qemu, p.release));
+        }
+        assert!(p.asset_for(Host { os: "macosx", arch: "aarch64" }).is_none(), "software mode is Linux");
     }
 
     #[test]
@@ -248,7 +252,7 @@ mod tests {
         let p = parse_pin(&text(&format!("commit={COMMIT}\nasset=linux-x86_64 q.tar.gz 12 {SHA}\n"))).expect("parses");
         assert_eq!(p.asset_for(LINUX).map(|a| a.size), Some(12));
         assert!(p.asset_for(Host { os: "macosx", arch: "aarch64" }).is_none(), "software mode is Linux");
-        assert!(p.asset_for(Host { os: "linux", arch: "aarch64" }).is_none(), "no arm64 archive in this pin");
+        assert!(p.asset_for(Host { os: "linux", arch: "aarch64" }).is_none(), "no arm64 archive in this fixture");
     }
 
     #[test]
@@ -275,13 +279,33 @@ mod tests {
     }
 
     #[test]
-    fn an_unpublished_pin_says_it_is_unavailable_and_names_the_build_script() {
+    fn a_host_with_no_archive_says_it_is_unavailable_and_names_the_build_script() {
         let dir = std::env::temp_dir().join(format!("emu-sdk-qemu-none-{}", std::process::id()));
         let sdk = Sdk::new(&dir).expect("sdk");
-        let err = sdk.install_qemu(&pin().expect("pin"), LINUX, "file:///none/").expect_err("nothing is published");
+        let err = sdk
+            .install_qemu(&pin().expect("pin"), Host { os: "macosx", arch: "aarch64" }, "file:///none/")
+            .expect_err("no archive for macOS");
         let msg = err.to_string();
         assert!(msg.contains("no prebuilt QEMU") && msg.contains("scripts/qemu-build.sh"), "{msg}");
         assert!(!dir.join("simee").exists(), "nothing is created");
+    }
+
+    /// The real release over the network: fetch, verify, install, run `--version`. Run with
+    /// `cargo nextest run -p simee-emu-sdk --run-ignored only real_release` on a Linux host.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "downloads about 50 MB from GitHub"]
+    fn the_real_release_fetches_verifies_installs_and_runs() {
+        let dir = std::env::temp_dir().join(format!("emu-sdk-qemu-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sdk = Sdk::new(&dir).expect("sdk");
+        let host = if cfg!(target_arch = "aarch64") { Host { os: "linux", arch: "aarch64" } } else { LINUX };
+        let bin = sdk.install_qemu(&pin().expect("pin"), host, &base_url()).expect("installs");
+        let out = std::process::Command::new(&bin).arg("--version").output().expect("runs");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.starts_with("QEMU emulator version 11.1"), "{text}");
+        eprintln!("{}", text.lines().next().unwrap_or_default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
