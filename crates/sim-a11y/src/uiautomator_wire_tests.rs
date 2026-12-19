@@ -417,3 +417,29 @@ fn a_recorded_dump_with_a_prompt_over_a_node_refuses_the_tap_and_names_the_promp
     let k = key_of(&alone, "com.android.settings:id/search_action_bar");
     assert_eq!(plan(&alone, &act(&alone, &k, "click", Value::Null)).expect("plan").lines, ["input tap 360 136"]);
 }
+
+/// #4467: a password field's text is one `•` per character in the frame (as the native reader and
+/// CtrlProxy send it), never the text; a field that isn't one keeps its text.
+#[test]
+fn a_password_fields_text_is_masked_in_the_stock_frame_and_tree() {
+    let plain = SEARCH.replace("text=\"Search settings\"", "text=\"hunter2\"");
+    let secret = plain.replace("password=\"false\"", "password=\"true\"");
+    assert_ne!(plain, secret);
+    let field = |text: &str| nodes(&frame_of(text)).into_iter().find(|n| n["role"] == "text_field").expect("field");
+    let open = field(&plain);
+    assert_eq!((open["value"].as_str(), open["native"]["text"].as_str()), (Some("hunter2"), Some("hunter2")));
+    let masked = field(&secret);
+    assert_eq!((masked["value"].as_str(), masked["native"]["text"].as_str()), (Some("•••••••"), Some("•••••••")));
+    assert!(masked["native"]["flags"].as_array().expect("flags").contains(&json!("password")));
+    assert!(!frame_of(&secret).to_string().contains("hunter2"), "the text is nowhere in the frame");
+    let xml = &secret[secret.find("<hierarchy").expect("hierarchy")..];
+    let tree = crate::uiautomator::parse(xml).expect("tree");
+    assert!(!format!("{tree:?}").contains("hunter2"), "nor in the a11y_tree");
+}
+
+#[test]
+fn a_masked_text_has_a_bullet_per_utf16_unit() {
+    assert_eq!(crate::uiautomator::mask_password("ab"), "••");
+    assert_eq!(crate::uiautomator::mask_password("😀"), "••", "a surrogate pair is two units, as the framework counts");
+    assert_eq!(crate::uiautomator::mask_password(""), "");
+}

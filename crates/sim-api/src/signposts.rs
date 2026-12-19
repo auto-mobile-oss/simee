@@ -788,6 +788,7 @@ mod tests {
             .expect("started");
         assert_eq!((v["on"].as_bool(), v["via"].as_str()), (Some(true), Some("native")));
         assert_eq!(v["predicate"], json!("subsystem == \"com.acme\""));
+        assert!(json!({"predicate": Filters::default().predicate()})["predicate"].is_null(), "unfiltered: no predicate");
         // A second start is refused while one runs.
         let again = start(device, filters, "stock", clocks(0.0), Err("x".into()), || Err("not opened".into())).expect_err("refused");
         assert!(again.contains("already on"), "{again}");
