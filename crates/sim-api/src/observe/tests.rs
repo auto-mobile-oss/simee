@@ -1307,9 +1307,11 @@ fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
     for (platform, method, params, says) in [
         (Platform::Android, "observe", json!({"view": "tree"}), "`raw` or `automobile`"),
         (Platform::Ios, "observe", json!({"view": "automobile"}), "Android's"),
-        (Platform::Android, "observe", json!({"display": 0}), "picks the display of `view: automobile`"),
-        (Platform::Android, "watch", json!({"display": 1}), "picks the display"),
+        (Platform::Ios, "observe", json!({"display": 0}), "`display` is Android's"),
+        (Platform::Ios, "watch", json!({"display": "all"}), "`display` is Android's"),
+        (Platform::Android, "observe", json!({"display": "main"}), "`active` or `all`"),
         (Platform::Android, "observe", json!({"view": "automobile", "display": "main"}), "`display`"),
+        (Platform::Android, "watch", json!({"view": "automobile", "display": "all"}), "reads one display"),
         (Platform::Android, "watch", json!({"supplement": true}), "`observe`'s"),
         (Platform::Ios, "observe", json!({"supplement": true}), "Android's"),
         (Platform::Android, "observe", json!({"supplement": true, "backend": "stock"}), "the frame is the dump"),
@@ -1317,11 +1319,114 @@ fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
         let e = call(&mut fake, platform, "booted", method, &params).expect_err(&params.to_string());
         assert!(e.contains(says), "{params}: {e}");
     }
-    assert_eq!(
-        view_args(&json!({"view": "automobile", "display": 2}), Platform::Android, "watch"),
-        Ok(ViewArgs { automobile: Some(2), supplement: false })
-    );
-    assert_eq!(view_args(&json!({"view": null, "supplement": false}), Platform::Android, "observe"), Ok(ViewArgs::default()));
+    let key = |automobile, display| Ok(ViewArgs { view: Some(ViewKey { automobile, display }), supplement: false });
+    let args = |p: Value| view_args(&p, Platform::Android, "watch");
+    assert_eq!(args(json!({"view": "automobile", "display": 2})), key(true, DisplaySel::Id(2)));
+    assert_eq!(args(json!({"display": 1})), key(false, DisplaySel::Id(1)), "a display of the reader's frame");
+    assert_eq!(args(json!({"view": "automobile"})), key(true, DisplaySel::Active), "AutoMobile's capture takes the active display");
+    assert_eq!(args(json!({"display": "active"})), key(false, DisplaySel::Active));
+    // What it was before `display`: none, or every display, is the frame as the reader read it.
+    let plain = Ok(ViewArgs { view: None, supplement: false });
+    assert_eq!(args(json!({"view": null, "supplement": false})), plain);
+    assert_eq!(args(json!({"display": "all"})), plain);
+    assert_eq!(args(json!({"view": "raw"})), plain);
+}
+
+/// Two displays: display 0's app (active, focused) as `screen` has it, display 1's app, and
+/// display 1's keyboard and SystemUI windows, which display 0's read takes too.
+fn two_displays(seq: u64, label: &str, focus_on: i64) -> Value {
+    let mut f = screen(seq, label, 0);
+    let window = |id: i64, kind: &str, app: &str, display: i64, layer: i64| {
+        let button = node(&format!("b{id}"), Some(app), bounds(10, 10, 100, 100), &["clickable"], vec![]);
+        let root = node(&format!("r{id}"), None, bounds(0, 0, 800, 600), &[], vec![button]);
+        let here = focus_on == display && kind == "app";
+        let mut w = json!({"id": id, "kind": kind, "app": app, "bounds": bounds(0, 0, 800, 600), "display": display, "layer": layer,
+                           "active": here, "focused": here, "pip": false, "root": root});
+        w["hash"] = json!(sim_a11y::wire::window_hash(&w));
+        w
+    };
+    f["windows"][0]["focused"] = json!(focus_on == 0);
+    f["windows"][0]["active"] = json!(focus_on == 0);
+    f["windows"][0]["hash"] = json!(sim_a11y::wire::window_hash(&f["windows"][0]));
+    let more = [
+        window(2, "app", "com.other", 1, 0),
+        window(3, "keyboard", "com.google.android.inputmethod.latin", 1, 1),
+        window(4, "status_bar", "com.android.systemui", 1, 2),
+    ];
+    f["windows"].as_array_mut().expect("windows").extend(more);
+    f["displays"].as_array_mut().expect("displays").push(json!({"id": 1, "width": 800, "height": 600, "scale": 2.0, "rotation": 0}));
+    f
+}
+
+#[test]
+fn observe_with_a_display_is_the_frame_cut_to_the_windows_the_display_reads() {
+    let mut fake = Fake::default();
+    *fake.screen.lock().expect("lock") = Some(two_displays(1, "Pay", 0));
+    let all = observe(&mut fake, json!({}));
+    assert_eq!(ids(&all), [1, 2, 3, 4], "no display: every window of every display, as it was");
+    assert_eq!(observe(&mut fake, json!({"display": "all"})), all, "`all` is what none is");
+    // Display 0 has the focus: its windows, and the keyboard and SystemUI windows of display 1.
+    let zero = observe(&mut fake, json!({"display": 0}));
+    assert_eq!(ids(&zero), [1, 3, 4]);
+    assert_eq!(zero["view"], json!({"name": "raw", "display": 0, "api": null}));
+    assert_eq!(zero["primary_window"], json!({"window": 1, "app": "com.example"}));
+    assert_eq!(zero["backend_used"], "native");
+    assert_eq!(zero["windows"][0]["hash"], all["windows"][0]["hash"], "the windows are the reader's, nodes and all");
+    assert!(zero["windows"][0].to_string().contains("\"btn\""), "{zero}");
+    // Display 1: its own windows only.
+    let one = observe(&mut fake, json!({"display": 1}));
+    assert_eq!(ids(&one), [2, 3, 4]);
+    assert_eq!(one["primary_window"], json!({"window": 2, "app": "com.other"}));
+    // `active` is the display AutoMobile's capture takes: 0 with a focused window there, else the focused one.
+    assert_eq!(observe(&mut fake, json!({"display": "active"}))["view"]["display"], 0);
+    *fake.screen.lock().expect("lock") = Some(two_displays(1, "Pay", 1));
+    let active = observe(&mut fake, json!({"display": "active"}));
+    assert_eq!((ids(&active), active["view"]["display"].clone()), (vec![2, 3, 4], json!(1)));
+    // The AutoMobile tree takes it as its display, `active` when none is given.
+    let tree = observe(&mut fake, json!({"view": "automobile"}));
+    assert_eq!(tree["view"]["display"], 1);
+    assert_eq!(tree["view"]["name"], "automobile");
+    // A display the frame has no windows on is a bad parameter.
+    let e = call(&mut fake, Platform::Android, "emulator-5554", "observe", &json!({"display": 7})).expect_err("no display 7");
+    assert!(e.contains("display 7") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
+}
+
+#[test]
+fn a_watch_with_a_display_is_its_own_feed_that_shows_only_that_displays_changes() {
+    let mut fake = Fake::default();
+    let dev = device("display");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    assert_eq!(first["view"], json!({"name": "raw", "display": 1, "api": null}));
+    assert_eq!(ids(&first), [2, 3, 4]);
+    // A change on display 0's window only: nothing for this feed.
+    fake.send(Step::Diff(diff(2), two_displays(2, "Pay now", 0)));
+    let quiet = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 300, "display": 1}));
+    assert!(quiet["frames"].as_array().expect("frames").is_empty(), "display 0 changed, this feed shows display 1: {quiet}");
+    // The raw feed of the same device shows it.
+    let (_, raw) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({}));
+    assert_eq!(ids(&raw), [1, 2, 3, 4]);
+    assert_eq!(fake.watches(), 2, "one reader watch per view");
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+#[test]
+fn a_watch_of_the_active_display_starts_over_when_the_active_display_moves() {
+    let mut fake = Fake::default();
+    let dev = device("display-active");
+    let params = json!({"display": "active"});
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), params.clone());
+    assert_eq!(first["view"]["display"], 0);
+    fake.send(Step::Diff(diff(2), two_displays(2, "Pay", 1)));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let moved = loop {
+        let a = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 500, "display": "active"}));
+        if !a["frames"].as_array().expect("frames").is_empty() || Instant::now() > deadline {
+            break a;
+        }
+    };
+    assert_eq!(moved["reset"], true, "{moved}");
+    assert_eq!((ids(&moved["frames"][0]), moved["frames"][0]["view"]["display"].clone()), (vec![2, 3, 4], json!(1)));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 /// The app window Settings left with no root, under a status bar.

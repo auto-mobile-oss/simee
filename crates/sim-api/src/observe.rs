@@ -84,7 +84,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted, Global};
-use sim_a11y::observe_view;
+use sim_a11y::observe_view::{self, DisplaySel, ViewKey};
 use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
@@ -818,18 +818,23 @@ pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, Strin
 }
 
 /// What an `observe` or `watch` call asks of the frame's shape (`view?`, `display?`, `supplement?`,
-/// #4462, #4468).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// #4462, #4468, #4476).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ViewArgs {
-    /// `Some(display)`: AutoMobile's tree of that display. `None`: the frame as the reader read it.
-    pub automobile: Option<i64>,
+    /// `Some`: AutoMobile's tree of a display, or the reader's frame cut to one. `None`: the frame as
+    /// the reader read it, every display.
+    pub view: Option<ViewKey>,
     /// Merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
     pub supplement: bool,
 }
 
-/// Reads `view?` (`raw`, the default, or `automobile`), `display?` (the automobile view's) and
+/// Reads `view?` (`raw`, the default, or `automobile`), `display?` (an id, `active` or `all`) and
 /// `supplement?` (`observe`'s, the reader's frame): Android's only, and each refused where it
 /// would mean nothing rather than ignored.
+///
+/// With no `display` the reader's frame is every display's, as it was before `display` (callers of
+/// `observe` that name none read what they always did), and AutoMobile's tree is the display
+/// AutoMobile's capture takes with none asked for (`active`).
 pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs, String> {
     let automobile = match p.get("view") {
         None | Some(Value::Null) => false,
@@ -840,12 +845,14 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
     if automobile && platform != Platform::Android {
         return Err("`view: automobile` is Android's: AutoMobile's tree rules read Android's accessibility nodes".to_owned());
     }
-    let display = match p.get("display") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| format!("`display` must be a display's `id` from observe, not {v}"))?),
-    };
-    if display.is_some() && !automobile {
-        return Err(format!("`display` picks the display of `view: automobile`; {method} without a view reads every display"));
+    let display = DisplaySel::parse(p.get("display"))?;
+    if display.is_some() && platform != Platform::Android {
+        return Err("`display` is Android's: it picks the windows AutoMobile's capture reads for one display".to_owned());
+    }
+    if automobile && display == Some(DisplaySel::All) {
+        return Err("`view: automobile` reads one display: AutoMobile's rules are a display's, with one primary window and one \
+                    occlusion scope; give `display` an id or `active`, or `view: raw` for every display"
+            .to_owned());
     }
     let supplement = opt_bool(p, "supplement")?.unwrap_or(false);
     if supplement {
@@ -859,28 +866,33 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
             return Err("`supplement` merges a dump into the reader's frame: with `backend: stock` the frame is the dump".to_owned());
         }
     }
-    Ok(ViewArgs { automobile: automobile.then(|| display.unwrap_or(0)), supplement })
+    let view = match (automobile, display) {
+        (false, None | Some(DisplaySel::All)) => None,
+        (automobile, display) => Some(ViewKey { automobile, display: display.unwrap_or(DisplaySel::Active) }),
+    };
+    Ok(ViewArgs { view, supplement })
 }
 
-/// A reader's [`Stream`] shown as AutoMobile's tree of `display` (#4462): the frame it holds is the
-/// view of the reader's, and each change the reader makes is the diff between the view before and
-/// the view after, so the diffs a caller applies lead from one view to the next. A reader's diff
-/// that changes nothing the view shows (a wrapper the rules prune moved) isn't a change here.
+/// A reader's [`Stream`] shown as a view of its frames (#4462, #4476): AutoMobile's tree of a
+/// display or the reader's frame cut to one. The frame it holds is the view of the reader's, and
+/// each change the reader makes is the diff between the view before and the view after, so the
+/// diffs a caller applies lead from one view to the next. A reader's diff that changes nothing the
+/// view shows (a wrapper the rules prune moved, a window of another display) isn't a change here.
 struct ViewStream {
     inner: Box<dyn Stream>,
-    display: i64,
+    key: ViewKey,
     api: Option<u32>,
     view: Frame,
 }
 
 impl ViewStream {
-    fn open(inner: Box<dyn Stream>, display: i64, api: Option<u32>) -> Result<ViewStream, String> {
-        let view = observe_view::view_frame(inner.frame(), display, api).map_err(|e| coded(code::EXTRACT, e))?;
-        Ok(ViewStream { inner, display, api, view })
+    fn open(inner: Box<dyn Stream>, key: ViewKey, api: Option<u32>) -> Result<ViewStream, String> {
+        let view = observe_view::view_frame(inner.frame(), key, api).map_err(|e| coded(code::EXTRACT, e))?;
+        Ok(ViewStream { inner, key, api, view })
     }
 
     fn next_view(&self) -> Result<Frame, String> {
-        observe_view::view_frame(self.inner.frame(), self.display, self.api).map_err(|e| coded(code::EXTRACT, e))
+        observe_view::view_frame(self.inner.frame(), self.key, self.api).map_err(|e| coded(code::EXTRACT, e))
     }
 }
 
@@ -899,6 +911,12 @@ impl Stream for ViewStream {
             }
             Some(Change::Diff(_)) => {
                 let next = self.next_view()?;
+                // `display: active` moved to another display: the frames' `view.display` is no
+                // diff's to change, so the caller replaces what it holds.
+                if next.view_display() != self.view.view_display() {
+                    self.view = next;
+                    return Ok(Some(Change::Reset));
+                }
                 let diff = self.view.diff(&next);
                 if diff.is_empty() {
                     // Nothing the view shows changed: the view held stays as it is, and so does
@@ -1007,9 +1025,9 @@ fn call_with(
                     |(reader, _), ()| reader.observe_stock(device),
                 ),
             )?;
-            if let Some(display) = view.automobile {
-                let api = reader.api_level(device);
-                frame = observe_view::automobile(&frame, display, api)?;
+            if let Some(key) = view.view {
+                let api = key.automobile.then(|| reader.api_level(device)).flatten();
+                frame = observe_view::view_of(&frame, key, api)?;
             }
             if view.supplement {
                 frame = supplement_frame(reader, device, frame);
@@ -1023,7 +1041,7 @@ fn call_with(
             let automation = automation_arg(p, platform)?;
             let view = view_args(p, platform, "watch")?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
-            let key = FeedKey { platform, device: device.to_owned(), view: view.automobile };
+            let key = FeedKey { platform, device: device.to_owned(), view: view.view };
             let ended = |error: Option<String>| {
                 let mut out = json!({"cursor": args.cursor, "frames": [], "events": [], "ended": true});
                 if let Some(e) = error {
@@ -1058,11 +1076,11 @@ fn call_with(
             let found = feed_for(feeds, key, feed_id, || {
                 started = true;
                 let stream = reader.watch(device, automation)?;
-                match view.automobile {
+                match view.view {
                     None => Ok(stream),
-                    Some(display) => {
-                        let api = reader.api_level(device);
-                        Ok(Box::new(ViewStream::open(stream, display, api)?) as Box<dyn Stream>)
+                    Some(key) => {
+                        let api = key.automobile.then(|| reader.api_level(device)).flatten();
+                        Ok(Box::new(ViewStream::open(stream, key, api)?) as Box<dyn Stream>)
                     }
                 }
             })?;
@@ -1241,10 +1259,10 @@ enum Stop {
 struct FeedKey {
     platform: Platform,
     device: String,
-    /// The display of an AutoMobile view (`view: automobile`); `None` is the reader's frame as it is.
-    /// A device runs one feed of each view; `stop`, `observe_stop` and a cursor's tombstone name the
-    /// device, whatever the view.
-    view: Option<i64>,
+    /// The view of a feed (`view`, `display`); `None` is the reader's frame as it is. A device runs one
+    /// feed of each view; `stop`, `observe_stop` and a cursor's tombstone name the device, whatever
+    /// the view.
+    view: Option<ViewKey>,
 }
 
 impl FeedKey {

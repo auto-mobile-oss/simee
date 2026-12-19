@@ -36,9 +36,12 @@ pub struct ObserveArgs {
     /// (docs/observe.md "AutoMobile's view").
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
-    /// With `--view automobile`: the display it reads (0 by default).
-    #[arg(long, requires = "view")]
-    pub display: Option<i64>,
+    /// Android: the display to read, an id from `displays`, `active` (AutoMobile's target display)
+    /// or `all` (every display, the default): the windows AutoMobile's capture reads for it
+    /// (docs/observe.md "One display"). With `--view automobile` it is that tree's display
+    /// (`active` by default; `all` is refused).
+    #[arg(long, value_parser = display_arg)]
+    pub display: Option<Display>,
     /// Android: when the reader couldn't read a window, merge the nodes of a `uiautomator dump`
     /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
     #[arg(long)]
@@ -75,9 +78,20 @@ pub struct WatchArgs {
     /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
     #[arg(long, value_parser = ["raw", "automobile"])]
     pub view: Option<String>,
-    /// With `--view automobile`: the display it reads (0 by default).
-    #[arg(long, requires = "view")]
-    pub display: Option<i64>,
+    /// Android: as `observe --display`: the feed of one display's windows.
+    #[arg(long, value_parser = display_arg)]
+    pub display: Option<Display>,
+}
+
+/// A `--display`: an id, `active` or `all`, as the method takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Display(serde_json::Value);
+
+fn display_arg(s: &str) -> Result<Display, String> {
+    match s {
+        "active" | "all" => Ok(Display(json!(s))),
+        _ => s.parse::<i64>().map(|id| Display(json!(id))).map_err(|_| format!("`{s}` is a display's id, `active` or `all`")),
+    }
 }
 
 /// `simee observe-stop`'s arguments.
@@ -203,7 +217,7 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
         params["view"] = json!(view);
     }
     if let Some(display) = a.display {
-        params["display"] = json!(display);
+        params["display"] = display.0;
     }
     if a.supplement {
         params["supplement"] = json!(true);
@@ -228,7 +242,7 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
         view.insert("view".into(), json!(v));
     }
     if let Some(d) = a.display {
-        view.insert("display".into(), json!(d));
+        view.insert("display".into(), d.0);
     }
     params.as_object_mut().into_iter().for_each(|p| p.extend(view.clone()));
     loop {

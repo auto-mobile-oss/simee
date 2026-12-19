@@ -9,12 +9,19 @@
 //!
 //! Every name and node this produces is *inferred*: a title or tab is what the screen shows, never
 //! the app's own route. [`ScreenName::inferred`] is always true, and [`Names`] lets the user rename.
+//!
+//! A name comes from the first tier that has one (#4475): the user's, then the foreground app
+//! window's accessibility pane title (Android: `View.setAccessibilityPaneTitle`, Compose
+//! `semantics { paneTitle }`, which apps set to announce a screen or pane change; AutoMobile's
+//! `deriveAndroidScreenIdentity` takes it as its medium-confidence key after the SDK's route), then
+//! a heading or title bar, the selected tab and the activity, which are read off the layout.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::wire::{ObserveFrame, Window};
 use crate::{A11yNode, Role};
 
 /// What identifies a screen. Equal `hash` and similar `content` is the same screen: see [`same_screen`].
@@ -25,6 +32,10 @@ pub struct ScreenFingerprint {
     pub hash: String,
     /// The distinct kinds of element inside scrolling containers (role and class, no text or id): which rows a scroll shows changes, their kinds mostly don't.
     pub content: BTreeSet<String>,
+    /// The first pane title in the tree (`native.pane_title`, Android), when it has one. It is part
+    /// of `hash`: the same layout under another pane title is another screen (#4475).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_title: Option<String>,
 }
 
 /// Where a screen's name came from, most trustworthy first.
@@ -33,6 +44,9 @@ pub struct ScreenFingerprint {
 pub enum NameSource {
     /// The user renamed it.
     User,
+    /// The foreground app window's accessibility pane title (`native.pane_title`, Android): text the
+    /// app set to say which screen it is, not one read off the layout.
+    PaneTitle,
     /// A heading or a title bar's text.
     Title,
     /// The selected tab's label.
@@ -42,6 +56,10 @@ pub enum NameSource {
     /// Nothing to name it by.
     None,
 }
+
+/// How likely a pane title is what a person calls the screen: above a title read off the layout
+/// (0.9), as the app declared it.
+pub const PANE_TITLE_CONFIDENCE: f32 = 0.95;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenName {
@@ -155,9 +173,17 @@ pub fn fingerprint(root: &A11yNode) -> ScreenFingerprint {
         text.push_str("\n~");
         text.push_str(s);
     }
+    // AutoMobile's `[package, paneTitle]` key: the app's own name for the screen is part of what it is.
+    let pane_title = first_pane_title(root).map(str::to_owned);
+    if let Some(title) = &pane_title {
+        text.push_str("\n^");
+        text.push_str(first_package(root).unwrap_or_default());
+        text.push('|');
+        text.push_str(title);
+    }
     let digest = Sha256::digest(text.as_bytes());
     let hash = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    ScreenFingerprint { hash, content }
+    ScreenFingerprint { hash, content, pane_title }
 }
 
 /// The overlap of the two content sets: the share of the smaller one the larger holds. Scrolling
@@ -176,8 +202,103 @@ pub fn same_screen(a: &ScreenFingerprint, b: &ScreenFingerprint) -> bool {
     a.hash == b.hash && content_similarity(a, b) >= SAME_SCREEN_SIMILARITY
 }
 
-/// Names a screen from its title, else its selected tab, else `activity`. A title is more likely
-/// than a tab to be what a person calls the screen; an activity is a class name, the least.
+/// The first pane title in `n`'s tree in document order (AutoMobile's `firstPaneTitle`), trimmed,
+/// skipping the software keyboard.
+fn first_pane_title(n: &A11yNode) -> Option<&str> {
+    if is_keyboard(n) {
+        return None;
+    }
+    native_str(n, "pane_title").map(str::trim).filter(|t| !t.is_empty()).or_else(|| n.children.iter().find_map(first_pane_title))
+}
+
+/// The package of the first node that names one in document order, the keyboard skipped.
+fn first_package(n: &A11yNode) -> Option<&str> {
+    if is_keyboard(n) {
+        return None;
+    }
+    native_str(n, "package").filter(|p| !p.is_empty()).or_else(|| n.children.iter().find_map(first_package))
+}
+
+/// Where a screen's identity came from, most trustworthy first (#4475). AutoMobile's tiers are the
+/// SDK's route (high confidence), then `[package, paneTitle]` (medium); simee has no SDK route here
+/// yet, and falls back to the inferred fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityTier {
+    /// The foreground app window's `[package, paneTitle]`: what the app says the screen is.
+    PaneTitle,
+    /// The inferred [`ScreenFingerprint`]'s hash.
+    Fingerprint,
+}
+
+/// What a screen is, with how far to trust it: a key two reads of one screen share and two screens
+/// don't, in the tier that gave it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenIdentity {
+    pub tier: IdentityTier,
+    /// `PaneTitle`: AutoMobile's `[["package", p], ["paneTitle", t]]` (package empty when no node
+    /// names one); `Fingerprint`: the fingerprint's hash.
+    pub key: String,
+    /// 0 to 1.
+    pub confidence: f32,
+}
+
+/// The confidence of an identity from a pane title (AutoMobile's "medium") and from the inferred fingerprint.
+pub const PANE_TITLE_IDENTITY_CONFIDENCE: f32 = 0.7;
+pub const FINGERPRINT_IDENTITY_CONFIDENCE: f32 = 0.5;
+
+/// The identity of the screen whose app window root is `root`: its pane title's, else its fingerprint's.
+pub fn identity(root: &A11yNode) -> ScreenIdentity {
+    identity_of(root, &fingerprint(root))
+}
+
+fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenIdentity {
+    match &fp.pane_title {
+        Some(title) => ScreenIdentity {
+            tier: IdentityTier::PaneTitle,
+            key: serde_json::json!([["package", first_package(root).unwrap_or_default()], ["paneTitle", title]]).to_string(),
+            confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
+        },
+        None => ScreenIdentity { tier: IdentityTier::Fingerprint, key: fp.hash.clone(), confidence: FINGERPRINT_IDENTITY_CONFIDENCE },
+    }
+}
+
+/// [`identity`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
+/// without one.
+pub fn identity_frame(frame: &ObserveFrame) -> Option<ScreenIdentity> {
+    Some(identity(&foreground_app_window(frame)?.root.as_ref()?.to_a11y()))
+}
+
+/// The app window the user is looking at (AutoMobile's `foregroundAppWindow`): the frame's primary
+/// window when it is an application window, else the focused, the active or the topmost application
+/// window of the primary window's app (any app when it names none). System windows, the keyboard
+/// and dialogs of other kinds never name the app's screen: the status bar's own pane title is on
+/// every capture. `None` without an application window that has a tree.
+pub fn foreground_app_window(frame: &ObserveFrame) -> Option<&Window> {
+    let primary = frame.primary_window.as_ref();
+    let named = primary.and_then(|p| frame.windows.iter().find(|w| w.id == p.window));
+    if let Some(w) = named.filter(|w| w.kind == "app" && w.root.is_some()) {
+        return Some(w);
+    }
+    let package = primary.and_then(|p| p.app.as_deref());
+    let apps: Vec<&Window> = frame
+        .windows
+        .iter()
+        .filter(|w| w.kind == "app" && w.root.is_some() && (package.is_none() || w.app.is_none() || w.app.as_deref() == package))
+        .collect();
+    apps.iter().find(|w| w.focused).or_else(|| apps.iter().find(|w| w.active)).or_else(|| apps.iter().max_by_key(|w| w.layer)).copied()
+}
+
+/// [`name`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
+/// without one.
+pub fn name_frame(frame: &ObserveFrame, activity: Option<&str>) -> Option<ScreenName> {
+    let root = foreground_app_window(frame)?.root.as_ref()?;
+    Some(name(&root.to_a11y(), activity))
+}
+
+/// Names a screen from its pane title, else its title, else its selected tab, else `activity`. A
+/// pane title is what the app says the screen is; a title is more likely than a tab to be what a
+/// person calls the screen; an activity is a class name, the least.
 pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
     type Want<'w> = &'w dyn Fn(&A11yNode, Option<&A11yNode>) -> bool;
     fn first<'a>(n: &'a A11yNode, parent: Option<&A11yNode>, want: Want, in_scroll: bool) -> Option<&'a str> {
@@ -191,6 +312,9 @@ pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
         n.children.iter().find_map(|c| first(c, Some(n), want, inside))
     }
     let guess = |name: &str, source, confidence| ScreenName { name: name.trim().to_string(), source, confidence, inferred: true };
+    if let Some(t) = first_pane_title(root) {
+        return guess(t, NameSource::PaneTitle, PANE_TITLE_CONFIDENCE);
+    }
     if let Some(t) = first(root, None, &is_title, false) {
         return guess(t, NameSource::Title, 0.9);
     }
@@ -236,6 +360,8 @@ pub struct Screen {
     pub id: usize,
     pub fingerprint: ScreenFingerprint,
     pub name: ScreenName,
+    /// The tier that identified the screen when it was first seen ([`identity`]).
+    pub identity: ScreenIdentity,
     pub visits: u32,
 }
 
@@ -255,7 +381,7 @@ pub struct Transition {
 pub struct Detector {
     screens: Vec<Screen>,
     current: Option<usize>,
-    pending: Option<(ScreenFingerprint, ScreenName, u32)>,
+    pending: Option<(ScreenFingerprint, ScreenName, ScreenIdentity, u32)>,
     settle: u32,
 }
 
@@ -276,19 +402,19 @@ impl Detector {
     pub fn observe(&mut self, root: &A11yNode, activity: Option<&str>) -> Option<Transition> {
         let fp = fingerprint(root);
         let seen = match &mut self.pending {
-            Some((p, _, n)) if same_screen(p, &fp) => {
+            Some((p, _, _, n)) if same_screen(p, &fp) => {
                 *n += 1;
                 *n
             }
             _ => {
-                self.pending = Some((fp.clone(), name(root, activity), 1));
+                self.pending = Some((fp.clone(), name(root, activity), identity_of(root, &fp), 1));
                 1
             }
         };
         if seen < self.settle {
             return None;
         }
-        let (fp, nm, _) = self.pending.take()?;
+        let (fp, nm, who, _) = self.pending.take()?;
         if self.current.is_some_and(|c| same_screen(&self.screens[c].fingerprint, &fp)) {
             return None;
         }
@@ -302,7 +428,7 @@ impl Detector {
             Some((id, sim)) => (id, sim, false),
             None => {
                 let id = self.screens.len();
-                self.screens.push(Screen { id, fingerprint: fp, name: nm, visits: 0 });
+                self.screens.push(Screen { id, fingerprint: fp, name: nm, identity: who, visits: 0 });
                 (id, 0.7, true)
             }
         };
