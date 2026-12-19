@@ -186,7 +186,7 @@ enum Reply {
     Acted { accepted: bool, offered: Option<bool> },
 }
 
-/// The deepest JSON nesting a frame body or an API answer carrying a tree may have: a tree [`MAX_TREE_DEPTH`] levels down is a node
+/// The deepest JSON nesting a frame body or an API answer carrying a tree may have: a tree `MAX_TREE_DEPTH` levels down is a node
 /// object and its `children` array per level, with the envelope, a window and a node's `native`
 /// around it. A body nested deeper than this is refused before it is parsed.
 const MAX_JSON_DEPTH: usize = 2 * MAX_TREE_DEPTH + 32;
@@ -195,7 +195,7 @@ const MAX_JSON_DEPTH: usize = 2 * MAX_TREE_DEPTH + 32;
 const MAX_TREE_DEPTH: usize = super::automobile::MAX_DEPTH;
 
 /// `body` as JSON, past serde_json's nesting limit of 128 (a tree 100 levels down is about 210
-/// deep) but within [`MAX_JSON_DEPTH`], which a scan of the bytes checks first so the parser's
+/// deep) but within `MAX_JSON_DEPTH`, which a scan of the bytes checks first so the parser's
 /// recursion stays bounded for a peer that sends more.
 pub fn parse_json(body: &[u8]) -> Result<Value, String> {
     let (mut depth, mut deepest, mut in_string, mut escaped) = (0usize, 0usize, false, false);
