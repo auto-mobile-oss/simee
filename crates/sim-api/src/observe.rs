@@ -32,6 +32,15 @@
 //!   toasts, snackbars, live regions, announcements and notifications; iOS's helper sends
 //!   announcements (`UIAccessibility.post(notification: .announcement)`, with VoiceOver off).
 //!
+//! - **`view`** (Android, on `observe` and `watch`, #4462): `raw`, the default, is the frame as the
+//!   reader read it, every window of every display topmost first; `automobile` is AutoMobile's
+//!   tree of one display (`display`, 0 by default): pruned and occlusion-marked, windows bottom
+//!   first, node keys kept (`sim_a11y::observe_view`, `docs/observe.md` "AutoMobile's view"). A
+//!   watch of a view is its own feed ([`ViewStream`]): it reads the reader's frames, takes the
+//!   view of each and diffs the views, so its diffs lead from one view to the next and a change
+//!   the view doesn't show isn't one. `supplement: true` (`observe` only, #4468) merges the nodes
+//!   of a `uiautomator dump` into a window the reader couldn't read ([`supplement_frame`]).
+//!
 //! - **`observe_stop {device}`** (#2173) stops the device's reader and gives back what it holds (on
 //!   Android, the device's one UiAutomation connection; on iOS the helper, which puts back the
 //!   automation switches an assert changed): the device's watch feed ends (`ended: true` to its
@@ -75,6 +84,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted, Global};
+use sim_a11y::observe_view;
 use sim_a11y::wire::{Frame, ObserveFrame};
 use sim_android::Android;
 use sim_core::platform::Platform;
@@ -208,6 +218,18 @@ pub trait Reader: Send {
     /// didn't start.
     fn running(&mut self, _device: &str) -> Result<bool, String> {
         Ok(true)
+    }
+    /// The device's API level, when the reader can say (Android's, for AutoMobile's rules, which
+    /// differ below API 30); `None` takes the API 30+ rules.
+    fn api_level(&mut self, device: &str) -> Option<u32> {
+        let _ = device;
+        None
+    }
+    /// The package of the app in front (a stock read: `dumpsys activity`), when it can be told;
+    /// `supplement` ties a dump to it.
+    fn foreground_package(&mut self, device: &str) -> Option<String> {
+        let _ = device;
+        None
     }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
@@ -617,6 +639,17 @@ impl Reader for AndroidReader {
         adb.ui_running().map_err(reader_error)
     }
 
+    fn api_level(&mut self, device: &str) -> Option<u32> {
+        let (adb, _) = self.ready(device).ok()?;
+        // Asked twice: a failure here is a view read with the wrong rules.
+        (0..2).find_map(|_| adb.ui_running_api().ok().flatten().filter(|api| *api > 0))
+    }
+
+    fn foreground_package(&mut self, device: &str) -> Option<String> {
+        let (adb, _) = self.ready(device).ok()?;
+        adb.foreground_package_if_any().ok().flatten()
+    }
+
     fn stop(&mut self, device: &str) -> Result<bool, String> {
         let (adb, _) = self.ready(device)?;
         // The kept connection goes first, and the reader stops with the device's slot held: an
@@ -784,6 +817,124 @@ pub fn automation_arg(p: &Value, platform: Platform) -> Result<Automation, Strin
     }
 }
 
+/// What an `observe` or `watch` call asks of the frame's shape (`view?`, `display?`, `supplement?`,
+/// #4462, #4468).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewArgs {
+    /// `Some(display)`: AutoMobile's tree of that display. `None`: the frame as the reader read it.
+    pub automobile: Option<i64>,
+    /// Merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
+    pub supplement: bool,
+}
+
+/// Reads `view?` (`raw`, the default, or `automobile`), `display?` (the automobile view's) and
+/// `supplement?` (`observe`'s, the reader's frame): Android's only, and each refused where it
+/// would mean nothing rather than ignored.
+pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs, String> {
+    let automobile = match p.get("view") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(v)) if v == "raw" => false,
+        Some(Value::String(v)) if v == observe_view::AUTOMOBILE => true,
+        Some(other) => return Err(format!("`view` is `raw` or `automobile`, not {other}")),
+    };
+    if automobile && platform != Platform::Android {
+        return Err("`view: automobile` is Android's: AutoMobile's tree rules read Android's accessibility nodes".to_owned());
+    }
+    let display = match p.get("display") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or_else(|| format!("`display` must be a display's `id` from observe, not {v}"))?),
+    };
+    if display.is_some() && !automobile {
+        return Err(format!("`display` picks the display of `view: automobile`; {method} without a view reads every display"));
+    }
+    let supplement = opt_bool(p, "supplement")?.unwrap_or(false);
+    if supplement {
+        if platform != Platform::Android {
+            return Err("`supplement` merges a `uiautomator dump` into Android's frame".to_owned());
+        }
+        if method != "observe" {
+            return Err("`supplement` is `observe`'s: a dump takes seconds and hands the reader's connection over, which a watch can't do at each change".to_owned());
+        }
+        if Requested::parse(str_param(p, "backend"))? == Requested::Stock {
+            return Err("`supplement` merges a dump into the reader's frame: with `backend: stock` the frame is the dump".to_owned());
+        }
+    }
+    Ok(ViewArgs { automobile: automobile.then(|| display.unwrap_or(0)), supplement })
+}
+
+/// A reader's [`Stream`] shown as AutoMobile's tree of `display` (#4462): the frame it holds is the
+/// view of the reader's, and each change the reader makes is the diff between the view before and
+/// the view after, so the diffs a caller applies lead from one view to the next. A reader's diff
+/// that changes nothing the view shows (a wrapper the rules prune moved) isn't a change here.
+struct ViewStream {
+    inner: Box<dyn Stream>,
+    display: i64,
+    api: Option<u32>,
+    view: Frame,
+}
+
+impl ViewStream {
+    fn open(inner: Box<dyn Stream>, display: i64, api: Option<u32>) -> Result<ViewStream, String> {
+        let view = observe_view::view_frame(inner.frame(), display, api).map_err(|e| coded(code::EXTRACT, e))?;
+        Ok(ViewStream { inner, display, api, view })
+    }
+
+    fn next_view(&self) -> Result<Frame, String> {
+        observe_view::view_frame(self.inner.frame(), self.display, self.api).map_err(|e| coded(code::EXTRACT, e))
+    }
+}
+
+impl Stream for ViewStream {
+    fn frame(&self) -> &Frame {
+        &self.view
+    }
+
+    fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
+        match self.inner.next(timeout)? {
+            None => Ok(None),
+            Some(event @ Change::Event(_)) => Ok(Some(event)),
+            Some(Change::Reset) => {
+                self.view = self.next_view()?;
+                Ok(Some(Change::Reset))
+            }
+            Some(Change::Diff(_)) => {
+                let next = self.next_view()?;
+                let diff = self.view.diff(&next);
+                if diff.is_empty() {
+                    // Nothing the view shows changed: the view held stays as it is, and so does
+                    // the read the next diff leads from.
+                    return Ok(None);
+                }
+                self.view = next;
+                serde_json::to_value(&diff).map(|d| Some(Change::Diff(d))).map_err(|e| format!("couldn't write a diff: {e}"))
+            }
+        }
+    }
+
+    fn end_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.inner.end_flag()
+    }
+}
+
+/// `frame` with the nodes of a `uiautomator dump` merged into the window the reader couldn't read
+/// (`supplement: true`, #4468): the dump is read (the reader's connection handed over for it, as
+/// `backend: stock` does) only when the frame says it is short of nodes, and a dump that fails
+/// leaves the frame as it was, saying why in `supplement`.
+fn supplement_frame(reader: &mut dyn Reader, device: &str, frame: Value) -> Value {
+    if let Err(why) = observe_view::needs_supplement(&frame) {
+        return observe_view::declined(&frame, &why);
+    }
+    // The app in front, before and after the dump: AutoMobile merges only when it didn't change.
+    let before = reader.foreground_package(device);
+    let dump = reader.observe_stock(device);
+    let after = reader.foreground_package(device);
+    let foreground = before.filter(|b| after.as_deref() == Some(b.as_str()));
+    match dump.and_then(|dump| observe_view::supplement(&frame, &dump, foreground.as_deref())) {
+        Ok(merged) => merged,
+        Err(why) => observe_view::declined(&frame, &format!("the dump couldn't be read: {why}")),
+    }
+}
+
 /// Why `observe` has no `backend: stock` on iOS (#2430): what the stock tool lacks.
 fn no_stock_path(platform: Platform) -> String {
     match platform {
@@ -820,6 +971,7 @@ fn call_with(
     match method {
         "observe" => {
             let automation = automation_arg(p, platform)?;
+            let view = view_args(p, platform, "observe")?;
             // The resident reader first (#2430). iOS has no stock path: `backend: stock` is
             // answered `unsupported` before anything runs. Android's is `uiautomator dump`
             // (#2432), which `auto` reads when the reader fails.
@@ -829,8 +981,8 @@ fn call_with(
             // The reader's failure, unless it couldn't start here: `auto` reads stock only when
             // the reader can't run on the device (a busy, an extract or a device that stopped
             // would fail a dump too), and any other failure is answered as it was, with its code.
-            let mut ctx: (&mut dyn Reader, Option<String>) = (reader, None);
-            crate::backend::run(
+            let mut ctx: (&mut dyn Reader, Option<String>) = (&mut *reader, None);
+            let mut frame = crate::backend::run(
                 "observe",
                 platform,
                 p,
@@ -854,15 +1006,24 @@ fn call_with(
                     },
                     |(reader, _), ()| reader.observe_stock(device),
                 ),
-            )
+            )?;
+            if let Some(display) = view.automobile {
+                let api = reader.api_level(device);
+                frame = observe_view::automobile(&frame, display, api)?;
+            }
+            if view.supplement {
+                frame = supplement_frame(reader, device, frame);
+            }
+            Ok(frame)
         }
         "watch" => {
             reader.available()?;
             let args = watch_args(p)?;
             let kinds = sim_core::ui_events::parse_kinds(p.get("kinds"))?;
             let automation = automation_arg(p, platform)?;
+            let view = view_args(p, platform, "watch")?;
             let feed_id = args.cursor.as_deref().and_then(parse_cursor).map(|(id, _)| id);
-            let key = FeedKey { platform, device: device.to_owned() };
+            let key = FeedKey { platform, device: device.to_owned(), view: view.automobile };
             let ended = |error: Option<String>| {
                 let mut out = json!({"cursor": args.cursor, "frames": [], "events": [], "ended": true});
                 if let Some(e) = error {
@@ -896,7 +1057,14 @@ fn call_with(
             let mut started = false;
             let found = feed_for(feeds, key, feed_id, || {
                 started = true;
-                reader.watch(device, automation)
+                let stream = reader.watch(device, automation)?;
+                match view.automobile {
+                    None => Ok(stream),
+                    Some(display) => {
+                        let api = reader.api_level(device);
+                        Ok(Box::new(ViewStream::open(stream, display, api)?) as Box<dyn Stream>)
+                    }
+                }
             })?;
             // A feed that was already running: its reader asserts from now on. The default asks
             // only at a join (no cursor), not at every poll of the feed.
@@ -915,10 +1083,10 @@ fn call_with(
             // The feed ends first, so the reader going away isn't its error, and its thread is let
             // finish: it drops its stream, and with it (on iOS) its hold on the helper, before the
             // reader stops.
-            let key = FeedKey { platform, device: device.to_owned() };
+            let key = FeedKey { platform, device: device.to_owned(), view: None };
             let ended = with_feeds(feeds, |f| f.end_device(&key));
-            let watch_ended = ended.is_some();
-            if let Some(feed) = ended {
+            let watch_ended = !ended.is_empty();
+            for feed in ended {
                 feed.wait_finished(FEED_GONE_WITHIN);
             }
             let stopped = reader.stop(device)?;
@@ -1073,6 +1241,16 @@ enum Stop {
 struct FeedKey {
     platform: Platform,
     device: String,
+    /// The display of an AutoMobile view (`view: automobile`); `None` is the reader's frame as it is.
+    /// A device runs one feed of each view; `stop`, `observe_stop` and a cursor's tombstone name the
+    /// device, whatever the view.
+    view: Option<i64>,
+}
+
+impl FeedKey {
+    fn same_device(&self, other: &FeedKey) -> bool {
+        self.platform == other.platform && self.device == other.device
+    }
 }
 
 /// The feeds of this process: the running one of each device, and the last [`TOMBSTONES`] that
@@ -1116,7 +1294,7 @@ impl Feeds {
     /// Why feed `id` of `key` ended, when it is one that did.
     fn tombstone(&self, key: &FeedKey, id: Option<u64>) -> Option<Option<String>> {
         let id = id?;
-        self.ended.iter().rev().find(|(k, i, _)| k == key && *i == id).map(|(.., error)| error.clone())
+        self.ended.iter().rev().find(|(k, i, _)| k.same_device(key) && *i == id).map(|(.., error)| error.clone())
     }
 
     /// What a caller with feed `id`'s cursor (or none) gets for `key`: the running feed, or that
@@ -1147,11 +1325,12 @@ impl Feeds {
     /// Ends the feed for `key` if it is feed `id` (a stale cursor never stops a newer feed).
     fn stop(&mut self, key: &FeedKey, id: Option<u64>) -> Stop {
         self.sweep();
-        if let Some(feed) = self.feeds.get(key).filter(|feed| Some(feed.id) == id) {
+        let running = self.feeds.iter().find(|(k, feed)| k.same_device(key) && Some(feed.id) == id).map(|(k, _)| k.clone());
+        if let Some(running) = running
+            && let Some(feed) = self.feeds.remove(&running)
+        {
             feed.end(None);
-            let id = feed.id;
-            self.feeds.remove(key);
-            self.bury(key.clone(), id, None);
+            self.bury(running, feed.id, None);
             return Stop::Stopped;
         }
         match self.tombstone(key, id) {
@@ -1160,13 +1339,20 @@ impl Feeds {
         }
     }
 
-    /// Ends `key`'s running feed, whatever its id (`observe_stop`); the feed, when one ran.
-    fn end_device(&mut self, key: &FeedKey) -> Option<Arc<Feed>> {
+    /// Ends the running feeds of `key`'s device, whatever their id or view (`observe_stop`); the
+    /// feeds that ran.
+    fn end_device(&mut self, key: &FeedKey) -> Vec<Arc<Feed>> {
         self.sweep();
-        let feed = self.feeds.remove(key)?;
-        feed.end(None);
-        self.bury(key.clone(), feed.id, None);
-        Some(feed)
+        let running: Vec<FeedKey> = self.feeds.keys().filter(|k| k.same_device(key)).cloned().collect();
+        let mut ended = Vec::new();
+        for k in running {
+            if let Some(feed) = self.feeds.remove(&k) {
+                feed.end(None);
+                self.bury(k, feed.id, None);
+                ended.push(feed);
+            }
+        }
+        ended
     }
 
     fn insert(&mut self, key: FeedKey, id: Option<u64>, stream: Box<dyn Stream>) -> Result<Found, String> {
