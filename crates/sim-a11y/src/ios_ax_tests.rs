@@ -1002,3 +1002,32 @@ fn the_placeholder_is_the_hint_and_a_secure_field_carries_a_password_flag() {
     let s = raw(json!({"type": kind::SECURE_TEXT_FIELD, "placeholder": "Password"}));
     assert_eq!((s.hint.as_deref(), &s.native["flags"]), (Some("Password"), &json!(["password"])));
 }
+
+// ---- Truncated reads (#4449) ----------------------------------------------------------------
+
+#[test]
+fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
+    let truncated = |reasons: Value| {
+        let windows = r#"{"class":"UIWindow","type":2,"frame":[0,0,402,874]}"#;
+        let tree = format!(r#"{{"class":"App","type":1,"children":[{windows},{windows}]}}"#);
+        let mut app: Value = serde_json::from_str(&format!(r#"{{"pid":7,"bundle":"a.b","role":"app","tree":{tree}}}"#)).expect("json");
+        if !reasons.is_null() {
+            app["truncated"] = reasons;
+        }
+        let other = process(8, "c.d", "app", &["UIWindow"]);
+        read(&[app.to_string(), other])
+    };
+    let o = truncated(json!(["max_nodes", "max_depth", "max_nodes", "", "max_remote_reads"]));
+    let reasons = |w: &Window| w.root.native.get("truncation").cloned();
+    let (cut, whole): (Vec<&Window>, Vec<&Window>) = o.windows.iter().partition(|w| w.pid == 7);
+    assert_eq!(cut.len(), 2);
+    for w in cut {
+        assert_eq!(reasons(w), Some(json!(["max_nodes", "max_depth", "max_remote_reads"])), "each once, in the helper's order");
+    }
+    assert!(whole.iter().all(|w| reasons(w).is_none()), "another process's windows are whole");
+    assert!(o.errors.is_empty(), "a cut tree is not a failed read");
+    // Neighbours: a helper that names none (or an older one that doesn't say) leaves the field out.
+    for none in [json!([]), Value::Null] {
+        assert!(truncated(none).windows.iter().all(|w| reasons(w).is_none()));
+    }
+}
