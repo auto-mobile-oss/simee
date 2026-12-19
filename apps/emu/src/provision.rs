@@ -163,6 +163,13 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         image.clone_from(&d.path);
         install(&sdk, opts, &image, || Ok(d))?;
     }
+    // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
+    // fetched now is fetched by running this again, and a boot says what is missing.
+    if let Err(e) = qemu(&sdk, opts) {
+        eprintln!(
+            "emu: warning: QEMU wasn't installed: {e:#}\nemu: software mode needs one to boot: run `emu -provision {api}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
+        );
+    }
     if !opts.no_renderer {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
@@ -182,6 +189,50 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
             crate::create_avd(&env, name, &sysdir, opts)?;
         }
     }
+    Ok(())
+}
+
+/// Software mode's QEMU (#4397): a usable one (`EMU_QEMU`, `PATH`, an earlier install) is kept;
+/// otherwise the pinned prebuilt release of auto-mobile-oss/qemu is fetched, SHA-256 checked, and
+/// installed under the SDK. Where the pin has no archive for this host, a note says to build one:
+/// provisioning the image goes on.
+#[cfg(soft)]
+fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
+    use emu_sdk::qemu;
+    if let Some(q) = crate::software::find_qemu()
+        && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
+    {
+        println!("have QEMU {major}.{minor} ({})", q.display());
+        return Ok(());
+    }
+    // Before a 50 MB download: a binary this host can't load is no use.
+    if let Err(why) = qemu::host_glibc_verdict() {
+        println!("note: {why}");
+        return Ok(());
+    }
+    let pin = qemu::pin()?;
+    let host = Host::current();
+    let Some(asset) = pin.asset_for(host) else {
+        println!("note: {} (release {}, {host})", qemu::UNAVAILABLE, pin.release);
+        return Ok(());
+    };
+    let d = qemu::download(&pin, asset, &qemu::base_url());
+    if opts.dry_run {
+        println!("QEMU: {} {}", pin.qemu, pin.release);
+        println!("  url    {}", d.url);
+        println!("  size   {} ({})", d.size, emu_sdk::format_size(d.size));
+        println!("  sha256 {}", asset.sha256);
+        println!("  into   {}", qemu::dir(sdk.root(), &pin.release).display());
+        return Ok(());
+    }
+    println!("installing QEMU {} {} ({}, {})", pin.qemu, pin.release, asset.file, emu_sdk::format_size(asset.size));
+    let bin = sdk.install_qemu(&pin, host, &qemu::base_url())?;
+    println!("installed QEMU at {}", bin.display());
+    Ok(())
+}
+
+#[cfg(not(soft))]
+fn qemu(_: &Sdk, _: &Opts) -> Result<()> {
     Ok(())
 }
 
