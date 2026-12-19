@@ -585,7 +585,13 @@ impl Reader for AndroidReader {
     fn observe(&mut self, device: &str, _: Automation) -> Result<Value, String> {
         // A warm read is one round trip on the kept connection. Connecting anew checks the device
         // first, so a device that stopped answers `not_booted`, not the old connection's failure.
-        ANDROID_CONNS.with(device, || self.connect(device), |c| c.observe_value().map_err(reader_error))
+        // A server that went away under the read (the framework restarted: it ends itself, #4524)
+        // is started on the new system_server and asked once more.
+        let read = |this: &mut Self| ANDROID_CONNS.with(device, || this.connect(device), |c| c.observe_value().map_err(reader_error));
+        match read(self) {
+            Err(e) if sim_android::ui::server_gone(&e) => read(self),
+            other => other,
+        }
     }
 
     fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {

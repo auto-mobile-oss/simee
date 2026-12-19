@@ -428,6 +428,47 @@ fn cleanup_script() -> String {
 /// exits without serving.
 const LAUNCHES: u32 = 3;
 
+/// Whether a server's start error is UiAutomation's connect timing out (`connect: UiAutomation
+/// didn't connect: TimeoutException`, #4538): system_server answered too slowly (a guest in
+/// software mode just after its boot), which is a start still going on, unlike a refusal (`busy`,
+/// a `RemoteException`, a `SecurityException`) that another attempt meets again at once.
+fn is_connect_timeout(why: &str) -> bool {
+    why.starts_with("connect") && why.contains("TimeoutException")
+}
+
+/// The shortest time a start with a connect that timed out is launched again in: a launch with
+/// less left than this couldn't be told from one that never had a chance.
+fn connect_retry_min(limit: Duration) -> Duration {
+    (limit / 4).min(Duration::from_secs(10))
+}
+
+/// What the server answers a read with when system_server restarted under it (`SimeeUi.java`'s
+/// `readError`): it exits right after, so the host starts a new one.
+pub const RESTARTED: &str = "(restarted)";
+
+/// Whether `e`, a read's failure, says the server went away under it: it found system_server
+/// restarted ([`RESTARTED`]), or it exited (a connection that closed: it ended when the framework
+/// restarted, or was stopped). A read changes nothing, so it may be asked again on a new server
+/// ([`read_restarting`]); an action may not (`MAY_HAVE_RUN`).
+pub fn server_gone(e: &str) -> bool {
+    !e.contains(MAY_HAVE_RUN)
+        && (e.contains(RESTARTED) || e.contains("closed the connection") || e.contains("couldn't reach the UI server"))
+}
+
+/// A read through `connect` (which starts the server when it isn't running), asked once more on a
+/// new connection when the server went away under it ([`server_gone`]): a framework restart
+/// (`locale`, an `am restart`) leaves the server it killed or retired between two reads, and the
+/// second ask starts one on the new system_server (#4524). Any other failure is the read's own.
+pub fn read_restarting<C, T>(
+    mut connect: impl FnMut() -> Result<C, String>,
+    mut read: impl FnMut(&mut C) -> Result<T, String>,
+) -> Result<T, String> {
+    match connect().and_then(|mut c| read(&mut c)) {
+        Err(e) if server_gone(&e) => connect().and_then(|mut c| read(&mut c)),
+        other => other,
+    }
+}
+
 /// Moves a pushed dex into place in one rename, so a server loading it never sees a partial file,
 /// then removes the dexes of other source versions (never this version's: another start may be
 /// loading it).
@@ -526,12 +567,23 @@ impl Adb {
             bound.as_ref().map_or(d, |b| d.min(b.deadline))
         };
         let mut deadline = fresh(limit);
+        // What a start with a connect that timed out (#4538) is bounded by: the one budget, not a
+        // fresh one per launch.
+        let began = Instant::now();
+        let start_deadline = deadline;
+        let mut attempts = 0;
         // How often a start with no word yet is checked for a process still running: soon enough
         // that a server that died is noticed in seconds, not after the whole budget.
         let check_every = (limit / 4).min(Duration::from_secs(2));
         let mut launches = 0;
+        let mut connect_retry = false;
         'launch: loop {
-            launches += 1;
+            // A launch after a connect that timed out doesn't count against `LAUNCHES`: it is
+            // bounded by the budget instead.
+            if !std::mem::take(&mut connect_retry) {
+                launches += 1;
+            }
+            attempts += 1;
             // Detached: its own session, every stream to this start's log, so adb's shell returns
             // at once. What killed starts left behind goes first.
             let log = start_log();
@@ -563,6 +615,30 @@ impl Adb {
                             Ok(Some(server)) => Ok(server),
                             Err(e) => Err(e),
                         }
+                    }
+                    // UiAutomation didn't connect in time: system_server is busy (a first boot in
+                    // software mode), not refusing. Launched again while the budget lasts, unless
+                    // a holder of the connection is found: that is a conflict, and it says so now.
+                    Some(Err(why)) if is_connect_timeout(&why) => {
+                        let _ = self.shell(&format!("rm -f {log}"), query);
+                        if let Some(holder) = self.uiautomation_holder() {
+                            return Err(format!("the UI server couldn't start: {holder}"));
+                        }
+                        let now = Instant::now();
+                        if bound.as_ref().is_some_and(|b| (b.canceled)()) {
+                            return Err("canceled while the UI server was starting".into());
+                        }
+                        if now + connect_retry_min(limit) < start_deadline {
+                            deadline = start_deadline;
+                            connect_retry = true;
+                            continue 'launch;
+                        }
+                        Err(format!(
+                            "the UI server couldn't start: {why}; system_server was still busy: tried {attempts} time{} over {}s (a start has {limit:?}). {}",
+                            if attempts == 1 { "" } else { "s" },
+                            began.elapsed().as_secs(),
+                            "run `settle`, or wait for the guest's CPU to quiet, and observe again"
+                        ))
                     }
                     Some(Err(why)) => {
                         let _ = self.shell(&format!("rm -f {log}"), query);
@@ -743,10 +819,16 @@ impl Adb {
         }
     }
 
-    /// One observe frame of every window, starting the server first when it isn't running.
+    /// One observe frame of every window, starting the server first when it isn't running, and
+    /// again when it went away under the read ([`read_restarting`]).
     pub fn observe(&self, sdk_root: Option<&Path>) -> Result<ObserveFrame, String> {
-        self.ui_start(sdk_root)?;
-        self.ui_connect()?.observe()
+        read_restarting(
+            || {
+                self.ui_start(sdk_root)?;
+                self.ui_connect()
+            },
+            UiClient::observe,
+        )
     }
 
     /// A watch on every window, starting the server first when it isn't running.

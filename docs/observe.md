@@ -1010,6 +1010,14 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
+A framework restart (`locale` restarts it; so does `am restart`) ends the framework that server's
+UiAutomation connection is to, and the process, started from the shell, would otherwise outlive it
+and read nothing (#4524). The server holds a binder death notification on a system_server service
+and exits at once when it fires (a healthy read pays nothing); a read that finds no window checks
+the same binder, answers `restarted` and exits, in case the notification never came. `locale` also
+stops the server after a restart. The next `observe` starts one on the new system_server, and a read
+that finds the server gone (`restarted`, or a closed connection) asks once more on a new one.
+
 In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one connection
 to each device's reader and reads through it, so a warm `observe` is one round trip (#2175). When
 that connection fails (the reader restarted, the device rebooted) the call checks the device, starts

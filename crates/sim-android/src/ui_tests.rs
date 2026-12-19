@@ -488,11 +488,12 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 4] = [
+const HARNESSES: [(&str, &str); 5] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
     ("SimeeUiBudgetHarness", BUDGET_HARNESS),
+    ("SimeeUiFrameworkHarness", FRAMEWORK_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -561,6 +562,47 @@ fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
         .expect("java");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).expect("utf-8")
+}
+
+/// The framework watch (#4524): a system_server binder that stops answering ends reads that find
+/// no window; with none held nothing is checked; any other failure keeps its `extract` code.
+const FRAMEWORK_HARNESS: &str = r#"
+import android.os.IBinder;
+import java.lang.reflect.Proxy;
+
+public final class SimeeUiFrameworkHarness {
+    public static void main(String[] args) {
+        System.out.println("none " + SimeeUi.frameworkGone());
+        final boolean[] answers = {true};
+        SimeeUi.framework = (IBinder) Proxy.newProxyInstance(IBinder.class.getClassLoader(), new Class<?>[] {IBinder.class},
+                (proxy, method, a) -> method.getName().equals("pingBinder") ? (Object) answers[0] : null);
+        System.out.println("alive " + SimeeUi.frameworkGone());
+        answers[0] = false;
+        System.out.println("dead " + SimeeUi.frameworkGone());
+        System.out.println(SimeeUi.readError(new IllegalStateException("no display")));
+        System.out.println(SimeeUi.FRAMEWORK_EXIT + " " + SimeeUi.FRAMEWORK_SERVICE);
+    }
+}
+"#;
+
+#[test]
+fn the_java_server_tells_a_dead_framework_binder_from_a_live_one() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiFrameworkHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            "none false",
+            "alive false",
+            "dead true",
+            r#"{"t":"error","code":"extract","msg":"IllegalStateException: no display"}"#,
+            "6 accessibility"
+        ]
+    );
 }
 
 /// A window showing a dialog is `alert` (#2431): AlertDialog's title or buttons, or the permission
@@ -1589,5 +1631,161 @@ fn no_new_launch_after_the_callers_deadline() {
     let bound = StartBound { deadline: Instant::now() + Duration::from_millis(50), canceled: Box::new(|| false) };
     let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("out of time");
     assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("its process had exited"), "{err}");
+}
+
+// ---- A framework restart (#4524) and a slow first connect (#4538) -------------------------------
+
+const RESTARTED_FRAME: &str =
+    r#"{"t":"error","code":"restarted","msg":"system_server restarted: this server's UiAutomation connection is to the old one"}"#;
+
+/// A reader's connections in order: each is a server answering `observe` with the frames its script
+/// gives, `connects` counting how many were made.
+fn scripted_servers(scripts: Vec<Vec<String>>) -> (impl FnMut() -> Result<UiClient, String>, std::rc::Rc<std::cell::Cell<usize>>) {
+    let connects = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = connects.clone();
+    let connect = move || {
+        let n = count.get();
+        count.set(n + 1);
+        let frames = scripts.get(n).cloned().unwrap_or_else(|| vec![RESTARTED_FRAME.to_owned()]);
+        let mut client = UiClient::new(fake_server(move |op| if op == "observe" { frames.clone() } else { vec![] }))?;
+        client.device = "emulator-5554".into();
+        Ok(client)
+    };
+    (connect, connects)
+}
+
+/// #4524: system_server restarted between two reads. The server it killed answers `restarted` (or
+/// is gone and closes the connection) and exits; the read asks again on a connection to a server
+/// started on the new system_server, and answers its whole frame.
+#[test]
+fn a_read_that_finds_the_framework_restarted_reconnects_and_answers_a_full_frame() {
+    for gone in [RESTARTED_FRAME.to_owned(), "CLOSE".to_owned()] {
+        let (connect, connects) = scripted_servers(vec![vec![gone], vec![observe(1, "After the restart")]]);
+        let frame = read_restarting(connect, UiClient::observe).expect("a frame");
+        assert_eq!(connects.get(), 2, "one new connection");
+        assert_eq!((frame.device.as_str(), frame.windows.len()), ("emulator-5554", 1));
+        assert_eq!(frame.windows[0].root.as_ref().expect("root").children[0].label.as_deref(), Some("After the restart"));
+    }
+}
+
+/// Neighboring behavior: a healthy read is one connection, a refusal that isn't a restart is the
+/// read's own, and a server that keeps restarting is asked once more only.
+#[test]
+fn a_read_is_asked_again_only_when_the_server_went_away_and_only_once() {
+    let (connect, connects) = scripted_servers(vec![vec![observe(1, "Off")]]);
+    assert!(read_restarting(connect, UiClient::observe).is_ok());
+    assert_eq!(connects.get(), 1, "a healthy read connects once");
+    let busy = r#"{"t":"error","code":"busy","msg":"another UiAutomation client holds the device's accessibility connection"}"#;
+    let (connect, connects) = scripted_servers(vec![vec![busy.to_owned()]]);
+    let err = read_restarting(connect, UiClient::observe).expect_err("busy");
+    assert!(err.contains("(busy)"), "{err}");
+    assert_eq!(connects.get(), 1, "a refusal is not retried");
+    let (connect, connects) = scripted_servers(vec![vec![RESTARTED_FRAME.to_owned()], vec![RESTARTED_FRAME.to_owned()]]);
+    let err = read_restarting(connect, UiClient::observe).expect_err("still restarting");
+    assert!(err.contains(RESTARTED), "{err}");
+    assert_eq!(connects.get(), 2, "asked once more, not again");
+}
+
+#[test]
+fn a_server_that_went_away_is_told_from_an_action_that_may_have_run() {
+    assert!(server_gone("the UI server refused `observe` (restarted): system_server restarted"));
+    assert!(server_gone("the UI server closed the connection (is it running? `ui_start` starts it)"));
+    assert!(server_gone("couldn't reach the UI server through adb's port 40001: Connection refused"));
+    assert!(!server_gone("the UI server refused `observe` (extract): IllegalStateException: no display"));
+    assert!(!server_gone(&format!("{MAY_HAVE_RUN}: the connection failed after `act` was sent (the UI server closed the connection)")));
+}
+
+const CONNECT_TIMEOUT: &str = "simee-ui error connect: UiAutomation didn't connect: TimeoutException: Timeout while connecting UiAutomation@faa2326[id=-1, displayId=0, flags=1]\n";
+const READY: &str = "simee-ui ready pid=900 api=36 version=x\n";
+
+/// #4538: on a first boot in software mode, UiAutomation's connect times out while system_server is
+/// busy. That is a start still going on: launched again within the budget, as many times as it
+/// takes (it doesn't use up the launches a silent death gets), and the call succeeds.
+#[cfg(unix)]
+#[test]
+fn a_connect_that_times_out_is_launched_again_within_the_budget() {
+    let mut d = FakeDevice::new("connect-timeout");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    for n in 1..=LAUNCHES + 1 {
+        d.set(&format!("log.{n}"), CONNECT_TIMEOUT);
+    }
+    d.set("log", READY);
+    let started = Instant::now();
+    assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 900, api: 36, reused: false }));
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    let (logs, calls) = (d.start_logs(), d.calls());
+    assert_eq!(logs.len(), LAUNCHES as usize + 2, "{calls:?}");
+    assert!(logs[..logs.len() - 1].iter().all(|l| calls.contains(&format!("shell rm -f {l}"))), "a failed start's log goes: {calls:?}");
+    assert!(calls.contains(&format!("shell mv -f {} {LOG}", logs[logs.len() - 1])), "{calls:?}");
+}
+
+/// Neighboring behavior: a start with nothing but timeouts ends at its budget, says how long it
+/// tried and what to do, and keeps the server's own words.
+#[cfg(unix)]
+#[test]
+fn a_connect_that_keeps_timing_out_ends_at_the_budget_and_says_how_long_it_tried() {
+    let mut d = FakeDevice::new("connect-timeouts");
+    d.adb.deadlines.ui_start = Duration::from_millis(600);
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", CONNECT_TIMEOUT);
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("never connects");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let tries = d.start_logs().len();
+    assert!(tries >= 2, "launched again while the budget lasted: {:?}", d.calls());
+    assert!(err.contains("TimeoutException") && err.contains(&format!("tried {tries} times over ")) && err.contains("`settle`"), "{err}");
+    assert!(err.contains("(a start has 600ms)"), "{err}");
+}
+
+/// A conflict is not a slow start: `busy` and a holder found on the device end the start at once,
+/// whatever the budget.
+#[cfg(unix)]
+#[test]
+fn a_busy_start_and_a_held_connection_are_refused_at_once() {
+    let mut d = FakeDevice::new("busy-at-once");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", "simee-ui error busy: another UiAutomation client holds the device's accessibility connection (a: already registered)\n");
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("busy");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("another UiAutomation client holds") && !err.contains("tried"), "{err}");
+    // A timeout while a uiautomator holds the connection is its conflict, not a slow start.
+    let mut d = FakeDevice::new("timeout-held");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n--ps--\n  PID ARGS\n 4902 uiautomator\n");
+    d.set("log", CONNECT_TIMEOUT);
+    let err = d.adb.ui_start_with(&no_build).expect_err("held");
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("running now: 4902 uiautomator"), "{err}");
+}
+
+/// A connect that timed out is not launched again once the caller's own time is up or it cancels,
+/// and the launches a silent death gets are still all there after timeouts.
+#[cfg(unix)]
+#[test]
+fn a_connect_timeout_respects_the_callers_bound_and_leaves_the_silent_death_launches() {
+    let mut d = FakeDevice::new("timeout-bound");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", CONNECT_TIMEOUT);
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(3), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("out of time");
+    assert_eq!(d.start_logs().len(), 1, "no time left to launch again: {:?}", d.calls());
+    assert!(err.contains("tried 1 time over") && err.contains("TimeoutException"), "{err}");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled"), "{err}");
+    // One timeout, then servers that die without a word: still `LAUNCHES` of those.
+    let mut d = FakeDevice::new("timeout-then-died");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    d.set("log.1", CONNECT_TIMEOUT);
+    d.set("log", "");
+    let err = d.adb.ui_start_with(&no_build).expect_err("died");
+    assert_eq!(d.start_logs().len(), 1 + LAUNCHES as usize, "{:?}", d.calls());
     assert!(err.contains("its process had exited"), "{err}");
 }

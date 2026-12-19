@@ -57,7 +57,14 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
     let adb = d.adb(android)?;
-    apply(&adb, api, &req, &HostClock)
+    let out = apply(&adb, api, &req, &HostClock)?;
+    if out["restarted"] == json!(true) {
+        // The restart ended the framework the UI server's UiAutomation connection was to (#4524):
+        // stopped now, the next `observe` starts one on the new system_server. A server that
+        // already ended itself, or can't be asked, is as good: the read that finds it gone starts one.
+        let _ = adb.ui_stop();
+    }
+    Ok(out)
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
