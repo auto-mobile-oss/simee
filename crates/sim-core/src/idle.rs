@@ -769,7 +769,8 @@ mod tests {
             ms(60),
             ms(40),
         );
-        assert_eq!(lefts, [ms(40), ms(23), ms(6)]);
+        // The last read, at the deadline, gets the 1 ms floor.
+        assert_eq!(lefts, [ms(40), ms(23), ms(6), ms(1)]);
     }
 
     #[test]
