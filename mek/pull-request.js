@@ -14,7 +14,7 @@
 // and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
 const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
 
-await plan({
+const { rust } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -55,4 +55,6 @@ await Promise.all([
   }),
   formats[0],
   formats[1],
+  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm. Not for merge.
+  lint({ when: rust }),
 ]);
