@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{A11yNode, Bounds, Role, finish, mark_clipped};
 
@@ -804,19 +805,32 @@ pub fn role_for(kind: Option<i64>, traits: u64) -> Role {
     if traits & t::HEADER != 0 && matches!(role, Role::Text | Role::Group) { Role::Heading } else { role }
 }
 
+/// The private `UIAccessibilityTraits` bit a secure field carries: seen on iOS 27.2 on a web page's
+/// `<input type=password>`, whose automation type is 0 (a text input beside it lacks the bit).
+pub const SECURE_TRAIT: u64 = 1 << 24;
+
+/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), or the
+/// secure trait a web password input carries.
+pub fn is_secure(automation_type: Option<i64>, traits: u64) -> bool {
+    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0
+}
+
 /// A node's value. A text input the helper read as empty carries `""` (an unreadable one stays
-/// null); a secure field's value is one `•` per character and null when empty.
+/// null), and so does one whose value is its placeholder: iOS 27.2 reads an empty field's
+/// placeholder out as its value. Text is kept as read, whitespace included. A secure field's value
+/// is one `•` per grapheme and null when empty; empty is decided before masking, so a secure
+/// field showing its placeholder is empty too.
 fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
     let text = raw.value.as_deref();
+    let input = secure || role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
+    if !input {
+        return text.and_then(clean);
+    }
+    let shown = text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v });
     if secure {
-        return text.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.chars().count()));
+        return shown.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.graphemes(true).count()));
     }
-    let input = role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
-    match text {
-        Some(v) if input => Some(clean(v).unwrap_or_default()),
-        Some(v) => clean(v),
-        None => None,
-    }
+    shown.map(str::to_owned)
 }
 
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
@@ -859,7 +873,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
     n.label = raw.label.as_deref().and_then(clean);
-    let secure = raw.kind == Some(kind::SECURE_TEXT_FIELD);
+    let secure = is_secure(raw.kind, traits);
     n.value = field_value(raw, role, secure);
     n.hint = raw.placeholder.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);

@@ -179,7 +179,7 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | AutoMobile field | Android, from the observe node | iOS, from the observe node |
 | --- | --- | --- |
 | `text` | `native.text`; masked as one `•` per character when `native.flags` holds `password` (CtrlProxy masks, `ViewHierarchyExtractor.kt:1656-1658`) | `label` (the runner puts the label in `text` for every element, text fields included: `ElementLocator+Snapshot.swift:508`, 520-521) |
-| `value` | not set by CtrlProxy | `value` for a text field; `""` for an empty one (an unreadable one is null); a secure field's is one `•` per character, null when empty |
+| `value` | not set by CtrlProxy | `value` for a text field, kept as read (whitespace too); `""` for an empty one, including one whose value is its placeholder (iOS 27.2 reads an empty field's placeholder out as its value; an unreadable one is null); a secure field's is one `•` per grapheme, null when empty |
 | `content-desc` | `native.desc` | not set (the runner never sets it) |
 | `resource-id` | `native.resource-id` (or `identifier`) | `identifier` |
 | `class` | `native.class`, left out when it is `android.view.View`, `android.widget.FrameLayout`, `android.widget.ScrollView` or `android.widget.TextView` (`ViewHierarchyExtractor.kt:282-288`, 1647-1652) | a UIKit class name derived from the element type (`UIButton`, `UILabel`, `UITextField`; `ElementLocator+Optimization.swift:30-62`); simee's role is the input, see below |
@@ -192,7 +192,7 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | `focused` | `"true"` when true | `"true"` when true |
 | `accessibility-focused` | `"true"` when `native.flags` holds `accessibility_focused` | left out |
 | `scrollable` | `"true"` when `native.flags` holds `scrollable` | `"true"` for `scroll_view`, `list` and `web` |
-| `password` | `"true"` when `native.flags` holds `password` | `"true"` when `native.flags` holds `password` (set for a secure text field, `native.automation_type` 50; there is no trait bit for it) |
+| `password` | `"true"` when `native.flags` holds `password` | `"true"` when `native.flags` holds `password` (set for a secure text field, `native.automation_type` 50, and for a web `<input type=password>`, automation type 0 with the private trait bit `1 << 24` in `native.traits`) |
 | `checkable` | `"true"` when `native.flags` holds `checkable` | `"true"` for `switch`, `checkbox` and `radio` |
 | `checked` | `"true"` or `"false"` when checkable | `"true"` when `checked` is true |
 | `selected` | `"true"` when true | `"true"` when true |

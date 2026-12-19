@@ -130,6 +130,7 @@
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
 //          "remote_frame":[x,y,w,h] (a read remote element's own frame in its own process's space),
 //          "remote_error","children":[node]}
+//   An empty "value" is sent as "" (the other texts are left out when empty).
 //   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
 //   frame that isn't finite does.
 #import <Foundation/Foundation.h>
@@ -400,8 +401,11 @@ static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NS
         {"url", A_URL},
     };
     for (unsigned i = 0; i < sizeof texts / sizeof *texts; i++) {
-        NSString *s = text(attr(attrs, texts[i].n));
+        id v = attr(attrs, texts[i].n);
+        NSString *s = text(v);
         if (s) node[@(texts[i].name)] = s;
+        // An empty value is kept as "": a text field's empty value is how the host tells empty from unreadable.
+        else if (texts[i].n == A_VALUE && ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSAttributedString.class])) node[@"value"] = @"";
     }
     struct { const char *name; int n; } numbers[] = {
         {"traits", A_TRAITS}, {"type", A_TYPE}, {"interactive", A_INTERACTIVE}, {"native_focus", A_NATIVE_FOCUS},

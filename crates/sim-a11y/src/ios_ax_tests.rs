@@ -75,8 +75,10 @@ fn the_keyboard_is_its_own_window_in_the_app_and_the_edited_field_has_the_focus(
     assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
     assert_eq!(window.bundle_id.as_deref(), Some("com.apple.Preferences"));
     let field = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
-    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("Search")));
+    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("")));
+    // iOS 27.2 reads an empty field's placeholder out as its value: the recorded value is "Search".
     assert_eq!(field.native["placeholder"], "Search");
+    assert_eq!(field.hint.as_deref(), Some("Search"));
     // [8, 500, 326, 28] points at 3x.
     assert_eq!(field.bounds, Some(Bounds { x: 24, y: 1500, width: 978, height: 84 }));
     assert!(o.errors.is_empty());
@@ -932,7 +934,7 @@ fn raw(v: Value) -> A11yNode {
 fn an_empty_text_input_sends_an_empty_string_and_an_unreadable_one_null() {
     for ty in [kind::TEXT_FIELD, kind::SEARCH_FIELD, kind::TEXT_VIEW] {
         assert_eq!(raw(json!({"type": ty, "value": ""})).value.as_deref(), Some(""), "type {ty}");
-        assert_eq!(raw(json!({"type": ty, "value": "  "})).value.as_deref(), Some(""), "type {ty}");
+        assert_eq!(raw(json!({"type": ty, "value": "  "})).value.as_deref(), Some("  "), "whitespace is kept, type {ty}");
         assert_eq!(raw(json!({"type": ty})).value, None, "type {ty}");
     }
     assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "hi"})).value.as_deref(), Some("hi"));
@@ -947,8 +949,47 @@ fn a_secure_value_is_masked_and_empty_is_null() {
     assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
     assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": ""})).value, None);
     assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD})).value, None);
-    // Characters, not bytes.
-    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "pä€"})).value.as_deref(), Some("\u{2022}\u{2022}\u{2022}"));
+    // Graphemes, not bytes or scalars: an accented letter and a flag are one each.
+    assert_eq!(
+        raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "pe\u{301}\u{1f1fa}\u{1f1f8}"})).value.as_deref(),
+        Some("\u{2022}\u{2022}\u{2022}")
+    );
+}
+
+#[test]
+fn a_secure_field_showing_its_placeholder_is_empty_not_masked() {
+    // Compared before masking: the placeholder's bullets would never equal it.
+    let n = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "Password", "placeholder": "Password"}));
+    assert_eq!(n.value, None);
+    let typed = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "abc", "placeholder": "Password"}));
+    assert_eq!(typed.value.as_deref(), Some("\u{2022}\u{2022}\u{2022}"));
+}
+
+#[test]
+fn a_value_equal_to_the_placeholder_on_a_text_input_is_empty() {
+    let n = raw(json!({"type": kind::TEXT_FIELD, "value": "Email", "placeholder": "Email"}));
+    assert_eq!(n.value.as_deref(), Some(""));
+    // A non-input keeps it, and a field holding other text keeps that.
+    assert_eq!(raw(json!({"type": kind::STATIC_TEXT, "value": "Email", "placeholder": "Email"})).value.as_deref(), Some("Email"));
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "me@x.dev", "placeholder": "Email"})).value.as_deref(), Some("me@x.dev"));
+}
+
+#[test]
+fn a_web_password_input_is_secure_by_its_trait() {
+    // Automation type 0 and the private trait bit 24, as iOS 27.2 reads `<input type=password>`.
+    let n = raw(json!({"type": 0, "traits": (1u64 << 24) | trait_bit::TEXT_ENTRY, "value": "hunter2", "placeholder": "Password"}));
+    assert_eq!(n.native["flags"], json!(["password"]));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    // The recorded web field beside it, without the bit, is a plain text field.
+    let o = observe(WEB_AUTH);
+    let field = all(&o.windows[0].root)
+        .into_iter()
+        .chain(o.windows.iter().flat_map(|w| all(&w.root)))
+        .find(|n| n.label.as_deref() == Some("Username") && n.role == Role::TextField)
+        .expect("username");
+    assert!(!field.native.contains_key("flags"));
+    assert_eq!(field.value.as_deref(), Some(""), "its recorded value is the placeholder");
+    assert!(super::is_secure(Some(50), 0) && super::is_secure(Some(0), 1 << 24) && !super::is_secure(Some(49), 0));
 }
 
 #[test]
