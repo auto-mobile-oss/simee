@@ -766,7 +766,7 @@ impl Recorders {
     fn stop_taken(&self, take: &StockTake) -> Result<Value, String> {
         let id = take.id.as_str();
         let (files, failed) = take.chain.lock().unwrap_or_else(|p| p.into_inner()).finish();
-        let finished = self.finish_stock(&take, &files, failed);
+        let finished = self.finish_stock(take, &files, failed);
         // Dropped last: a reader that finds the manifest finished never finds it held.
         drop(take.live.lock().unwrap_or_else(|p| p.into_inner()).take());
         self.release_if_idle(&take.device);
