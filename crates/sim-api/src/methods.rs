@@ -4068,6 +4068,37 @@ pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>,
     scene_device_named(s, query, p).map(Some)
 }
 
+/// `p` with its `device` as the perf store keys it (see [`perf_store_key`]).
+fn perf_params(s: &mut Session, p: &Value) -> Value {
+    crate::perf::resolve_device(p, &mut |q| perf_store_key(s, q, p))
+}
+
+/// The id the perf store files `query`'s records under, when `query` is a name or serial: from the
+/// AVD and simulator listings only (no adb probe, no device connection). A UDID or an AVD name is
+/// its own key and is never looked up; `None` leaves `query` as written (no match, or several).
+fn perf_store_key(s: &mut Session, query: &str, p: &Value) -> Option<String> {
+    let only = opt_platform(p).ok()?;
+    if sim_core::device::is_udid(query) {
+        return None;
+    }
+    if only != Some(Platform::Ios) {
+        if s.android.backend().has_avd(query) {
+            return None;
+        }
+        if let Some(avd) = s.android.backend().avd_of_serial(query) {
+            return avd.ok();
+        }
+    }
+    let mut all = if only == Some(Platform::Android) { Vec::new() } else { simulators(s).unwrap_or_default() };
+    if only != Some(Platform::Ios) {
+        all.extend(s.android.backend().candidates(query).0.into_iter().map(|d| d.info));
+    }
+    match select(&all, query) {
+        Selection::One(i) => Some(all[i].udid.clone()),
+        _ => None,
+    }
+}
+
 /// The UDID `query` resolves to, checked against the devices that exist (`p` gives the `platform`).
 pub(crate) fn scene_device_named(s: &mut Session, query: &str, p: &Value) -> Result<String, String> {
     let mut named = json!({"device": query});
@@ -5793,7 +5824,11 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
-        m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        m if crate::perf::is_method(m) => {
+            // Records are filed under a device's id (a UDID, an AVD name): a name or serial finds
+            // them too. A device that no longer resolves filters on the literal value.
+            crate::perf::call(m, &perf_params(s, p))
+        }
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
         // Needs no device: the host's speech engine writes a WAV file (#2950).
@@ -7155,6 +7190,67 @@ pub(crate) mod tests {
             assert_eq!(e, format!("no device matches `{q}` (searched the iOS default device set)"));
         }
         assert_eq!(crate::scene::snapshot(), before);
+    }
+
+    #[test]
+    fn a_perf_device_name_resolves_to_its_udid_with_no_avds_or_platform_ios() {
+        let udid = "895D1F64-313D-4F94-B0EE-3AC951448CDE";
+        let mut s = Session::default();
+        let sim = |name: &str, udid: &str| sim_core::device::DeviceInfo {
+            udid: udid.into(),
+            name: name.into(),
+            state: sim_core::device::DeviceState::Booted,
+            runtime_id: String::new(),
+            device_type_id: String::new(),
+            available: true,
+            platform: Platform::Ios,
+            form_factor: None,
+            sub_platform: None,
+            runner: None,
+            physical: false,
+        };
+        s.fake_simulators = Some(vec![
+            sim("tp5 iPhone", udid),
+            sim("twin", "11111111-1111-1111-1111-111111111111"),
+            sim("twin", "22222222-2222-2222-2222-222222222222"),
+        ]);
+        let dir = sim_core::scratch::Scratch::new("simee-api-perf-key");
+        let store = sim_core::perf::store::Store::new(&dir);
+        let id = sim_core::perf::record::Records::new_id("trace", 1);
+        let dir = store.records().dir(udid, &id).expect("dir");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("t.json"), b"{}").expect("artifact");
+        store
+            .records()
+            .commit(sim_core::perf::record::Manifest {
+                id,
+                kind: "trace".into(),
+                device: udid.into(),
+                platform: Platform::Ios,
+                app: None,
+                t0: 1,
+                t1: 2,
+                tool: "signposts".into(),
+                tool_version: None,
+                format: "json".into(),
+                bytes: 0,
+                path: "t.json".into(),
+                open_with: None,
+                summary: json!({}),
+            })
+            .expect("commit");
+        for p in [json!({"device": "tp5 iPhone"}), json!({"device": "tp5 iPhone", "platform": "ios"}), json!({"device": udid})] {
+            let p = perf_params(&mut s, &p);
+            assert_eq!(p["device"], json!(udid));
+            let v = crate::perf::call_in(&store, "perf_records", &p, 0, &mut |_| Ok(())).expect("records");
+            assert_eq!(v["records"].as_array().map(Vec::len), Some(1), "{p}");
+        }
+        // No match and several matches stay as written.
+        for q in ["gone", "twin"] {
+            assert_eq!(perf_params(&mut s, &json!({"device": q}))["device"], json!(q));
+        }
+        // On `platform: android` no simulator is listed.
+        assert_eq!(perf_params(&mut s, &json!({"device": "tp5 iPhone", "platform": "android"}))["device"], json!("tp5 iPhone"));
     }
 
     #[test]
