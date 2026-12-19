@@ -109,7 +109,7 @@ scroll search does, on Android and on iOS through the same step (`sim_core::sele
   1.5 s) and looks again.
 - **The end of the list** is a swipe that moved nothing: the screen reads as before, or the items
   inside the container sit where they sat, however the chrome outside it changed (a clock). After
-  `maxUnchangedSwipes` of them in a row the search sweeps the other way with half-size swipes, at
+  `maxUnchangedSwipes` of them in a row the search sweeps the other way with half-container swipes, at
   most twice the swipes that moved plus `maxUnchangedSwipes`, and while the time left covers one
   more. A swipe the device refuses is tried again once; two in a row fail the step.
 - **The answer** of a found element is `{found, element: {x, y, width, height, text?, id?}, swipes,

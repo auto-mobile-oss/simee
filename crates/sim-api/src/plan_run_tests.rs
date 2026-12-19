@@ -640,6 +640,8 @@ struct Scroller {
     cancel_at: Option<(String, usize)>,
     /// Cancel this run during the Nth `observe`, which then fails as a UI server start that gave way does.
     cancel_in_observe: Option<(String, usize)>,
+    /// The first N swipes or scrolls fail, as an injector that refuses them does.
+    fail_swipes: usize,
     observes: usize,
     /// What each `observe` saw of the start bound: its remaining time.
     bounds: Vec<Option<Duration>>,
@@ -650,7 +652,17 @@ const ROW_H: i64 = 100;
 
 impl Scroller {
     fn new(ios: bool, rows: usize) -> Scroller {
-        Scroller { ios, rows, offset: 0, calls: vec![], cancel_at: None, cancel_in_observe: None, observes: 0, bounds: vec![] }
+        Scroller {
+            ios,
+            rows,
+            offset: 0,
+            calls: vec![],
+            cancel_at: None,
+            cancel_in_observe: None,
+            fail_swipes: 0,
+            observes: 0,
+            bounds: vec![],
+        }
     }
 
     fn frame(&self) -> Value {
@@ -711,15 +723,18 @@ impl Dispatch for Scroller {
                 Ok(self.frame())
             }
             "swipe" | "scroll" => {
-                // `swipe` moves the finger from (x1, y1) to (x2, y2); `scroll` moves the content by dy.
-                let content = if method == "swipe" { n("y1") - n("y2") } else { n("dy") };
-                self.offset = (self.offset + content).clamp(0, self.max_offset());
                 let sent = self.calls.iter().filter(|(m, _)| m == "swipe" || m == "scroll").count();
                 if let Some((run, at)) = &self.cancel_at
                     && sent == *at
                 {
                     cancel(&None, &json!({"run": run})).expect("cancel while running");
                 }
+                if sent <= self.fail_swipes {
+                    return Err("the injector refused the swipe".into());
+                }
+                // `swipe` moves the finger from (x1, y1) to (x2, y2); `scroll` moves the content by dy.
+                let content = if method == "swipe" { n("y1") - n("y2") } else { n("dy") };
+                self.offset = (self.offset + content).clamp(0, self.max_offset());
                 Ok(json!({"ok": true}))
             }
             "tap" | "button" => Ok(json!({"ok": true})),
@@ -877,4 +892,40 @@ fn plan_run_look_for_observes_under_its_max_time_and_a_cancel() {
     assert_eq!(rec["status"], "canceled", "a cancel during the start is a cancel, not a failure: {rec}");
     assert!(!f.calls.iter().any(|(m, _)| m == "button"));
     assert!(sent(&f).len() <= 3, "{}", sent(&f).len());
+}
+
+#[test]
+fn plan_run_look_for_a_cancel_during_a_refused_swipe_ends_the_run_canceled_not_interrupted() {
+    let mut f = Scroller::new(false, 400);
+    // The first swipe is refused (one is tolerated); the second is refused as the cancel arrives.
+    f.fail_swipes = 2;
+    f.cancel_at = Some(("look_cancel_swipe".into(), 2));
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n  - tool: pressButton\n    button: home\n";
+    let rec = scrolled(&mut f, "look_cancel_swipe", yaml);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert!(!f.calls.iter().any(|(m, _)| m == "button"));
+}
+
+#[test]
+fn plan_run_look_for_that_fails_still_records_the_call_with_its_swipes() {
+    let mut f = Scroller::new(true, 20);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Nowhere\n";
+    let rec = scrolled(&mut f, "look_record_miss", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let calls = rec["steps"][0]["calls"].as_array().expect("calls");
+    assert_eq!(calls.len(), 1, "{rec}");
+    assert_eq!(calls[0]["args"]["swipes"].as_u64(), Some(sent(&f).len() as u64));
+    assert!(calls[0]["args"]["swipes"].as_u64() > Some(0));
+}
+
+#[test]
+fn plan_run_look_for_keeps_a_secret_parameter_out_of_the_record() {
+    let mut f = Scroller::new(false, 40);
+    let yaml = "name: s\nsecretParameters: [ROW]\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: ${ROW}\n";
+    let req = parse_request(&json!({"plan": yaml, "run": "look_secret", "params": {"ROW": "Row 12"}})).expect("request");
+    let d = dir("look-secret");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert!(!rec.to_string().contains("Row 12"), "the secret is in the record: {rec}");
+    assert_eq!(rec["steps"][0]["calls"][0]["args"]["lookFor"], json!({"text": "[redacted]"}));
 }

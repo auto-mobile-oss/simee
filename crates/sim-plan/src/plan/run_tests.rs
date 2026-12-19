@@ -68,9 +68,8 @@ impl StepPort for FakePort {
     }
 
     /// A search is one swipe of the method that finds the element at once.
-    fn search(&mut self, method: &str, _resolve: &Resolve) -> Result<Searched, PortError> {
-        let result = self.call(method, json!({"lookFor": true}))?;
-        Ok(Searched { result, swipes: 1 })
+    fn search(&mut self, method: &str, _resolve: &Resolve) -> Searched {
+        Searched { outcome: self.call(method, json!({"lookFor": true})), swipes: 1 }
     }
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
@@ -809,9 +808,9 @@ fn a_look_for_step_runs_through_the_ports_search_and_records_one_call() {
         fn call(&mut self, method: &str, _: Value) -> Result<Value, PortError> {
             panic!("the executor sent `{method}` itself");
         }
-        fn search(&mut self, method: &str, resolve: &Resolve) -> Result<Searched, PortError> {
+        fn search(&mut self, method: &str, resolve: &Resolve) -> Searched {
             self.0.borrow_mut().push((method.to_string(), resolve.clone()));
-            Ok(Searched { result: json!({"found": true, "swipes": 3}), swipes: 3 })
+            Searched { outcome: Ok(json!({"found": true, "swipes": 3})), swipes: 3 }
         }
     }
     let s = steps(
@@ -859,4 +858,33 @@ fn a_port_that_cannot_search_fails_a_look_for_step_and_a_plain_swipe_still_goes(
     let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
     assert_eq!(rec.outcome, Outcome::Passed);
     assert_eq!(log.borrow().len(), 1);
+}
+
+#[test]
+fn a_look_for_search_that_fails_still_records_its_call_and_redacts_a_secret_in_it() {
+    struct Missing;
+    impl StepPort for Missing {
+        fn call(&mut self, method: &str, _: Value) -> Result<Value, PortError> {
+            panic!("the executor sent `{method}` itself");
+        }
+        fn search(&mut self, _: &str, _: &Resolve) -> Searched {
+            Searched { outcome: Err(PortError::Failed("text hunter2 not found after 4 swipes".into())), swipes: 4 }
+        }
+    }
+    let s = steps("  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: ${PASSWORD}\n");
+    let mut ports = Ports { default: &mut Missing, devices: BTreeMap::new() };
+    let opts = RunOptions {
+        params: [("PASSWORD".to_string(), "hunter2".to_string())].into(),
+        secret_parameters: vec!["PASSWORD".into()],
+        ..RunOptions::default()
+    };
+    let rec = run(&s, &opts, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Failed);
+    // What was tried is on the record, with the secret out of the call and out of the error.
+    let calls = &rec.steps[0].calls;
+    assert_eq!((calls.len(), calls[0].args["swipes"].clone()), (1, json!(4)));
+    assert_eq!(calls[0].args["lookFor"], json!({"text": REDACTED}));
+    let error = rec.steps[0].error.clone().unwrap();
+    assert!(error.contains("not found after 4 swipes") && !error.contains("hunter2"), "{error}");
+    assert!(!format!("{rec:?}").contains("hunter2"), "the record never holds the secret");
 }

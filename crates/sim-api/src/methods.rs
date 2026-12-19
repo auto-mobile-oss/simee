@@ -1243,7 +1243,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
          scrolls across `container`, else the innermost scrollable holding the screen's center that scrolls along `direction`, else the screen, 75% of it a swipe, \
          waits for the screen to settle, and looks again; the element counts once its center is inside that container. A swipe that moves nothing is the end: \
-         `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-size swipes, and when that ends too the step fails \
+         `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
          with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
          fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
          swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Not yet: a step naming a plan `device` label fails the step",

@@ -84,16 +84,20 @@ pub trait StepPort {
     /// Runs a swipe or scroll that has a `lookFor` (#4461): the port sends as many `method` swipes
     /// as it takes for the element to show, and answers what the step answers. `resolve` is the
     /// call's [`Resolve::Gesture`]. The default can't search, and says so.
-    fn search(&mut self, _method: &str, _resolve: &Resolve) -> Result<Searched, PortError> {
-        Err(PortError::Failed("this device can't run `lookFor`: it has no way to scroll and read the screen".into()))
+    fn search(&mut self, _method: &str, _resolve: &Resolve) -> Searched {
+        Searched {
+            outcome: Err(PortError::Failed("this device can't run `lookFor`: it has no way to scroll and read the screen".into())),
+            swipes: 0,
+        }
     }
 }
 
-/// What a `lookFor` search did: the step's answer, and how many swipes it sent (the record shows
-/// one call with that count, not one per swipe).
+/// What a `lookFor` search did: how many swipes it sent (the record shows one call with that count,
+/// not one per swipe, whether the search found the element or not), and the step's answer or why it
+/// has none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Searched {
-    pub result: Value,
+    pub outcome: Result<Value, PortError>,
     pub swipes: u32,
 }
 
@@ -650,11 +654,12 @@ fn attempt_once(
     for c in &step.calls {
         if let Some(Resolve::Gesture { look_for: Some(_), .. }) = &c.resolve {
             let r = filled(c.resolve.as_ref().expect("a gesture"), &opts.params);
-            let found = port.search(c.method, &r)?;
+            let found = port.search(c.method, &r);
             let Resolve::Gesture { direction, look_for, .. } = &r else { unreachable!("filled keeps the variant") };
+            // The record shows what was tried, found or not, with a secret in `lookFor` redacted.
             let args = json!({"direction": direction, "lookFor": look_for, "swipes": found.swipes});
-            calls.push(CallRecord { method: c.method.to_string(), args });
-            output.push(found.result.to_string());
+            calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
+            output.push(found.outcome?.to_string());
             continue;
         }
         let args = send(c, opts, port)?;

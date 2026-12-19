@@ -198,11 +198,25 @@ fn an_element_scrolled_past_is_found_on_the_way_back() {
     let mut d = Device::new(rows(12));
     d.offset = d.max_offset();
     let r = search(&mut d, &request(exact("Row 0"), Direction::Up)).expect("search");
-    // The list is at its end: two swipes that move nothing, then back by half a page (300 px).
+    // The list is at its end: two swipes that move nothing, then back by half the container (400 px).
     assert!(matches!(&r.ended, Ended::Found(h) if h.text.as_deref() == Some("Row 0")), "{r:?}");
-    assert_eq!((r.swipes, r.reverse_swipes, r.moved_swipes), (4, 2, 2), "{r:?}");
+    assert_eq!((r.swipes, r.reverse_swipes, r.moved_swipes), (3, 1, 1), "{r:?}");
     let back = d.swipes.last().expect("a swipe");
-    assert_eq!((back.direction, back.dy), (Direction::Down, 300));
+    assert_eq!((back.direction, back.dy), (Direction::Down, 400));
+}
+
+#[test]
+fn a_target_a_screen_above_the_start_is_in_reach_of_the_way_back() {
+    // Started 2600 px down a 4000 px list: forward moves once (to the end), so the way back may send
+    // 2 * 1 + 2 = 4 swipes. Half the container (400 px) each reaches offset 1600, where Row 16 shows;
+    // a swipe of 300 px reached only 2000 and the search ended without it.
+    let mut d = Device::new(rows(40));
+    d.offset = 2600;
+    let r = search(&mut d, &request(exact("Row 16"), Direction::Up)).expect("search");
+    assert!(matches!(&r.ended, Ended::Found(h) if h.text.as_deref() == Some("Row 16")), "{r:?}");
+    assert_eq!((r.swipes, r.reverse_swipes), (7, 4), "{r:?}");
+    assert_eq!(d.offset, 1600);
+    assert!(d.swipes.iter().filter(|m| m.direction == Direction::Down).all(|m| m.dy == 400), "{:?}", d.swipes);
 }
 
 // ---- The end of the list ---------------------------------------------------------------------
@@ -253,14 +267,14 @@ fn a_one_row_list_ends_at_once_both_ways() {
 #[test]
 fn the_way_back_is_bounded_by_the_swipes_that_moved() {
     // Started 1000 px down a 3000 px list. Forward moves twice (to the end, 2200 px), then the way
-    // back may send 2 * 2 + 2 = 6 swipes of 300 px: past where it started, short of the top.
+    // back may send 2 * 2 + 2 = 6 swipes of 400 px: past where it started, to the top.
     let mut d = Device::new(rows(30));
     d.offset = 1000;
     let req = request(exact("Nope"), Direction::Up);
     let r = search(&mut d, &req).expect("search");
     assert_eq!(r.ended, Ended::Missed(Miss::Covered), "{r:?}");
     assert_eq!((r.swipes, r.reverse_swipes, r.moved_swipes), (10, 6, 8), "{r:?}");
-    assert_eq!(d.offset, 400);
+    assert_eq!(d.offset, 0);
     assert!(r.reached_end());
     assert!(r.miss_message(&req, "x").expect("message").contains("covered the searched range back past the start (6 swipes)"));
 }

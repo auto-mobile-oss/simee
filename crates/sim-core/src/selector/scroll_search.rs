@@ -17,9 +17,10 @@
 //!   inside the container sit where they sat (chrome outside it changing, a clock, doesn't count as
 //!   movement). `maxUnchangedSwipes` of them in a row (2) end `direction`. A failed swipe, one
 //!   tolerated, says nothing about the end.
-//! - **The way back.** After the end the search sweeps the other way, half-screen swipes
-//!   (37.5%), at most twice the swipes that moved plus `maxUnchangedSwipes`, which returns past
-//!   the start, and while the time left covers another one. Its end ends the search. A target
+//! - **The way back.** After the end the search sweeps the other way, half-container swipes
+//!   (50%, AutoMobile's `computeHalfScreenReverseCoords`: from 25% to 75% of the container), at
+//!   most twice the swipes that moved plus `maxUnchangedSwipes`, which returns past the start,
+//!   and while the time left covers another one. Its end ends the search. A target
 //!   scrolled past before the search began is found there.
 //! - **Limits.** `maxSwipes` (no cap), `maxTime` (15 s) and the cancel flag are read before every
 //!   swipe; a cancel leaves a [`Report`] with the swipes sent, since the screen has scrolled.
@@ -38,8 +39,8 @@ use super::{Error, Intent, Query, Strategy, description, flatten, native_str, no
 
 /// What a swipe covers of the container going on: a quarter stays in view for the next look.
 const FORWARD_TRAVEL: f64 = 0.75;
-/// What a swipe of the way back covers: half of the forward one.
-const REVERSE_TRAVEL: f64 = FORWARD_TRAVEL / 2.0;
+/// What a swipe of the way back covers: half of the container, from 25% to 75% of it.
+const REVERSE_TRAVEL: f64 = 0.5;
 /// The pause before the frame after a swipe is read: a read straight after can be the old frame.
 const SETTLE_PAUSE_MS: u64 = 150;
 /// The longest the settle check polls for a frame that reads like the one before.

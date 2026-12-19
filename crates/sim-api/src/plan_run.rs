@@ -769,7 +769,17 @@ impl StepPort for Port<'_> {
 
     /// A swipe or scroll with `lookFor` (#4461): swipes through `sim_core`'s scroll search until
     /// the element shows, on either platform, with this run's clock and cancel.
-    fn search(&mut self, method: &str, resolve: &Resolve) -> Result<Searched, PortError> {
+    fn search(&mut self, method: &str, resolve: &Resolve) -> Searched {
+        let mut swipes = 0;
+        let outcome = self.searching(method, resolve, &mut swipes);
+        Searched { outcome, swipes }
+    }
+}
+
+impl Port<'_> {
+    /// [`StepPort::search`]'s work: the step's answer, and `swipes` set to what was sent even when
+    /// the search fails, so the record shows what was tried.
+    fn searching(&mut self, method: &str, resolve: &Resolve, swipes: &mut u32) -> Result<Value, PortError> {
         let Resolve::Gesture { direction, container, look_for: Some(look_for), max_swipes, max_time_ms, max_unchanged } = resolve else {
             return Err(PortError::Failed("a search needs a gesture with `lookFor`".into()));
         };
@@ -788,27 +798,35 @@ impl StepPort for Port<'_> {
         let done = scroll_search::search(&mut probe, &req);
         let canceled = probe.canceled;
         let what = format!("element {}", Value::Object(look_for.clone()));
+        let interrupted = |sent: u32| {
+            PortError::Interrupted(format!(
+                "canceled while looking for {what} after {sent} swipes: the screen has scrolled, observe before retrying"
+            ))
+        };
         match done {
-            // An observe a cancel cut short fails the search; the cancel is the reason.
-            Err(f) if canceled => Err(PortError::Interrupted(format!(
-                "canceled while looking for {what} after {} swipes: the screen has scrolled, observe before retrying",
-                f.swipes
-            ))),
+            // A swipe or an observe a cancel cut short fails the search; the cancel is the reason,
+            // and the run ends `canceled`, not `interrupted`.
+            Err(f) if canceled => {
+                *swipes = f.swipes;
+                self.stopped_wait = true;
+                Err(interrupted(f.swipes))
+            }
             Err(f) => {
+                *swipes = f.swipes;
                 let moved = if f.swipes > 0 { format!(" ({} swipes were sent: the screen has scrolled)", f.swipes) } else { String::new() };
                 Err(PortError::Failed(format!("lookFor {}: {}{moved}", Value::Object(look_for.clone()), f.message)))
             }
-            Ok(report) => match &report.ended {
-                Ended::Found(_) => Ok(Searched { result: report.to_json(), swipes: report.swipes }),
-                Ended::Canceled => {
-                    self.stopped_wait = true;
-                    Err(PortError::Interrupted(format!(
-                        "canceled while looking for {what} after {} swipes: the screen has scrolled, observe before retrying",
-                        report.swipes
-                    )))
+            Ok(report) => {
+                *swipes = report.swipes;
+                match &report.ended {
+                    Ended::Found(_) => Ok(report.to_json()),
+                    Ended::Canceled => {
+                        self.stopped_wait = true;
+                        Err(interrupted(report.swipes))
+                    }
+                    Ended::Missed(_) => Err(PortError::Failed(report.miss_message(&req, &what).unwrap_or_else(|| no_match(look_for)))),
                 }
-                Ended::Missed(_) => Err(PortError::Failed(report.miss_message(&req, &what).unwrap_or_else(|| no_match(look_for)))),
-            },
+            }
         }
     }
 }
@@ -845,7 +863,12 @@ impl Surface for Probe<'_, '_> {
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
         }
-        self.port.send(self.method, args).map(|_| ())
+        let sent = self.port.send(self.method, args).map(|_| ());
+        if sent.is_err() {
+            // A swipe the device refused because the run was canceled is a cancel, not a failure.
+            self.canceled();
+        }
+        sent
     }
 
     fn now_ms(&mut self) -> u64 {
