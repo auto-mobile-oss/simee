@@ -76,7 +76,7 @@ fn has_state(n: &A11yNode) -> bool {
         || matches!(n.role, Role::ScrollView | Role::List | Role::Web)
 }
 
-fn collapse_text_inputs(n: &mut A11yNode) {
+pub fn collapse_text_inputs(n: &mut A11yNode) {
     for c in &mut n.children {
         collapse_text_inputs(c);
     }
