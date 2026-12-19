@@ -259,7 +259,7 @@ give is left out or null, never filled in:
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
-of the node inside its window: `click` and `focus` tap its center, `long_click` holds it 1 s
+of the node inside its window, off the keyboard and any window drawn over its own (`sim_a11y::android_press`, #4460: the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the covering window and sends nothing; `plan_run`'s taps use it too): `click` and `focus` tap that point, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
 `clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then

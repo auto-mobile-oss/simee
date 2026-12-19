@@ -223,6 +223,21 @@ fn a_click_taps_the_nodes_center_and_a_long_click_holds_it() {
 }
 
 #[test]
+fn a_click_under_the_keyboard_taps_above_it_and_a_covered_node_is_refused() {
+    let mut f = settings();
+    let key = key_of(&f, "com.android.settings:id/recycler_view");
+    let click = act(&f, &key, "click", Value::Null);
+    let app = f.windows[0].clone();
+    // Gboard over the lower half of the screen: the list [0,240][720,1232] has its center under it.
+    let keyboard = Window { id: 15, kind: "keyboard".into(), bounds: Bounds { x: 0, y: 674, width: 720, height: 606 }, root: None, ..app };
+    f.windows.insert(0, keyboard);
+    assert_eq!(plan(&f, &click).expect("plan").lines, ["input tap 360 457"], "the middle of 240..674, not of the list");
+    f.windows[0].bounds = Bounds { x: 0, y: 0, width: 720, height: 1280 };
+    let e = plan(&f, &click).expect_err("covered");
+    assert!(e.contains("covered") && e.contains("keyboard window 15"), "{e}");
+}
+
+#[test]
 fn a_scroll_swipes_across_the_node() {
     let f = settings();
     let key = key_of(&f, "com.android.settings:id/recycler_view");

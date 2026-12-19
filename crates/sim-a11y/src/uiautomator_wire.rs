@@ -407,7 +407,9 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
     }
     let offered = node.actions.iter().any(|a| *a == act.performs || (act.action == super::act::CLEAR_TEXT && a == "set_text"));
     let b = visible_box(node, window).ok_or_else(|| format!("node {} has no box on the screen to touch", act.key))?;
-    let (cx, cy) = b.center();
+    // Off the keyboard and any window over the node's (#4460), not the center of its box.
+    let place = frame.windows.iter().position(|w| w.id == act.window).expect("the window was found above");
+    let (cx, cy) = super::android_press::tap_point(frame, place, window, node).map_err(|b| b.reason())?;
     let tap = format!("input tap {cx} {cy}");
     let lines = match act.performs.as_str() {
         "click" | "focus" => vec![tap],
