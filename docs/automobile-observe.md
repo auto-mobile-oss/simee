@@ -228,7 +228,11 @@ The booleans are strings, and false is mostly "left out", not `"false"`: both ru
 `overlay`, so those two numbers can't be recovered; nothing in AutoMobile's window filtering was found to
 need them.
 
-The hierarchy-level fields come from the envelope: `packageName` from the focused window's `app`,
+The hierarchy-level fields come from the envelope: `packageName` from `primary_window.app` on Android
+(AutoMobile's primary window, not the focused window's `app`, which is the keyboard's while it has focus: #4469),
+`foregroundActivity` from `foreground_activity`, `accessibility-focused-element` from `a11y_focus`,
+`ctrlProxyIncompleteReason` from the view's `incomplete` and `sources` from `sources` (`docs/observe.md` "AutoMobile's view"), the
+focused window's `app` on iOS,
 `rotation` from the window's display, `updatedAt` from `device_uptime_ms` (it is a device clock, as
 AutoMobile's own `updatedAt` is), and the screen size from the display's `width` and `height` (divided
 by `scale` on iOS).
@@ -241,7 +245,10 @@ by `scale` on iOS).
 - Hashes: AutoMobile's iOS hasher is seeded per process and skips bounds; simee's window hash is fixed
   and covers bounds, so AutoMobile should compare simee's hashes, not recompute its own.
 - Filtering: CtrlProxy drops off-screen nodes and collapses some wrappers before sending; simee sends
-  the tree as read. AutoMobile's existing filters (`filterHierarchyNode` in `IosHierarchyConverter.ts`,
+  the tree as read, unless the call asks `view: automobile` on Android (#4462), which applies the same
+  extractor rules, occlusion (with `occlusionState`, `occludedBy` and `occludedByViewId` as `native.occlusion_state`,
+  `native.occluded_by` and `native.occluded_by_key`) and window order, keeping simee's keys. On iOS, and without a view,
+  AutoMobile's existing filters (`filterHierarchyNode` in `IosHierarchyConverter.ts`,
   the Android optimizer) apply after conversion.
 - Android `input-type` is a name in CtrlProxy (`NodeFieldNames.kt:40-57`) and the number in simee's
   `native.input_type`.

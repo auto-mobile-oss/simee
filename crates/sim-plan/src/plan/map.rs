@@ -19,10 +19,20 @@ pub enum Resolve {
     /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
-    /// finds; with `look_for`, repeated until that selector shows (at most `max_swipes` times).
-    /// Fills the method's coordinates. For `swipe`, `direction` is the way the finger moves; for
-    /// `scroll`, the way the content scrolls (AutoMobile's `scrollTowardsDirection`).
-    Gesture { direction: String, container: Option<Map<String, Value>>, look_for: Option<Map<String, Value>>, max_swipes: u32 },
+    /// finds; with `look_for`, repeated until that selector shows (#4461). Fills the method's
+    /// coordinates. For `swipe`, `direction` is the way the finger moves; for `scroll`, the way the
+    /// content scrolls (AutoMobile's `scrollTowardsDirection`). The limits of a search are
+    /// AutoMobile's `lookFor.maxSwipes`, `maxTime` and `maxUnchangedSwipes` (`None`: its
+    /// defaults: no cap on swipes, 15 s, 2 swipes with no change at an end); a step's own
+    /// `maxSwipes` is the swipe cap when `lookFor` has none.
+    Gesture {
+        direction: String,
+        container: Option<Map<String, Value>>,
+        look_for: Option<Map<String, Value>>,
+        max_swipes: Option<u32>,
+        max_time_ms: Option<u64>,
+        max_unchanged: Option<u32>,
+    },
     /// Fill `shapes[0].bounds` (`x`, `y`, `width`, `height`) with the bounds of the element the
     /// selector finds in the `a11y_tree`: `highlight` circles an element, not a point.
     ShapeBounds { selector: Map<String, Value> },
@@ -89,6 +99,9 @@ pub struct Section {
     /// The nested steps, mapped like the top level; their `index` is the position in the section.
     pub steps: Vec<MappedStep>,
 }
+
+/// The longest `lookFor.maxTime` a plan may ask for: an hour.
+const MAX_SEARCH_TIME_MS: u64 = 3_600_000;
 
 /// How long a device waits at a barrier without a `timeout`: AutoMobile's `BARRIER_TIMEOUT_MS`.
 pub const DEFAULT_BARRIER_TIMEOUT_MS: u64 = 30_000;
@@ -662,13 +675,29 @@ fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError>
             container.get_or_insert_with(Map::new).entry(field).or_insert(v.into());
         }
     }
-    let look_for = p.selector_field("lookFor")?;
-    let max_swipes = match p.number(&["maxSwipes", "maxScrolls"])? {
-        Some(Value::Number(n)) => n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| p.bad("`maxSwipes` is a count"))?,
-        Some(_) => return Err(p.bad("`maxSwipes` is a count written out, not a placeholder")),
-        None => 10,
+    let mut look_for = p.selector_field("lookFor")?;
+    // The limits of the search are written inside `lookFor` and are not part of the selector.
+    let mut limit = |p: &Params, key: &str, max: u64| -> Result<Option<u64>, PlanError> {
+        let Some(v) = look_for.as_mut().and_then(|m| m.remove(key)).filter(|v| !v.is_null()) else { return Ok(None) };
+        v.as_u64()
+            .filter(|n| (1..=max).contains(n))
+            .map(Some)
+            .ok_or_else(|| p.bad(format!("`lookFor.{key}` is a whole number from 1 to {max}")))
     };
-    Ok(vec![Call { method, args: Map::new(), resolve: Some(Resolve::Gesture { direction, container, look_for, max_swipes }) }])
+    let look_swipes = limit(p, "maxSwipes", u64::from(u32::MAX))?;
+    let max_time_ms = limit(p, "maxTime", MAX_SEARCH_TIME_MS)?;
+    let max_unchanged = limit(p, "maxUnchangedSwipes", u64::from(u32::MAX))?.map(|n| n as u32);
+    let max_swipes = match p.number(&["maxSwipes", "maxScrolls"])? {
+        Some(Value::Number(n)) => Some(n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| p.bad("`maxSwipes` is a count"))?),
+        Some(_) => return Err(p.bad("`maxSwipes` is a count written out, not a placeholder")),
+        None => None,
+    };
+    let max_swipes = look_swipes.map(|n| n as u32).or(max_swipes);
+    Ok(vec![Call {
+        method,
+        args: Map::new(),
+        resolve: Some(Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged }),
+    }])
 }
 
 fn pinch(p: &mut Params) -> Result<Vec<Call>, PlanError> {

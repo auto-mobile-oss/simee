@@ -24,6 +24,7 @@ tls = ["dep:rustls"]
 
 [dependencies]
 rustls = { workspace = true, optional = true, features = ["tls12"] }
+sim-aapframe.workspace = true
 thiserror.workspace = true
 
 # The fake phone's certificates (tests/head_unit.rs). aws-lc's C needs an Apple SDK, which the macOS

@@ -10,6 +10,7 @@ on:
     paths:
       - crates/emu-adbframe/**
       - crates/emu-blockmath/**
+      - crates/sim-aapframe/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
@@ -27,6 +28,7 @@ on:
     paths:
       - crates/emu-adbframe/**
       - crates/emu-blockmath/**
+      - crates/sim-aapframe/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**

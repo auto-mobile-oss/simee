@@ -294,6 +294,38 @@ pub struct Focus {
     pub node: String,
 }
 
+/// The window AutoMobile's rules take for the app in front (`pickPrimaryAppWindowId`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrimaryWindow {
+    pub window: i64,
+    /// The package of its content (null when its root couldn't be read).
+    #[serde(default)]
+    pub app: Option<String>,
+}
+
+/// The last window-state event the reader saw, `foreground_activity`'s input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowState {
+    #[serde(default)]
+    pub package: Option<String>,
+    #[serde(default)]
+    pub class: Option<String>,
+}
+
+/// What `observe` and `watch` applied to the frame: AutoMobile's tree for one display
+/// ([`super::observe_view`]). Left out of a frame as the reader read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSpec {
+    /// `automobile`.
+    pub name: String,
+    /// The display the view reads (`displays`' `id`).
+    pub display: i64,
+    /// The device's API level the rules were chosen for; null when it couldn't be read, and the
+    /// API 30+ rules (wrapper pruning on) were assumed.
+    #[serde(default)]
+    pub api: Option<u32>,
+}
+
 /// A node: `A11yNode`'s fields plus `key`. `id` (the path in its window) and `order` (its
 /// pre-order position in its window) come in observe frames only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -370,6 +402,11 @@ pub struct Window {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     pub hash: String,
+    /// Why `root` is null (`null_root`: the framework gave no root, as for a window whose app
+    /// blocks accessibility or that is closing; `read_failed`: reading it threw). Absent when the
+    /// window has a root. Not hashed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
     #[serde(default)]
     pub root: Option<Node>,
 }
@@ -403,6 +440,39 @@ pub struct ObserveFrame {
     /// The software keyboard's state (`keyboard`, #2431); absent from a reader that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<Keyboard>,
+    /// Android: the node with accessibility focus (TalkBack's cursor), `focus` being input focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub a11y_focus: Option<Focus>,
+    /// Android: AutoMobile's primary window, the app in front (`pickPrimaryAppWindowId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_window: Option<PrimaryWindow>,
+    /// Android: the last window-state event the reader saw, which `foreground_activity` is read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_state: Option<WindowState>,
+    /// Android: `<package>/<class>` of the activity in front (`automobile::foreground_activity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_activity: Option<String>,
+    /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewSpec>,
+    /// Why a window of the view has no tree, AutoMobile's `ctrlProxyIncompleteReason`
+    /// (`automobile::incomplete_reason`); absent when none is short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete: Option<String>,
+    /// What stopped a view's read short (`max_children`, `max_depth`, `max_nodes`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncation: Vec<String>,
+    /// A view's subtrees dropped for being covered by another window's nodes: `{window, node, label,
+    /// bounds, by: {window, node, label}}` each, so a call that names one can say what covers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<Value>,
+    /// Where the tree came from when more than one reader gave it: `uiautomation`, then `uiautomator`
+    /// for the nodes `supplement` merged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+    /// What `supplement: true` did ([`super::observe_view::supplement`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplement: Option<Value>,
     pub windows: Vec<Window>,
 }
 
@@ -435,7 +505,7 @@ impl ObserveFrame {
     /// it has none, its window's app as `package`. Ids and reading order are numbered anew
     /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
-        use super::automobile::{self as am, Captured, Rules, WindowMeta};
+        use super::automobile::{self as am, Captured, Rules};
         let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
         let shown = self.displays.iter().find(|d| d.id == display);
@@ -443,29 +513,7 @@ impl ObserveFrame {
             root.native.insert("rotation".into(), json!(d.rotation.to_string()));
         }
         let screen = shown.map(|d| (d.width, d.height));
-        // Frame order, as the framework listed them.
-        let mut on: Vec<&Window> = self.windows.iter().filter(|w| w.display == display).collect();
-        if display == 0 && on.iter().any(|w| w.focused || w.active) {
-            let overlays = self
-                .windows
-                .iter()
-                .filter(|w| w.display != display && (w.kind == "keyboard" || w.app.as_deref() == Some("com.android.systemui")));
-            on.extend(overlays);
-        }
-        let mut seen = HashSet::new();
-        on.retain(|w| seen.insert(w.id));
-        let meta: Vec<WindowMeta> = on
-            .iter()
-            .map(|w| WindowMeta {
-                id: w.id,
-                app: w.kind == "app" || w.kind == "alert",
-                keyboard: w.kind == "keyboard",
-                layer: w.layer,
-                has_root: w.root.is_some(),
-                focused: w.focused,
-                active: w.active,
-            })
-            .collect();
+        let (on, meta) = self.display_windows(display);
         let primary = am::primary_window(&meta);
         // One budget for the read, a slot per window and one for the active window's fallback
         // read (`reserveFallback`), which simee never makes: its reservation only holds nodes back
@@ -513,9 +561,45 @@ impl ObserveFrame {
     }
 }
 
+impl ObserveFrame {
+    /// The windows [`super::automobile::windows_for_display`] reads for `display`, in frame order, with
+    /// each one's `pickPrimaryAppWindowId` metadata.
+    pub fn display_windows(&self, display: i64) -> (Vec<&Window>, Vec<super::automobile::WindowMeta>) {
+        let refs: Vec<super::automobile::WindowRef<'_>> = self.windows.iter().map(Window::as_ref).collect();
+        let on: Vec<&Window> = super::automobile::windows_for_display(display, &refs).into_iter().map(|i| &self.windows[i]).collect();
+        let meta = on.iter().map(|w| w.as_ref().meta()).collect();
+        (on, meta)
+    }
+}
+
+impl Window {
+    /// The window as AutoMobile's selection rules see it.
+    pub fn as_ref(&self) -> super::automobile::WindowRef<'_> {
+        super::automobile::WindowRef {
+            id: self.id,
+            display: self.display,
+            kind: &self.kind,
+            app: self.app.as_deref(),
+            layer: self.layer,
+            focused: self.focused,
+            active: self.active,
+            has_root: self.root.is_some(),
+        }
+    }
+}
+
 impl Node {
-    /// This node and its subtree as the shared model: the same fields without `key`.
-    pub fn to_a11y(&self) -> A11yNode {
+    /// This node and its subtree as the shared model, each node's `id` its `key`, so the key
+    /// survives what [`super::automobile`] does to the tree (`Node::from_a11y_keyed` reads it back).
+    pub fn to_a11y_keyed(&self) -> A11yNode {
+        let mut n = self.to_a11y_shallow();
+        n.id = self.key.clone();
+        n.children = self.children.iter().map(Node::to_a11y_keyed).collect();
+        n
+    }
+
+    /// The node's own fields as the shared model, without its children.
+    fn to_a11y_shallow(&self) -> A11yNode {
         let mut n = A11yNode::new(self.role);
         n.label = self.label.clone();
         n.value = self.value.clone();
@@ -530,6 +614,44 @@ impl Node {
         n.heading = self.heading;
         n.actions = self.actions.clone();
         n.native = self.native.clone();
+        n
+    }
+
+    /// A tree [`Node::to_a11y_keyed`] made, as nodes again: each node's key is its `id` (`bare` for
+    /// one the rules made, which has none), and the paths and reading order are numbered anew in
+    /// this window.
+    pub fn from_a11y_keyed(tree: &A11yNode, bare: &str) -> Node {
+        fn build(n: &A11yNode, bare: &str, path: String, order: &mut u32) -> Node {
+            let at = *order;
+            *order += 1;
+            let children = n.children.iter().enumerate().map(|(i, c)| build(c, bare, format!("{path}.{i}"), order)).collect();
+            Node {
+                key: if n.id.is_empty() { bare.to_owned() } else { n.id.clone() },
+                id: path,
+                role: n.role,
+                label: n.label.clone(),
+                value: n.value.clone(),
+                hint: n.hint.clone(),
+                identifier: n.identifier.clone(),
+                bounds: n.bounds,
+                enabled: n.enabled,
+                focusable: n.focusable,
+                focused: n.focused,
+                selected: n.selected,
+                checked: n.checked,
+                heading: n.heading,
+                actions: n.actions.clone(),
+                order: at,
+                native: n.native.clone(),
+                children,
+            }
+        }
+        build(tree, bare, "0".to_owned(), &mut 0)
+    }
+
+    /// This node and its subtree as the shared model: the same fields without `key`.
+    pub fn to_a11y(&self) -> A11yNode {
+        let mut n = self.to_a11y_shallow();
         n.children = self.children.iter().map(Node::to_a11y).collect();
         n
     }
@@ -615,6 +737,110 @@ pub struct DiffFrame {
     /// The keyboard's state (#2431); present when it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<Keyboard>,
+    /// Absent: unchanged. `Some(None)` (JSON null): none now.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub a11y_focus: Option<Option<Focus>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub primary_window: Option<Option<PrimaryWindow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub window_state: Option<Option<WindowState>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub foreground_activity: Option<Option<String>>,
+    /// A view frame's `incomplete`, when it changed (null: nothing is short now).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub incomplete: Option<Option<String>>,
+    /// A view frame's `truncation`, when it changed (empty: the read isn't stopped short now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation: Option<Vec<String>>,
+    /// A view frame's `covered`, when it changed (empty: nothing is dropped as covered now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<Vec<Value>>,
+}
+
+/// AutoMobile's primary window among `windows` as read for `display`: `pickPrimaryAppWindowId`'s,
+/// else the active window. `None` with no window.
+fn primary_of(display: i64, windows: &[super::automobile::WindowRef<'_>]) -> Option<PrimaryWindow> {
+    use super::automobile as am;
+    let on: Vec<&am::WindowRef<'_>> = am::windows_for_display(display, windows).into_iter().map(|i| &windows[i]).collect();
+    let meta: Vec<am::WindowMeta> = on.iter().map(|w| w.meta()).collect();
+    let id = am::primary_window(&meta).or_else(|| on.iter().find(|w| w.active).map(|w| w.id))?;
+    let app = on.iter().find(|w| w.id == id).and_then(|w| w.app).map(str::to_owned);
+    Some(PrimaryWindow { window: id, app })
+}
+
+/// What [`Frame::refresh_derived`] changed: each `Some` is the new value (`None` inside: none now).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Derived {
+    pub primary_window: Option<Option<PrimaryWindow>>,
+    pub a11y_focus: Option<Option<Focus>>,
+    pub foreground_activity: Option<Option<String>>,
+}
+
+impl Derived {
+    /// Puts what changed in `diff`.
+    pub fn into_diff(self, diff: &mut DiffFrame) {
+        diff.primary_window = self.primary_window;
+        diff.a11y_focus = self.a11y_focus;
+        diff.foreground_activity = self.foreground_activity;
+    }
+}
+
+/// Puts the derived fields ([`Frame::refresh_derived`]'s) in an observe frame's JSON: what a reader
+/// that doesn't send them is stamped with, and what a view frame has to carry. Read straight from
+/// the JSON, so stamping every frame costs a walk of its nodes and no copy. An iOS frame has none.
+pub fn derive_into(observe: &mut Value) -> Result<(), String> {
+    if observe.get("platform").and_then(Value::as_str) != Some("android") {
+        return Ok(());
+    }
+    let windows = observe.get("windows").and_then(Value::as_array).ok_or("an observe frame has no windows")?;
+    let display = observe.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64).unwrap_or(0);
+    let refs: Vec<super::automobile::WindowRef<'_>> = windows
+        .iter()
+        .map(|w| {
+            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
+            super::automobile::WindowRef {
+                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
+                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
+                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                app: w.get("app").and_then(Value::as_str),
+                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
+                focused: flag("focused"),
+                active: flag("active"),
+                has_root: w.get("root").is_some_and(|r| !r.is_null()),
+            }
+        })
+        .collect();
+    let primary = primary_of(display, &refs);
+    let state = observe.get("window_state").and_then(|s| WindowState::deserialize(s).ok());
+    let activity = primary.as_ref().and_then(|p| {
+        super::automobile::foreground_activity(
+            p.app.as_deref(),
+            state.as_ref().and_then(|s| s.package.as_deref()),
+            state.as_ref().and_then(|s| s.class.as_deref()),
+        )
+    });
+    // The first node, windows in order and each pre-order, that has accessibility focus.
+    fn focused_key(node: &Value) -> Option<&str> {
+        let has = node
+            .get("native")
+            .and_then(|n| n.get("flags"))
+            .and_then(Value::as_array)
+            .is_some_and(|f| f.iter().any(|v| v == "accessibility_focused"));
+        if has {
+            return node.get("key").and_then(Value::as_str);
+        }
+        node.get("children").and_then(Value::as_array)?.iter().find_map(focused_key)
+    }
+    let focus = windows.iter().find_map(|w| {
+        let key = focused_key(w.get("root")?)?;
+        Some(Focus { window: w.get("id")?.as_i64()?, node: key.to_owned() })
+    });
+    if let Some(members) = observe.as_object_mut() {
+        members.insert("primary_window".into(), json!(primary));
+        members.insert("a11y_focus".into(), json!(focus));
+        members.insert("foreground_activity".into(), json!(activity));
+    }
+    Ok(())
 }
 
 /// A member that is there, null included, is `Some`; an absent one is the `default` `None`.
@@ -634,6 +860,13 @@ impl DiffFrame {
             && self.focus.is_none()
             && self.errors.is_none()
             && self.keyboard.is_none()
+            && self.a11y_focus.is_none()
+            && self.primary_window.is_none()
+            && self.window_state.is_none()
+            && self.foreground_activity.is_none()
+            && self.incomplete.is_none()
+            && self.truncation.is_none()
+            && self.covered.is_none()
     }
 }
 
@@ -1029,7 +1262,7 @@ impl Frame {
                 return Err(format!("window {id}'s hash is {computed} here; the sender said {}", w.hash));
             }
         }
-        self.check_names()
+        self.check_names(true)
     }
 
     /// The frame as an observe frame's JSON, with each node's `id` and `order`.
@@ -1168,7 +1401,41 @@ impl Frame {
         if let Some(keyboard) = &diff.keyboard {
             next.head.insert("keyboard".into(), serde_json::to_value(keyboard).map_err(|e| e.to_string())?);
         }
-        next.check_names()?;
+        let derived = [
+            ("a11y_focus", diff.a11y_focus.as_ref().map(serde_json::to_value)),
+            ("primary_window", diff.primary_window.as_ref().map(serde_json::to_value)),
+            ("window_state", diff.window_state.as_ref().map(serde_json::to_value)),
+            ("foreground_activity", diff.foreground_activity.as_ref().map(serde_json::to_value)),
+            ("incomplete", diff.incomplete.as_ref().map(serde_json::to_value)),
+        ];
+        for (name, value) in derived {
+            if let Some(value) = value {
+                let value = value.map_err(|e| e.to_string())?;
+                // A view frame leaves `incomplete` out when nothing is short.
+                if name == "incomplete" && value.is_null() {
+                    next.head.remove(name);
+                } else {
+                    next.head.insert(name.into(), value);
+                }
+            }
+        }
+        if let Some(covered) = &diff.covered {
+            if covered.is_empty() {
+                next.head.remove("covered");
+            } else {
+                next.head.insert("covered".into(), json!(covered));
+            }
+        }
+        if let Some(truncation) = &diff.truncation {
+            if truncation.is_empty() {
+                next.head.remove("truncation");
+            } else {
+                next.head.insert("truncation".into(), json!(truncation));
+            }
+        }
+        // The accessibility focus is the host's, derived after a diff (`refresh_derived`): the one held
+        // may name a node this diff removed, and only a focus the diff itself carries is checked.
+        next.check_names(matches!(diff.a11y_focus, Some(Some(_))))?;
         // 9. The read it leads to.
         next.head.insert("seq".into(), json!(diff.seq));
         next.head.insert("captured_ns".into(), json!(diff.captured_ns));
@@ -1182,13 +1449,23 @@ impl Frame {
     }
 
     /// The focus names a window held and a node in it; every window is on one of the displays.
-    fn check_names(&self) -> Result<(), String> {
+    fn check_names(&self, a11y_focus: bool) -> Result<(), String> {
         if let Some(f) = self.head.get("focus").filter(|f| !f.is_null()) {
             let focus = Focus::deserialize(f).map_err(|e| format!("the focus isn't {{window, node}}: {e}"))?;
             let held =
                 self.windows.get(&focus.window).ok_or_else(|| format!("the focus names window {}, which isn't held", focus.window))?;
             if !held.nodes.contains_key(&focus.node) {
                 return Err(format!("the focus names node {} of window {}, which it doesn't hold", focus.node, focus.window));
+            }
+        }
+        if let Some(f) = self.head.get("a11y_focus").filter(|f| a11y_focus && !f.is_null()) {
+            let focus = Focus::deserialize(f).map_err(|e| format!("the accessibility focus isn't {{window, node}}: {e}"))?;
+            let held = self
+                .windows
+                .get(&focus.window)
+                .ok_or_else(|| format!("the accessibility focus names window {}, which isn't held", focus.window))?;
+            if !held.nodes.contains_key(&focus.node) {
+                return Err(format!("the accessibility focus names node {} of window {}, which it doesn't hold", focus.node, focus.window));
             }
         }
         let displays: HashSet<i64> = self
@@ -1270,6 +1547,13 @@ impl Frame {
             focus: changed("focus").map(|f| serde_json::from_value(f).unwrap_or_default()),
             errors: changed("errors").map(|e| serde_json::from_value(e).unwrap_or_default()),
             keyboard: changed("keyboard").and_then(|k| serde_json::from_value(k).ok()),
+            a11y_focus: changed("a11y_focus").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            primary_window: changed("primary_window").map(|p| serde_json::from_value(p).unwrap_or_default()),
+            window_state: changed("window_state").map(|w| serde_json::from_value(w).unwrap_or_default()),
+            foreground_activity: changed("foreground_activity").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
+            truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
+            covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
         }
     }
 
@@ -1287,6 +1571,100 @@ impl Frame {
             Some(&self.windows.get(&focus.window)?.nodes.get(&focus.node)?.fields)
         });
         keyboard::state(&View { platform, keyboard, focused })
+    }
+
+    /// The display a view reads (the frame's `view.display`), else the default display's.
+    fn read_display(&self) -> i64 {
+        self.head.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64).unwrap_or(0)
+    }
+
+    /// The held windows as AutoMobile's selection rules see them, in order.
+    fn window_refs(&self) -> Vec<super::automobile::WindowRef<'_>> {
+        self.order
+            .iter()
+            .map(|id| {
+                let w = &self.windows[id];
+                let flag = |name: &str| w.fields.get(name).and_then(Value::as_bool).unwrap_or(false);
+                super::automobile::WindowRef {
+                    id: *id,
+                    display: w.display().unwrap_or_default(),
+                    kind: w.fields.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                    app: w.fields.get("app").and_then(Value::as_str),
+                    layer: w.fields.get("layer").and_then(Value::as_i64).unwrap_or_default(),
+                    focused: flag("focused"),
+                    active: flag("active"),
+                    has_root: w.root.is_some(),
+                }
+            })
+            .collect()
+    }
+
+    /// AutoMobile's primary window of the display read ([`ObserveFrame::display_windows`]'s
+    /// windows): `pickPrimaryAppWindowId`'s, else the active window, whose package AutoMobile takes
+    /// for the hierarchy's. `None` with no window.
+    pub fn primary_window(&self) -> Option<PrimaryWindow> {
+        primary_of(self.read_display(), &self.window_refs())
+    }
+
+    /// The node with accessibility focus: the first in the held windows' order whose `native.flags`
+    /// has `accessibility_focused` (the system has one), pre-order.
+    pub fn a11y_focus(&self) -> Option<Focus> {
+        self.order.iter().find_map(|id| {
+            let w = &self.windows[id];
+            let flagged = |n: &HeldNode| {
+                n.fields
+                    .get("native")
+                    .and_then(|n| n.get("flags"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|f| f.iter().any(|v| v == "accessibility_focused"))
+            };
+            let key = w.walk(*id).ok()?.into_iter().find(|k| w.nodes.get(k).is_some_and(flagged))?;
+            Some(Focus { window: *id, node: key })
+        })
+    }
+
+    /// The activity in front: the reader's last window-state event, against the primary window's
+    /// package ([`super::automobile::foreground_activity`]).
+    pub fn foreground_activity(&self) -> Option<String> {
+        let state = self.head.get("window_state").and_then(|s| WindowState::deserialize(s).ok());
+        let primary = self.primary_window()?;
+        super::automobile::foreground_activity(
+            primary.app.as_deref(),
+            state.as_ref().and_then(|s| s.package.as_deref()),
+            state.as_ref().and_then(|s| s.class.as_deref()),
+        )
+    }
+
+    /// Puts `primary_window`, `a11y_focus` and `foreground_activity` in the envelope (Android's reader
+    /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
+    /// for the diff that led here. An iOS frame has none of them.
+    pub fn refresh_derived(&mut self) -> Derived {
+        if self.head.get("platform").and_then(Value::as_str) != Some("android") {
+            return Derived::default();
+        }
+        let mut changed = Derived::default();
+        let set = |head: &mut Map<String, Value>, name: &str, now: Value| {
+            let moved = head.get(name).unwrap_or(&Value::Null) != &now;
+            // An absent member is a null one for the diff, but is written once so it is there.
+            let first = !head.contains_key(name);
+            if first || moved {
+                head.insert(name.to_owned(), now);
+            }
+            moved
+        };
+        let primary = self.primary_window();
+        if set(&mut self.head, "primary_window", json!(primary)) {
+            changed.primary_window = Some(primary);
+        }
+        let focus = self.a11y_focus();
+        if set(&mut self.head, "a11y_focus", json!(focus)) {
+            changed.a11y_focus = Some(focus);
+        }
+        let activity = self.foreground_activity();
+        if set(&mut self.head, "foreground_activity", json!(activity)) {
+            changed.foreground_activity = Some(activity);
+        }
+        changed
     }
 
     /// Puts [`Frame::keyboard`] in the envelope (a reader that doesn't send it: Android's, whose

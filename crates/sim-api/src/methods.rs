@@ -1240,7 +1240,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
          attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
-         `plan.<run>.step_ms` in the perf store. Not yet: a step naming a plan `device` label, and `lookFor` in a swipe or scroll, fail the step",
+         `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
+         scrolls across `container`, else the innermost scrollable holding the screen's center that scrolls along `direction`, else the screen, 75% of it a swipe, \
+         waits for the screen to settle, and looks again; the element counts once its center is inside that container. A swipe that moves nothing is the end: \
+         `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
+         with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
+         fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Not yet: a step naming a plan `device` label fails the step",
     ),
     (
         "plan_suite",
@@ -2412,10 +2418,24 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
-         source, read_ms, displays, focus, windows} and backend_used). Android: simee's UiAutomation server (app_process, no APK), started by the \
+         source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
+         AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input \
+         focus), window_state (the last window-state event) and foreground_activity (package/class of the activity in front, \
+         null until the reader has seen one), and a window with no root says why in incomplete (null_root or read_failed). \
+         view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display \
+         (display, 0 by default, plus the keyboard and SystemUI windows of the others): each window pruned and occlusion-marked as \
+         its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by \
+         and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
+         keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
+         API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it) and, when a window it read has no tree, \
+         incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
+         backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
+         (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
+         answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
+         more. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -2432,7 +2452,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "watch",
-        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification); iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, cursor?, wait_ms?, stop?, kinds?(toast|snackbar|live_region|announcement|notification), view?(raw|automobile), display?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "The device's UI as a feed, a long poll like prefs_watch: without a cursor it starts (or joins) the device's feed in \
          this process and answers {cursor, frames: [an observe frame]}; with the cursor, the diff frames since (docs/observe.md \
          \"Diffs\"), oldest first, each based on the one before, waiting up to wait_ms (at most 60000) for one, and the next \
@@ -2445,7 +2465,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. Errors as observe's",
+         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display: its frames and diffs are \
+         the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
+         is no diff; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         observe's",
     ),
     (
         "observe_stop",
@@ -2481,7 +2504,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
          pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): \
          click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, \
-         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A long press, and the \
+         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on \
+         a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the \
+         switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} \
+         acts on the named node itself (#4452). A long press, and the \
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \

@@ -16,9 +16,9 @@
 //! never reads `isVisibleToUser` to filter. A read stops at [`MAX_DEPTH`] and [`MAX_NODES`]
 //! (`HierarchySnapshotOptions`' defaults, [`Budget`]).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{A11yNode, Bounds};
 
@@ -369,24 +369,68 @@ pub fn union_area(rects: &[Rect], max_area: Option<i64>) -> i64 {
 }
 
 /// A node's place for occlusion: its window (index into the entries), its pre-order index in that
-/// window, its box.
+/// window, its box, and (when marking) who it is to a node it covers.
 struct Placed {
     window: usize,
     order: usize,
     bounds: Rect,
     layer: i64,
+    who: Option<Who>,
+}
+
+/// What an occluded node says of what covers it most (`OcclusionCalculator.resolveOccluderLabel`).
+struct Who {
+    label: String,
+    key: String,
+}
+
+/// `GENERIC_CLASS_NAMES`: a node of one of these has no class in AutoMobile's tree, so it names
+/// nothing.
+const GENERIC_CLASSES: [&str; 4] =
+    ["android.view.View", "android.widget.FrameLayout", "android.widget.ScrollView", "android.widget.TextView"];
+
+/// `resolveOccluderLabel`: the resource id, else the description, else the text, else the class
+/// (unless it is a generic one), else `unlabeled view`.
+fn occluder_label(node: &A11yNode) -> String {
+    let text = |name: &str| node.native.get(name).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned);
+    node.identifier
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| text("resource-id"))
+        .or_else(|| text("desc"))
+        .or_else(|| text("text"))
+        .or_else(|| text("class").filter(|c| !GENERIC_CLASSES.contains(&c.as_str())))
+        .unwrap_or_else(|| "unlabeled view".to_owned())
 }
 
 /// Collects `node`'s subtree post-order (as `collectOcclusionNodes` adds them), each with its
 /// pre-order index; zero-area nodes take an index but no place.
-fn collect(node: &A11yNode, window: usize, layer: i64, next: &mut usize, out: &mut Vec<Placed>) {
+fn collect(node: &A11yNode, window: usize, layer: i64, mark: bool, next: &mut usize, out: &mut Vec<Placed>) {
     let order = *next;
     *next += 1;
     for c in &node.children {
-        collect(c, window, layer, next, out);
+        collect(c, window, layer, mark, next, out);
     }
     if let Some(b) = node.bounds.filter(|b| !zero_area(Some(*b))) {
-        out.push(Placed { window, order, bounds: rect(b), layer });
+        let who = mark.then(|| Who { label: occluder_label(node), key: node.id.clone() });
+        out.push(Placed { window, order, bounds: rect(b), layer, who });
+    }
+}
+
+/// What covers a node that isn't hidden: AutoMobile's `occlusionState: partial`, `occludedBy` (the
+/// label of the node covering it most) and, as simee names the view id, the covering node's window
+/// and key.
+struct Cover {
+    label: String,
+    window: i64,
+    key: String,
+}
+
+impl Cover {
+    fn write(&self, node: &mut A11yNode) {
+        node.native.insert("occlusion_state".into(), json!("partial"));
+        node.native.insert("occluded_by".into(), json!(self.label));
+        node.native.insert("occluded_by_key".into(), json!({"window": self.window, "node": self.key}));
     }
 }
 
@@ -396,30 +440,63 @@ fn collect(node: &A11yNode, window: usize, layer: i64, next: &mut usize, out: &m
 /// node's occluders are the nodes after it in another window that isn't a keyboard, each clipped
 /// to its window's bounds. Nodes of one window never occlude each other.
 pub fn occlude(windows: &mut [Captured]) {
+    occlude_marked(windows, false);
+}
+
+/// A subtree [`occlude_marked`] dropped for being covered: its top node, and the node that covers
+/// it most. What an `act` or a `tap` that names it can say, instead of "no element matches"
+/// (#4527).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    pub window: i64,
+    pub key: String,
+    /// The node's label as an occluder's would be (`resolveOccluderLabel`).
+    pub label: String,
+    pub bounds: Bounds,
+    pub by_window: i64,
+    pub by_key: String,
+    pub by: String,
+}
+
+/// [`occlude`], and with `mark`, what `filterOccludedHierarchy` also does: a node covered in part
+/// says so in `native` (`occlusion_state: "partial"`, `occluded_by`: the label of the node that
+/// covers most of it, `occluded_by_key`: `{window, node}` of that node), and a window root that
+/// is covered by the threshold, which stays, says `occlusion_state: "hidden"`. With `mark` it also
+/// answers each subtree it dropped ([`Dropped`]), outermost nodes only.
+pub fn occlude_marked(windows: &mut [Captured], mark: bool) -> Vec<Dropped> {
     if windows.len() < 2 {
-        return;
+        return Vec::new();
     }
     let mut placed = Vec::new();
     for (i, w) in windows.iter().enumerate() {
-        collect(&w.tree, i, w.layer, &mut 0, &mut placed);
+        collect(&w.tree, i, w.layer, mark, &mut 0, &mut placed);
     }
     // A stable sort, as Kotlin's `sortedWith`.
     placed.sort_by_key(|p| (p.layer, p.order));
     let clipped: Vec<Option<Rect>> = placed.iter().map(|p| clip(p.bounds, windows[p.window].bounds)).collect();
     let mut hidden: HashSet<(usize, usize)> = HashSet::new();
+    let mut partial: HashMap<(usize, usize), Cover> = HashMap::new();
+    let mut gone: HashMap<(usize, usize), Dropped> = HashMap::new();
     for (i, node) in placed.iter().enumerate() {
         let (l, t, r, b) = node.bounds;
         let total = (i64::from(r) - i64::from(l)) * (i64::from(b) - i64::from(t));
         if total <= 0 {
             continue;
         }
-        let covering: Vec<Rect> = placed
-            .iter()
-            .zip(&clipped)
-            .skip(i + 1)
-            .filter(|(o, _)| o.window != node.window && !windows[o.window].keyboard)
-            .filter_map(|(_, c)| intersect(node.bounds, (*c)?))
-            .collect();
+        let mut covering: Vec<Rect> = Vec::new();
+        // The first of the occluders that overlap it most (`NodeCoverage.consider`).
+        let mut most: Option<(i64, usize)> = None;
+        for (j, (o, c)) in placed.iter().zip(&clipped).enumerate().skip(i + 1) {
+            if o.window == node.window || windows[o.window].keyboard {
+                continue;
+            }
+            let Some(hit) = c.and_then(|c| intersect(node.bounds, c)) else { continue };
+            let area = (i64::from(hit.2) - i64::from(hit.0)) * (i64::from(hit.3) - i64::from(hit.1));
+            if most.is_none_or(|(m, _)| area > m) {
+                most = Some((area, j));
+            }
+            covering.push(hit);
+        }
         if covering.is_empty() {
             continue;
         }
@@ -427,23 +504,71 @@ pub fn occlude(windows: &mut [Captured]) {
         let covered = union_area(&covering, Some(max_area));
         if covered as f64 / total as f64 >= OCCLUSION_THRESHOLD {
             hidden.insert((node.window, node.order));
+            let covers = most.and_then(|(_, j)| placed[j].who.as_ref().map(|w| (w, windows[placed[j].window].id)));
+            if let (Some(me), Some((by, by_window))) = (node.who.as_ref(), covers) {
+                let bounds = Bounds::from_corners(l, t, r, b);
+                gone.insert(
+                    (node.window, node.order),
+                    Dropped {
+                        window: windows[node.window].id,
+                        key: me.key.clone(),
+                        label: me.label.clone(),
+                        bounds,
+                        by_window,
+                        by_key: by.key.clone(),
+                        by: by.label.clone(),
+                    },
+                );
+            }
+        } else if let Some(who) = most.and_then(|(_, j)| placed[j].who.as_ref().map(|w| (w, windows[placed[j].window].id))) {
+            partial.insert((node.window, node.order), Cover { label: who.0.label.clone(), window: who.1, key: who.0.key.clone() });
         }
     }
+    let mut dropped = Vec::new();
     for (i, w) in windows.iter_mut().enumerate() {
         let mut next = 1;
+        if mark && hidden.contains(&(i, 0)) {
+            w.tree.native.insert("occlusion_state".into(), json!("hidden"));
+        } else if let Some(c) = partial.get(&(i, 0)) {
+            c.write(&mut w.tree);
+        }
         let children = std::mem::take(&mut w.tree.children);
-        w.tree.children = children.into_iter().filter_map(|c| unhide(c, i, &hidden, &mut next)).collect();
+        w.tree.children =
+            children.into_iter().filter_map(|c| unhide(c, i, &hidden, &partial, &gone, &mut dropped, false, &mut next)).collect();
     }
+    dropped
 }
 
-/// `filterOccludedHierarchy` below a window root: `node` without its hidden subtrees.
-fn unhide(node: A11yNode, window: usize, hidden: &HashSet<(usize, usize)>, next: &mut usize) -> Option<A11yNode> {
+/// `filterOccludedHierarchy` below a window root: `node` without its hidden subtrees (the top of
+/// each into `dropped`), a partly covered one saying what covers it. `inside`: an ancestor was hidden.
+#[allow(clippy::too_many_arguments)]
+fn unhide(
+    node: A11yNode,
+    window: usize,
+    hidden: &HashSet<(usize, usize)>,
+    partial: &HashMap<(usize, usize), Cover>,
+    gone: &HashMap<(usize, usize), Dropped>,
+    dropped: &mut Vec<Dropped>,
+    inside: bool,
+    next: &mut usize,
+) -> Option<A11yNode> {
     let order = *next;
     *next += 1;
+    let is_hidden = hidden.contains(&(window, order));
+    if is_hidden && !inside {
+        dropped.extend(gone.get(&(window, order)).cloned());
+    }
     let mut node = node;
     let children = std::mem::take(&mut node.children);
-    node.children = children.into_iter().filter_map(|c| unhide(c, window, hidden, next)).collect();
-    (!hidden.contains(&(window, order))).then_some(node)
+    node.children =
+        children.into_iter().filter_map(|c| unhide(c, window, hidden, partial, gone, dropped, inside || is_hidden, next)).collect();
+    if is_hidden {
+        return None;
+    }
+    if let Some(c) = partial.get(&(window, order)) {
+        c.write(&mut node);
+    }
+    Some(node)
 }
 
 /// A window as `pickPrimaryAppWindowId` sees it.
@@ -489,6 +614,108 @@ pub fn primary_window(windows: &[WindowMeta]) -> Option<i64> {
         return focused;
     }
     if ime || !any_focused { active.or(top) } else { None }
+}
+
+/// A window as `windowsForDisplay` and `pickPrimaryAppWindowId` see it, whichever form it is held in
+/// (the typed `wire::Window` or a receiver's held fields).
+#[derive(Clone, Copy, Debug)]
+pub struct WindowRef<'a> {
+    pub id: i64,
+    pub display: i64,
+    /// `app`, `system`, `keyboard`, `alert`, `status_bar` or `overlay` (`docs/observe.md` "Windows").
+    pub kind: &'a str,
+    /// The package of the window's content.
+    pub app: Option<&'a str>,
+    pub layer: i64,
+    pub focused: bool,
+    pub active: bool,
+    pub has_root: bool,
+}
+
+impl WindowRef<'_> {
+    /// `pickPrimaryAppWindowId`'s view of the window: an `alert` counts as an application window,
+    /// as in [`primary_window`]'s notes in `docs/observe.md`.
+    pub fn meta(&self) -> WindowMeta {
+        WindowMeta {
+            id: self.id,
+            app: self.kind == "app" || self.kind == "alert",
+            keyboard: self.kind == "keyboard",
+            layer: self.layer,
+            has_root: self.has_root,
+            focused: self.focused,
+            active: self.active,
+        }
+    }
+}
+
+/// `windowsForDisplay`: the indices of the windows AutoMobile reads for `display`, in its order:
+/// every window on it, in the order given, and on display 0, while one of its windows is focused or
+/// active, the keyboard and SystemUI windows of the displays (by display id, each display's in the
+/// order given), after them; each window id once (`selected + overlays` and `distinctBy`).
+pub fn windows_for_display(display: i64, windows: &[WindowRef<'_>]) -> Vec<usize> {
+    let on = |w: &WindowRef<'_>| w.display == display;
+    let overlays = display == 0 && windows.iter().any(|w| on(w) && (w.focused || w.active));
+    let mut order: Vec<usize> = (0..windows.len()).filter(|&i| on(&windows[i])).collect();
+    if overlays {
+        let mut other: Vec<usize> =
+            (0..windows.len()).filter(|&i| windows[i].kind == "keyboard" || windows[i].app == Some(SYSTEM_UI)).collect();
+        // A stable sort: the framework lists displays by id, and a display's windows in its order.
+        other.sort_by_key(|&i| windows[i].display);
+        order.extend(other);
+    }
+    let mut seen = HashSet::new();
+    order.retain(|&i| seen.insert(windows[i].id));
+    order
+}
+
+/// The SystemUI package: its windows join display 0's, and a read that finds only them isn't
+/// incomplete for lack of an application window.
+pub const SYSTEM_UI: &str = "com.android.systemui";
+
+/// `incompleteReason`'s answers (`ViewHierarchyExtractor.kt`), which `ctrlProxyIncompleteReason`
+/// carries: the first that applies, in this order.
+pub const INCOMPLETE_ACTIVE_WINDOW_NULL_ROOT: &str = "active_window_null_root";
+pub const INCOMPLETE_APP_WINDOW_NULL_ROOT: &str = "app_window_null_root";
+pub const INCOMPLETE_NO_APP_WINDOW_ROOT: &str = "no_app_window_root";
+
+/// `incompleteReason` over the windows of one read (`windows`: those [`windows_for_display`] chose,
+/// `primary`: [`primary_window`]'s answer, `main_package`: the primary window's package, else the
+/// active window's): why the tree is short of what the device shows, when it is. An active window
+/// with no root comes first, then the primary window's, then no application window with a root
+/// unless SystemUI is in front. The reasons of reads that were skipped (`window_read_skipped`,
+/// `window_list_skipped`) are the extractor's own timeouts, which simee's reader has none of.
+pub fn incomplete_reason(windows: &[WindowRef<'_>], primary: Option<i64>, main_package: Option<&str>) -> Option<&'static str> {
+    if windows.is_empty() {
+        return None;
+    }
+    let unread = || windows.iter().filter(|w| !w.has_root);
+    if unread().any(|w| w.active) {
+        return Some(INCOMPLETE_ACTIVE_WINDOW_NULL_ROOT);
+    }
+    if unread().any(|w| Some(w.id) == primary) {
+        return Some(INCOMPLETE_APP_WINDOW_NULL_ROOT);
+    }
+    let application = windows.iter().any(|w| w.has_root && w.meta().app);
+    (!application && main_package != Some(SYSTEM_UI)).then_some(INCOMPLETE_NO_APP_WINDOW_ROOT)
+}
+
+/// A node class that is the framework's own view, not the activity in front
+/// (`DeviceInfoController.isFrameworkViewClass`).
+fn framework_view_class(class: &str) -> bool {
+    class.starts_with("android.widget.") || class.starts_with("android.view.") || class.ends_with("DecorView")
+}
+
+/// `DeviceInfoController.getForegroundActivity`: `<package>/<class>` of the last window-state event
+/// (`state_package`, `state_class`), the class cut to what follows the package when it starts
+/// with it (`com.example/.MainActivity`). `primary_app` is the primary window's package. Unknown
+/// (`None`) when there is no event or no primary window, when the event came from another package
+/// (an overlay's), or when its class is a framework view's.
+pub fn foreground_activity(primary_app: Option<&str>, state_package: Option<&str>, state_class: Option<&str>) -> Option<String> {
+    let (package, class) = (primary_app?, state_class?);
+    if state_package.is_some_and(|p| p != package) || framework_view_class(class) {
+        return None;
+    }
+    Some(format!("{package}/{}", class.strip_prefix(package).unwrap_or(class)))
 }
 
 #[cfg(test)]

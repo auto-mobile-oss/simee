@@ -171,7 +171,7 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
     if displays.is_empty() {
         displays.insert(0, describe_display(0, printed, rotation, &windows));
     }
-    Ok(json!({
+    let mut frame = json!({
         "wire": wire::WIRE,
         "frame": "observe",
         "platform": "android",
@@ -185,7 +185,10 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
         "displays": displays.into_values().collect::<Vec<_>>(),
         "focus": focus,
         "windows": windows,
-    }))
+    });
+    // The window in front, and no node with accessibility focus: a dump doesn't say which has it.
+    wire::derive_into(&mut frame)?;
+    Ok(frame)
 }
 
 const SYSTEM_UI: &str = "com.android.systemui";

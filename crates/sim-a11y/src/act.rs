@@ -357,15 +357,19 @@ pub struct Acted {
 
 /// The node an observe frame shows at the pixel (`x`, `y`) of `display`, and its window: the
 /// topmost window (highest `layer`) on that display whose bounds hold the pixel and that has a
-/// tree, then that tree's deepest node holding it, the later of overlapping siblings on top. A
-/// node Android says isn't visible to the user (its `native.flags` lacks `visible_to_user`) is
-/// passed over with its subtree, and so is an iOS element marked `native.duplicate_of`, a copy of another (#4453). `None` when no window's tree holds the pixel.
+/// tree, then that tree's deepest node holding it, the later of overlapping siblings on top. On
+/// Android, a node it says isn't visible to the user (its `native.flags` lacks `visible_to_user`)
+/// is passed over with its subtree; an iOS node's `flags` aren't that reader's (a secure field
+/// carries `password` alone, #4494), so none is passed over for them (#4508). An iOS element marked
+/// `native.duplicate_of`, a copy of another (#4453), is passed over too. `None` when no window's
+/// tree holds the pixel.
 pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&Window, &Node)> {
     let mut windows: Vec<&Window> =
         frame.windows.iter().filter(|w| w.display == display && w.root.is_some() && w.bounds.contains(x, y)).collect();
     // Highest layer first; among equal layers, the one listed first (Android lists top first).
     windows.sort_by_key(|w| std::cmp::Reverse(w.layer));
-    windows.into_iter().find_map(|w| w.root.as_ref().and_then(|r| deepest(r, x, y)).map(|n| (w, n)))
+    let ios = frame.platform == "ios";
+    windows.into_iter().find_map(|w| w.root.as_ref().and_then(|r| deepest(r, x, y, ios)).map(|n| (w, n)))
 }
 
 /// Whether the pixel (`x`, `y`) is on `display`'s screen: an error naming the size when it is
@@ -384,26 +388,26 @@ pub fn check_point_on_display(frame: &ObserveFrame, display: i64, x: i32, y: i32
     }
 }
 
-fn visible(node: &Node) -> bool {
+fn visible(node: &Node, ios: bool) -> bool {
     // A copy of another element (iOS lists some twice, #4453) doesn't answer: the original does.
     if node.native.contains_key(super::ios_dupes::DUPLICATE_OF) {
         return false;
     }
     match node.native.get("flags").and_then(Value::as_array) {
-        Some(flags) => flags.iter().any(|f| f == "visible_to_user"),
-        None => true,
+        Some(flags) if !ios => flags.iter().any(|f| f == "visible_to_user"),
+        _ => true,
     }
 }
 
-fn deepest(node: &Node, x: i32, y: i32) -> Option<&Node> {
-    if !visible(node) {
+fn deepest(node: &Node, x: i32, y: i32, ios: bool) -> Option<&Node> {
+    if !visible(node, ios) {
         return None;
     }
     match node.bounds {
         Some(b) if !b.contains(x, y) => return None,
         _ => {}
     }
-    if let Some(hit) = node.children.iter().rev().find_map(|c| deepest(c, x, y)) {
+    if let Some(hit) = node.children.iter().rev().find_map(|c| deepest(c, x, y, ios)) {
         return Some(hit);
     }
     // A node without a box (a grouping container) is never the answer itself.

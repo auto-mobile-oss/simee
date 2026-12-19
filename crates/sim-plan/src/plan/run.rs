@@ -37,7 +37,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use std::collections::VecDeque;
 
@@ -80,6 +80,25 @@ pub trait StepPort {
     fn resolve(&mut self, _resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         Ok(())
     }
+
+    /// Runs a swipe or scroll that has a `lookFor` (#4461): the port sends as many `method` swipes
+    /// as it takes for the element to show, and answers what the step answers. `resolve` is the
+    /// call's [`Resolve::Gesture`]. The default can't search, and says so.
+    fn search(&mut self, _method: &str, _resolve: &Resolve) -> Searched {
+        Searched {
+            outcome: Err(PortError::Failed("this device can't run `lookFor`: it has no way to scroll and read the screen".into())),
+            swipes: 0,
+        }
+    }
+}
+
+/// What a `lookFor` search did: how many swipes it sent (the record shows one call with that count,
+/// not one per swipe, whether the search found the element or not), and the step's answer or why it
+/// has none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Searched {
+    pub outcome: Result<Value, PortError>,
+    pub swipes: u32,
 }
 
 /// Time, injected so a test runs on a clock it moves.
@@ -633,6 +652,16 @@ fn attempt_once(
 ) -> Result<(), PortError> {
     let mut output = Vec::new();
     for c in &step.calls {
+        if let Some(Resolve::Gesture { look_for: Some(_), .. }) = &c.resolve {
+            let r = filled(c.resolve.as_ref().expect("a gesture"), &opts.params);
+            let found = port.search(c.method, &r);
+            let Resolve::Gesture { direction, look_for, .. } = &r else { unreachable!("filled keeps the variant") };
+            // The record shows what was tried, found or not, with a secret in `lookFor` redacted.
+            let args = json!({"direction": direction, "lookFor": look_for, "swipes": found.swipes});
+            calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
+            output.push(found.outcome?.to_string());
+            continue;
+        }
         let args = send(c, opts, port)?;
         calls.push(CallRecord { method: c.method.to_string(), args: redactor.call_args(c.method, &args) });
         output.push(port.call(c.method, args)?.to_string());
@@ -740,6 +769,25 @@ fn send(c: &Call, opts: &RunOptions, port: &mut dyn StepPort) -> Result<Value, P
         port.resolve(r, &mut args)?;
     }
     Ok(Value::Object(args))
+}
+
+/// A gesture's `direction`, `container` and `lookFor` with their `${name}` placeholders filled.
+fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
+    let map = |m: &Map<String, Value>| match substitute(&Value::Object(m.clone()), params) {
+        Value::Object(o) => o,
+        _ => unreachable!("an object stays one"),
+    };
+    match r {
+        Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
+            direction: fill(direction, params),
+            container: container.as_ref().map(map),
+            look_for: look_for.as_ref().map(map),
+            max_swipes: *max_swipes,
+            max_time_ms: *max_time_ms,
+            max_unchanged: *max_unchanged,
+        },
+        other => other.clone(),
+    }
 }
 
 /// `v` with each `${name}` of a string replaced by its parameter.
