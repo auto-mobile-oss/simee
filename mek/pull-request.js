@@ -10,6 +10,12 @@
 // mek's runner (tinkworks/mek#231, docs/runners.md there): a shadow of ci.yml's `lint-test`, the same
 // way. Each job's check goes up as soon as it has its answer (tinkworks/mek#258), so lockRules' check,
 // which ci-ok reads, never waits for a machine.
+
+// `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files. Called first,
+// before the plan is awaited: a machine job's machine starts at its call, so it boots while the plan
+// and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
+const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
+
 const { rust, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
@@ -86,9 +92,8 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
-  // `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files.
-  format({ when: rust }),
-  format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] }),
+  formats[0],
+  formats[1],
   // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network, on the `ci`
   // profile: the crates of .config/macos-tests.txt (MAC_CRATES) that the change reaches. Every test of
   // each, as main's runs; ci.yml's PR filter within a crate (ci-scope.py mac-filter) is a script mek
