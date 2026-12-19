@@ -1704,8 +1704,13 @@ dependencies = [
 name = "simee-aap"
 version = "0.5.1"
 dependencies = [
+ "simee-aapframe",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "simee-aapframe"
+version = "0.5.1"
 
 [[package]]
 name = "simee-android"
