@@ -72,6 +72,16 @@ pub const JANK_POLL: Duration = Duration::from_millis(17);
 /// How long the app must stay calm under `criterion: jank` when `quiet_ms` isn't given.
 pub const JANK_HOLD: Duration = Duration::from_millis(60);
 
+/// A setup step's failure, as the wait running out when the step began with the budget nearly
+/// spent or used all of it: a clear error, not adb's "timed out after 1ms".
+fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> String {
+    if timeout.saturating_sub(begun.elapsed()) < sim_core::idle::MIN_READ {
+        format!("{step} used the whole timeout_ms ({} ms) before the wait began ({e})", timeout.as_millis())
+    } else {
+        e
+    }
+}
+
 /// Android's `wait_idle {criterion: jank}`: zeroes the app's gfxinfo stats, then reads them every
 /// [`JANK_POLL`] until [`sim_core::frames::JankCriterion`] has called them calm for `quiet_ms`
 /// (default [`JANK_HOLD`]); the stats are zeroed first, so an input sent before is counted and
@@ -85,8 +95,16 @@ pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device,
     let (hold, timeout, _) = options(p)?;
     // The foreground check and the reset count against `timeout_ms` too.
     let begun = Instant::now();
-    let (adb, package) = stock_check(android, d, p)?;
-    adb.reset_frame_stats(&package, timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1)))?;
+    let adb = d.adb(android)?;
+    let package = match str_param(p, "bundle_id") {
+        Some(b) => b.to_owned(),
+        None => adb
+            .foreground_package_within(timeout)
+            .map_err(|e| setup_error(e, begun, timeout, "the foreground check"))?
+            .ok_or("no app is in the foreground; give `bundle_id`")?,
+    };
+    let left = timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
+    adb.reset_frame_stats(&package, left).map_err(|e| setup_error(e, begun, timeout, "the frame stats reset"))?;
     let timeout = timeout.saturating_sub(begun.elapsed());
     let mut criterion = sim_core::frames::JankCriterion::default();
     // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.

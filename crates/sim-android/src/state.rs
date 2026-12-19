@@ -203,8 +203,13 @@ impl Adb {
     /// [`Self::foreground_package`], `None` (not an error) while nothing is resumed, as between
     /// two activities.
     pub fn foreground_package_if_any(&self) -> Result<Option<String>, String> {
+        self.foreground_package_within(self.deadlines.query)
+    }
+
+    /// [`Self::foreground_package_if_any`] with at most `limit` (and never more than the query deadline).
+    pub fn foreground_package_within(&self, limit: std::time::Duration) -> Result<Option<String>, String> {
         let lines = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true";
-        Ok(foreground_package(&self.shell(lines, self.deadlines.query)?))
+        Ok(foreground_package(&self.shell(lines, limit.min(self.deadlines.query))?))
     }
 
     /// The frames `package` has rendered since its stats were last reset, every process of it
