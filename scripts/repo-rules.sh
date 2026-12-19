@@ -13,19 +13,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION=0.5.0
+VERSION=0.5.1
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64")
     target=x86_64-unknown-linux-musl
-    want=d746f4efc29bce549eb6d6c7442afa9a8bf78fde858951672683757863c370ec
+    want=eaaaac62b469f3a46f3ceaaac3c157759e1b890a04fffde8d20faee6f6a9714f
     ;;
   "Linux aarch64" | "Linux arm64")
     target=aarch64-unknown-linux-musl
-    want=112fec11a107dc18091651959c75e69c5b7ab30f5a92691d2b36bfb2611bc6b2
+    want=55395a065a59995d03c0ea567f6e77796bdbace8f2ae8a2860bd7a660bdff223
     ;;
   "Darwin arm64")
     target=aarch64-apple-darwin
-    want=86043fc4beeaede19bd80e492839e4008f7da9e26036fe3880a50b3914f9560c
+    want=58cbff1e9f3a01da8d3511c49c5f882206f1a9ec32a0c623ce4f3c954caca6b3
     ;;
   *)
     echo "repo-rules: no prebuilt binary for $(uname -sm); the rules were not checked" >&2
