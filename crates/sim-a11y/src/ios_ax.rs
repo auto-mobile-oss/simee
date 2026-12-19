@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{A11yNode, Bounds, Role, finish, mark_clipped};
+use super::{A11yNode, Bounds, Role, finish, ios_dupes, mark_clipped};
 
 /// The largest frame either side accepts, 64 MiB (a long web page's tree is a few megabytes).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -214,6 +214,9 @@ struct RawProcess {
     error: Option<String>,
     #[serde(default)]
     tree: Option<RawNode>,
+    /// The caps the read hit (#4449): `max_nodes`, `max_depth`, `max_remote_reads`.
+    #[serde(default)]
+    truncated: Vec<String>,
 }
 
 /// One element as the helper wrote it (field names in the module doc).
@@ -446,13 +449,18 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         };
         let springboard = p.role == "springboard" || bundle_id.as_deref().is_some_and(springboard_hosted);
         let prefix = bundle_id.clone().unwrap_or_else(|| format!("pid{}", p.pid));
+        let cut = truncation(&p.truncated);
         let mut per_class: HashMap<String, usize> = HashMap::new();
         for w in tree.children {
             let class = w.class.as_deref().and_then(clean);
             let n = per_class.entry(class.clone().unwrap_or_default()).or_insert(0);
             let key = format!("{}/{}[{n}]", escape(&prefix), escape(class.as_deref().unwrap_or("window")));
             *n += 1;
-            windows.push(window(w, p.pid, bundle_id.clone(), springboard, key, screen));
+            let mut win = window(w, p.pid, bundle_id.clone(), springboard, key, screen);
+            if !cut.is_empty() {
+                win.root.native.insert("truncation".into(), json!(cut));
+            }
+            windows.push(win);
         }
     }
     for w in &mut windows {
@@ -467,6 +475,18 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         automation: answer.automation,
         helper_ms: answer.ms,
     }
+}
+
+/// The reasons a process's read stopped short (#4449), as the helper named them, each once and in
+/// its order: its windows' roots carry them as `native.truncation`, as Android's reader's frames do.
+fn truncation(reasons: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in reasons.iter().filter_map(|r| clean(r)) {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
 }
 
 /// The class of a web view's page in WebContent, the root of its accessibility tree.
@@ -629,6 +649,7 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     let scale = window_scale(&raw, screen);
     let class = raw.class.as_deref().and_then(clean);
     let mut root = node(&raw, pid, scale, key, false);
+    ios_dupes::apply(&mut root);
     finish(&mut root, false);
     mark_clipped(&mut root);
     Window { pid, bundle_id, kind, class, bounds: root.bounds, focused: false, root }

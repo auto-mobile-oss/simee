@@ -32,6 +32,13 @@ carries one tag, as in [container-backend.md](container-backend.md):
 - First numbers (smoke runs, section 2): host ART starts and exits an empty program in 41 ms
   (HotSpot 52 ms), and 19,114 of the 21,053 classes of API 30's framework Java initialize on it in
   1.35 s. Nearly every failure traces to missing `libandroid_runtime` natives **[verified]**.
+- M1 (section 9): every boot jar of an API 36 image carries its dex, and 98.9% of its 51,466
+  framework classes initialize on host ART with no natives. layoutlib's host
+  `libandroid_runtime` loads under ART's JNI and, on the matched Android 15 set, runs `Parcel`,
+  `Looper`, `Log`, `Bitmap` and `Canvas`; API 36 needs an Android 16 host ART nobody publishes
+  **[verified]**.
+- macOS (section 10): the owner chose a native macOS arm64 build of host ART, staged from
+  interpreter-only to JIT, built from the same pinned AOSP tree as a Linux build of simee's own.
 - Recommendation: a four-milestone proof of concept (section 7). M0 and M1 are cheap and decide
   whether the rest is worth it: M0 measures host ART startup and a real app's release dex on it,
   M1 boots `android.*` classes from a real system image on host ART and lists every native that
@@ -247,5 +254,163 @@ the answer is bad.
   classpath. M0 and M1 redo them properly.
 - Robolectric's baseline was not measured: its `androidx.test` dependencies resolve only from
   Google's Maven (`dl.google.com`), which this container's network doesn't allow.
-- No AOSP source was read directly (`android.googlesource.com` and `ci.android.com` aren't
-  reachable from here); the cited facts come from the linked pages.
+- AOSP source was not read for sections 1 to 9 (`android.googlesource.com` was blocked then);
+  the cited facts there come from the linked pages. Section 10 reads ART at `android-16.0.0_r4`.
+
+## 9. M1 results: a system image's framework on host ART
+
+Run on 2026-12-19 in a 4-vCPU cloud container (Intel Xeon), no quiet-host gate: smoke numbers,
+not benchmark rows. Everything here is **[verified]** unless tagged. The scripts are in
+`scripts/host-art/` ([#4485](https://github.com/auto-mobile-oss/simee/issues/4485)):
+
+```bash
+# Copy the boot classpath out of a system image (ext4 or EROFS, GPT with super), 4.7 s.
+scripts/host-art/extract-framework.sh x86_64/system.img fw
+# Initialize every framework class on host ART, then 20 API calls one process each.
+scripts/host-art/framework-smoke.sh art-15.0.0-beta2 fw android.jar out [libandroid_runtime.so]
+# The same with a release APK's own classes, in their own class loader.
+SIMEE_HOST_ART_APK=EasterEgg.apk scripts/host-art/framework-smoke.sh ...
+```
+
+**The image.** `x86_64-36_r02` (API 36, `BE2A.250530.026.D1`, sha1 `829c076e…`) has 45 jars on its
+`BOOTCLASSPATH` (from every `etc/classpaths/bootclasspath.pb`, ART's fragment first), and **every
+one carries `classes.dex`**: nothing is vdex-only, so no vdex reader is needed. Compressed APEXes
+(`.capex`) hold `original_apex`, which holds `apex_payload.img`; `emu-avd`'s new
+`system_files` example reads that the same way as `system.img`. The smoke keeps host ART's own
+libcore, ICU and Conscrypt (its boot image covers them) and appends the image's other 42 jars.
+
+**Without any framework natives**, API 36:
+
+| | Classes | Initialized | Failed | Class pass |
+|---|---|---|---|---|
+| API 36 image, host ART 15 | 51,466 | 50,902 (98.9%) | 564: 401 `UnsatisfiedLinkError`, 158 `VerifyError`, 1 hang | 6.3 s (4.3 s plus one 2 s hang deadline) |
+| API 35 image, host ART 15 | 46,196 | 45,673 (98.9%) | 523: 365 `UnsatisfiedLinkError`, 155 `VerifyError` | 3.8 s |
+
+The framework jars declare 4,796 native methods (API 36) in 308 classes; 95 distinct ones are
+reached by static initializers. One initializer blocks (a chromium `JankReportingScheduler`
+waiting on a looper); the probe runs each initializer on a worker with a 2 s deadline.
+`Uri`, `TextUtils`, `ArrayMap`, `Bundle`, `SparseArray`, `Rect`, `Color.parseColor`, `JSONObject`
+and `SpannableString` work; `Log`, `SystemClock`, `SystemProperties`, `Looper`, `Parcel`, and all
+of graphics and SQLite stop at a missing native.
+
+**Which host `libandroid_runtime`.**
+
+- Robolectric's `nativeruntime-dist-compat` 1.0.20 (`librobolectric-nativeruntime.so`) is
+  **not usable as is**: its `JNI_OnLoad` registers onto Robolectric's own
+  `org.robolectric.nativeruntime.*Natives` classes (its shadows call those), not onto `android.*`,
+  and aborts when they are missing.
+- **layoutlib's** (`com.android.tools.layoutlib:layoutlib-runtime:<v>:linux`,
+  `data/linux/lib64/libandroid_runtime.so`, on Google's Maven) registers onto the framework's own
+  classes and works under ART's JNI: it loads in 20 to 30 ms. Pin it per Android release, matched
+  to the image: 15.0.1 (sha1 `d0c4f568…`, `ALR1.240830.016`) for API 35, 16.0.1 (sha1 `35f5438a…`,
+  `BLR2.250402.053`) for API 36. A newer one (16.2.4, API 36.1) aborts on API 36.0's framework
+  (`ApkAssets.getFlagValuesForNative`, `TypedValue.setFields` missing): the lib's `FindClass` and
+  `GetMethodID` must match the image's framework exactly.
+
+Four things it takes, each handled by `framework-smoke.sh`:
+
+1. `JNI_OnLoad` registers only the classes named in `-Dcore_native_classes` and
+   `-Dgraphics_native_classes`, in that order, and aborts on a name it doesn't know. The script
+   finds the accepted names by trying each one alone (about 40 s, cached): 72 of 75 for 15.0.1.
+2. `android.graphics.Graphics` must come last: its registration initializes `ColorSpace`, which
+   needs `ColorSpace`'s natives already registered. Without it, `RectF` field ids stay null and
+   `Path.computeBounds` aborts in CheckJNI.
+3. layoutlib's graphics natives are built for HotSpot, which ignores `@CriticalNative`, so they
+   take `(JNIEnv*, jclass, …)`. ART calls a `@CriticalNative` method without those two, and the
+   first `Matrix.setScale` segfaults. `uncritical.py` repoints those methods (261 in API 35's
+   `framework.jar`) at the dex's existing `{@FastNative}` annotation set, which keeps the JNI
+   arguments. Its core natives (`Parcel`) are real `@CriticalNative` and stay so.
+4. `SystemProperties` lives in the lib's memory; the probe sets the image's `build.prop` (99
+   properties) after loading it.
+
+**With layoutlib 15.0.1, API 35 image, host ART 15** (all three from the Android 15 era):
+
+| | Result |
+|---|---|
+| Framework classes | 45,830 of 46,196 initialize (99.2%), class pass 3.9 s |
+| Works | `Log`, `SystemClock`, `SystemProperties`, `Looper.prepare`, `Parcel` round trip, `Matrix`, `Path.computeBounds`, `Bitmap.createBitmap`/`setPixel`/`getPixel`, `Canvas.drawColor` into a bitmap (CPU Skia) |
+| Fails | `Paint.measureText` crashes (no fonts loaded: `/system/fonts` and `fonts.xml` aren't set up); `SQLiteDatabase` and 104 framework classes fail in `Build.<clinit>`: the lib derives `ro.product.cpu.abilist` as empty at load, before `build.prop` is set, and a `ro.` property can't be set twice |
+| Still missing natives (44 reached) | `Binder`, `BinderProxy`, `BinderInternal`, `SurfaceControl`, `InputChannel`, `DisplayEventReceiver`, `HwBinder`, GLES/EGL, `AudioSystem`, and the per-module JNI libraries (`libmedia_jni`, `libframework-connectivity-jni`, …) |
+| A release APK | EasterEgg (Compose, R8-minified) from the same image: 2,639 of 2,648 classes initialize in 199 ms; the 9 failures are a missing main looper (2 coroutine dispatchers), `Build`, an AndroidX native library and 3 optional window-extension classes |
+
+**API 36 needs an Android 16 host ART.** With layoutlib 16.0.1 on API 36 (51,001 initialize),
+`Looper`, `SystemProperties`, `Matrix` and `Path` work, but `Bitmap` and `Canvas` fail:
+API 36's framework calls `NativeAllocationRegistry.createMalloced(Class, long, long)`, which
+Android 15's libcore lacks. Putting the image's own ART module jars on the boot classpath
+instead (`SIMEE_HOST_ART_LIBCORE=image`) crashes host ART 15 at its first exception: libart and
+libcore ship as a pair. R8's bucket has no newer host ART: `tools/linux/host` lists
+`art-12` to `art-15.0.0-beta2` plus `art-master`, whose tarball is from April 2024, older than
+the Android 15 one ([R8's listing](https://r8.googlesource.com/r8/+/9682114687593b09d4903d7d130c38d9324d2cd6/tools/linux/host)).
+layoutlib 16.0.1 also has no `Parcel`, `Log` or `SystemClock` natives. **[inferred]** So API 36
+on host ART means building ART for the host from an Android 16 branch
+(`art/tools/buildbot-build.sh --host`), the one large build in this plan.
+
+**What it decides for M2.** The matched Android 15 set (R8's host ART 15, the API 35 image,
+layoutlib 15.0.1) is the runnable tier today. Before `host_test`, three small pieces: a property
+seed that lands before `JNI_OnLoad` (or a small JNI `SystemProperties` of simee's own), fonts for
+text, and a main `Looper` prepared by the runner. Binder and the window system are M3's fakes.
+
+## 10. Native host ART on macOS: the plan
+
+The owner chose (2026-12-19) a native macOS build of host ART, with simee carrying its upkeep,
+over running the Linux build in a VM on the Mac: simee's tools are meant to be fast on the
+platforms engineers develop on and run CI on. Windows follows macOS.
+
+**Where things stand.** AOSP stopped supporting platform builds on macOS in June 2021
+([android-building](https://groups.google.com/g/android-building/c/OjmWbdSfKFA)) **[cited]**,
+and the only public port of the runtime to Darwin is an old community fork
+([art-darwin](https://github.com/tiann/art-darwin/wiki)) **[cited]**. R8 pins Linux x86_64 host
+ART builds only (section 2) **[verified]**. layoutlib already publishes a macOS arm64
+`libandroid_runtime` (`layoutlib-runtime:<v>:mac-arm`), the same native half section 9 loads on
+Linux **[verified]**. Section 9 also found that API 36 needs a host ART simee builds itself from an
+Android 16 branch. So both platforms come from one build: simee's own host ART, from a pinned
+AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
+QEMU fork is.
+
+**What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
+
+- Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
+  So simee needs a build description of its own (CMake, or Bazel on grotz).
+- Remnants of ART's old Darwin x86 host support are still in 31 source files: a non-futex mutex
+  path (`ART_USE_FUTEXES` is 0 off Linux, `runtime/base/mutex.h`), Darwin thread and stack
+  queries (`runtime/thread.cc`), and oat loading that skips `dlopen` on Apple and uses ART's own
+  ELF reader (`runtime/oat/oat_file.cc`), so oat files can stay ELF on a Mach-O host.
+- ART's arm64 assembly already leaves `x18`, Apple's platform register, alone (Android reserves it
+  too, `runtime/arch/arm64/quick_entrypoints_arm64.S`).
+- Even with no JIT and no compiled code, a native call goes through assembly: the generic JNI
+  trampoline and `BuildNativeCallFrameStateMachine`
+  (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
+  AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
+  the stack, so this state machine needs an Apple variant in stage 1, not later.
+
+**Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
+`libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
+`libnativebridge` as stubs, `libbase`, `liblog`, `libziparchive`, `libcutils` pieces, libcore's
+`libjavacore` and `libopenjdk`, ICU4C and its data, zlib, lz4, later BoringSSL for Conscrypt);
+shims for `/proc/self/maps`, `memfd_create`, `mremap`, `prctl` and `gettid`; backtraces stubbed
+(`libunwindstack` is Linux-only); the arm64 `.S` files assembled as Mach-O (symbol prefixes,
+section directives, CFI); `sigchain` and the fault handler on Darwin, with implicit checks off in
+stage 1; and for the JIT, `MAP_JIT` pages with `pthread_jit_write_protect_np`.
+
+**Stages, each one usable on its own:**
+
+1. **Interpreter only.** The switch interpreter, no nterp, no JIT, no boot image (imageless boot),
+   the quick entrypoints and generic JNI trampoline in Mach-O with Apple's native frame layout.
+   Runs the same `Suite` as `scripts/bench/host-art-tests.sh` with layoutlib's mac-arm natives.
+   Slower than Linux host ART, but it answers whether the port holds together.
+2. **nterp.** ART's assembly interpreter for arm64, with its `.S` macros made Mach-O-friendly.
+   Expected to close most of the gap to Linux for short test runs.
+3. **Boot image and JIT.** `dex2oat` for the boot image on macOS, then the JIT with `MAP_JIT`
+   and Apple's frame layout in compiled JNI stubs.
+4. **The Linux build from the same tree**, replacing R8's pin and opening API 36.
+5. **Windows x86_64**, after macOS proves the build outside Soong. On top of the Darwin shims it
+   needs PE/COFF libraries built with clang-cl, vectored exception handling in place of signals
+   for the fault handler, Win32 replacements for `mmap`/`pthread`/file APIs (as simee's own
+   `sim_core::hostfs` does for its code), and the Windows x64 calling convention in the JNI
+   stubs once compiled code runs. layoutlib publishes a Windows `libandroid_runtime` too
+   **[cited]**.
+
+**Upkeep.** A patch series on a pinned AOSP release tag, rebased once per Android release
+(yearly, plus QPRs when the framework needs them), built on the owner's Mac runner and on Linux,
+with `host-art-tests.sh` as the gate on both. Fetching the source needs `android.googlesource.com`
+in the cloud environment's allowed hosts; building and testing the macOS stages needs a Mac.

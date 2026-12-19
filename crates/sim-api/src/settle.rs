@@ -44,6 +44,23 @@ pub(crate) fn options(p: &Value) -> Result<(Rule, Duration), String> {
     Ok((rule, opt_u64(p, "timeout_s").map_or_else(|| default_settle_timeout(1), Duration::from_secs)))
 }
 
+/// [`options`] for an Android guest: in software mode (`software`) the CPU threshold the caller
+/// didn't give is [`sim_core::settle::SOFTWARE_CPU_PCT`] (#4389).
+pub(crate) fn options_for(p: &Value, software: bool) -> Result<(Rule, Duration), String> {
+    let (rule, timeout) = options(p)?;
+    let explicit = !matches!(p.get("cpu_pct"), None | Some(Value::Null));
+    Ok((if software { rule.for_software(explicit) } else { rule }, timeout))
+}
+
+/// [`not_settled`] naming the busiest process the wait saw (`name (pid) N % of a core`), when it knows.
+pub(crate) fn not_settled_busiest(settler: &Settler, rule: Rule, timeout: Duration, busiest: Option<(String, i32, f64)>) -> String {
+    let base = not_settled(settler, rule, timeout);
+    match busiest {
+        Some((name, pid, pct)) => format!("{base}; the busiest process was {name} (pid {pid}, {pct:.0} % of a core)"),
+        None => base,
+    }
+}
+
 /// Why a wait that ran out of time didn't settle.
 pub(crate) fn not_settled(settler: &Settler, rule: Rule, timeout: Duration) -> String {
     let what = if rule.foreground { " in the foreground" } else { "" };
@@ -208,6 +225,22 @@ mod tests {
 
     /// iOS's `settle` reads these: the same defaults, keys and messages as before Android shared
     /// them (`ios.rs`'s own tests pin them on macOS too).
+    #[test]
+    fn software_mode_lifts_the_default_threshold_unless_one_is_given() {
+        let none = json!({});
+        assert_eq!(options_for(&none, false).expect("o").0.cpu_pct, 10.0);
+        assert_eq!(options_for(&none, true).expect("o").0.cpu_pct, sim_core::settle::SOFTWARE_CPU_PCT);
+        assert_eq!(options_for(&json!({"cpu_pct": 10}), true).expect("o").0.cpu_pct, 10.0, "explicit stands");
+        assert_eq!(options_for(&json!({"cpu_pct": null}), true).expect("o").0.cpu_pct, sim_core::settle::SOFTWARE_CPU_PCT);
+        let e = not_settled_busiest(
+            &Settler::new(Rule::default()),
+            Rule::default(),
+            Duration::from_secs(60),
+            Some(("dex2oat".into(), 7, 41.6)),
+        );
+        assert!(e.ends_with("; the busiest process was dex2oat (pid 7, 42 % of a core)"), "{e}");
+    }
+
     #[test]
     fn settle_options_are_unchanged_for_ios() {
         let (rule_, timeout) = options(&json!({})).expect("defaults");
