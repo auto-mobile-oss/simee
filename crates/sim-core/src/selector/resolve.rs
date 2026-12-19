@@ -303,6 +303,13 @@ impl Query {
                 "a selector names an element: `text`, `textAny`, `elementId`, `contentDescription`, `testTag` or `className`".into()
             );
         }
+        // AutoMobile's `exactText` belongs to `text`: on `contentDescription` or `elementId` alone it
+        // would compare nothing, and a selector that quietly never matches is worse than a refusal.
+        if exact_text && q.text.is_none() && q.text_any.is_empty() {
+            return Err(
+                "`exactText` goes with `text`: add `text`, or drop `exactText` (use `match: exact` for `contentDescription`)".into()
+            );
+        }
         let texts = usize::from(q.text.is_some()) + usize::from(!q.text_any.is_empty()) + usize::from(q.content_description.is_some());
         if texts > 1 && !exact {
             return Err(
@@ -336,7 +343,7 @@ impl Query {
             return refuse("`index`");
         }
         if self.strategy == Strategy::Unique {
-            return refuse("`selectionStrategy`");
+            return refuse("`selectionStrategy: unique` (`first` is accepted)");
         }
         Ok(self.with_matching(Matching::legacy()))
     }

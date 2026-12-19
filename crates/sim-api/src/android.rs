@@ -1932,20 +1932,25 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // runs after it, so a timeout never falls back and waits again. `screenshot` as on iOS.
         "wait_idle" => {
             let (_, _, with_shot) = crate::idle::options(p)?;
-            let mut picked = crate::idle::Picked::default();
-            let stamp = crate::backend::run(
-                "wait_idle",
-                sim_core::platform::Platform::Android,
-                p,
-                &mut picked,
-                |_| None,
-                (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
-                (
-                    |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
-                    |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
-                ),
-            )?;
-            let mut result = crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?;
+            // `criterion: jank` (#4477) reads the app's gfxinfo: stock only, no picking.
+            let mut result = if crate::idle::Criterion::parse(p)? == crate::idle::Criterion::Jank {
+                crate::idle::jank_wait(&android, &d, p)?
+            } else {
+                let mut picked = crate::idle::Picked::default();
+                let stamp = crate::backend::run(
+                    "wait_idle",
+                    sim_core::platform::Platform::Android,
+                    p,
+                    &mut picked,
+                    |_| None,
+                    (|_: &mut crate::idle::Picked| crate::idle::native_check(&d), crate::idle::native_pick),
+                    (
+                        |_: &mut crate::idle::Picked| crate::idle::stock_check(&android, &d, p),
+                        |picked: &mut crate::idle::Picked, pick| crate::idle::stock_pick(picked, p, pick),
+                    ),
+                )?;
+                crate::idle::android_wait(picked, stamp, p, crate::idle::input_at(p, udid)?)?
+            };
             // The still screen, as `screenshot` answers it (its own path's stamp left out: the
             // result's is the wait's).
             if with_shot && let Value::Object(mut shot) = dispatch(s, "screenshot", p, udid)? {

@@ -474,12 +474,22 @@ fn a_query_reads_the_keys_a_plan_writes() {
     assert_eq!(query(json!({"text": "x"})).legacy().expect("legacy").matching, Matching::legacy());
 }
 
+fn query_ok(v: Value) -> bool {
+    Query::from_json(v.as_object().expect("object")).is_ok()
+}
+
 #[test]
 fn a_query_refuses_what_it_does_not_know() {
     let err = |v: Value| Query::from_json(v.as_object().expect("object")).expect_err("an error");
     assert!(err(json!({"text": "x", "shade": "red"})).contains("shade"));
     assert!(err(json!({"exactText": true})).contains("names an element"));
     assert!(err(json!({"text": "x", "contentDescription": "y"})).contains("not several"));
+    // `exactText` goes with `text` (#4554): alone with a description or an id it would compare nothing.
+    for sel in [json!({"contentDescription": "wi-fi", "exactText": true}), json!({"elementId": "a", "exactText": true})] {
+        assert!(err(sel.clone()).contains("`exactText` goes with `text`"), "{sel}");
+    }
+    assert!(query_ok(json!({"contentDescription": "wi-fi", "exactText": false})));
+    assert!(query_ok(json!({"textAny": ["a"], "exactText": true})), "textAny keeps its fallback and takes the flag");
     assert!(err(json!({"text": "x", "textAny": ["y"]})).contains("not several"), "text and textAny are not combined either");
     assert!(err(json!({"text": "x", "sibling": {"text": "y"}})).contains("sibling"));
     assert!(err(json!({"text": "x", "selectionStrategy": "random"})).contains("random"));
@@ -595,7 +605,8 @@ fn the_old_lookup_refuses_what_it_could_not_do() {
     assert!(refused(json!({"text": "x", "match": "regex"})).contains("match: regex"));
     assert!(refused(json!({"text": "x", "match": "contains"})).contains("match: contains"));
     assert!(refused(json!({"text": "x", "index": 1})).contains("index"));
-    assert!(refused(json!({"text": "x", "selectionStrategy": "unique"})).contains("selectionStrategy"));
+    let unique = refused(json!({"text": "x", "selectionStrategy": "unique"}));
+    assert!(unique.contains("selectionStrategy: unique") && unique.contains("`first` is accepted"), "{unique}");
     assert!(refused(json!({"text": "x", "container": {"text": "y"}})).contains("container"));
     // `exactText` and `caseSensitive` agree with it.
     assert!(query(json!({"text": "x", "exactText": true, "caseSensitive": true})).legacy().is_ok());

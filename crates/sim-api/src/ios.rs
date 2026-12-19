@@ -2406,6 +2406,9 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
     let (quiet, timeout, with_shot) = crate::idle::options(p)?;
     // One path on iOS (the display's frame callback): a caller who named one is told.
     crate::backend::refuse_on_bypass("wait_idle", p, "on iOS")?;
+    if crate::idle::Criterion::parse(p)? == crate::idle::Criterion::Jank {
+        return Err("wait_idle criterion jank reads Android's `dumpsys gfxinfo`; on iOS the criterion is frames".to_owned());
+    }
     let which = display(p)?;
     let device = s.device(p)?;
     if device.state() != DeviceState::Booted {
