@@ -161,10 +161,12 @@ pub fn reopen_unless_ended<C, W>(
     })
 }
 
-/// A watch that outlives hand-offs of its device ([`released`]): when its stream fails because a
-/// hand-off stopped the server, it waits for the hand-off to end, watches the server again
-/// (`reopen`, which starts it when the hand-off couldn't) and answers [`Change::Reset`] with the
-/// new frame. Any other failure ends it, as before.
+/// A watch that outlives hand-offs of its device ([`released`]) and framework restarts: when its
+/// stream fails because a hand-off stopped the server, it waits for the hand-off to end, watches the
+/// server again (`reopen`, which starts it when the hand-off couldn't) and answers [`Change::Reset`]
+/// with the new frame. The same when the server went away with a framework restart (#4524): it
+/// said `restarted`, or its connection closed and `restarted` says the server left with the
+/// framework ([`Resuming::after_restart`]). Any other failure ends it, as before.
 pub struct Resuming<W> {
     watch: W,
     serial: String,
@@ -174,11 +176,29 @@ pub struct Resuming<W> {
     ended: Arc<AtomicBool>,
     /// How long it waits for a hand-off to end ([`wait_limit`]).
     wait: Duration,
+    /// Whether a connection that closed was the server leaving with the framework, not stopped by
+    /// another client (the device's `simee-ui.exit`); none: only a `restarted` answer counts.
+    restarted: Option<Box<dyn Fn() -> bool + Send>>,
 }
 
 impl<W: UiWatch> Resuming<W> {
     pub fn new(watch: W, serial: &str, reopen: Reopen<W>) -> Resuming<W> {
-        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen, ended: Arc::default(), wait: WAIT_LIMIT }
+        Resuming {
+            watch,
+            seen: generation(serial),
+            serial: serial.to_owned(),
+            reopen,
+            ended: Arc::default(),
+            wait: WAIT_LIMIT,
+            restarted: None,
+        }
+    }
+
+    /// This stream also watching again when its connection closes and `restarted` says the server
+    /// went with a framework restart.
+    pub fn after_restart(mut self, restarted: Box<dyn Fn() -> bool + Send>) -> Self {
+        self.restarted = Some(restarted);
+        self
     }
 
     /// This stream waiting `wait` for a hand-off to end, in place of [`WAIT_LIMIT`].
@@ -201,16 +221,28 @@ impl<W: UiWatch> Stream for Resuming<W> {
         match self.watch.next(timeout) {
             Ok(change) => Ok(change),
             Err(e) => {
-                let Some(now) = after(&self.serial, self.seen, self.wait) else { return Err(e) };
+                let handoff = after(&self.serial, self.seen, self.wait);
+                let restarted = handoff.is_none() && self.went_with_framework(&e);
+                let Some(now) = handoff.or(restarted.then_some(self.seen)) else { return Err(e) };
                 if self.ended.load(Ordering::SeqCst) {
                     return Err(e);
                 }
-                self.watch = (self.reopen)(&self.ended)
-                    .map_err(|why| format!("{e}; the UI server didn't come back after the stock path used it: {why}"))?;
+                let after = if restarted { "the framework restarted" } else { "the stock path used it" };
+                self.watch =
+                    (self.reopen)(&self.ended).map_err(|why| format!("{e}; the UI server didn't come back after {after}: {why}"))?;
                 self.seen = now;
                 Ok(Some(Change::Reset))
             }
         }
+    }
+}
+
+impl<W> Resuming<W> {
+    /// Whether the failure `e` is the server leaving with a framework restart: it answered
+    /// `restarted`, or its connection closed and the device says it went with the framework.
+    fn went_with_framework(&self, e: &str) -> bool {
+        e.contains(sim_android::ui::RESTARTED)
+            || (sim_android::ui::server_gone(e) && self.restarted.as_ref().is_some_and(|restarted| restarted()))
     }
 }
 
@@ -234,4 +266,4 @@ impl UiWatch for sim_android::ui::Watch {
 
 #[cfg(test)]
 #[path = "observe_handoff_tests.rs"]
-mod tests;
+pub(crate) mod tests;

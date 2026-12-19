@@ -78,7 +78,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -585,7 +585,13 @@ impl Reader for AndroidReader {
     fn observe(&mut self, device: &str, _: Automation) -> Result<Value, String> {
         // A warm read is one round trip on the kept connection. Connecting anew checks the device
         // first, so a device that stopped answers `not_booted`, not the old connection's failure.
-        ANDROID_CONNS.with(device, || self.connect(device), |c| c.observe_value().map_err(reader_error))
+        // A server that went away under the read (the framework restarted: it ends itself, #4524)
+        // is started on the new system_server and asked once more.
+        let read = |this: &mut Self| ANDROID_CONNS.with(device, || this.connect(device), |c| c.observe_value().map_err(reader_error));
+        match read(self) {
+            Err(e) if sim_android::ui::server_gone(&e) => read(self),
+            other => other,
+        }
     }
 
     fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
@@ -616,14 +622,20 @@ impl Reader for AndroidReader {
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let (serial, device) = (adb.serial.clone(), device.to_owned());
+        let exited = adb.clone();
         // A hand-off's wait covers the server's restart, which gets this device's start budget.
         let start_budget = adb.ui_start_budget();
-        let open = move || {
-            after_start(
-                || adb.ui_start(sdk.as_deref()).map(drop),
-                android_start_error(sdk.as_deref()),
-                || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
-            )
+        // The server the watch is on, by pid: what the device's exit file is asked about.
+        let on = Arc::new(AtomicU32::new(0));
+        let open = {
+            let on = on.clone();
+            move || {
+                after_start(
+                    || adb.ui_start(sdk.as_deref()).map(|server| on.store(server.pid, Ordering::SeqCst)),
+                    android_start_error(sdk.as_deref()),
+                    || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
+                )
+            }
         };
         let watch = open()?;
         // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114),
@@ -631,7 +643,14 @@ impl Reader for AndroidReader {
         // the reader after `observe_stop` stopped it.
         let reopen = move |ended: &AtomicBool| crate::observe_handoff::reopen_unless_ended(&ANDROID_CONNS, &device, ended, &open);
         let wait = crate::observe_handoff::wait_limit(start_budget);
-        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen)).waiting(wait)))
+        // A framework restart ends the server too (#4524): the watch follows it to its replacement
+        // when the server said so, or its connection closed and the device says this server (by its
+        // pid, which another server's start doesn't change) left with the framework; a close at
+        // another client's `observe_stop` ends the watch.
+        let stream = crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen))
+            .waiting(wait)
+            .after_restart(Box::new(move || exited.ui_exited_with_framework(on.load(Ordering::SeqCst))));
+        Ok(Box::new(stream))
     }
 
     fn running(&mut self, device: &str) -> Result<bool, String> {

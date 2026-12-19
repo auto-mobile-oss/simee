@@ -10,7 +10,7 @@ use super::*;
 use crate::observe::{Automation, Reader};
 
 /// A serial no other test hands off (hand-offs are per process).
-fn serial(tag: &str) -> String {
+pub(crate) fn serial(tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     format!("emulator-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
@@ -116,13 +116,13 @@ fn frame(seq: u64, label: &str) -> Value {
     })
 }
 
-enum Step {
+pub(crate) enum Step {
     Diff(Value),
     Fail(String),
 }
 
 /// A watch on a fake server: each step the test sends, in turn.
-struct FakeWatch {
+pub(crate) struct FakeWatch {
     rx: Receiver<Step>,
     frame: Frame,
 }
@@ -144,13 +144,13 @@ impl UiWatch for FakeWatch {
 
 /// The device: each watch opened on it, and the label its next watch starts from.
 #[derive(Clone, Default)]
-struct Device {
+pub(crate) struct Device {
     watches: Arc<Mutex<Vec<Sender<Step>>>>,
-    label: Arc<Mutex<String>>,
+    pub(crate) label: Arc<Mutex<String>>,
 }
 
 impl Device {
-    fn open(&self) -> Result<FakeWatch, String> {
+    pub(crate) fn open(&self) -> Result<FakeWatch, String> {
         let (tx, rx) = channel();
         let mut watches = self.watches.lock().expect("lock");
         watches.push(tx);
@@ -158,11 +158,11 @@ impl Device {
         Ok(FakeWatch { rx, frame: Frame::new(&frame(watches.len() as u64, &label))? })
     }
 
-    fn send(&self, step: Step) {
+    pub(crate) fn send(&self, step: Step) {
         let _ = self.watches.lock().expect("lock").last().expect("a watch").send(step);
     }
 
-    fn opened(&self) -> usize {
+    pub(crate) fn opened(&self) -> usize {
         self.watches.lock().expect("lock").len()
     }
 
@@ -172,7 +172,7 @@ impl Device {
     }
 }
 
-fn label(stream: &dyn Stream) -> Option<String> {
+pub(crate) fn label(stream: &dyn Stream) -> Option<String> {
     stream.frame().observe().expect("typed").windows[0].root.as_ref().expect("root").label.clone()
 }
 
@@ -226,6 +226,43 @@ fn a_watch_waits_out_a_hand_off_and_resets_to_the_restarted_server() {
     assert_eq!(label(&stream).as_deref(), Some("after"), "the restarted server's frame");
     device.send(Step::Diff(json!({"seq": 3})));
     assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Diff(json!({"seq": 3})))), "and it keeps streaming");
+}
+
+/// #4524: the server ended with a framework restart. A watch it told (`restarted`) follows it to
+/// its replacement and resets to its frame; one whose connection just closed does when the device
+/// says the server left with the framework, and ends when it doesn't (another client's stop).
+#[test]
+fn a_watch_follows_the_server_across_a_framework_restart_and_not_across_a_stop() {
+    let s = serial("framework");
+    let device = Device::default();
+    *device.label.lock().expect("lock") = "before".into();
+    let mut stream = device.resuming(&s);
+    *device.label.lock().expect("lock") = "after".into();
+    device.send(Step::Fail("the UI server's watch failed (restarted): system_server restarted".into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Reset)));
+    assert_eq!((device.opened(), label(&stream).as_deref()), (2, Some("after")));
+    device.send(Step::Diff(json!({"seq": 9})));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Diff(json!({"seq": 9})))), "and it keeps streaming");
+
+    let closed = "extract: the UI server closed the connection (is it running? `ui_start` starts it)";
+    for (left_with_framework, opened) in [(true, 2), (false, 1)] {
+        let device = Device::default();
+        let mut stream = device.resuming(&s).after_restart(Box::new(move || left_with_framework));
+        device.send(Step::Fail(closed.into()));
+        let got = stream.next(Duration::from_secs(1));
+        assert_eq!(got.is_ok(), left_with_framework, "{got:?}");
+        assert_eq!(device.opened(), opened);
+    }
+    // With no word from the device, a bare close still ends the watch, as before.
+    let device = Device::default();
+    let mut stream = device.resuming(&s);
+    device.send(Step::Fail(closed.into()));
+    assert!(stream.next(Duration::from_secs(1)).is_err());
+    // A restarted server that can't be watched ends the watch saying why.
+    let mut stream = Resuming::new(device.open().expect("watch"), &s, Box::new(|_: &AtomicBool| Err("no d8".into())));
+    device.send(Step::Fail("the UI server's watch failed (restarted): x".into()));
+    let err = stream.next(Duration::from_secs(1)).expect_err("ended");
+    assert!(err.contains("didn't come back after the framework restarted") && err.contains("no d8"), "{err}");
 }
 
 #[test]

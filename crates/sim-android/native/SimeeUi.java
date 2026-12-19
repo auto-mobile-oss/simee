@@ -41,8 +41,17 @@
 // from content changes on their own thread (`Events`), one node read per changed source, so the
 // accessibility thread never waits on an app.
 //
+// A framework restart (`am restart`, `ctl.restart zygote`) leaves this process running with its
+// UiAutomation connection to a system_server that is gone: reads then answer nothing or fail. A
+// binder death notification on a system_server service ends the process the moment the old one dies
+// (no cost on a healthy read), and a read that finds no window checks the same binder once more, in
+// case the notification never came: it answers `restarted` and exits. Either way the pid file goes
+// and the socket closes first (and a file says why), so the host's next call starts a server on the
+// new system_server (`ui::read_restarting`) rather than reaching this one again.
+//
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
-// "simee-ui error <code>: <why>" before exiting.
+// "simee-ui error <code>: <why>" before exiting; "simee-ui exit framework: <why>" when it exits
+// because the framework restarted.
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Notification;
@@ -55,6 +64,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Spanned;
@@ -109,6 +119,15 @@ import org.json.JSONObject;
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /**
+     * One line per server that left because the framework restarted (`framework <pid>`), the last
+     * `EXIT_KEEP` kept: the host tells a watch whose server went with the framework from one
+     * another client stopped, by the pid of the server it watches, so another server's start or
+     * exit doesn't change the answer.
+     */
+    static final String EXIT_FILE = "/data/local/tmp/simee-ui.exit";
+    /** How many exits the exit file keeps (`ui.rs`'s `EXIT_KEEP`). */
+    static final int EXIT_KEEP = 8;
     /** The peers served: shell (adbd) and, on userdebug images, root. */
     static final int SHELL_UID = 2000;
     static final int ROOT_UID = 0;
@@ -153,6 +172,10 @@ public final class SimeeUi {
     static final long JOIN_LIMIT_MS = 10_000;
     /** How long `release` waits for its answer to be written before the process exits. */
     static final long DRAIN_MS = 1_000;
+    /** The exit status of a server whose system_server restarted under it. */
+    static final int FRAMEWORK_EXIT = 6;
+    /** A service of system_server whose binder dies with it: `watchFramework` watches this one. */
+    static final String FRAMEWORK_SERVICE = "accessibility";
     /** A changed window whose ops number more than this and more than half its nodes is sent whole. */
     static final int WHOLE_OPS = 16;
 
@@ -169,6 +192,16 @@ public final class SimeeUi {
             "showing_hint", "text_entry_key", "extras"};
 
     static UiAutomation ua;
+    /** A system_server binder (`FRAMEWORK_SERVICE`) the connection depends on, or null when it couldn't be got. */
+    static volatile IBinder framework;
+    /** This process's pid, as the pid file names it; set once the server serves. */
+    static String ownPid = "0";
+    static String pidFile = PID_FILE;
+    static String exitFile = EXIT_FILE;
+    static volatile LocalServerSocket serverSocket;
+    /** The server no longer serves new clients or claims the pid file: set by `stopServing`. */
+    static final AtomicBoolean LEAVING = new AtomicBoolean();
+    static final AtomicBoolean RETIRING = new AtomicBoolean();
     static final Object EXTRACT = new Object();
     /** This reader instance: a `seq` means something only within it. */
     static final String EPOCH = epoch();
@@ -213,6 +246,10 @@ public final class SimeeUi {
             fail("socket", "the abstract socket @" + SOCKET + " is taken: another simee-ui server is running (" + e.getMessage() + ")", 4);
             return;
         }
+        serverSocket = server;
+        ownPid = String.valueOf(android.os.Process.myPid());
+        // A line left by an earlier process that had this pid would name this server as gone.
+        recordExit(null);
         HandlerThread a11y = new HandlerThread("simee-ui-a11y");
         a11y.start();
         try {
@@ -232,6 +269,7 @@ public final class SimeeUi {
         info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK;
         ua.setServiceInfo(info);
         initActions();
+        watchFramework();
         try {
             sourceNodeId = AccessibilityNodeInfo.class.getDeclaredMethod("getSourceNodeId");
             sourceNodeId.setAccessible(true);
@@ -294,6 +332,9 @@ public final class SimeeUi {
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
+                if (LEAVING.get()) {
+                    return;
+                }
                 // Backs off (10 ms doubling to 1 s) and logs the 1st, 2nd, 4th... failure in a row,
                 // so an accept that keeps failing neither spins nor floods the log.
                 failures++;
@@ -345,16 +386,146 @@ public final class SimeeUi {
         } catch (Throwable ignored) {
             // The process exits next; the system drops the connection when it does.
         }
-        new File(PID_FILE).delete();
+        new File(pidFile).delete();
         System.out.flush();
         System.exit(0);
     }
 
+    /**
+     * Links to the death of a system_server binder: when the framework restarts, this process's
+     * UiAutomation connection is to a system_server that no longer exists and every read is empty
+     * or fails, so the server ends and the host starts a fresh one. A binder that can't be got or
+     * linked leaves only `frameworkGone`'s check on an empty read.
+     */
+    static void watchFramework() {
+        try {
+            Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+            IBinder binder = (IBinder) get.invoke(null, FRAMEWORK_SERVICE);
+            if (binder == null) {
+                System.out.println("simee-ui doesn't watch the framework: no `" + FRAMEWORK_SERVICE + "` service");
+                return;
+            }
+            binder.linkToDeath(() -> retire("system_server died: the framework restarted"), 0);
+            framework = binder;
+        } catch (Throwable t) {
+            System.out.println("simee-ui doesn't watch the framework: " + describe(t));
+        }
+        System.out.flush();
+    }
+
+    /** Whether the system_server binder `watchFramework` holds is dead. */
+    static boolean frameworkGone() {
+        IBinder binder = framework;
+        return binder != null && !binder.pingBinder();
+    }
+
+    /**
+     * Stops serving because the framework restarted, before anything is answered or the process
+     * ends: the pid file goes (if it still names this process) and the abstract socket is closed, so
+     * a host that probes or connects next starts a server on the new system_server instead of
+     * reusing this one, which would answer `restarted` again. The exit file says why.
+     */
+    static void stopServing() {
+        if (!LEAVING.compareAndSet(false, true)) {
+            return;
+        }
+        File pid = new File(pidFile);
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(pid.toPath()), StandardCharsets.UTF_8);
+            if (text.startsWith(ownPid + " ")) {
+                pid.delete();
+            }
+        } catch (IOException ignored) {
+            // No pid file, or none that is readable: there is nothing of this server's to remove.
+        }
+        recordExit(ownPid);
+        LocalServerSocket socket = serverSocket;
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Closed with the process.
+            }
+        }
+    }
+
+    /**
+     * Rewrites the exit file with the lines that don't name this process, then `leaving` (when
+     * given) as a line `framework <pid>`, the last `EXIT_KEEP` lines in all. Failing to write it
+     * only costs the host the way to tell this exit from a stop: a `restarted` answer still says it.
+     */
+    static void recordExit(String leaving) {
+        File file = new File(exitFile);
+        java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+        try {
+            for (String line : new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).split("\n")) {
+                if (!line.isEmpty() && !line.trim().equals("framework " + ownPid)) {
+                    lines.add(line);
+                }
+            }
+        } catch (IOException ignored) {
+            // No exit file yet.
+        }
+        if (leaving != null) {
+            lines.add("framework " + leaving);
+        }
+        while (lines.size() > EXIT_KEEP) {
+            lines.remove(0);
+        }
+        if (lines.isEmpty()) {
+            file.delete();
+            return;
+        }
+        File temp = new File(exitFile + ".new");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write((String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            return;
+        }
+        temp.renameTo(file);
+    }
+
+    /** Ends the process because the framework restarted, with the log line the host reads. */
+    static void retire(String why) {
+        stopServing();
+        if (!RETIRING.compareAndSet(false, true)) {
+            return;
+        }
+        System.out.println("simee-ui exit framework: " + why);
+        System.out.flush();
+        System.exit(FRAMEWORK_EXIT);
+    }
+
+    /** A read that found the framework gone: answered `restarted`, and the server exits once the answer is written. */
+    static final class FrameworkRestarted extends RuntimeException {
+        FrameworkRestarted(String why) {
+            super(why);
+        }
+    }
+
+    /**
+     * The error frame for a failed read. One that found the framework gone stops serving first (so
+     * the host's next ask reaches a new server) and ends the process once the frame is out.
+     */
+    static String readError(RuntimeException e) {
+        if (!(e instanceof FrameworkRestarted)) {
+            return error("extract", describe(e));
+        }
+        stopServing();
+        Thread t = new Thread(() -> {
+            SystemClock.sleep(DRAIN_MS);
+            retire(e.getMessage());
+        }, "simee-ui-retire");
+        t.setDaemon(true);
+        t.start();
+        return error("restarted", e.getMessage());
+    }
+
     static void writePidFile(String version) {
-        try (FileOutputStream out = new FileOutputStream(PID_FILE)) {
-            out.write((android.os.Process.myPid() + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream out = new FileOutputStream(pidFile)) {
+            out.write((ownPid + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            System.out.println("simee-ui couldn't write " + PID_FILE + ": " + e.getMessage());
+            System.out.println("simee-ui couldn't write " + pidFile + ": " + e.getMessage());
         }
     }
 
@@ -965,6 +1136,9 @@ public final class SimeeUi {
             // one of `displays` (docs/observe.md "Applying a diff" step 8), and a display that
             // can't be read has just gone or soon will.
             boolean fellBack = false;
+            if (windows.isEmpty() && !listTimedOut && frameworkGone()) {
+                throw new FrameworkRestarted("system_server restarted: this server's UiAutomation connection is to the old one");
+            }
             if (windows.isEmpty() && listTimedOut) {
                 Read<AccessibilityWindowInfo> active = guarded(ACTIVE_ROOT_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> {
                     AccessibilityNodeInfo r = ua.getRootInActiveWindow();
@@ -979,6 +1153,9 @@ public final class SimeeUi {
             }
             TreeMap<Integer, Object> described = displays(new TreeSet<>(displayOf));
             if (described.isEmpty() && !windows.isEmpty()) {
+                if (frameworkGone()) {
+                    throw new FrameworkRestarted("system_server restarted: this server's UiAutomation connection is to the old one");
+                }
                 throw new IllegalStateException("no display the windows are on could be read: " + displayOf);
             }
             H structural = new H(true);
@@ -1799,7 +1976,7 @@ public final class SimeeUi {
             try {
                 s = extract();
             } catch (RuntimeException e) {
-                broadcast(error("extract", describe(e)));
+                broadcast(readError(e));
                 schedule();
                 return;
             }
@@ -1840,7 +2017,7 @@ public final class SimeeUi {
             try {
                 s = extract();
             } catch (RuntimeException e) {
-                c.send(error("extract", describe(e)));
+                c.send(readError(e));
                 return;
             }
             Obs whole = s;
@@ -2574,7 +2751,7 @@ public final class SimeeUi {
                     try {
                         send(full(extract()));
                     } catch (RuntimeException e) {
-                        send(error("extract", describe(e)));
+                        send(readError(e));
                     }
                     break;
                 case "watch": {
