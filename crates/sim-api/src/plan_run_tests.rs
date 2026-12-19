@@ -578,11 +578,11 @@ fn plan_run_wait_for_answers_an_ambiguous_selector_at_once() {
 /// Gboard over Settings, recorded on an API 36 emulator (720x1280).
 const GBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 
-/// The recorded frame with the app's content node named `field` and put at `bounds`.
+/// The recorded frame with the app's content node tagged `field` (Compose's `test-tag`) and put at `bounds`.
 fn gboard_frame(bounds: Value) -> Value {
     fn go(n: &mut Value, bounds: &Value) {
         if n["key"] == "ffffffff00000060" {
-            n["identifier"] = json!("field");
+            n["native"]["test-tag"] = json!("field");
             n["bounds"] = bounds.clone();
         }
         for c in n["children"].as_array_mut().into_iter().flatten() {
@@ -618,6 +618,26 @@ fn tap_point_on_a_node_the_keyboard_covers_names_it() {
     let frame = gboard_frame(json!({"x": 0, "y": 700, "width": 720, "height": 100}));
     let why = tap_point(&frame, &field()).expect_err("covered");
     assert!(why.contains("keyboard window 15"), "{why}");
+}
+
+#[test]
+fn tap_point_on_a_row_a_dialog_covers_names_the_dialog_in_the_raw_frame_and_the_view() {
+    // Settings under the permission dialog, stretched over the "Network & internet" row (#4527).
+    let mut raw: Value = serde_json::from_str(include_str!("../../sim-core/testdata/observe/android-settings-api36.json")).expect("json");
+    let dialog: Value =
+        serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
+    let mut window = dialog["windows"][0].clone();
+    let band = json!({"x": 0, "y": 563, "width": 1080, "height": 206});
+    (window["layer"], window["bounds"], window["root"]["bounds"]) = (json!(1), band.clone(), band);
+    raw["windows"].as_array_mut().expect("windows").insert(0, window);
+    let row = Query::from_json(json!({"text": "Network & internet"}).as_object().expect("object")).expect("query");
+    let nothing = Query::from_json(json!({"text": "No such row"}).as_object().expect("object")).expect("query");
+    let view = sim_core::a11y::observe_view::automobile(&raw, 0, Some(36)).expect("a view");
+    for (frame, what) in [(&raw, "the raw frame"), (&view, "the view")] {
+        let why = tap_point(frame, &row).expect_err(what);
+        assert!(why.contains("covered") && why.contains("alert window 11"), "{what}: {why}");
+        assert_eq!(tap_point(frame, &nothing), Ok(None), "{what}: a selector that names nothing is still no element");
+    }
 }
 
 #[test]

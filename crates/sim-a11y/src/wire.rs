@@ -463,7 +463,9 @@ pub struct ObserveFrame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     /// A view's subtrees dropped for being covered by another window's nodes: `{window, node, label,
-    /// bounds, by: {window, node, label}}` each, so a call that names one can say what covers it.
+    /// bounds, by: {window, node, label}, nodes}` each, so a call that names one can say what covers
+    /// it. `nodes` are the subtree's named nodes (those with a text, description, id or tag), each as
+    /// a window's node is written without its children, at most `MAX_COVERED_NODES` of one subtree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covered: Vec<Value>,
     /// Where the tree came from when more than one reader gave it: `uiautomation`, then `uiautomator`
