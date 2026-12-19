@@ -181,18 +181,28 @@ impl<'a> Params<'a> {
         }
     }
 
-    /// A selector: the `selector` mapping, else the selector keys written beside the tool.
+    /// A selector: the `selector` mapping, else the selector keys written beside the tool. The
+    /// keys that say how it compares (`exactText`, `caseSensitive`, `match`, `index`,
+    /// `selectionStrategy`) go with it wherever they are written, as AutoMobile's `tapOn` takes them.
     fn selector(&mut self) -> Result<Map<String, Value>, PlanError> {
-        if let Some(v) = self.take(&["selector"]) {
-            return match v {
-                Value::Object(m) => Ok(m),
-                _ => Err(self.bad("`selector` is a mapping")),
-            };
-        }
-        let mut out = Map::new();
-        for k in SELECTOR_KEYS {
-            if let Some(v) = self.take(&[k]) {
-                out.insert((*k).to_string(), v);
+        let mut out = match self.take(&["selector"]) {
+            Some(Value::Object(m)) => m,
+            Some(_) => return Err(self.bad("`selector` is a mapping")),
+            None => {
+                let mut m = Map::new();
+                for k in SELECTOR_KEYS {
+                    if let Some(v) = self.take(&[k]) {
+                        m.insert((*k).to_string(), v);
+                    }
+                }
+                m
+            }
+        };
+        if !out.is_empty() {
+            for k in SELECTOR_MODIFIERS {
+                if let Some(v) = self.take(&[k]) {
+                    out.entry((*k).to_string()).or_insert(v);
+                }
             }
         }
         Ok(out)
@@ -229,7 +239,10 @@ impl<'a> Params<'a> {
 }
 
 /// The keys a tool may carry beside the tool name to say which element it means.
-const SELECTOR_KEYS: &[&str] = &["text", "textAny", "id", "elementId", "resourceId", "contentDescription", "testTag"];
+const SELECTOR_KEYS: &[&str] = &["text", "textAny", "id", "elementId", "resourceId", "contentDescription", "testTag", "className"];
+
+/// The keys beside a selector that say how it compares and which of its matches it means.
+const SELECTOR_MODIFIERS: &[&str] = &["exactText", "caseSensitive", "match", "index", "selectionStrategy"];
 
 const DIRECTIONS: &[&str] = &["up", "down", "left", "right"];
 

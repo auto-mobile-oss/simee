@@ -6,12 +6,12 @@ use super::*;
 const ANDROID: &str = include_str!("../../testdata/observe/android-settings-api36.json");
 const IOS: &str = include_str!("../../testdata/observe/ios-settings-26.5.json");
 
-fn frame(json: &str) -> ObserveFrame {
+pub(super) fn frame(json: &str) -> ObserveFrame {
     ObserveFrame::from_value(&serde_json::from_str(json).expect("json")).expect("frame")
 }
 
 /// A node as an observe frame carries it; `native` holds `class` and what else a case sets.
-fn node(class: &str, native: Value, bounds: [i32; 4], children: Vec<Value>) -> Value {
+pub(super) fn node(class: &str, native: Value, bounds: [i32; 4], children: Vec<Value>) -> Value {
     let mut native = native.as_object().cloned().unwrap_or_default();
     native.insert("class".into(), json!(class));
     native.entry("flags").or_insert(json!(["enabled", "visible_to_user"]));
@@ -21,11 +21,11 @@ fn node(class: &str, native: Value, bounds: [i32; 4], children: Vec<Value>) -> V
     })
 }
 
-fn button(native: Value, y: i32) -> Value {
+pub(super) fn button(native: Value, y: i32) -> Value {
     node("android.widget.Button", native, [0, y, 100, 40], vec![])
 }
 
-fn android(children: Vec<Value>) -> ObserveFrame {
+pub(super) fn android(children: Vec<Value>) -> ObserveFrame {
     let root = node("android.widget.FrameLayout", json!({}), [0, 0, 1000, 1000], children);
     ObserveFrame::from_value(&json!({
         "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1,
@@ -37,11 +37,11 @@ fn android(children: Vec<Value>) -> ObserveFrame {
     .expect("frame")
 }
 
-fn nodes(frame: &ObserveFrame) -> Vec<&Node> {
+pub(super) fn nodes(frame: &ObserveFrame) -> Vec<&Node> {
     frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk).collect()
 }
 
-fn leaf(frame: &ObserveFrame, n: usize) -> &Node {
+pub(super) fn leaf(frame: &ObserveFrame, n: usize) -> &Node {
     nodes(frame)[n + 1]
 }
 
@@ -231,5 +231,6 @@ fn selector_matches_lists_what_a_selector_selects() {
     let m = second.matches(&f);
     assert_eq!(m.len(), 1);
     assert!(std::ptr::eq(m[0], leaf(&f, 1)));
-    assert!(Selector::plain(Field::Text("ok".into())).matches(&f).is_empty(), "matching is case-sensitive");
+    // AutoMobile's matching ignores case (#4459); `Matching::legacy()` is the way back.
+    assert_eq!(Selector::plain(Field::Text("ok".into())).matches(&f).len(), 2);
 }
