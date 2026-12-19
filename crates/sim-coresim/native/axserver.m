@@ -124,12 +124,15 @@
 // sim_core::a11y::ios_ax parses the answer:
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
-//                  "error":string|null,"tree":node|null}]}
+//                  "error":string|null,"tree":node|null,
+//                  "truncated":["max_nodes"|"max_depth"|"max_remote_reads"] (left out when no cap was hit)}]}
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
 //          "remote_frame":[x,y,w,h] (a read remote element's own frame in its own process's space),
 //          "remote_error","children":[node]}
+//   "truncated" names the caps a process's read hit: nodes dropped past MAX_NODES or MAX_DEPTH, remote
+//   elements left unread past MAX_REMOTE_READS (a remote element met twice isn't a cap).
 //   An empty "value" is sent as "" (the other texts are left out when empty).
 //   A number that isn't finite (NaN, an infinity: JSON can't carry it) leaves its field out, as a
 //   frame that isn't finite does.
@@ -340,6 +343,8 @@ typedef struct {
     NSMutableSet *seen;
     NSUInteger remoteReads, nodes;
     double deadline;
+    // A cap the walk hit: nodes left out (MAX_NODES, MAX_DEPTH) or remote elements left unread (MAX_REMOTE_READS).
+    BOOL hitNodes, hitDepth, hitRemote;
 } Walk;
 
 static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NSUInteger depth);
@@ -347,7 +352,12 @@ static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NS
 // The node a remote element is, with the tree its own process answers hung under it.
 static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, Walk *w, NSUInteger depth) {
     NSString *key = identity(el);
-    if ([w->seen containsObject:key] || w->remoteReads >= MAX_REMOTE_READS) {
+    if ([w->seen containsObject:key]) {
+        node[@"remote"] = @YES;
+        return;
+    }
+    if (w->remoteReads >= MAX_REMOTE_READS) {
+        w->hitRemote = YES;
         node[@"remote"] = @YES;
         return;
     }
@@ -381,7 +391,13 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
 }
 
 static NSMutableDictionary *convert(NSDictionary *snap, pid_t owner, Walk *w, NSUInteger depth) {
-    if (![snap isKindOfClass:NSDictionary.class] || w->nodes >= MAX_NODES || depth > MAX_DEPTH) return nil;
+    if (![snap isKindOfClass:NSDictionary.class]) return nil;
+    if (w->nodes >= MAX_NODES || depth > MAX_DEPTH) {
+        // A child the walk reached and dropped: the tree is cut here, and the host says so.
+        if (w->nodes >= MAX_NODES) w->hitNodes = YES;
+        else w->hitDepth = YES;
+        return nil;
+    }
     w->nodes++;
     NSMutableDictionary *node = [NSMutableDictionary dictionary];
     AXUIElementRef el = (__bridge AXUIElementRef)snap[@"UIAccessibilitySnapshotKeyElement"];
@@ -452,12 +468,18 @@ static NSDictionary *readProcess(pid_t pid, NSString *bundle, NSString *role, do
         if (snap || !retryable(error) || now_ms() >= deadline) break;
         usleep(200 * 1000);
     }
-    Walk w = {[NSMutableSet set], 0, 0, deadline};
+    Walk w = {[NSMutableSet set], 0, 0, deadline, NO, NO, NO};
     NSMutableDictionary *tree = [snap isKindOfClass:NSDictionary.class] ? convert(snap, pid, &w, 0) : nil;
     CFRelease(el);
     out[@"attempts"] = @(attempts);
     if (tree) out[@"tree"] = tree;
     else out[@"error"] = describe(error);
+    // The caps this read hit, named as AutoMobile's truncation reasons (`max_depth`) and in its style.
+    NSMutableArray *cut = [NSMutableArray array];
+    if (w.hitNodes) [cut addObject:@"max_nodes"];
+    if (w.hitDepth) [cut addObject:@"max_depth"];
+    if (w.hitRemote) [cut addObject:@"max_remote_reads"];
+    if (cut.count) out[@"truncated"] = cut;
     out[@"ms"] = @(now_ms() - t0);
     return out;
 }

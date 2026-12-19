@@ -582,7 +582,8 @@ hasn't been recorded on a device yet (the masking doesn't depend on it).
 `native.base_class` its class and its UIKit base class. The others, when the helper read them:
 `placeholder`, `view_controller`, `view_controller_title`, `url`, `window_context`,
 `window_display`, `native_focus`, `user_interaction_enabled`, `pid` (content another process
-draws, under a remote element), `remote` and `remote_error`. A remote view's content (a share
+draws, under a remote element), `remote` and `remote_error`. A window root also carries `truncation` when its process's read hit a cap
+(below), and any element `duplicate_of` when the read lists it twice (below). A remote view's content (a share
 sheet's items, drawn by a view service) is read in that process's own space and moved into the
 window's (#2838): its nodes carry `remote_view: true`, and the remote element hosting them
 `remote_offset`, `[dx, dy]` in pixels, the move, and `remote_app`, the bundle id of the process that
@@ -592,6 +593,53 @@ named by `pid` only) gives its page's elements in its host process's window spac
 as its host does (`[0, 0]` in a window at the screen's origin). `act`'s tap fallback presses a placed node on its box, where an element of the remote view
 spanning the view (the service's root, the share sheet's floating `Toolbar`) covers nothing; one
 in another window context that observe couldn't place (no `remote_view`) is refused, nothing sent.
+
+#### A read that hit a cap (#4449)
+
+The helper keeps at most 50 000 nodes per process, none deeper than 256 below its root, and reads
+at most 32 remote elements (a web view's page, a share sheet's view service) in a process. It used to
+drop what lay past a cap without a word. A process whose read hit one now says so, in the helper's
+`truncated` and on the root of every window of that process as `native.truncation`, an array of
+reasons, each once: `max_nodes` (nodes dropped past the count), `max_depth` (children dropped below
+the depth) and `max_remote_reads` (remote elements left unread: their nodes have `remote: true` and
+no children). A remote element met a second time isn't a cap. `native.truncation` is absent on a window
+whose process read whole, and on a helper that predates it. It is not an `errors` entry: the process
+was read, a read again would cut at the same place (`Retry` reads again only after an error), and a
+`native` field needs no change to the wire format. A diff carries it as it carries any `native`
+change. Android's
+reader puts its own `truncation` reasons (`max_children`, `max_depth`, `max_nodes`) on the synthetic
+`application` root; iOS has no such root, so each window root has its process's. `max_depth` is
+AutoMobile's name for its depth cap (`depthCapTruncationReason`); its other reason,
+`background_window_unplaced`, is about a window its runner couldn't place and has no counterpart in
+this reader, which reads every window the process lists.
+
+#### Elements the read lists twice (#4453)
+
+UIKit exposes some elements twice. With automation mode off, iOS 27.2's Settings lists each row both
+in its list's scroll view and again in the list, with the same role, label, identifier, traits and
+box and a subtree that reads alike down to its text (#3447); UIKit's own subviews show up as unlabeled
+elements of one type and box. AutoMobile's iOS runner collapses the second kind
+(`ElementLocator+Deduplication.swift`). Default, the owner may override: the frame **marks** the copy
+and doesn't drop it, so an older frame, a diff and `act` on its key still find it. The copy has
+`native.duplicate_of`, the `key` of the element it repeats (the earlier one in reading order, the one
+`hit_test` and `a11y_element` answer instead). A copy is passed over, with its subtree, by `hit_test`
+and `a11y_element`; `a11y_tree` and `observe` still list it. The rules (`sim_a11y::ios_dupes`), in
+this order:
+
+1. A text field's same-type wrapper is removed and its children hang under the field
+   (`collapseSameTypeTextInputChildren`): a child of the same automation type with no label, value,
+   identifier or placeholder, not focused, selected, checked, secure, clickable or scrollable.
+   AutoMobile reads an enabled text input as clickable, so in practice only a disabled wrapper goes;
+   no capture on iOS 26.5 or 27.2 has one.
+2. An element with a label and a box whose whole subtree reads like an earlier element's, element for
+   element (role, label, identifier, box, traits, value, enabled, selected, checked, focused), is a
+   copy; its descendants go with it. One that holds more or less than the original, or differs in any of
+   those, is not.
+3. A leaf of the same type and box as an earlier sibling, with no label, value, identifier or
+   placeholder, and not interactive, focused, selected, checked, secure or a scroll container, is a copy
+   of the first (`deduplicateSiblings`).
+
+`act`'s press logic for a row read twice (#3447) is unchanged: it presses a copy through its twin.
 
 `native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
 UTF-16 units, over the node's `label`, or its `value` when it is a text field or has no label (a
