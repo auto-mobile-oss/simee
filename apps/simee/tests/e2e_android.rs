@@ -1756,14 +1756,15 @@ fn network_clear_turns_inspection_off_every_time() {
     ok(&["button", &avd, "home"]);
 }
 
-/// `a11y_tree` while `observe` holds UiAutomation (#3188, #2114): the dump can't connect, so the
-/// read is refused, naming simee's UI server, its pid and how to release it; after
-/// `observe_stop` the dump reads the screen again. Twice, so the two take turns.
+/// `a11y_tree` while `observe` holds UiAutomation (#3188, #2114): a dump can't connect, so the
+/// tree is read through simee's UI server (`source: uiautomation`), with AutoMobile's rules
+/// (every window AutoMobile keeps, at least the dump's one); after `observe_stop` the dump reads
+/// the screen again, and both reads have the same root package. Twice, so the two take turns.
 ///
-/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a11y_tree_names_observe`
+/// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a11y_tree_reads_through_observe`
 #[test]
 #[ignore = "needs a running AVD; holds UiAutomation while it runs"]
-fn a11y_tree_names_observe_as_the_holder_and_reads_once_it_stops() {
+fn a11y_tree_reads_through_observe_and_by_dump_once_it_stops() {
     let Some(avd) = avd() else { return };
     // A failure while observe holds the connection would leave the server running for the tests
     // after this one: stop it, as the last step below does. A no-op once it stopped.
@@ -1779,16 +1780,17 @@ fn a11y_tree_names_observe_as_the_holder_and_reads_once_it_stops() {
     let tree = serde_json::json!({"device": avd, "max_nodes": 500});
     for round in 1..=2 {
         call("observe", serde_json::json!({"device": avd, "backend": "native"})).unwrap_or_else(|e| panic!("round {round}: observe: {e}"));
-        let held = call("a11y_tree", tree.clone()).expect_err("a11y_tree can't dump while observe holds UiAutomation");
+        let held = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree while observing: {e}"));
         assert!(
-            held.contains("another UiAutomation client holds")
-                && held.contains("simee's UI server (pid ")
-                && held.contains("`observe_stop` releases it"),
-            "round {round}: names observe as the holder: {held}"
+            held["source"] == "uiautomation" && held["nodes"].as_u64() > Some(0),
+            "round {round}: read through simee's UI server: {held}"
         );
         call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
         let read = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
         assert!(read["source"] == "uiautomator" && read["nodes"].as_u64() > Some(0), "round {round}: the dump reads the screen: {read}");
+        let windows = |t: &serde_json::Value| t["tree"]["children"].as_array().map_or(0, Vec::len);
+        assert_eq!(held["tree"]["native"]["package"], read["tree"]["native"]["package"], "round {round}: the same app as a dump");
+        assert!(windows(&held) >= windows(&read), "round {round}: AutoMobile's windows include the dump's: {held}");
     }
 }
 

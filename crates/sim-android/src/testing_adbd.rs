@@ -1,6 +1,7 @@
 //! A fake adbd on a loopback port for tests of crates that drive a device through simee's own adb
 //! client (`Device::adb_native`): the device side of the handshake of an adbd with
-//! `ro.adb.secure=0` (no `AUTH`), `shell,v2`, `shell:`, `exec:` and the `sync:` calls a push
+//! `ro.adb.secure=0` (no `AUTH`), `shell,v2`, `shell:`, `exec:` (with `exec:cmd package ... -S <n>`
+//! reading its `n` bytes of input, as a streamed install does) and the `sync:` calls a push
 //! makes. Shell lines go to a handler the test gives, so one script can stand for the guest behind
 //! both this and a fake `adb` binary.
 //! `native_tests.rs` holds the full-protocol one (signatures, stalls, drops) for the client's own tests.
@@ -26,11 +27,18 @@ pub struct FakeAdbd {
     pub shells: Arc<Mutex<Vec<String>>>,
     /// Files pushed to it: path to bytes.
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// The input each streamed `cmd package` command read, in order.
+    pub streamed: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 /// Serves `listener` with a fake adbd that answers each shell line with `handler`.
 pub(super) fn serve(listener: TcpListener, handler: impl Fn(&str, &FakeAdbd) -> Answer + Send + Sync + 'static) -> FakeAdbd {
-    let adbd = FakeAdbd { port: listener.local_addr().expect("addr").port(), shells: Arc::default(), files: Arc::default() };
+    let adbd = FakeAdbd {
+        port: listener.local_addr().expect("addr").port(),
+        shells: Arc::default(),
+        files: Arc::default(),
+        streamed: Arc::default(),
+    };
     let handler: Arc<Handler> = Arc::new(handler);
     let served = adbd.clone();
     std::thread::spawn(move || {
@@ -103,6 +111,8 @@ impl Dev {
             let mut s = Svc { dev: &mut self, local, remote, inbox: Vec::new(), host_closed: false };
             if let Some(cmd) = service.strip_prefix("shell,v2,raw:") {
                 s.shell_v2(cmd)?;
+            } else if let Some(args) = service.strip_prefix("exec:cmd package ") {
+                s.package(args)?;
             } else if let Some(cmd) = service.strip_prefix("shell:").or_else(|| service.strip_prefix("exec:")) {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
@@ -161,6 +171,20 @@ impl Svc<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// `cmd package <args>`: the `-S <n>` bytes of input it takes read first, then the handler's
+    /// answer to the line `cmd package <args>`.
+    fn package(&mut self, args: &str) -> Io<()> {
+        let size: usize = args.split(' ').skip_while(|a| *a != "-S").nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+        if !self.need(size)? {
+            return Err("closed before its input ended".into());
+        }
+        let input: Vec<u8> = self.inbox.drain(..size).collect();
+        self.dev.adbd.streamed.lock().unwrap_or_else(|p| p.into_inner()).push(input);
+        let (mut out, err, _) = self.dev.run(&format!("cmd package {args}"));
+        out.extend(err);
+        self.write(&out)
     }
 
     fn shell_v2(&mut self, cmd: &str) -> Io<()> {

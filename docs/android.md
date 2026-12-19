@@ -294,8 +294,8 @@ running adb server's and `adb devices` keeps listing the device. It signs adbd's
 `~/.android/adbkey` (made in adb's format, mode 0600, when there is none), the key emu
 pre-authorizes, so simee and stock adb are one host to the device.
 
-Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (push, `pm install -r`,
-remove); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
+Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (streamed into `cmd package install -S`
+as `adb install` does, #4387; push, `pm install -r` and remove on Android 6 and older); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
 default) uses it for simee's emu and falls back to the binary when adbd can't be reached and
 nothing ran; `native` uses it for every emulator and never falls back (a device that doesn't know
 the key is offered it, as adb does); `binary` never uses it. Informal, not a published number:

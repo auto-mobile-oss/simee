@@ -61,7 +61,7 @@
     {"method": "a11y_element", "phase": "read", "params": {"device": "{device}", "x": "{cx}", "y": "{cy}"}},
     {"method": "hit_test", "phase": "read", "params": {"device": "{device}", "x": "{cx}", "y": "{cy}"}},
     {"method": "observe", "phase": "read", "smoke": true, "params": {"device": "{device}"}, "timeout": 120, "before": [{"method": "observe_stop", "params": {"device": "{device}"}}]},
-    {"method": "a11y_tree", "variant": "while_observing", "phase": "read", "params": {"device": "{device}", "max_nodes": 500}, "before": [{"method": "observe", "params": {"device": "{device}", "backend": "native"}, "timeout": 120}], "android": {"expect_error": "simee's UI server \\(pid [0-9]+.*observe_stop. releases it"}},
+    {"method": "a11y_tree", "variant": "while_observing", "phase": "read", "params": {"device": "{device}", "max_nodes": 500}, "before": [{"method": "observe", "params": {"device": "{device}", "backend": "native"}, "timeout": 120}]},
     {"method": "watch", "phase": "read", "params": {"device": "{device}", "wait_ms": 500}, "timeout": 60, "after": [{"method": "watch", "params": {"device": "{device}", "stop": true}}]},
     {"method": "observe_stop", "phase": "read", "params": {"device": "{device}"}},
     {"method": "screen_compare", "phase": "read", "params": {"device": "{device}", "a": "device", "b": "device"}, "timeout": 120, "after": [{"method": "observe_stop", "params": {"device": "{device}"}}]},

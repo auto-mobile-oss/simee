@@ -1178,9 +1178,12 @@ fn observe_native_and_stock_agree_on_android() {
     call("launch", json!({"device": avd, "bundle_id": "com.android.settings"})).expect("launch");
     call("wait_idle", json!({"device": avd, "quiet_ms": 2000, "timeout_ms": 20000})).expect("settled");
     let native = call("observe", json!({"device": avd, "backend": "native"})).expect("native");
-    // While the reader holds UiAutomation, a dump is killed: stock says busy and names the way out.
-    let busy = call("observe", json!({"device": avd, "backend": "stock"})).expect_err("busy");
-    assert!(busy.starts_with("busy: ") && busy.contains("observe_stop"), "{busy}");
+    // While the reader holds UiAutomation, stock hands the connection over (#2114): it stops the
+    // reader, dumps, and starts the reader again, which a11y_tree then reads through.
+    let handed = call("observe", json!({"device": avd, "backend": "stock"})).expect("stock while the reader runs");
+    assert_eq!((handed["backend_used"].as_str(), handed["source"].as_str()), (Some("stock"), Some("uiautomator")), "{handed}");
+    let tree = call("a11y_tree", json!({"device": avd, "max_nodes": 1})).expect("a11y_tree");
+    assert_eq!(tree["source"], "uiautomation", "the reader runs again after the hand-off: {tree}");
     call("observe_stop", json!({"device": avd})).expect("stop");
     let stock = call("observe", json!({"device": avd, "backend": "stock"})).expect("stock");
     assert_eq!((native["backend_used"].as_str(), stock["backend_used"].as_str()), (Some("native"), Some("stock")));

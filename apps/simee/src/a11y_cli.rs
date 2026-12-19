@@ -67,6 +67,9 @@ pub enum A11yCmd {
         /// iOS: which reader: `native`, `stock` or `auto`.
         #[arg(long)]
         backend: Option<String>,
+        /// Android: audit the software keyboard's keys too (left out by default).
+        #[arg(long)]
+        include_keyboard: bool,
         /// The method's answer as is.
         #[arg(long)]
         json: bool,
@@ -204,7 +207,7 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             let note = if truncated > 0 { format!(", {truncated} deeper left out (--max-nodes)") } else { String::new() };
             writeln!(out, "{} elements via {} in {} ms{note}", r["nodes"], r["source"].as_str().unwrap_or("?"), r["read_ms"])?;
         }
-        A11yCmd::Audit { device, rules, baseline, record, compare: _, fail_on, level, region, app, backend, json } => {
+        A11yCmd::Audit { device, rules, baseline, record, compare: _, fail_on, level, region, app, backend, include_keyboard, json } => {
             let mut params = json!({"device": device});
             if !rules.is_empty() {
                 params["rules"] = json!(rules);
@@ -219,6 +222,9 @@ pub fn run(command: A11yCmd, call: &mut dyn FnMut(&str, Value) -> Result<Value>,
             }
             if record {
                 params["mode"] = json!("record");
+            }
+            if include_keyboard {
+                params["include_keyboard"] = json!(true);
             }
             let r = call("a11y_audit", params)?;
             if json {
@@ -349,6 +355,25 @@ mod tests {
             {"severity": "error", "rule": "missing-content-description", "criterion": "1.1.1", "node": "0.2", "message": "no label", "fingerprint": "aa"},
             {"severity": "warning", "rule": "touch-target-too-small", "criterion": "2.5.5", "node": "0.3", "message": "small", "fingerprint": "bb"}],
             "not_evaluated": []})
+    }
+
+    #[test]
+    fn audit_sends_include_keyboard_only_when_asked() {
+        for (args, want) in [(&["a11y", "audit", "booted"][..], false), (&["a11y", "audit", "booted", "--include-keyboard"][..], true)] {
+            let cmd = Wrap::try_parse_from(args).expect("args").cmd;
+            let mut sent = Value::Null;
+            let _ = run(
+                cmd,
+                &mut |_, p| {
+                    Ok({
+                        sent = p;
+                        audit_answer()
+                    })
+                },
+                &mut Vec::new(),
+            );
+            assert_eq!(sent.get("include_keyboard").is_some(), want, "{sent}");
+        }
     }
 
     #[test]

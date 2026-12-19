@@ -103,8 +103,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // reads, is missing.
     ("jobs", Platform::Android, Support::Missing, Support::All),
     ("alarms", Platform::Android, Support::Missing, Support::All),
-    // `install` options (#2441). Native: the files pushed over simee's own adb client and one `pm`
-    // install session committed (simee's emu). Stock: `adb install`, `install-multiple` and
+    // `install` options (#2441). Native: the files streamed over simee's own adb client into one
+    // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
