@@ -5,7 +5,9 @@
 #   scripts/repo-rules.sh [repo-rules check args]    e.g. --rule unsafe
 #
 # The binary is downloaded once into target/tools/ (or $REPO_RULES_DIR), from its GitHub release, and
-# its archive's SHA-256 is checked against the one below. REPO_RULES_ROOT checks another tree.
+# its archive's SHA-256 is checked against the one below. A `repo-rules` on PATH at VERSION is used instead (mek's
+# machine image has one, checked against the same SHA-256 when the image was built; its jobs have no network).
+# REPO_RULES_ROOT checks another tree.
 # There is no Windows build: `cargo xtask check` skips this step there and says so; CI's `checks` job
 # runs it on every pull request.
 #
@@ -38,6 +40,9 @@ sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 
 # The checksum is in the file name, so a bump never reuses an older binary.
 dir=${REPO_RULES_DIR:-target/tools}
 bin="$dir/repo-rules-$want"
+if [[ ! -x $bin ]] && command -v repo-rules >/dev/null && [[ $(repo-rules --version 2>/dev/null) == "repo-rules $VERSION" ]]; then
+  bin=$(command -v repo-rules)
+fi
 if [[ ! -x $bin ]]; then
   archive="repo-rules-$target-v$VERSION.tar.gz"
   mkdir -p "$dir"
