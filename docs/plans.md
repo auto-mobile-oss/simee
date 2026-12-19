@@ -12,9 +12,10 @@ simee plan-cancel <run>
 
 - `plan` is a plan file's absolute path or the YAML itself. `screenshots` is `on_failure` (the
   default: a failed step saves an `observe` frame) or `never`.
-- A step that names an element (`tapOn`, `waitFor`, a swipe's container) is resolved against a fresh
-  `observe`: exact `text`, `textAny`, `id` or `contentDescription`, then the center of the node. A
-  selector that matches nothing fails the step and names itself.
+- A step that names an element (`tapOn`, `waitFor`, `highlight`, a swipe's container) is resolved
+  against a fresh `observe` by AutoMobile's resolver (#4459, #4456), `sim_core::selector`, on Android and
+  iOS alike. A selector that matches nothing fails the step and names itself. See
+  [Finding an element](#finding-an-element).
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
   then the run ends `canceled`. A `waitFor` in progress stops polling at once. A run started by
@@ -32,6 +33,46 @@ simee plan-cancel <run>
   and the run ends `failed`. A section is not retried. The record's `section` has `wait_ms` and
   `hold_ms`. Until `plan_run` drives more than one device (below), a section with a `deviceCount`
   above 1 times out there.
+
+## Finding an element
+
+The rules are AutoMobile's `ElementResolver`, and since 2026-12-19 they are the default (owner
+decision on #4459 and #4456). They change what existing plans match: see "Going back" below.
+
+- **Text.** `text` (or `textAny`, any of a list) is compared with a node's text, content description,
+  label and value. Quotes, dashes and the ellipsis are normalized (`Don't allow` finds `Don’t allow`,
+  `Wi-Fi` finds `Wi‑Fi`), runs of whitespace are one space, and case is ignored. The exact tier goes
+  first: if any node's text equals the query, only those nodes match; otherwise the nodes whose text
+  contains it do (SystemUI's status bar clock, battery and signal are skipped there, as they are
+  chrome). With nothing matching, a text field's hint (placeholder) is tried the same way.
+  `contentDescription` reads the content description (on iOS, the label).
+- **Keys that change the comparison**, beside the selector or inside it: `exactText: true` (equal
+  text only, no contains), `match: exact|contains|regex`, `caseSensitive: true`. `match: regex` is
+  Rust's `regex` syntax (no look-around or back-references), case-insensitive unless `caseSensitive`;
+  a bad expression fails the step with the reason.
+- **Ids.** `elementId` (also `id`, `resourceId`) is the full resource id or identifier, else its short
+  name after `:id/`, and is case-sensitive. `testTag` is the identifier, or on Compose the resource id.
+  `className` is the whole platform class. A selector may combine an id with a text; every key must hold.
+- **Only what is on screen counts**: a node with no area, one past the display's edge, or one the Android
+  reader doesn't flag `visible_to_user` is skipped, so a duplicate scrolled away neither wins nor makes
+  the selector ambiguous.
+- **Which match.** The candidates are ranked: the topmost window, then (for a tap) the clickable
+  ones, then the smaller box, then reading order. The step takes the best one; `index` takes the nth in
+  that order; `selectionStrategy: unique` fails, listing up to five candidates, unless exactly one
+  matches. `container` confines the search to what is under the node it selects. `sibling` and
+  `selectionStrategy: random` are refused by name; a key the selector doesn't know fails the step
+  naming it.
+- **Taps go to the clickable owner.** A tap lands on the center of the nearest clickable ancestor of
+  the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
+  and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
+  A label with no clickable owner is tapped where it is. `waitFor` and `highlight` use the node
+  itself, not its owner. Where inside the box the tap lands is the box's center for now (#4460).
+- **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) compares every
+  selector's text exactly, case-sensitively and without normalizing, as plans did before; one step
+  can say `exactText: true` and `caseSensitive: true`. Off-screen skipping, ranking and promotion
+  stay on.
+- Not done: scrolling until an element shows (`lookFor`, #4461) and the tap point inside a box
+  (#4460). `resolve_all` and `Resolved::tap_point` in `sim_core::selector` are where they start.
 
 ## A folder of plans, for CI (#4118)
 
