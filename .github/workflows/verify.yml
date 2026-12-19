@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - crates/emu-adbframe/**
+      - crates/emu-blockmath/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
@@ -25,6 +26,7 @@ on:
     branches: [main]
     paths:
       - crates/emu-adbframe/**
+      - crates/emu-blockmath/**
       - crates/emu-diskmath/**
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**

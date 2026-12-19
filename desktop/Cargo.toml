@@ -197,6 +197,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-adbframe]
 opt-level = 0
+[profile.ci.package.simee-emu-blockmath]
+opt-level = 0
 [profile.ci.package.simee-emu-proto]
 opt-level = 0
 [profile.ci.package.simee-emu-sdk]

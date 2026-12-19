@@ -4787,8 +4787,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-blockmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
+dependencies = [
+ "simee-emu-blockmath",
+]
 
 [[package]]
 name = "simee-emu-guestclock"
@@ -4837,6 +4844,7 @@ version = "0.5.1"
 dependencies = [
  "libc",
  "rustix 1.1.6",
+ "simee-emu-blockmath",
  "windows-sys 0.61.2",
 ]
 
