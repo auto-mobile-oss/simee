@@ -518,6 +518,9 @@
       "name": "shutdown",
       "outputSchema": {
         "properties": {
+          "already": {
+            "type": "boolean"
+          },
           "killed": {
             "type": "number"
           },
@@ -1334,13 +1337,9 @@
       },
       "name": "uninstall",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
+          "already": {
             "type": "boolean"
-          },
-          "warning": {
-            "type": "string"
           }
         },
         "type": "object"
@@ -1521,13 +1520,9 @@
       },
       "name": "terminate",
       "outputSchema": {
-        "additionalProperties": false,
         "properties": {
-          "unparked": {
+          "already": {
             "type": "boolean"
-          },
-          "warning": {
-            "type": "string"
           }
         },
         "type": "object"

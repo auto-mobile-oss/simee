@@ -312,7 +312,14 @@ fn open_session(t: &mut dyn Methods, state: &Path, providers: &mut dyn Providers
     let open_devices: Vec<String> = store.read()?.into_iter().filter(|r| r.state == State::Open).map(|r| r.device).collect();
     let mut candidates: Vec<&Listed> = devices.iter().filter(|d| satisfies(&req, d) && !open_devices.contains(&d.id)).collect();
     if candidates.is_empty() && !devices.iter().any(|d| satisfies(&req, d)) {
-        return Err(refuse(Code::UnsupportedHardware, "no device matches the requirement (creating one isn't done yet)"));
+        let wanted =
+            req.form_factor.map_or_else(|| req.platform.label().to_owned(), |f| format!("{} {}", req.platform.label(), f.as_str()));
+        return Err(refuse(
+            Code::UnsupportedHardware,
+            format!(
+                "no {wanted} device matches the requirement, and `session_open` doesn't create one: `create` makes one, then open the session again (`devices` lists what exists)"
+            ),
+        ));
     }
     // Booted devices first: a reuse costs no boot.
     candidates.sort_by_key(|d| !d.booted);

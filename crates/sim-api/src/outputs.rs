@@ -511,7 +511,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             exported_from: string, version?: string|null, build?: string|null}",
     ),
     ("rename", "{device: string, name: string, previous: string, note?: string}"),
-    ("shutdown", "null | {swept: number, killed: number}"),
+    ("shutdown", "null | {already?: boolean, swept?: number, killed?: number}"),
     ("erase", "null"),
     (
         "reset",
@@ -714,9 +714,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "install",
         "null|object",
     ),
-    ("uninstall", "null"),
+    ("uninstall", "null | {already: boolean}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
-    ("terminate", "null"),
+    ("terminate", "null | {already: boolean}"),
     (
         "app_state",
         r#"{bundle_id: string, state: "foreground"|"background"|"suspended"|"terminated", running: boolean, pid: number|null,

@@ -172,7 +172,17 @@ impl Requirement {
 
     /// Reads a request body; a malformed one is `invalid_requirement`.
     pub fn from_json(value: &Value) -> Result<Requirement, Refusal> {
-        serde_json::from_value(value.clone()).map_err(|e| Refusal::invalid(format!("requirement: {e}"), "requirement"))
+        serde_json::from_value(value.clone()).map_err(|e| {
+            let text = e.to_string();
+            // The field a request can't do without, named as the caller writes it (#4205).
+            if text.starts_with("missing field `platform`") {
+                return Refusal::invalid(
+                    "requirements needs a `platform` (android or ios), and may add form_factor, hardware, os, apps and state",
+                    "platform",
+                );
+            }
+            Refusal::invalid(format!("requirement: {text}"), "requirement")
+        })
     }
 }
 

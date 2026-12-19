@@ -62,9 +62,11 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
         Some(other) => return Err(format!("`api` is an API level such as 36 (a number or a string), not {other}")),
     };
     if let Some(a) = &api
-        && !a.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && !api_shape(a)
     {
-        return Err(format!("`api` is an API level such as 36 (or 36.1, 36-ext17) or a preview codename such as Baklava, not '{a}'"));
+        return Err(format!(
+            "invalid argument: `api` is an API level such as 36 (or 36.1, 36-ext17) or a capitalized preview codename such as Baklava, not '{a}'"
+        ));
     }
     let tag = word(p, "tag", DEFAULT_TAG)?;
     let abi = word(p, "abi", host_abi())?;
@@ -105,6 +107,17 @@ pub fn options(p: &Value) -> Result<InstallOptions, String> {
         dry_run: opt_bool(p, "dry_run")?.unwrap_or(false),
         accept_license: opt_bool(p, "accept_android_sdk_license")?.unwrap_or(false),
     })
+}
+
+/// Whether `api` can name a system image before the remote manifest is asked (#4209): an API
+/// level (`36`, `36.1`, `36-ext17`) or a preview codename, which the SDK spells capitalized and in
+/// letters alone (`Baklava`, `VanillaIceCream`). A lowercase word like `banana` can't be either.
+fn api_shape(api: &str) -> bool {
+    let level = !api.is_empty()
+        && api.chars().next().is_some_and(|c| c.is_ascii_digit())
+        && api.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let codename = api.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && api.chars().all(|c| c.is_ascii_alphabetic());
+    level || codename
 }
 
 /// A string parameter that names a package path part (`tag`, `abi`): letters, digits, `_`, `-`, `.`.

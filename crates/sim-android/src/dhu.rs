@@ -504,6 +504,30 @@ pub fn parse_version_name(dumpsys: &str) -> Option<String> {
     dumpsys.lines().find_map(|l| l.trim().strip_prefix("versionName=")).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// Why `car_start` can't go on without Android Auto on `name`, and how to get it there:
+/// `play_store` is whether the image has the Play Store (`None` when that couldn't be read). A
+/// `google_apis` image has no store to install from, so it is told to use `install` (#4205).
+fn android_auto_missing(name: &str, play_store: Option<bool>) -> String {
+    let way = match play_store {
+        Some(true) => "Install it from the Play Store or with `install`",
+        Some(false) => "This image has no Play Store: install an Android Auto APK with `install`, or use an image with Play",
+        None => "Install it from the Play Store (an image with Play) or with `install`",
+    };
+    format!("Android Auto isn't installed on {name} ({ANDROID_AUTO}): the DHU needs it. {way}")
+}
+
+/// The refusal of an Android Auto `version` too old for the DHU, with the way to update it.
+fn android_auto_too_old(version: &str, name: &str, play_store: Option<bool>) -> String {
+    let way = match play_store {
+        Some(false) => "this image has no Play Store: install a newer Android Auto APK with `install`",
+        _ => "update it in the Play Store",
+    };
+    format!(
+        "Android Auto {version} on {name} is too old for the Desktop Head Unit (it needs {}.{} or newer): {way}",
+        MIN_ANDROID_AUTO.0, MIN_ANDROID_AUTO.1
+    )
+}
+
 /// Whether version text like `14.2.640004-rc` is at least `min` (major, minor): its first two
 /// numeric parts; a version it can't read is not.
 pub fn version_at_least(version: &str, min: (u32, u32)) -> bool {
@@ -1333,17 +1357,9 @@ impl Device {
         let adb = self.adb(android)?;
         let name = &self.info.name;
         match adb.android_auto_version()? {
-            None => {
-                return Err(format!(
-                    "Android Auto isn't installed on {name} ({ANDROID_AUTO}): the DHU needs it. Install it from the Play Store (an image with \
-                     Play) or with `install`"
-                ));
-            }
+            None => return Err(android_auto_missing(name, adb.has_play_store().ok())),
             Some(v) if !version_at_least(&v, MIN_ANDROID_AUTO) => {
-                return Err(format!(
-                    "Android Auto {v} on {name} is too old for the Desktop Head Unit (it needs {}.{} or newer): update it in the Play Store",
-                    MIN_ANDROID_AUTO.0, MIN_ANDROID_AUTO.1
-                ));
+                return Err(android_auto_too_old(&v, name, adb.has_play_store().ok()));
             }
             Some(_) => {}
         }
@@ -1416,6 +1432,18 @@ impl fmt::Display for Projection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_android_auto_names_a_way_that_the_image_has() {
+        let play = super::android_auto_missing("phone", Some(true));
+        assert!(play.contains("Install it from the Play Store or with `install`"), "{play}");
+        let bare = super::android_auto_missing("phone", Some(false));
+        assert!(bare.contains("no Play Store") && bare.contains("`install`") && !bare.contains("from the Play Store"), "{bare}");
+        let unknown = super::android_auto_missing("phone", None);
+        assert!(unknown.contains("Play Store") && unknown.contains("`install`"), "{unknown}");
+        assert!(super::android_auto_too_old("5.2.1", "phone", Some(false)).contains("no Play Store"));
+        assert!(super::android_auto_too_old("5.2.1", "phone", Some(true)).ends_with("update it in the Play Store"));
+    }
+
     use super::*;
 
     #[test]

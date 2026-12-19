@@ -1429,7 +1429,44 @@ fn command(info: &ConsoleInfo, words: &[&str]) -> String {
             Some("snapshot") => avd_snapshot(&words[2..]),
             _ => "KO: unsupported 'avd' subcommand in simee".to_string(),
         },
-        other => format!("KO: '{other}' is not implemented in simee yet"),
+        other => not_dispatched(other),
+    }
+}
+
+/// The stock console's commands (the emulator console documentation's list), which a name that
+/// isn't dispatched here may still be.
+const STOCK_COMMANDS: &[&str] = &[
+    "automation",
+    "avd",
+    "cdma",
+    "crash",
+    "crash-on-exit",
+    "debug",
+    "event",
+    "finger",
+    "geo",
+    "gsm",
+    "kill",
+    "network",
+    "power",
+    "quit",
+    "redir",
+    "rotate",
+    "screenrecord",
+    "sensor",
+    "sms",
+    "snapshot",
+    "vm",
+    "window",
+];
+
+/// The answer to a command no arm dispatches (#4205): a stock command simee hasn't built yet says
+/// so; a name that is no command at all gets the stock console's own `unknown command` answer.
+fn not_dispatched(name: &str) -> String {
+    if STOCK_COMMANDS.contains(&name) {
+        format!("KO: '{name}' is not implemented in simee yet")
+    } else {
+        "KO: unknown command, try 'help'".to_string()
     }
 }
 
@@ -2189,6 +2226,8 @@ mod tests {
         assert_eq!(run(&info, "ping"), "I am alive!\r\nOK");
         assert_eq!(run(&info, "avd name"), "Test_AVD\r\nOK");
         assert_eq!(run(&info, "cdma ssource nv"), "KO: 'cdma' is not implemented in simee yet");
+        // A name that is no console command at all is the stock console's "unknown command" (#4205).
+        assert_eq!(run(&info, "frobnicate"), "KO: unknown command, try 'help'");
     }
 
     /// A loopback port nobody holds now, with the sockets that held it: one TCP and one UDP, the
