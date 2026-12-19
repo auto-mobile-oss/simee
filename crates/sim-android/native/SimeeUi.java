@@ -139,11 +139,11 @@ public final class SimeeUi {
             SELECTED = 1 << 8, ENABLED = 1 << 9, PASSWORD = 1 << 10, EDITABLE = 1 << 11,
             VISIBLE = 1 << 12, HEADING = 1 << 13, IMPORTANT = 1 << 14, MULTI_LINE = 1 << 15,
             CONTENT_INVALID = 1 << 16, DISMISSABLE = 1 << 17, CONTEXT_CLICKABLE = 1 << 18,
-            SCREEN_READER_FOCUSABLE = 1 << 19, SHOWING_HINT = 1 << 20, TEXT_ENTRY_KEY = 1 << 21;
+            SCREEN_READER_FOCUSABLE = 1 << 19, SHOWING_HINT = 1 << 20, TEXT_ENTRY_KEY = 1 << 21, EXTRAS = 1 << 22;
     static final String[] FLAG_NAMES = {"clickable", "long_clickable", "focusable", "focused", "accessibility_focused",
             "scrollable", "checkable", "checked", "selected", "enabled", "password", "editable", "visible_to_user", "heading",
             "important", "multi_line", "content_invalid", "dismissable", "context_clickable", "screen_reader_focusable",
-            "showing_hint", "text_entry_key"};
+            "showing_hint", "text_entry_key", "extras"};
 
     static UiAutomation ua;
     static final Object EXTRACT = new Object();
@@ -1132,7 +1132,38 @@ public final class SimeeUi {
         if (Build.VERSION.SDK_INT >= 28 && n.isScreenReaderFocusable()) f |= SCREEN_READER_FOCUSABLE;
         if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText()) f |= SHOWING_HINT;
         if (Build.VERSION.SDK_INT >= 29 && n.isTextEntryKey()) f |= TEXT_ENTRY_KEY;
+        if (countedExtras(n)) f |= EXTRAS;
         return f;
+    }
+
+    static final String SPANS_PREFIX = "androidx.view.accessibility.AccessibilityNodeInfoCompat.SPANS_";
+    static final String COMPAT_BOOLEANS = "androidx.view.accessibility.AccessibilityNodeInfoCompat.BOOLEAN_PROPERTY_KEY";
+
+    /**
+     * Whether `n` has an extra AutoMobile's wrapper pruning counts (docs/observe.md "The tree read
+     * through the reader"; `VolatileExtras.isPruningNoise`): a key that isn't androidx's SPANS_
+     * bookkeeping with a value, other than androidx's compat boolean bitmask at "0".
+     */
+    @SuppressWarnings("deprecation")
+    static boolean countedExtras(AccessibilityNodeInfo n) {
+        try {
+            Bundle b = n.getExtras();
+            if (b == null || b.isEmpty()) {
+                return false;
+            }
+            for (String key : b.keySet()) {
+                if (key == null || key.startsWith(SPANS_PREFIX)) {
+                    continue;
+                }
+                Object value = b.get(key);
+                if (value != null && !(key.equals(COMPAT_BOOLEANS) && "0".equals(value.toString()))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**

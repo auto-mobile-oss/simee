@@ -509,7 +509,7 @@ pub(crate) fn show_args(last: &str, since_ms: Option<i64>, predicate: Option<&st
 
 /// A routed read's result on both paths: the lines `re` keeps.
 pub(crate) fn result(lines: Vec<String>, re: Option<&sim_core::log_query::LinePattern>) -> serde_json::Value {
-    serde_json::json!({"lines": sim_core::log_query::matching(lines, re)})
+    serde_json::json!({"lines": sim_core::log_query::matching(sim_core::log_query::without_log_header(lines), re)})
 }
 
 /// Reads a stream's lines into its ring until its output closes.
@@ -567,6 +567,12 @@ mod routed_tests {
         );
         let re = sim_core::log_query::parse_regex(&json!({"regex": "b"})).expect("ok");
         assert_eq!(result(vec!["a".into(), "b".into()], re.as_ref()), json!({"lines": ["b"]}));
+    }
+
+    #[test]
+    fn a_routed_read_drops_logs_column_header() {
+        let lines = vec!["Timestamp               Ty Process[PID:TID]".to_owned(), "2025-12-09 a".into()];
+        assert_eq!(result(lines, None), json!({"lines": ["2025-12-09 a"]}));
     }
 }
 

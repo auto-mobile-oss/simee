@@ -495,8 +495,12 @@ fn plan_run_exact_is_the_old_lookup_not_only_the_old_comparison() {
     // Where the default taps the visible Save and the row that holds a title, `exact` takes the
     // first equal node and taps its own center, as before #4459.
     let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", true);
-    assert_eq!(rec["status"], "passed", "{rec}");
-    assert_eq!(tapped(&calls), Some((100, 3050)), "the first Save in the tree, below the screen");
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(
+        rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("no box on the screen")),
+        "the first Save is the one below the screen, and the Android press (#4460) refuses it: {rec}"
+    );
+    assert_eq!(tapped(&calls), None);
     let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", true);
     assert_eq!(rec["status"], "passed", "{rec}");
     assert_eq!(tapped(&calls), Some((300, 150)), "the title's own center, not its clickable row (500, 200)");
@@ -537,4 +541,56 @@ fn plan_run_wait_for_answers_an_ambiguous_selector_at_once() {
     let e = rec["steps"][0]["error"].as_str().expect("error");
     assert!(e.contains("elements match") && !e.contains("5000 ms"), "{e}");
     assert_eq!(f.calls.iter().filter(|(m, _)| m == "observe").count(), 2, "one look for the wait, one capture of the failure");
+}
+
+/// Gboard over Settings, recorded on an API 36 emulator (720x1280).
+const GBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+
+/// The recorded frame with the app's content node named `field` and put at `bounds`.
+fn gboard_frame(bounds: Value) -> Value {
+    fn go(n: &mut Value, bounds: &Value) {
+        if n["key"] == "ffffffff00000060" {
+            n["identifier"] = json!("field");
+            n["bounds"] = bounds.clone();
+        }
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            go(c, bounds);
+        }
+    }
+    let mut frame: Value = serde_json::from_str(GBOARD.lines().nth(2).expect("frame")).expect("json");
+    // Only the app's window (22): the keyboard's own tree has a node with the same key.
+    for w in frame["windows"].as_array_mut().expect("windows").iter_mut().filter(|w| w["id"] == 22) {
+        go(&mut w["root"], &bounds);
+    }
+    frame
+}
+
+fn field() -> Query {
+    Query::from_json(json!({"testTag": "field"}).as_object().expect("object")).expect("query")
+}
+
+#[test]
+fn tap_point_on_android_stays_off_the_keyboard() {
+    // 600..800 on a keyboard from 674: the center (700) is a key, so the tap is the part above it.
+    let frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
+    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 637))));
+    // A node clear of it keeps its center.
+    let clear = gboard_frame(json!({"x": 0, "y": 100, "width": 720, "height": 200}));
+    assert_eq!(tap_point(&clear, &field()), Ok(Some((360, 200))));
+    let nothing = Query::from_json(json!({"testTag": "nothing"}).as_object().expect("object")).expect("query");
+    assert_eq!(tap_point(&clear, &nothing), Ok(None));
+}
+
+#[test]
+fn tap_point_on_a_node_the_keyboard_covers_names_it() {
+    let frame = gboard_frame(json!({"x": 0, "y": 700, "width": 720, "height": 100}));
+    let why = tap_point(&frame, &field()).expect_err("covered");
+    assert!(why.contains("keyboard window 15"), "{why}");
+}
+
+#[test]
+fn tap_point_off_android_is_the_center() {
+    let mut frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
+    frame["platform"] = json!("ios");
+    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 700))));
 }

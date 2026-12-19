@@ -15,8 +15,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod act;
+pub mod android_press;
 pub mod audit;
 pub mod audit_baseline;
+pub mod automobile;
 pub mod ax;
 pub mod ios_act;
 pub mod ios_automation;
@@ -199,14 +201,33 @@ impl A11yNode {
         }
     }
 
+    /// This node's own fields without its children: a clone that doesn't copy the subtree.
+    pub fn without_children(&self) -> A11yNode {
+        A11yNode {
+            id: self.id.clone(),
+            role: self.role,
+            label: self.label.clone(),
+            value: self.value.clone(),
+            hint: self.hint.clone(),
+            identifier: self.identifier.clone(),
+            bounds: self.bounds,
+            enabled: self.enabled,
+            focusable: self.focusable,
+            focused: self.focused,
+            selected: self.selected,
+            checked: self.checked,
+            heading: self.heading,
+            actions: self.actions.clone(),
+            order: self.order,
+            visible: self.visible,
+            native: self.native.clone(),
+            children: Vec::new(),
+        }
+    }
+
     /// Whether a person can operate the element: a control role, or an action it answers to.
     pub fn is_interactive(&self) -> bool {
         self.role.is_control() || !self.actions.is_empty()
-    }
-
-    /// The node without its children.
-    pub fn without_children(&self) -> A11yNode {
-        A11yNode { children: Vec::new(), ..self.clone() }
     }
 
     /// Nodes in this subtree, itself included.
@@ -434,6 +455,24 @@ pub fn retain_package(root: &mut A11yNode, package: &str) -> Result<(), Vec<Stri
     root.children.retain(|c| package_of(c).as_deref() == Some(package));
     finish(root, false);
     Ok(())
+}
+
+/// The `window_kind` of the software keyboard's window root in a tree read through simee's UI
+/// reader (`ObserveFrame::a11y_tree`); a dump marks no window's kind.
+pub const KEYBOARD_WINDOW: &str = "keyboard";
+
+/// Whether `window` (a child of the root) is the software keyboard's.
+pub fn is_keyboard_window(window: &A11yNode) -> bool {
+    window.native.get("window_kind").and_then(Value::as_str) == Some(KEYBOARD_WINDOW)
+}
+
+/// Drops the software keyboard's windows ([`is_keyboard_window`]). The other windows keep their
+/// ids (paths) and `order`, so a node's id still means what `a11y_tree`'s says; `order` has a gap.
+/// How many went.
+pub fn drop_keyboard_windows(root: &mut A11yNode) -> usize {
+    let before = root.children.len();
+    root.children.retain(|w| !is_keyboard_window(w));
+    before - root.children.len()
 }
 
 /// The element with `id`, wherever it is.

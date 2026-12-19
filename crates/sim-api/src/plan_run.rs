@@ -682,8 +682,10 @@ impl StepPort for Port<'_> {
         match resolve {
             Resolve::Element { selector } => {
                 let query = self.query(selector)?;
-                let frame = frame_of(&self.observe()?)?;
-                let (x, y) = lookup::resolve(&frame, &query, Intent::Tap).map_err(|e| lookup_error(selector, &e))?.tap_point();
+                let frame = self.observe()?;
+                let (x, y) = tap_point(&frame, &query)
+                    .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
+                    .ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
                 args.insert("y".into(), json!(y));
                 Ok(())
@@ -751,6 +753,19 @@ fn not_found(selector: &Map<String, Value>) -> PortError {
 
 /// x, y, width, height in pixels.
 type Rect = (i64, i64, i64, i64);
+
+/// Where a `tap` on the element `query` names presses (`None`: no element matches). That is the
+/// center of the node's clickable owner, or on Android its visible part, off the keyboard and any
+/// window over it (`sim_a11y::android_press`, #4460); a node nothing of which shows is an `Err`
+/// naming what covers it.
+fn tap_point(frame: &Value, query: &Query) -> Result<Option<(i64, i64)>, String> {
+    let frame = ObserveFrame::from_value(frame)?;
+    match lookup::resolve(&frame, query, Intent::Tap) {
+        Ok(found) => found.tap_point(&frame).map(Some),
+        Err(lookup::Error::NotFound) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 fn screen_of(frame: &Value) -> Option<Rect> {
     let d = frame.get("displays")?.as_array()?.first()?;

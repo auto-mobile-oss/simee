@@ -291,7 +291,7 @@ fn a_tap_on_a_label_goes_to_the_clickable_row_that_holds_it() {
     assert!(tap.node.native["flags"].as_array().expect("flags").contains(&json!("clickable")), "the row");
     assert_eq!((tap.bounds.y, tap.bounds.height), (563, 206));
     assert_eq!(text_of(&Resolved { node: tap.matched, ..tap.clone() }), Some("Network & internet"), "the title is what matched");
-    assert_eq!(tap.tap_point(), (540, 666));
+    assert_eq!(tap.tap_point(&f), Ok((540, 666)));
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn a_permission_dialog_taps_the_button_not_the_message() {
     assert_eq!(r.node.native["resource-id"], "com.android.permissioncontroller:id/permission_deny_button");
     let r = find(&f, json!({"text": "While using the app"}), Intent::Tap).expect("found");
     assert_eq!(r.mode, Mode::Exact);
-    assert_eq!(r.tap_point(), (360, 797));
+    assert_eq!(r.tap_point(&f), Ok((360, 797)));
 }
 
 // ---- Containers ------------------------------------------------------------------------------

@@ -931,7 +931,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects \
          (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) \
-         or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
+         or _dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
          largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | \
          displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's \
          safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in \
@@ -1378,18 +1378,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under \
          one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
          backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
-         running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
+         running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, \
+         reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) \
+         and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \
+         \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
     (
         "a11y_element",
         "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
-         element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
+         element is null when the pixel is outside every element. The topmost window at the pixel answers: on Android read through simee's UI server, each window's elements are clipped to its window, so the keyboard answers only over the keyboard. \
+         Reads the whole tree to answer, so it costs what a11y_tree does",
     ),
     (
         "a11y_audit",
-        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); Android: include_keyboard?(false); iOS: set?, backend?(auto|native|stock)",
         "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: \
          missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), \
          insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) \
@@ -1401,7 +1405,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. \
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
          passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, \
-         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
+         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump` over adb, about 2 s, or simee's UI server while observe or watch holds UiAutomation, #2114; it refuses backend) and takes one screenshot. \
+         On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). \
          summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
          Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),
@@ -2114,8 +2119,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives \
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
-         with finger_id (default 1); screens are matched in English; up to timeout_s (180); returns {enrolled, finger_id, \
-         enrolled_before, enrolled_count, touches, taps, pin_entries}; clearing the screen lock removes the fingers. unenroll \
+         with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
+         device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
+         enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
+         counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
+         Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \
+         already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. Clearing the screen lock removes the fingers. unenroll \
          and face are iOS's",
     ),
     (
@@ -2137,7 +2146,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
          min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
-         (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), \
+         (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), \
          CoreSimulator (iOS). Stock: adb logcat, simctl",
     ),
     (
@@ -2414,8 +2423,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which \
          auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, \
          path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock \
-         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); it answers busy while simee's reader holds UiAutomation \
-         (observe_stop releases it). iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation \
+         it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
@@ -2480,7 +2489,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          center, long_click holds it 1 s, scroll_forward and scroll_backward swipe across it, set_text and clear_text tap \
          it, press Delete once per character it shows and type with input text (printable ASCII only); other actions \
          answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, \
-         and input only when the reader couldn't start on the device. append_text is iOS's",
+         and input only when the reader couldn't start on the device. Stock stops simee's reader for its dump and the input and starts it again after, \
+         as observe's stock path does (#2114). append_text is iOS's",
     ),
     (
         "global_action",
@@ -2593,7 +2603,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
          names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same \
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
-         dump` (about 2 s) and taps the node's bounds with `input tap`. Both report backend_used. iOS answers unsupported until \
+         dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS answers unsupported until \
          its alerts land (#2449)",
     ),
     (

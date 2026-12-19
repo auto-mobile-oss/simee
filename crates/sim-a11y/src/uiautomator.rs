@@ -33,7 +33,8 @@ pub fn parse(xml: &str) -> Result<A11yNode, String> {
     Ok(root)
 }
 
-fn union(children: &[A11yNode]) -> Option<Bounds> {
+/// The box around every child's box; `None` when none has one.
+pub(crate) fn union(children: &[A11yNode]) -> Option<Bounds> {
     let boxes: Vec<Bounds> = children.iter().filter_map(|c| c.bounds).collect();
     let left = boxes.iter().map(|b| b.x).min()?;
     let top = boxes.iter().map(|b| b.y).min()?;

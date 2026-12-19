@@ -66,12 +66,12 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
   and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
   A label with no clickable owner is tapped where it is. `waitFor` and `highlight` use the node
-  itself, not its owner. Where inside the box the tap lands is the box's center for now (#4460).
+  itself, not its owner. Where inside the box the tap lands is #4460's: on Android the visible part of the node, off the keyboard and any window over it.
 - **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) looks every
   selector up as plans did before: the first node in reading order, topmost window first, whose own
   text or id equals the selector's, case-sensitively and as written (`text` reads label, value and
   native text; `contentDescription` the description and label; an id the full id or its short name),
-  with nodes off screen counted, no ranking, and a tap on the node's own center. That lookup has no
+  with nodes off screen counted, no ranking, and a tap on the node itself rather than its clickable owner. That lookup has no
   `container`, `index`, `selectionStrategy`, `match: contains` or `match: regex`, so a step that
   uses one fails naming it. One step alone can say `exactText: true` and `caseSensitive: true`,
   which tighten the new comparison and leave the rest of it on.
@@ -79,8 +79,8 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
 - **A hint** (a placeholder) names a field only on Android, and only an input field's: iOS's hint is
   help text that isn't on the screen.
-- Not done: scrolling until an element shows (`lookFor`, #4461) and the tap point inside a box
-  (#4460). `resolve_all` and `Resolved::tap_point` in `sim_core::selector` are where they start.
+- Not done: scrolling until an element shows (`lookFor`, #4461); `resolve_all` in
+  `sim_core::selector` is where it starts.
 
 ## A folder of plans, for CI (#4118)
 

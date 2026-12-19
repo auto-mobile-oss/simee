@@ -1784,10 +1784,12 @@ impl Debug {
                 Tag::Logs | Tag::Tail => {
                     // `logs_watch`'s answer: the cursor to follow from, and the lines after the last. A
                     // `missed` answer lost lines: the pane reads its last 30 s again to cover them.
-                    let value = if value.is_object() && value["cursor"].is_string() {
-                        self.ios_cursor = value["cursor"].as_str().map(str::to_owned);
-                        if value["missed"].as_bool() == Some(true) && tag == Tag::Tail {
-                            self.submit(&device, Tag::Tail, "logs", json!({"last": "30s", "stream": true}));
+                    let value = if value.is_object() {
+                        if value["cursor"].is_string() {
+                            self.ios_cursor = value["cursor"].as_str().map(str::to_owned);
+                            if value["missed"].as_bool() == Some(true) && tag == Tag::Tail {
+                                self.submit(&device, Tag::Tail, "logs", json!({"last": "30s", "stream": true}));
+                            }
                         }
                         value["lines"].clone()
                     } else {
@@ -3599,7 +3601,8 @@ mod tests {
         {
             gate.recv().ok();
         }
-        Ok(json!([format!("{device} line")]))
+        // Android's answer: an object with its `lines`, no cursor.
+        Ok(json!({"lines": [format!("{device} line")], "buffers": ["main"], "cleared": false, "backend_used": "native"}))
     }
 
     fn log_calls(device: &str) -> usize {

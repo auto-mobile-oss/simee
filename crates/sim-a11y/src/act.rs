@@ -368,6 +368,22 @@ pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&
     windows.into_iter().find_map(|w| w.root.as_ref().and_then(|r| deepest(r, x, y)).map(|n| (w, n)))
 }
 
+/// Whether the pixel (`x`, `y`) is on `display`'s screen: an error naming the size when it is
+/// off it, so a point nobody can touch isn't answered as "nothing there". A frame that doesn't
+/// list the display has no size to check against, and passes.
+pub fn check_point_on_display(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Result<(), String> {
+    match frame.displays.iter().find(|d| d.id == display) {
+        Some(d) if x < 0 || y < 0 || x >= d.width || y >= d.height => Err(format!(
+            "({x}, {y}) is outside display {display}, which is {}x{} pixels: x is 0 to {} and y is 0 to {}",
+            d.width,
+            d.height,
+            d.width - 1,
+            d.height - 1
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn visible(node: &Node) -> bool {
     match node.native.get("flags").and_then(Value::as_array) {
         Some(flags) => flags.iter().any(|f| f == "visible_to_user"),

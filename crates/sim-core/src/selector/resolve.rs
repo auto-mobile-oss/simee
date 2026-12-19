@@ -28,8 +28,8 @@
 //!   no ranking and no promotion. It has no `container`, `index` or `selectionStrategy`, and
 //!   [`Query::legacy`] refuses a query that asks for one, or for `contains` or `regex`.
 //!
-//! Left for later, each with a hook: where inside a node's box a tap lands is [`Resolved::tap_point`]
-//! (#4460); scrolling to an element not yet on screen builds on [`resolve_all`] and this module's
+//! Left for later, with a hook: where inside a node's box a tap lands is [`Resolved::tap_point`]
+//! (#4460, done for Android); scrolling to an element not yet on screen builds on [`resolve_all`] and this module's
 //! `NotFound` (#4461); `sibling` and `selectionStrategy: random` are refused by name.
 //!
 //! Pure, no I/O. Regular expressions are Rust's (`regex`), not JavaScript's: no look-around or
@@ -164,11 +164,18 @@ pub struct Resolved<'a> {
 }
 
 impl Resolved<'_> {
-    /// The pixel a tap on the node hits. One place for #4460, which picks the point inside the
-    /// visible part of the box instead of its middle.
-    pub fn tap_point(&self) -> (i64, i64) {
+    /// The pixel a tap on the node hits. On Android it is the center of the node's visible part,
+    /// off the keyboard and any window over it (`sim_a11y::android_press`, #4460), and an `Err`
+    /// names what covers a node nothing of which shows; elsewhere, the middle of the box. `frame`
+    /// is the one the node was found in.
+    pub fn tap_point(&self, frame: &ObserveFrame) -> Result<(i64, i64), String> {
+        if frame.platform == "android" {
+            return sim_a11y::android_press::press_point(frame, self.window, &self.node.key)
+                .map(|(x, y)| (i64::from(x), i64::from(y)))
+                .map_err(|b| b.reason());
+        }
         let (x, y) = self.bounds.center();
-        (i64::from(x), i64::from(y))
+        Ok((i64::from(x), i64::from(y)))
     }
 }
 

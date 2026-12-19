@@ -259,7 +259,7 @@ give is left out or null, never filled in:
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
-of the node inside its window: `click` and `focus` tap its center, `long_click` holds it 1 s
+of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center and sends nothing; `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
 `clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
@@ -272,8 +272,101 @@ same backend first. `auto` acts through `input` only when the reader couldn't st
 since nothing was sent.
 
 UiAutomation has one connection. While simee's reader holds it (after a native `observe` or
-`watch`, until `observe_stop`), the system kills a dump, and the stock path answers `busy` saying
-so; it doesn't stop the reader, which a watch may be using.
+`watch`, until `observe_stop`), the system kills a dump. So simee's own callers share it (#2114):
+`a11y_tree`, `a11y_element`, `a11y_audit` and `biometric {action: "enroll"}` read the screen
+through the reader (one observe frame as the dump's tree, `source: "uiautomation"`, keeping the
+nodes AutoMobile keeps: [The tree read through the reader](#the-tree-read-through-the-reader)), and
+the stock path, whose frames and keys are uiautomator's, hands the connection
+over: `observe`, `act` and `system_alert` with `backend: "stock"` stop the reader, run the dump
+(and `act`'s input), and start the reader again. A watch feed in the same process (`simee serve`, `simee mcp`) waits out
+the hand-off and answers its next poll with `reset: true` and the restarted reader's frame, then
+streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
+the reader's restart, about 1 to 2 s on top of the dump.
+
+### The tree read through the reader
+
+Owner decision (#2114): the tree read through the reader keeps what AutoMobile's CtrlProxy keeps,
+so it isn't the dump's. The rules are AutoMobile's `extractFromAllWindows`
+(`ondevice/android/control-proxy/src/main/kotlin/dev/jasonpearson/automobile/ctrlproxy/ViewHierarchyExtractor.kt`
+and `OcclusionCalculator.kt`, with `HierarchyController.kt`'s defaults: no text filter, occlusion on,
+`disableAllFiltering` off), applied by `sim_a11y::automobile` to the frame's nodes, in this order:
+
+1. Windows: every window on the display that has a root (status bar, navigation bar, keyboard and
+   overlays too, not just the active one a dump reads); on display 0, while one of its windows is
+   focused or active, the keyboard and SystemUI windows of other displays as well.
+2. Per window, extraction (`extractNodeInfo`): a node wholly outside the display's real size goes
+   with its subtree; a zero-area node goes unless a child stays; a node with no children goes unless
+   it meets AutoMobile's criteria (`meetsFilterCriteria`): a non-blank text, description, resource
+   id, unique id, state description, error, hint, tooltip or pane title; one of the flags
+   `clickable`, `scrollable`, `focusable`, `focused`, `checkable`, `checked`, `selected`,
+   `long_clickable`; or `heading`, a live region, collection, collection item or range info, an
+   input type AutoMobile names, an action it names other than the baseline four (`select`,
+   `clear_selection`, `accessibility_focus`, `clear_accessibility_focus`), `accessibility_focused`,
+   or extras (the `extras` flag). Only the first 256 children of a node are read. Nothing is dropped
+   for `visible_to_user` (AutoMobile calls it unreliable) or for not being important for
+   accessibility (it reads with `flagIncludeNotImportantViews`, as the reader does).
+3. Per window, wrapper pruning (`optimizeWindowRoot`): a node that meets no criterion and isn't
+   clickable, focusable, selected or long-clickable gives way to its children, and goes when it has
+   none. The window root stays from API 30 (`BaselineWrapperPruning.kt`); below API 30 it is pruned
+   like any node and the baseline actions and a node's extras count as criteria.
+4. Across windows, occlusion (with two or more windows left): nodes are ordered by window layer,
+   then pre-order index; a node other than a window root goes, with its subtree, when the nodes
+   after it in other windows, each clipped to its window's bounds, cover 95% or more of it. A
+   keyboard window never covers another window's nodes; nodes of one window never cover each other.
+5. The window roots go under the `application` root bottom window first (layer, then id); the root's
+   `package` is AutoMobile's primary window's (`pickPrimaryAppWindowId`: the focused application
+   window, or with the keyboard focused the active or topmost one; else the active window).
+
+One read visits at most 10 000 nodes, none deeper than 100 below its window root, and at most 256
+children of a node (`HierarchySnapshotOptions`' defaults and `MAX_CHILDREN`). The node budget is
+shared across the windows in the order the framework lists them, each window not yet read keeping
+`10000 / (2 x slots)` nodes for itself (`HierarchySnapshotBudget`, with AutoMobile's extra slot for
+the active window's fallback read). A read that stopped short says why in the root's
+`native.truncation` (`max_children`, `max_depth`, `max_nodes`).
+
+Each window root's `native` says its window's `window_kind` (`app`, `keyboard`, `system`, `alert`,
+`status_bar`, `overlay`) and, when the root has none, carries its window's app as `package`, also
+when pruning below API 30 put the window's nodes under one bare wrapper or let the root give way to
+its child.
+
+simee's own rules, past AutoMobile's:
+
+- Each window's tree is clipped to its window's bounds after occlusion: a box becomes its part
+  inside the window, and a node wholly outside goes unless a child stays (the window root always
+  stays). AutoMobile doesn't clip. Gboard's window root overstates its window (on API 36 it spans
+  y 48 to 1280 for a keyboard window at y 674 to 1280), and unclipped it would answer
+  `a11y_element` for nearly every pixel of the app under it.
+- `a11y_element` answers with the topmost window at the pixel (the last root child whose clipped box
+  holds it), so the keyboard answers only over the keys.
+- `a11y_audit` leaves the keyboard's window out, as AutoMobile's audit leaves out input-method nodes
+  (`WcagAudit.ts`, `isInputMethodElement`); `include_keyboard: true` audits it too. The status bar
+  and navigation bar are audited, as AutoMobile audits them, so a server-read audit can find more
+  than a dump's, which reads only the active window.
+- `biometric enroll` reads Settings' windows when it has one on screen, else every window but the
+  keyboard's, so a keyboard key or a status bar text isn't taken for Settings' button (AutoMobile's
+  lookups prefer the active window first, and leave keyboard keys out of a text match).
+- A UI server another simee build started (another source version) isn't read: an older one sends
+  no `extras` flag, so nodes kept only for their extras would go without a word. The read is
+  refused and names `observe_stop`; the next `observe` starts the current server.
+
+What simee's reader can't give AutoMobile's rules: a node's `containerTitle` (API 34) isn't read, a
+node's extras are one flag (so below API 30 an all-false androidx bitmask doesn't keep a node as it
+would there), and inverted bounds read as zero-area rather than off-screen. Where the port differs
+otherwise:
+
+- The primary window counts an `alert` window as an application window. The reader turns a
+  `TYPE_SYSTEM` window holding `android:id/button1` or `alertTitle` into `alert`, so a focused or
+  topmost system dialog of that shape becomes the primary window, where AutoMobile answers no
+  primary window and takes the active window.
+- The root's `package` falls back only to windows whose tree survived extraction. AutoMobile takes
+  the primary or active window's root package even when its processed tree is empty, and then
+  recovers the active window's tree through `rootInActiveWindow`, which simee doesn't read.
+- The other displays' keyboard and SystemUI windows join display 0 on every API level. Below API 30
+  AutoMobile reads `service.windows`, the default display only.
+
+On Settings' home screen on API 36 this keeps about as many nodes as AutoMobile's capture and more
+than a dump, which leaves out the system windows and lists only the views important for
+accessibility.
 
 ## The envelope
 
@@ -439,7 +532,7 @@ both. Android's `backend: stock` (`uiautomator dump`) carries no node extras, so
 
 | `native` field | From |
 | --- | --- |
-| `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key` |
+| `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key`, `extras` (the node has extras AutoMobile counts: not androidx's `SPANS_` keys, not its compat boolean bitmask at `0`) |
 | `text` | `getText()` |
 | `links` | the links in the text (#2431): one `{start, end, text, url}` per `ClickableSpan` of `getText()`, `start` and `end` in UTF-16 units of `text`, `url` a `URLSpan`'s (left out for another span) |
 | `web_role` | web content's role as Chromium (Chrome and the WebView) names it in the node's extras (`AccessibilityNodeInfo.chromeRole`: `rootWebArea`, `paragraph`, `link`, `staticText`...), #2431 |
