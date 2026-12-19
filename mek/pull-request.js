@@ -7,7 +7,7 @@
 // machine read the files from mek's git mirror of simee: the plan, repo-rules and lock-rules. `test`
 // runs on the owner's Mac through mek's runner (tinkworks/mek#231, docs/runners.md there): a shadow of
 // ci.yml's `lint-test`, compared with it while both run, that nothing waits for.
-const { rust } = await plan({
+const { rust, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -38,6 +38,43 @@ const { rust } = await plan({
   reach: true,
 });
 
+// .config/macos-tests.txt's crates but simee-whep-tests, whose browser tests are a step of their own in
+// lint-test. Of them, the ones this change reaches (one-unit, through plan's `reach`).
+const MAC_CRATES = [
+  "simee",
+  "simee-android",
+  "simee-api",
+  "simee-api-camera",
+  "simee-api-core",
+  "simee-api-stream",
+  "simee-api-tooling",
+  "simee-apple-tooling",
+  "simee-audio",
+  "simee-body",
+  "simee-bundle",
+  "simee-camera",
+  "simee-core",
+  "simee-coresim",
+  "simee-emu",
+  "simee-emu-avd",
+  "simee-emu-container",
+  "simee-emu-gfxstream",
+  "simee-emu-hvf",
+  "simee-emu-sdk",
+  "simee-emu-sparse",
+  "simee-emu-vmm",
+  "simee-encode",
+  "simee-host",
+  "simee-hostclock",
+  "simee-mcp",
+  "simee-netshape",
+  "simee-plan",
+  "simee-prefs-links",
+  "simee-recording",
+  "simee-rtc",
+];
+const onMac = MAC_CRATES.filter((name) => reach.crates.includes(name));
+
 await Promise.all([
   repoRules(),
   // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
@@ -46,47 +83,15 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
-  // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network: the crates of
-  // .config/macos-tests.txt but simee-whep-tests (its own step there), on the `ci` profile. Every test
-  // of them, as main's runs; the PR filter (ci-scope.py mac-filter) is a script mek doesn't run.
-  // Not here yet: lint-test's MediaMTX binary (scripts/mediamtx-fetch.sh, SIMEE_REQUIRE_MEDIAMTX), so
-  // simee-rtc's MediaMTX tests skip on the Mac's job.
+  // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network, on the `ci`
+  // profile: the crates of .config/macos-tests.txt (MAC_CRATES) that the change reaches. Every test of
+  // each, as main's runs; ci.yml's PR filter within a crate (ci-scope.py mac-filter) is a script mek
+  // doesn't run. Not here yet: lint-test's MediaMTX binary (scripts/mediamtx-fetch.sh,
+  // SIMEE_REQUIRE_MEDIAMTX), so simee-rtc's MediaMTX tests skip on the Mac's job.
   test({
-    when: rust,
+    when: rust && onMac.length > 0,
     on: "mac",
     profile: "ci",
-    packages: [
-      "simee",
-      "simee-android",
-      "simee-api",
-      "simee-api-camera",
-      "simee-api-core",
-      "simee-api-stream",
-      "simee-api-tooling",
-      "simee-apple-tooling",
-      "simee-audio",
-      "simee-body",
-      "simee-bundle",
-      "simee-camera",
-      "simee-core",
-      "simee-coresim",
-      "simee-emu",
-      "simee-emu-avd",
-      "simee-emu-container",
-      "simee-emu-gfxstream",
-      "simee-emu-hvf",
-      "simee-emu-sdk",
-      "simee-emu-sparse",
-      "simee-emu-vmm",
-      "simee-encode",
-      "simee-host",
-      "simee-hostclock",
-      "simee-mcp",
-      "simee-netshape",
-      "simee-plan",
-      "simee-prefs-links",
-      "simee-recording",
-      "simee-rtc",
-    ],
+    packages: onMac,
   }),
 ]);
