@@ -34,6 +34,8 @@ check "the workflow pins the same SHA-256" "$(is test "$(wf QEMU_SHA256)" = "$sh
 check "soft-host.sh pins the same version" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_VERSION)" = "$version")"
 check "soft-host.sh pins the same SHA-256" "$(is test "$(pin "$here/bench/soft-host.sh" QEMU_SHA256)" = "$sha")"
 
+check "qemu-pin.txt pins the same QEMU version" "$(is test "$(sed -n 's/^qemu=//p' "$root/crates/emu-sdk/qemu-pin.txt" | head -1)" = "$version")"
+
 # 2. Stub tools so the dependency check passes on any host; a download then reaches the pin check.
 mkdir -p "$work/bin" "$work/web" "$work/cache"
 for t in cc make ninja python3 pkg-config patch tar xz; do
@@ -56,6 +58,17 @@ for t in bash sed cat cut head tr mkdir mktemp rm mv basename dirname nproc curl
 done
 out=$(PATH="$work/nobin" QEMU_BASE_URL="file://$work/nowhere" "$(command -v bash)" "$here/qemu-build.sh" --dest "$work/cache" 2>&1)
 check "a missing ninja is named" "$(is grep -q 'missing: ninja' <<<"$out")"
+
+# 3b. qemu-deps.sh names every missing dependency and prints the apt line for exactly those (#4388).
+out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" 2>&1)
+rc=$?
+check "qemu-deps.sh: missing dependencies are exit 1" "$(is test "$rc" -eq 1)"
+check "...it names the missing tool and library" "$(is grep -q 'missing: .*ninja.*flex.*bison' <<<"$out")"
+out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" --apt 2>&1)
+check "...--apt prints one apt-get line with ninja-build, flex and bison" "$(is grep -Eq '^apt-get install -y .*ninja-build.*flex.*bison' <<<"$out")"
+check "...and doesn't list what is present" "$(is test -z "$(grep -E 'build-essential|xz-utils' <<<"$out")")"
+"$here/qemu-deps.sh" --bogus >/dev/null 2>&1
+check "qemu-deps.sh: an unknown argument is exit 2" "$(is test $? -eq 2)"
 
 # 4. Arguments.
 out=$("$here/qemu-build.sh" --only no-such-patch --dest "$work/cache" 2>&1)

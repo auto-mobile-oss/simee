@@ -12,7 +12,7 @@ use emu_vmm::soft::Accel;
 use crate::{args, console, display_server, instance};
 
 /// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh)) or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config flex bison python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev xz-utils; no prebuilt one is published yet, #4397) or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// `-accel-check` in software mode: usable when a new enough QEMU is there, with what runs the
 /// guest, as stock prints its accelerator.
@@ -238,7 +238,16 @@ mod tests {
 
     #[test]
     fn a_missing_qemu_names_the_build_script_and_the_docs() {
-        for want in ["11.1 or newer", "scripts/qemu-build.sh", "EMU_QEMU", "docs/install.md"] {
+        for want in [
+            "11.1 or newer",
+            "scripts/qemu-build.sh",
+            "scripts/qemu-deps.sh",
+            "apt-get install -y",
+            "ninja-build",
+            "libslirp-dev",
+            "EMU_QEMU",
+            "docs/install.md",
+        ] {
             assert!(NEED_QEMU.contains(want), "{want} missing from: {NEED_QEMU}");
         }
         assert!(!NEED_QEMU.contains("install it"), "distro packages are older than 11.1");

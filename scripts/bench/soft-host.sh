@@ -174,6 +174,15 @@ cpu_window() {
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BENCH_OUT" "$cache"
 bench_refuse_protected_port "$port"
+# The boot phase needs QEMU: find out before the build rounds (about 25 minutes) whether it can be
+# had, not after (#4388). SIMEE_QEMU_DEPS names the checker (the tests of this script replace it).
+if [ "$skip_boot" = 0 ] && { [ -z "$qemu" ] || [ ! -x "$qemu" ]; }; then
+  if [ "$build_qemu" = 1 ]; then
+    "${SIMEE_QEMU_DEPS:-$BENCH_DIR/../qemu-deps.sh}" || bench_die "cannot build QEMU here (the line above installs what is missing); nothing was run. --skip-boot measures the build alone"
+  else
+    bench_die "no QEMU 11.1 or newer: give --qemu or EMU_QEMU, or --build-qemu (scripts/qemu-build.sh builds one); --skip-boot measures the build alone"
+  fi
+fi
 bench_start soft-host
 "$BENCH_DIR/host-profile.sh" >"$BENCH_OUT/soft-host-$stamp.profile.json" || bench_log "host-profile.sh failed"
 mkdir -p "$BENCH_WORK/bin"
@@ -249,13 +258,17 @@ build_qemu_now() {
 }
 
 boot_ok=1
+qemu_bad=0 # QEMU was needed and could not be had: the run exits 2 after writing what it measured
 if [ "$skip_boot" = 1 ]; then
   boot_ok=0
 else
   if [ -z "$qemu" ] || [ ! -x "$qemu" ]; then
     if [ "$build_qemu" = 1 ]; then
       soft_gate
-      build_qemu_now || boot_ok=0
+      build_qemu_now || {
+        boot_ok=0
+        qemu_bad=1
+      }
     else
       note "no QEMU 11.1 or newer (--qemu, EMU_QEMU, or --build-qemu): the boot phase did not run"
       boot_ok=0
@@ -268,6 +281,7 @@ else
       *)
         note "$qemu is QEMU ${qver:-of unknown version}; software mode needs 11.1 or newer: the boot phase did not run"
         boot_ok=0
+        qemu_bad=1
         ;;
     esac
   fi
@@ -406,3 +420,7 @@ bench_sample emu "steal over the whole run, % of CPU time" "$(steal_pct "$run_st
 summary="Image $image, $memory MB guest, 4 vCPUs, QEMU ${qver:-none}, -accel off. Host profile: soft-host-$stamp.profile.json."
 [ ${#NOTES[@]} -gt 0 ] && summary="$summary Not measured or changed: $(printf '%s; ' "${NOTES[@]}")"
 bench_finish emu "$summary"
+if [ "$qemu_bad" = 1 ]; then
+  bench_log "FAILED: QEMU was not available, so no boot was measured (exit 2; --skip-boot asks for the build alone)"
+  exit 2
+fi

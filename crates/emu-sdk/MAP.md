@@ -13,6 +13,7 @@ Java-free provisioning: repository manifests, verified downloads, the on-demand 
 - `local.rs` (an installed package's revision and who installed it)
 - `manifest.rs` (Google's SDK repository manifests (`repository2-3.xml`, `sys-img2-3.xml`, `addons_list-5.xml`): each package's path, revision, channel and archives)
 - `pinned.rs` (one file pinned by size and SHA-256 fetched with the resumable download and moved into place only once verified (`Sdk::fetch_pinned`), and the size-then-hash check `tracing.rs` shares; a speech model's files for `audio_transcribe`, #2952)
+- `qemu.rs` (the prebuilt, patched `qemu-system-x86_64` for software mode (#4397): `qemu-pin.txt` names a release, a base URL and per host an archive pinned by size and SHA-256; `Sdk::install_qemu` fetches through the verified download, unpacks into `simee/qemu/<release>`, and answers `UNAVAILABLE` (naming `scripts/qemu-build.sh`) while the pin publishes nothing)
 - `renderer.rs` (the host renderer (gfxstream) fetched on demand from the `emulator` package: only `lib64`, into `<sdk>/simee/renderer/<revision>`)
 - `stage.rs` (stage, then apply: `staged/` with `staged.json`, one rollback copy per package in `simee/previous/` kept until the next apply or 7 days, `rollback`, `prune` (also of interrupted runs' leftovers), `history.jsonl`, a per-package `File::lock` held across stage and apply). No hypervisor crate: `sim-api` can link it.
 - `testing.rs` (helpers for tests here and in crates that provision (feature `testing`): stored zips, tool presence checks)

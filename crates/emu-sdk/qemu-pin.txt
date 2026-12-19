@@ -1,0 +1,16 @@
+# The prebuilt, patched QEMU that software mode runs the guest's CPU in (#4397): what
+# `scripts/qemu-build.sh` builds, published as one archive per host and pinned by size and SHA-256.
+# crates/emu-sdk/src/qemu.rs reads this file; a new release edits it and nothing else.
+#
+# Nothing is published yet: where the archives are hosted and who builds them is the owner's call
+# (#4397), so `base` and `asset` are empty and a fetch says so. Until then, build with
+# scripts/qemu-build.sh (scripts/qemu-deps.sh checks the host first).
+#
+# release: the tag the archives are published under (letters, digits, `.`, `_`, `-`).
+# qemu: the upstream QEMU version inside (the one scripts/qemu-build.sh pins).
+# base: the URL the archives are served from, ending in `/`.
+# asset: `<host> <file> <size> <sha256>`, one per host (linux-x86_64, linux-arm64). Each archive
+#   is a .tar.gz holding `bin/qemu-system-x86_64`, as scripts/qemu-build.sh installs it.
+release=unpublished
+qemu=11.1.3
+base=

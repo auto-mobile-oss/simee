@@ -179,7 +179,10 @@ no `/dev/kvm` and no GPU works, only slowly (below). arm64 AVDs are refused in s
 `emu -provision` picks `x86_64` on its own there. This needs **QEMU 11.1 or newer** as
 `qemu-system-x86_64`. Distro packages are older (Ubuntu 24.04 ships 8.2, and 6.2 panics this
 guest), so build one with the script in the simee source tree: it downloads the pinned release
-(SHA-256 checked), applies simee's patches and prints the binary's path.
+(SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
+checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
+missing; `scripts/bench/cloud-host.sh` runs it before its build rounds and exits 2, not 0, when QEMU
+can't be had. There is no prebuilt QEMU to download yet (#4397); `emu -accel-check` says how to build one.
 
 This is the whole path on a fresh Ubuntu 24.04 x86_64 host (4 vCPUs, 4 GB of RAM, no `/dev/kvm`),
 as run on 2026-12-15 in a clean Ubuntu 24.04 chroot on a 4-vCPU VM (a different machine from the

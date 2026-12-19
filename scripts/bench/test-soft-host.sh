@@ -72,4 +72,33 @@ check "cloud-host.sh: a bad --kind or an unknown option is refused, exit 2" "$(
   [ "$a" = 2 ] && [ "$b" = 2 ] && echo ok
 )"
 check "cloud-host.sh --plan writes nothing" "$(if [ ! -e "$work/cloud" ]; then echo ok; fi)"
+
+# QEMU is checked before any build round (#4388): a checker that fails stops soft-host.sh and
+# cloud-host.sh with exit 2 and nothing written; no QEMU at all and no --build-qemu does too;
+# --skip-boot and a given --qemu don't need it.
+printf '#!/bin/sh\necho "qemu-deps: missing: ninja" >&2\nexit 1\n' >"$work/deps-fail"
+printf '#!/bin/sh\nexit 0\n' >"$work/deps-ok"
+chmod +x "$work/deps-fail" "$work/deps-ok"
+soft() { # exit code of soft-host.sh with the given checker and options; the build and boot are --skip-build'ed
+  local deps=$1
+  shift
+  env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/empty-cache" SIMEE_QEMU_DEPS="$deps" "$here/soft-host.sh" --emu /bin/true --simee /bin/true \
+    --skip-build --out "$work/q" --port 5720 "$@" >"$work/soft.out" 2>&1
+  echo $?
+}
+check "soft-host.sh --build-qemu: missing build dependencies stop it, exit 2" "$(
+  [ "$(soft "$work/deps-fail" --build-qemu)" = 2 ] && grep -q 'qemu-deps: missing: ninja' "$work/soft.out" && echo ok
+)"
+check "...before anything is measured or written" "$(if [ ! -e "$work/q" ] || [ -z "$(ls "$work/q")" ]; then echo ok; fi)"
+check "soft-host.sh with no QEMU and no --build-qemu is exit 2 and says how to get one" "$(
+  [ "$(soft "$work/deps-ok")" = 2 ] && grep -q 'give --qemu or EMU_QEMU, or --build-qemu' "$work/soft.out" && echo ok
+)"
+check "cloud-host.sh: missing build dependencies are exit 2 before any run directory exists" "$(
+  env -u EMU_QEMU SIMEE_QEMU_DEPS="$work/deps-fail" "$here/cloud-host.sh" --out "$work/cloud2" >"$work/cloud.out" 2>&1
+  rc=$?
+  [ "$rc" = 2 ] && grep -q 'QEMU cannot be built here' "$work/cloud.out" && [ ! -e "$work/cloud2" ] && echo ok
+)"
+check "cloud-host.sh --skip-boot does not ask for QEMU's dependencies" "$(
+  env -u EMU_QEMU SIMEE_QEMU_DEPS="$work/deps-fail" "$here/cloud-host.sh" --skip-boot --plan --out "$work/cloud3" >/dev/null 2>&1 && echo ok
+)"
 [ "$fails" = 0 ] || exit 1
