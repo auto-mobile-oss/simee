@@ -55,6 +55,6 @@ await Promise.all([
   }),
   formats[0],
   formats[1],
-  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 4). Not for merge.
+  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 5). Not for merge.
   lint({ when: rust }),
 ]);
