@@ -310,6 +310,7 @@ class Gen:
         p = self.p(name)
         g = self.ov["global"]
         f = list(g["cflags"]) + list(g.get(self.host.os, {}).get("cflags", []))
+        f += os.environ.get("HOST_ART_CFLAGS", "").split()  # experiments: -DART_HEAP_WINDOW=1 on Linux
         f += [x for x in (p.get("cflags") or []) if x not in self.ov.get("bad_flags", [])]
         if src.endswith((".cc", ".cpp")):
             f += list(g["cppflags"])
