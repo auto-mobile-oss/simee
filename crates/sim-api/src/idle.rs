@@ -38,7 +38,9 @@ pub const STOCK_POLL: Duration = Duration::from_millis(50);
 /// whether it answers with the still screen (`screenshot`, default false). The same on both
 /// platforms.
 pub(crate) fn options(p: &Value) -> Result<(Duration, Duration, bool), String> {
-    let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(300), opt_u64(p, "timeout_ms").unwrap_or(10_000));
+    // `criterion: jank` holds for 60 ms unless told otherwise, not the frames default of 300.
+    let default_quiet = if Criterion::parse(p)? == Criterion::Jank { JANK_HOLD.as_millis() as u64 } else { 300 };
+    let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(default_quiet), opt_u64(p, "timeout_ms").unwrap_or(10_000));
     if timeout_ms < quiet_ms {
         return Err(format!(
             "timeout_ms ({timeout_ms}) is shorter than quiet_ms ({quiet_ms}): the screen can't be still for the quiet period within it"
@@ -76,23 +78,16 @@ pub const JANK_HOLD: Duration = Duration::from_millis(60);
 /// `after_input` doesn't apply. Stock only: nothing else reports jank, so `backend: native` is refused
 /// and `auto` runs stock.
 pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    if str_param(p, "backend") == Some("native") {
-        return Err("wait_idle criterion jank reads the app's `dumpsys gfxinfo`, which only the stock path has (backend: stock or auto;              the native side is #4556)"
+    if sim_core::backend::Requested::parse(str_param(p, "backend"))? == sim_core::backend::Requested::Native {
+        return Err("wait_idle criterion jank reads the app's `dumpsys gfxinfo`, which only the stock path has (backend: stock or auto; the native side is #4556)"
             .to_owned());
     }
-    let hold = Duration::from_millis(opt_u64(p, "quiet_ms").unwrap_or(JANK_HOLD.as_millis() as u64));
-    let timeout = Duration::from_millis(opt_u64(p, "timeout_ms").unwrap_or(10_000));
-    if timeout < hold {
-        return Err(format!(
-            "timeout_ms ({}) is shorter than quiet_ms ({}): it can't be calm for the hold within it",
-            timeout.as_millis(),
-            hold.as_millis()
-        ));
-    }
+    let (hold, timeout, _) = options(p)?;
     let (adb, package) = stock_check(android, d, p)?;
-    adb.reset_frame_stats(&package)?;
+    adb.reset_frame_stats(&package, timeout)?;
     let mut criterion = sim_core::frames::JankCriterion::default();
-    let read = || Ok(adb.frame_stats_if_any(&package)?.map(|s| criterion.calm(&s)));
+    // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.
+    let read = |left: Duration| Ok(adb.frame_stats_if_any(&package, left)?.map(|s| criterion.calm(&s)));
     let calm = sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)?;
     Ok(json!({
         "waited_ms": calm.waited.as_millis() as u64,
@@ -254,6 +249,16 @@ mod tests {
         assert_eq!(Criterion::parse(&json!({"criterion": "frames"})), Ok(Criterion::Frames));
         assert_eq!(Criterion::parse(&json!({"criterion": "jank"})), Ok(Criterion::Jank));
         assert!(Criterion::parse(&json!({"criterion": "calm"})).expect_err("refused").contains("frames or jank"));
+    }
+
+    #[test]
+    fn jank_holds_60_ms_by_default_so_a_short_timeout_is_not_refused() {
+        let jank = |v: Value| options(&v);
+        assert!(options(&json!({"timeout_ms": 100})).is_err(), "frames: 100 < 300");
+        let (hold, timeout, _) = jank(json!({"criterion": "jank", "timeout_ms": 100})).expect("100 >= 60");
+        assert_eq!((hold, timeout), (JANK_HOLD, Duration::from_millis(100)));
+        assert!(jank(json!({"criterion": "jank", "timeout_ms": 59})).expect_err("under the hold").contains("shorter than quiet_ms (60)"));
+        assert!(jank(json!({"criterion": "jank", "quiet_ms": 200, "timeout_ms": 100})).is_err());
     }
 
     #[test]

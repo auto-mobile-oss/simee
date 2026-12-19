@@ -48,7 +48,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   `contentDescription` reads the content description (on iOS, the label).
 - **Keys that change the comparison**, beside the selector or inside it: `exactText: true` (equal
   text only, no contains; for `text`, not for the variants of `textAny`, which keep the contains
-  step, as AutoMobile's `tapOn` does), `match: exact|contains|regex` (which wins over `exactText`),
+  step, as AutoMobile's `tapOn` does); `exactText` with no `text` (a lone `contentDescription` or `elementId`) is refused, `match: exact|contains|regex` (which wins over `exactText`),
   `caseSensitive: true`. `match: regex` is
   Rust's `regex` syntax (no look-around or back-references), case-insensitive unless `caseSensitive`;
   a bad expression fails the step with the reason.

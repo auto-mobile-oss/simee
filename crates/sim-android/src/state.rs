@@ -177,18 +177,22 @@ impl Adb {
     }
 
     /// `package`'s frame report as `wait_idle`'s jank criterion reads it (#4477): `None` while it
-    /// has none (not running, not drawn yet). One `dumpsys gfxinfo` shell.
-    pub fn frame_stats_if_any(&self, package: &str) -> Result<Option<sim_trace::frames::AppFrameStats>, String> {
+    /// has none (not running, not drawn yet). One `dumpsys gfxinfo` shell, given at most `limit`.
+    pub fn frame_stats_if_any(
+        &self,
+        package: &str,
+        limit: std::time::Duration,
+    ) -> Result<Option<sim_trace::frames::AppFrameStats>, String> {
         let package = package_name(package)?;
-        let out = self.shell(&format!("dumpsys gfxinfo {package}"), self.deadlines.query)?;
+        let out = self.shell(&format!("dumpsys gfxinfo {package}"), limit.min(self.deadlines.query))?;
         Ok(sim_trace::frames::AppFrameStats::parse_gfxinfo(package, &out))
     }
 
     /// Zeroes `package`'s frame stats (`dumpsys gfxinfo <package> reset`), so the next report
     /// holds only what the app draws from now.
-    pub fn reset_frame_stats(&self, package: &str) -> Result<(), String> {
+    pub fn reset_frame_stats(&self, package: &str, limit: std::time::Duration) -> Result<(), String> {
         let package = package_name(package)?;
-        self.shell(&format!("dumpsys gfxinfo {package} reset"), self.deadlines.query).map(|_| ())
+        self.shell(&format!("dumpsys gfxinfo {package} reset"), limit.min(self.deadlines.query)).map(|_| ())
     }
 
     /// The package of the resumed activity in front: one `dumpsys activity activities` shell.
@@ -507,13 +511,14 @@ esac
 
     #[test]
     fn the_jank_criterion_reads_a_report_if_there_is_one_and_resets_on_ask() {
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
         let f = fixture("gfxjank", 36, true);
         let adb = f.adb();
-        let s = adb.frame_stats_if_any("com.example.app").expect("reads").expect("a report");
+        let s = adb.frame_stats_if_any("com.example.app", LIMIT).expect("reads").expect("a report");
         assert_eq!(s.total_frames, 120);
-        assert_eq!(adb.frame_stats_if_any("com.example.gone"), Ok(None), "no report is not an error");
-        adb.reset_frame_stats("com.example.app").expect("reset");
-        assert!(adb.reset_frame_stats("a;reboot").is_err() && adb.frame_stats_if_any("a;reboot").is_err());
+        assert_eq!(adb.frame_stats_if_any("com.example.gone", LIMIT), Ok(None), "no report is not an error");
+        adb.reset_frame_stats("com.example.app", LIMIT).expect("reset");
+        assert!(adb.reset_frame_stats("a;reboot", LIMIT).is_err() && adb.frame_stats_if_any("a;reboot", LIMIT).is_err());
         assert_eq!(
             f.shells(),
             ["dumpsys gfxinfo com.example.app", "dumpsys gfxinfo com.example.gone", "dumpsys gfxinfo com.example.app reset"]

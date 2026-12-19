@@ -961,6 +961,18 @@ mod tests {
     }
 
     #[test]
+    fn a_real_api_36_capture_is_calm_when_it_repeats_and_not_when_a_deadline_is_missed() {
+        let out = include_str!("../testdata/gfxinfo-settings-api36.txt");
+        let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a capture");
+        assert!(s.total_frames >= CALM_MIN_FRAMES);
+        let mut c = JankCriterion::default();
+        assert!(c.calm(&s), "5/17/18 ms percentiles");
+        assert!(c.calm(&s), "the same capture again has no new counts");
+        let late = AppFrameStats { deadline_missed: s.deadline_missed + 1, ..s };
+        assert!(!c.calm(&late));
+    }
+
+    #[test]
     fn an_app_with_no_frames_since_a_reset_is_calm() {
         let out = include_str!("../testdata/gfxinfo-empty.txt");
         let s = AppFrameStats::parse_gfxinfo("com.android.settings", out).expect("a summary");

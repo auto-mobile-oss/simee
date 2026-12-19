@@ -289,7 +289,7 @@ pub struct Calm {
 }
 
 /// `wait_idle`'s jank criterion (#4477): polls `read` every `every` and returns once it has said
-/// calm for `hold` running, or fails at `timeout`. `read` answers whether the app's frame report
+/// calm for `hold` running, or fails at `timeout`. `read` is told how much of the wait is left, and answers whether the app's frame report
 /// is calm ([`crate::frames::JankCriterion`]); `None` is no report yet (not drawn), which is not
 /// calm. `stop` says why to end early (canceled). The poll interval is a floor: each read is an
 /// adb shell and takes as long as it takes.
@@ -302,7 +302,7 @@ pub fn wait_calm<R, S>(
     timeout: Duration,
 ) -> Result<Calm, String>
 where
-    R: FnMut() -> Result<Option<bool>, String>,
+    R: FnMut(Duration) -> Result<Option<bool>, String>,
     S: FnMut() -> Option<String>,
 {
     let start = clock.now();
@@ -311,7 +311,9 @@ where
         if let Some(why) = stop() {
             return Err(why);
         }
-        let seen = read()?;
+        // What is left of the wait, at least 1 ms: the most one read may take.
+        let left = timeout.saturating_sub(clock.now().saturating_duration_since(start)).max(Duration::from_millis(1));
+        let seen = read(left)?;
         polls += 1;
         let now = clock.now();
         reported |= seen.is_some();
@@ -727,7 +729,7 @@ mod tests {
     fn calm_after(script: &[Option<bool>], hold: u64, timeout: u64) -> Result<Calm, String> {
         let mut clock = Ticking { now: Instant::now() };
         let mut reads = script.iter().copied().chain(std::iter::repeat(script[script.len() - 1]));
-        wait_calm(|| Ok(reads.next().expect("endless")), || None, &mut clock, ms(17), ms(hold), ms(timeout))
+        wait_calm(|_| Ok(reads.next().expect("endless")), || None, &mut clock, ms(17), ms(hold), ms(timeout))
     }
 
     #[test]
@@ -753,11 +755,29 @@ mod tests {
     }
 
     #[test]
+    fn each_read_is_given_only_what_is_left_of_the_wait() {
+        let mut clock = Ticking { now: Instant::now() };
+        let mut lefts = Vec::new();
+        let _ = wait_calm(
+            |left| {
+                lefts.push(left);
+                Ok(Some(false))
+            },
+            || None,
+            &mut clock,
+            ms(17),
+            ms(60),
+            ms(40),
+        );
+        assert_eq!(lefts, [ms(40), ms(23), ms(6)]);
+    }
+
+    #[test]
     fn a_calm_wait_stops_when_told_and_reports_read_errors() {
         let mut clock = Ticking { now: Instant::now() };
-        let e = wait_calm(|| Ok(Some(false)), || Some("canceled".to_owned()), &mut clock, ms(17), ms(60), ms(1000));
+        let e = wait_calm(|_| Ok(Some(false)), || Some("canceled".to_owned()), &mut clock, ms(17), ms(60), ms(1000));
         assert_eq!(e, Err("canceled".to_owned()));
-        let e = wait_calm(|| Err("adb gone".to_owned()), || None, &mut clock, ms(17), ms(60), ms(1000));
+        let e = wait_calm(|_| Err("adb gone".to_owned()), || None, &mut clock, ms(17), ms(60), ms(1000));
         assert_eq!(e, Err("adb gone".to_owned()));
     }
 }
