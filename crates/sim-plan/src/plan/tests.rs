@@ -180,10 +180,39 @@ fn text_buttons_links_and_gestures() {
     assert_eq!(m[0].calls[1].args["usage"], 0x28);
     assert_eq!(m[1].calls[0].args["button"], "volume-up");
     assert!(
-        matches!(&m[5].calls[0].resolve, Some(Resolve::Gesture { direction, look_for: Some(_), max_swipes: 10, .. }) if direction == "up")
+        matches!(&m[5].calls[0].resolve, Some(Resolve::Gesture { direction, look_for: Some(_), max_swipes: None, .. }) if direction == "up")
     );
     assert_eq!(m[7].calls[0].args, json!({"direction": "in", "scale": 0.3, "duration_ms": 400}).as_object().unwrap().clone());
     assert_eq!(m[8].ignored, vec!["wcagLevel".to_string()]);
+}
+
+fn gesture_of(step: &MappedStep) -> &Resolve {
+    step.calls[0].resolve.as_ref().expect("a gesture resolves")
+}
+
+#[test]
+fn look_for_limits_are_read_out_of_the_selector() {
+    let m = mapped(
+        "  - tool: swipeOn\n    direction: up\n    maxSwipes: 4\n    lookFor:\n      text: Privacy\n      maxTime: 9000\n      maxUnchangedSwipes: 3\n  - tool: scroll\n    direction: down\n    maxSwipes: 4\n    lookFor:\n      text: x\n      maxSwipes: 7\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      elementId: a\n",
+    );
+    let Resolve::Gesture { look_for, max_swipes, max_time_ms, max_unchanged, .. } = gesture_of(&m[0]) else { panic!("a gesture") };
+    assert_eq!(look_for.as_ref().expect("lookFor"), json!({"text": "Privacy"}).as_object().unwrap());
+    assert_eq!((*max_swipes, *max_time_ms, *max_unchanged), (Some(4), Some(9000), Some(3)));
+    // The limit written inside `lookFor` wins over the step's own.
+    let Resolve::Gesture { max_swipes, .. } = gesture_of(&m[1]) else { panic!("a gesture") };
+    assert_eq!(*max_swipes, Some(7));
+    // AutoMobile's defaults are the runner's: no cap on swipes, 15 s, 2 unchanged.
+    let Resolve::Gesture { max_swipes, max_time_ms, max_unchanged, .. } = gesture_of(&m[2]) else { panic!("a gesture") };
+    assert_eq!((*max_swipes, *max_time_ms, *max_unchanged), (None, None, None));
+}
+
+#[test]
+fn a_look_for_limit_that_is_not_a_count_names_the_key() {
+    for bad in ["maxTime: 0", "maxTime: soon", "maxUnchangedSwipes: 0", "maxSwipes: -1"] {
+        let p = plan(&format!("  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: x\n      {bad}\n"));
+        let e = p.map(None).expect_err(bad);
+        assert!(e.message.contains(&format!("lookFor.{}", bad.split(':').next().unwrap())), "{bad}: {e}");
+    }
 }
 
 #[test]
