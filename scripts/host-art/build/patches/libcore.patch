@@ -1,3 +1,23 @@
+diff --git a/luni/src/main/native/android_system_OsConstantsHolder.cpp b/luni/src/main/native/android_system_OsConstantsHolder.cpp
+index 36d9ec6..b9ba2c3 100644
+--- a/luni/src/main/native/android_system_OsConstantsHolder.cpp
++++ b/luni/src/main/native/android_system_OsConstantsHolder.cpp
+@@ -56,6 +56,15 @@
+ 
+ #include "Portability.h"
+ 
++#if defined(__APPLE__)
++// simee: names macOS lacks. No real-time signal range (SIGRTMAX is simee_darwin_compat.h's),
++// no O_DIRECT (0: no flag), and sysconf names that sysconf() rejects with EINVAL.
++#define SIGRTMIN SIGRTMAX
++#define O_DIRECT 0
++#define _SC_AVPHYS_PAGES (-1)
++#define _SC_2_C_VERSION (-1)
++#endif
++
+ static void initConstant(JNIEnv* env, jclass c, const char* fieldName, int value) {
+     jfieldID field = env->GetStaticFieldID(c, fieldName, "I");
+     env->SetStaticIntField(c, field, value);
 diff --git a/luni/src/main/native/libcore_io_Linux.cpp b/luni/src/main/native/libcore_io_Linux.cpp
 index 78f1834..9675b6f 100644
 --- a/luni/src/main/native/libcore_io_Linux.cpp
@@ -117,3 +137,16 @@ index 83aa0ae..140e9c2 100644
  #elif __solaris__
    #include <thread.h>
    #include <signal.h>
+diff --git a/ojluni/src/main/native/net_util_md.h b/ojluni/src/main/native/net_util_md.h
+index 67a6c97..bb018de 100644
+--- a/ojluni/src/main/native/net_util_md.h
++++ b/ojluni/src/main/native/net_util_md.h
+@@ -40,7 +40,7 @@
+ 
+ // Android-changed: Fuchsia: Use the non-JVM NET_* on Fuchsia also.
+ // #if defined(__linux__) || defined(MACOSX)
+-#if defined(__linux__) || defined(MACOSX) || defined(__Fuchsia__)
++#if defined(__linux__) || defined(MACOSX) || defined(__Fuchsia__) || defined(__APPLE__)
+ extern int NET_Timeout(int s, long timeout);
+ extern int NET_Read(int s, void* buf, size_t len);
+ extern int NET_RecvFrom(int s, void *buf, int len, unsigned int flags,

@@ -26,6 +26,7 @@
       "x86_64"
     ],
     "arm64": [
+      "arm",
       "arm64"
     ]
   },
@@ -72,7 +73,9 @@
       "ldflags": [
         "-Wl,-rpath,@loader_path",
         "-Wl,-rpath,@loader_path/../lib",
-        "-Wl,-undefined,error"
+        "-Wl,-undefined,error",
+        "-Wl,-U,___hwasan_handle_longjmp",
+        "-Wl,-U,___hwasan_tag_pointer"
       ],
       "c_cxx_flags": [
         "-include",
@@ -160,7 +163,12 @@
     ],
     "libsigchain": [
       "-DSYS_SECCOMP=1"
-    ]
+    ],
+    "libcpu_features": {
+      "darwin": [
+        "-DHAVE_SYSCTLBYNAME"
+      ]
+    }
   },
   "extra_includes": {
     "libopenjdk": [
@@ -188,6 +196,16 @@
         "libcore/ojluni/src/main/native/EPoll.c",
         "libcore/ojluni/src/main/native/LinuxWatchService.c",
         "libcore/ojluni/src/main/native/LinuxNativeDispatcher.c"
+      ]
+    }
+  },
+  "extra_srcs": {
+    "libcpu_features": {
+      "darwin_arm64": [
+        "external/cpu_features/src/impl_aarch64_macos_or_iphone.c"
+      ],
+      "darwin_x86_64": [
+        "external/cpu_features/src/impl_x86_macos.c"
       ]
     }
   }

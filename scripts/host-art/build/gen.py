@@ -50,9 +50,9 @@ class Gen:
         self.drop = set(self.per_os(overrides.get("drop", [])))
 
     def per_os(self, v):
-        """A list for every host, or a {"all": [...], "<os>": [...]} dict of lists."""
+        """A list for every host, or a {"all": [...], "<os>": [...], "<os>_<arch>": [...]} dict of lists."""
         if isinstance(v, dict):
-            return list(v.get("all", [])) + list(v.get(self.host.os, []))
+            return list(v.get("all", [])) + list(v.get(self.host.os, [])) + list(v.get(f"{self.host.os}_{self.host.arch}", []))
         return list(v)
 
     # ---- module graph
@@ -325,7 +325,7 @@ class Gen:
             # flags for C and C++ only (a force-included header), never assembly
             extra = list(g.get(self.host.os, {}).get("c_cxx_flags", []))
             extra = [x.replace("{shims}", HERE) for x in extra]
-            extra += self.ov.get("extra_cflags", {}).get(name, [])
+            extra += self.per_os(self.ov.get("extra_cflags", {}).get(name, []))
         m = self.bp.module(name)
         if m is not None and m.type.startswith("art_cc"):
             f = list(self.ov["art_cflags"]) + f
@@ -375,7 +375,7 @@ class Gen:
                 files += self.genrule(g)
             for g in p.get("generated_headers") or []:
                 self.genrule(g)
-            files += [os.path.join(self.tree, s) for s in self.ov.get("extra_srcs", {}).get(n, [])]
+            files += [os.path.join(self.tree, s) for s in self.per_os(self.ov.get("extra_srcs", {}).get(n, []))]
             drop = set(self.per_os(self.ov.get("drop_srcs", {}).get(n, [])))
             files = list(dict.fromkeys(f for f in files if f.endswith(CC_EXT) and os.path.relpath(f, self.tree) not in drop))
             incs = " ".join("-I" + q(d) for d in self.includes(n))
@@ -384,7 +384,8 @@ class Gen:
                 rel = os.path.relpath(f, self.tree) if f.startswith(self.tree) else os.path.relpath(f, self.out)
                 o = os.path.join("obj", n, rel + ".o")
                 rule = "cc" if f.endswith((".c", ".S", ".s")) else "cxx"
-                if self.host.os == "darwin" and f.endswith((".S", ".s")):
+                # ART's x86_64 assembly still has its Darwin support; its arm64 assembly does not
+                if self.host.os == "darwin" and self.host.arch == "arm64" and f.endswith((".S", ".s")):
                     rule = "darwin_asm"
                 flags = " ".join(self.cflags(n, f))
                 lines.append(f"build {q(o)}: {rule} {q(f)}\n  flags = {flags} {incs}")
@@ -480,7 +481,7 @@ class Gen:
                 libs += " ".join(archive(d) for d in statics) + " "
                 libs += " ".join(sofile(d) for d in shareds)
                 ldflags = " ".join(self.ov["global"]["ldflags"] + self.ov["global"].get(self.host.os, {}).get("ldflags", []))
-                ldflags += " " + " ".join(self.ov.get("extra_ldflags", {}).get(n, []) + sorted(set(system_flags(n, set()))))
+                ldflags += " " + " ".join(self.per_os(self.ov.get("extra_ldflags", {}).get(n, [])) + sorted(set(system_flags(n, set()))))
                 implicit = " ".join([archive(d) for d in w + statics if d in outputs] + [sofile(d) for d in shareds])
                 out = sofile(n) if k != "binary" else f"bin/{n}"
                 rule = "so" if k != "binary" else "bin"
