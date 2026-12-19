@@ -258,6 +258,20 @@ fn a_view_shows_the_displays_its_windows_are_on() {
     assert_eq!(second.view.map(|v| v.display), Some(5));
 }
 
+/// #4545: what the reader itself cut (a root that timed out) is in the view's `truncation` with
+/// the view's own budget's reasons, as `a11y_tree`'s is.
+#[test]
+fn a_view_says_what_the_reader_cut_too() {
+    let mut raw = covered();
+    raw["windows"][0]["truncation"] = json!(["root_timeout"]);
+    let view = automobile(&raw, 0, Some(36)).expect("a view");
+    assert_eq!(view["truncation"], json!(["root_timeout"]));
+    let kids: Vec<Value> = (0..300).map(|i| node(&format!("k{i}"), Some("x"), (0, i, 10, 1), &["clickable"], vec![])).collect();
+    raw["windows"][0]["root"]["children"] = json!(kids);
+    let view = automobile(&raw, 0, Some(36)).expect("a view");
+    assert_eq!(view["truncation"], json!(["max_children", "root_timeout"]), "both, sorted");
+}
+
 #[test]
 fn a_read_the_budget_stopped_says_so() {
     let mut raw = covered();

@@ -476,7 +476,8 @@ public final class SimeeUi {
             file.delete();
             return;
         }
-        File temp = new File(exitFile + ".new");
+        // Its own temp file (the host's script names its own), so two writers don't write one.
+        File temp = new File(exitFile + "." + ownPid + ".new");
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write((String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (IOException ignored) {
@@ -907,7 +908,7 @@ public final class SimeeUi {
         /** Pre-order. */
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
         final HashSet<String> keys = new HashSet<>();
-        /** Why part of this window's tree was left out, sorted: `max_depth`, `max_nodes`, `max_children`, `root_timeout`. */
+        /** Why part of this window's tree was left out, sorted: `max_depth`, `max_nodes`, `max_children`, `root_timeout`, `read_busy`. */
         final TreeSet<String> truncation = new TreeSet<>();
     }
 
@@ -998,10 +999,17 @@ public final class SimeeUi {
     static final class Read<T> {
         final T value;
         final boolean skipped;
+        /** The read never started: every pool worker was stuck (`skipped` too). It didn't time out. */
+        final boolean rejected;
 
         Read(T value, boolean skipped) {
+            this(value, skipped, false);
+        }
+
+        Read(T value, boolean skipped, boolean rejected) {
             this.value = value;
             this.skipped = skipped;
+            this.rejected = rejected;
         }
     }
 
@@ -1030,6 +1038,12 @@ public final class SimeeUi {
     static void discard(Object late) {
         if (late instanceof AccessibilityNodeInfo) {
             recycle((AccessibilityNodeInfo) late);
+        } else if (late instanceof AccessibilityWindowInfo) {
+            recycle((AccessibilityWindowInfo) late);
+        } else if (late instanceof List) {
+            for (Object item : (List<?>) late) {
+                discard(item);
+            }
         }
     }
 
@@ -1064,8 +1078,8 @@ public final class SimeeUi {
         try {
             POOL.execute(task);
         } catch (RejectedExecutionException e) {
-            // Every worker is stuck: this read can't be started either.
-            return new Read<>(null, true);
+            // Every worker is stuck: this read can't be started either, which isn't a timeout.
+            return new Read<>(null, true, true);
         }
         try {
             return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
@@ -1088,6 +1102,15 @@ public final class SimeeUi {
             Throwable cause = e.getCause();
             throw cause instanceof RuntimeException ? (RuntimeException) cause : new IllegalStateException(cause);
         }
+    }
+
+    /**
+     * Why a window has no tree: `read_failed` (reading it threw), the reason its read was skipped
+     * (`root_timeout`, `read_busy`: also in its `truncation`), else `null_root` (the framework gave
+     * no root: the app blocks accessibility, or the window is closing).
+     */
+    static String incompleteReason(boolean readFailed, String skipReason) {
+        return readFailed ? "read_failed" : skipReason != null ? skipReason : "null_root";
     }
 
     static final class Obs {
@@ -1142,7 +1165,14 @@ public final class SimeeUi {
             if (windows.isEmpty() && listTimedOut) {
                 Read<AccessibilityWindowInfo> active = guarded(ACTIVE_ROOT_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> {
                     AccessibilityNodeInfo r = ua.getRootInActiveWindow();
-                    return r == null ? null : r.getWindow();
+                    if (r == null) {
+                        return null;
+                    }
+                    try {
+                        return r.getWindow();
+                    } finally {
+                        recycle(r);
+                    }
                 });
                 if (active.value == null) {
                     throw new IllegalStateException("the window list timed out and the active window couldn't be read");
@@ -1191,11 +1221,13 @@ public final class SimeeUi {
                 // window whose root misses it is left out of this read (quarantined for 5 s).
                 AccessibilityNodeInfo root;
                 boolean readFailed = false;
+                String skipReason = null;
                 try {
                     Read<AccessibilityNodeInfo> got = guarded(win.id, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> w.getRoot());
                     root = got.value;
                     if (got.skipped) {
-                        win.truncation.add("root_timeout");
+                        skipReason = got.rejected ? "read_busy" : "root_timeout";
+                        win.truncation.add(skipReason);
                     }
                 } catch (RuntimeException e) {
                     root = null;
@@ -1222,7 +1254,8 @@ public final class SimeeUi {
                 } else {
                     // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
                     // (the app blocks accessibility, or the window is closing), or reading it threw.
-                    f.put("incomplete", readFailed ? "read_failed" : "null_root");
+                    // A read that timed out or never started says so, not `null_root`.
+                    f.put("incomplete", incompleteReason(readFailed, skipReason));
                 }
                 if (!win.truncation.isEmpty()) {
                     f.put("truncation", new ArrayList<Object>(win.truncation));
@@ -1643,6 +1676,13 @@ public final class SimeeUi {
         if (clickable && !hasChildren) return "button";
         if (name.endsWith("Layout") || name.endsWith("ViewGroup") || name.equals("View") || hasChildren) return "group";
         return "other";
+    }
+
+    @SuppressWarnings("deprecation")
+    static void recycle(AccessibilityWindowInfo w) {
+        if (Build.VERSION.SDK_INT < 33) {
+            w.recycle();
+        }
     }
 
     @SuppressWarnings("deprecation")

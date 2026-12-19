@@ -622,6 +622,14 @@ public final class SimeeUiFrameworkHarness {
         }
         String[] kept = state(exit).split("\n");
         System.out.println("kept " + kept.length + " " + kept[0] + " " + kept[kept.length - 1]);
+        // The host's script writes its own temp file beside it; this writer's is another, and leaves none behind.
+        java.io.File hostTemp = new java.io.File(dir, "exit.host77.new");
+        java.nio.file.Files.write(hostTemp.toPath(), "host-line\n".getBytes("UTF-8"));
+        SimeeUi.ownPid = "300";
+        SimeeUi.recordExit("300");
+        java.util.TreeSet<String> names = new java.util.TreeSet<>(java.util.Arrays.asList(dir.list()));
+        System.out.println("files " + names + " " + state(hostTemp).trim());
+        hostTemp.delete();
         pid.delete();
         exit.delete();
         dir.delete();
@@ -651,7 +659,8 @@ fn the_java_server_tells_a_dead_framework_binder_from_a_live_one() {
             "started framework 4242",
             "both framework 4242,framework 5555",
             "reused framework 5555",
-            "kept 8 framework 104 framework 111"
+            "kept 8 framework 104 framework 111",
+            "files [exit, exit.host77.new, pid] host-line"
         ]
     );
 }
@@ -797,6 +806,9 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "bushy 10000 max_depth,max_nodes",
             "guard ok slow-skipped stuck-skipped other-ok",
             "pool reused quarantined-after-done read-after-quarantine",
+            "full tttttttt skipped-rejected",
+            "discard ok",
+            "incomplete null_root read_failed root_timeout read_busy",
             "text null 3 8226 plain",
         ],
         "{text}"
@@ -870,10 +882,17 @@ public final class SimeeUiBudgetHarness {
         System.out.println("guard " + guard);
         String pool;
         try {
-            // One worker serves calls one after another; a miss is quarantined from the miss, not from the call.
-            String t1 = SimeeUi.guarded(20, 2000, 5000, () -> Thread.currentThread().getName() + System.identityHashCode(Thread.currentThread())).value;
-            String t2 = SimeeUi.guarded(21, 2000, 5000, () -> Thread.currentThread().getName() + System.identityHashCode(Thread.currentThread())).value;
-            pool = t1.equals(t2) ? "reused" : "new-thread";
+            // Calls one after another are served by the workers already there (the pool doesn't grow
+            // while one waits for work); a miss is quarantined from the miss, not from the call. A
+            // worker hands its result back before it waits for the next read, so each call waits until
+            // every worker is waiting in the queue's poll: the count is then exact, not a race.
+            awaitIdle();
+            int before = SimeeUi.POOL.getPoolSize();
+            SimeeUi.guarded(20, 2000, 5000, () -> "a");
+            awaitIdle();
+            SimeeUi.guarded(21, 2000, 5000, () -> "b");
+            awaitIdle();
+            pool = before > 0 && SimeeUi.POOL.getPoolSize() == before ? "reused" : "new-thread";
             pool += SimeeUi.guarded(22, 50, 600, () -> {
                 Thread.sleep(150);
                 return "late";
@@ -886,7 +905,65 @@ public final class SimeeUiBudgetHarness {
             pool = "error " + e;
         }
         System.out.println("pool " + pool);
+        System.out.println("full " + full());
+        System.out.println("discard " + discards());
+        System.out.println("incomplete " + SimeeUi.incompleteReason(false, null) + " " + SimeeUi.incompleteReason(true, null) + " "
+                + SimeeUi.incompleteReason(false, "root_timeout") + " " + SimeeUi.incompleteReason(false, "read_busy"));
         System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
+    }
+
+    static boolean waitingForWork(StackTraceElement[] stack) {
+        for (StackTraceElement frame : stack) {
+            if (frame.getClassName().contains("SynchronousQueue")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void awaitIdle() throws InterruptedException {
+        for (boolean busy = true; busy; ) {
+            busy = false;
+            for (Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+                if (e.getKey().getName().equals("simee-ui-read") && !waitingForWork(e.getValue())) {
+                    busy = true;
+                }
+            }
+            if (busy) {
+                Thread.sleep(1);
+            }
+        }
+    }
+
+    /** Every worker stuck: the next read is `rejected` (it never started), not a timeout. Leaves the pool full. */
+    static String full() {
+        try {
+            awaitIdle();
+            String out = "";
+            for (int i = 0; i < SimeeUi.POOL.getMaximumPoolSize(); i++) {
+                SimeeUi.Read<String> r = SimeeUi.guarded(100 + i, 20, 5000, () -> {
+                    Thread.sleep(1500);
+                    return "late";
+                });
+                out += r.skipped && !r.rejected ? "t" : "?";
+            }
+            SimeeUi.Read<String> over = SimeeUi.guarded(200, 20, 5000, () -> "x");
+            return out + " " + (over.skipped ? "skipped" : "read") + (over.rejected ? "-rejected" : "-started");
+        } catch (Exception e) {
+            return "error " + e;
+        }
+    }
+
+    /** A late result that isn't a node (a window list of strings here) is walked and let go without a throw. */
+    static String discards() {
+        try {
+            SimeeUi.discard(java.util.Arrays.asList("a", "b"));
+            SimeeUi.discard("plain");
+            SimeeUi.discard(null);
+            return "ok";
+        } catch (Exception e) {
+            return "error " + e;
+        }
     }
 
     /** A tree as ids: `Kids` over `Integer`, the children of node n listed by `child`. */
@@ -1218,6 +1295,7 @@ case "$1" in
         n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
         if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
         cat "$D/alive" 2>/dev/null ;;
+      "{{ tail "*) if [ -f "$D/markfail" ]; then echo "read-only file system" >&2; exit 1; fi ;;
       "grep -m1 'model name'"*) cat "$D/cpuinfo" 2>/dev/null ;;
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
@@ -1867,6 +1945,22 @@ fn the_exit_file_names_the_servers_that_left_with_the_framework() {
     assert!(!exit_names("started 812\n", 812));
     let script = exit_mark_script(812);
     assert!(script.contains("tail -n 7") && script.contains("echo 'framework 812'") && script.contains("mv -f"), "{script}");
+    // The host's temp file is its own shell's, not the server's `simee-ui.exit.new`, which the Java writer uses (#4562).
+    assert!(script.contains(&format!("{EXIT_FILE}.host$$.new")) && !script.contains(&format!("{EXIT_FILE}.new")), "{script}");
+}
+
+/// #4562: the mark that fails to write doesn't keep the server from being stopped.
+#[cfg(unix)]
+#[test]
+fn a_server_is_stopped_for_a_restart_though_its_mark_could_not_be_written() {
+    let d = FakeDevice::new("restart-markfail");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait", "gone\n");
+    d.set("markfail", "");
+    assert_eq!(d.adb.ui_stop_for_restart(), Ok(true));
+    let calls = d.calls();
+    assert!(calls.iter().any(|c| c.contains("echo 'framework 812'")), "the mark was tried: {calls:?}");
+    assert!(calls.iter().any(|c| c.contains("kill 812")), "and the server was stopped: {calls:?}");
 }
 
 #[cfg(unix)]

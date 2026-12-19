@@ -76,13 +76,18 @@ fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &
         sh: &'a S,
         invalidate: &'a dyn Fn(),
         done: std::cell::Cell<bool>,
+        clock: &'a dyn Clock,
+        /// What `invalidate` took, which isn't the framework's restart.
+        stopped: &'a std::cell::Cell<Duration>,
     }
     impl<S: Shell> Shell for Watching<'_, S> {
         fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
             let out = self.sh.run(argv)?;
             let restart = argv == cmd::restart().as_slice() || argv.ends_with(&cmd::restart_as_root());
             if restart && out.1 == Some(0) && refusal(&out.0).is_none() && !self.done.replace(true) {
+                let at = self.clock.now();
                 (self.invalidate)();
+                self.stopped.set(self.stopped.get() + self.clock.now().saturating_duration_since(at));
             }
             Ok(out)
         }
@@ -90,7 +95,8 @@ fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &
             self.sh.root_prefix()
         }
     }
-    apply(&Watching { sh, invalidate, done: std::cell::Cell::new(false) }, api, req, clock)
+    let stopped = std::cell::Cell::new(Duration::ZERO);
+    apply_excluding(&Watching { sh, invalidate, done: std::cell::Cell::new(false), clock, stopped: &stopped }, api, req, clock, &stopped)
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
@@ -154,7 +160,20 @@ fn as_root(root: Root, argv: Argv) -> Option<Argv> {
 
 /// Carries out `req` and reads back what it set: {setting, value, bundle_id?, commands,
 /// restarted, restart_ms?, note}. `clock` times the framework restart and waits between its reads.
+#[cfg(test)]
 pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock) -> Result<Value, String> {
+    apply_excluding(sh, api, req, clock, &std::cell::Cell::new(Duration::ZERO))
+}
+
+/// [`apply`], with `restart_ms` leaving out `excluded`, the time something else took during the
+/// restart (the UI server's stop, [`apply_invalidating`]), read when the new locales are in force.
+fn apply_excluding(
+    sh: &impl Shell,
+    api: Option<u32>,
+    req: &Request,
+    clock: &dyn Clock,
+    excluded: &std::cell::Cell<Duration>,
+) -> Result<Value, String> {
     // Reading needs no particular level; a change needs the command for it.
     if req.change != Change::Read && matches!(req.setting, Setting::AppLanguage | Setting::TimeZone) {
         locale::android_gate(req.setting, api_level(sh, api)?)?;
@@ -162,7 +181,7 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dy
     let mut ran = Vec::new();
     let mut out = json!({"setting": req.setting.name(), "restarted": false, "note": locale::android_note(req.setting)});
     let value = match req.setting {
-        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, clock)?,
+        Setting::Language | Setting::Locale => system_locales(sh, req, &mut ran, &mut out, clock, excluded)?,
         Setting::AppLanguage => {
             let package = req.bundle_id.as_deref().ok_or("`app_language` needs `bundle_id`")?;
             let wanted = match &req.change {
@@ -247,7 +266,14 @@ fn boot_zone(sh: &impl Shell) -> Result<String, String> {
 
 /// `language` and `locale`: the stored system locales, then a framework restart when the
 /// configuration in force isn't what was asked for. Returns the locales in force.
-fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &mut Value, clock: &dyn Clock) -> Result<Value, String> {
+fn system_locales(
+    sh: &impl Shell,
+    req: &Request,
+    ran: &mut Vec<String>,
+    out: &mut Value,
+    clock: &dyn Clock,
+    excluded: &std::cell::Cell<Duration>,
+) -> Result<Value, String> {
     // A change takes the settings file's write time first: the framework restart below must wait
     // until the provider has written the change, or the restarted framework reads the old list.
     let mut written = None;
@@ -307,7 +333,7 @@ fn system_locales(sh: &impl Shell, req: &Request, ran: &mut Vec<String>, out: &m
                 ));
             }
         }
-        let ms = clock.now().saturating_duration_since(started).as_millis();
+        let ms = clock.now().saturating_duration_since(started).saturating_sub(excluded.get()).as_millis();
         out["restarted"] = json!(true);
         out["restart_ms"] = json!(ms);
         out["note"] = json!(format!("{}; {}", locale::android_note(req.setting), locale::restart_note(ms)));
@@ -687,6 +713,21 @@ mod tests {
         assert_eq!(set["value"], json!(["ja-JP"]), "persist.sys.locale carries one tag through the restart");
         assert!(clock.now() - start >= cmd::SETTINGS_WRITE_MAX);
         assert!(set["restart_ms"].as_u64().expect("restart_ms") >= 2500, "the wait counts in what the change cost: {set}");
+    }
+
+    /// #4562: the UI server's stop is part of the call but not of the restart, so `restart_ms` leaves
+    /// it out.
+    #[test]
+    fn restart_ms_leaves_out_the_time_the_ui_server_took_to_stop() {
+        let req = parse(&json!({"setting": "language", "value": "fr-FR"})).expect("req");
+        let ms = |stop: Duration| {
+            let clock = Fake::default();
+            let out = apply_invalidating(&Guest::default(), Some(34), &req, &clock, &|| clock.advance(stop)).expect("set");
+            out["restart_ms"].as_u64().expect("restart_ms")
+        };
+        let alone = ms(Duration::ZERO);
+        assert!(alone < 7000, "the restart alone is quick on a fake clock: {alone}");
+        assert_eq!(ms(Duration::from_secs(7)), alone, "a 7 s stop isn't in it");
     }
 
     #[test]

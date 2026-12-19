@@ -352,10 +352,11 @@ fn exit_names(text: &str, pid: u32) -> bool {
 }
 
 /// The guest-side line in [`EXIT_FILE`] that says the server `pid` left with the framework, after
-/// the last `EXIT_KEEP - 1` of the lines already there, in one rename.
+/// the last `EXIT_KEEP - 1` of the lines already there, in one rename, through a temp file of this
+/// shell's own (`$$`, not the server's `<pid>`: the two writers never share one).
 fn exit_mark_script(pid: u32) -> String {
     format!(
-        "{{ tail -n {keep} {EXIT_FILE} 2>/dev/null; echo 'framework {pid}'; }} > {EXIT_FILE}.new && mv -f {EXIT_FILE}.new {EXIT_FILE}",
+        "{{ tail -n {keep} {EXIT_FILE} 2>/dev/null; echo 'framework {pid}'; }} > {EXIT_FILE}.host$$.new && mv -f {EXIT_FILE}.host$$.new {EXIT_FILE}",
         keep = EXIT_KEEP - 1
     )
 }
@@ -785,7 +786,9 @@ impl Adb {
     pub fn ui_stop_for_restart(&self) -> Result<bool, String> {
         let query = self.deadlines.query;
         if let Some((pid, _, true)) = parse_probe(&self.shell(&probe_script(), query)?).running {
-            self.shell(&exit_mark_script(pid), query)?;
+            // A mark that couldn't be written only costs a watch the way to follow the server to
+            // its replacement: the stop goes ahead, as the framework restart is under way.
+            let _ = self.shell(&exit_mark_script(pid), query);
         }
         self.ui_stop()
     }
