@@ -78,7 +78,9 @@ jobs:
       - name: Benchmark
         env:
           ROUNDS: ${{ github.event.inputs.rounds || '3' }}
+        shell: bash
         run: |
+          set -o pipefail
           case "$ROUNDS" in '' | *[!0-9]*) echo "rounds must be a number"; exit 2 ;; *) ;; esac
           BENCH_EMU=$PWD/target/release/emu scripts/bench/host-art-tests.sh --rounds "$ROUNDS" --no-quiet-gate \
             --out bench/results | tee bench-host-art.md

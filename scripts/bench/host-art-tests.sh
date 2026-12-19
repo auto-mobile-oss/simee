@@ -197,7 +197,7 @@ round_emu() {
 
 if [ "$want_emu" = 1 ]; then
   emu_ready
-  avd_create "$avd" "$IMAGE_DIR" -cores "$cores" -ram "$ram"
+  avd_create "$avd" "$IMAGE_DIR" -cores "$cores" -memory "$ram"
   bench_log "priming boot of $avd (its first boot, not measured)"
   android_boot emu "$avd" "$port" "$BENCH_WORK/emu-prime.log" || bench_die "the priming boot failed; see $BENCH_WORK/emu-prime.log"
   android_stop "$BOOT_PID" "$port"
