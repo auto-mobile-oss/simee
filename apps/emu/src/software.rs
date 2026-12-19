@@ -12,7 +12,7 @@ use emu_vmm::soft::Accel;
 use crate::{args, console, display_server, instance};
 
 /// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config flex bison python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev xz-utils; no prebuilt one is published yet, #4397) or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils; no prebuilt one is published yet, #4397) or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// `-accel-check` in software mode: usable when a new enough QEMU is there, with what runs the
 /// guest, as stock prints its accelerator.

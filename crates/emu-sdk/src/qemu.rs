@@ -13,6 +13,8 @@ use crate::{Download, Error, Host, Result, Revision, Sdk, io, stage};
 
 /// The text of `qemu-pin.txt`.
 const PIN: &str = include_str!("../qemu-pin.txt");
+/// The package name installs lock and are recorded under.
+pub const PACKAGE: &str = "simee;qemu";
 /// The binary an archive holds, relative to its root.
 pub const BINARY: &str = "bin/qemu-system-x86_64";
 /// What a fetch says while the pin has no archive for the host.
@@ -129,6 +131,8 @@ impl Sdk {
     /// kept.
     pub fn install_qemu(&self, pin: &Pin, host: Host) -> Result<PathBuf> {
         let asset = pin.asset_for(host).ok_or_else(|| Error::Command(UNAVAILABLE.to_owned()))?;
+        // One install at a time: the partial download and the unpack directory are shared state.
+        let _lock = self.lock_package(PACKAGE)?;
         if let Some(bin) = self.installed_qemu(pin) {
             return Ok(bin);
         }
@@ -145,7 +149,8 @@ impl Sdk {
         };
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
-        let part = dl.join(format!("{}.part", asset.file));
+        // The hash keeps two pins of the same file name apart.
+        let part = dl.join(format!("{}-{}.part", &asset.sha256[..16], asset.file));
         self.fetch_checked(&d, &asset.sha256, &part)?;
         self.check_canceled()?;
         self.say(&format!("unpacking {}", asset.file));
@@ -275,12 +280,32 @@ mod tests {
         }
 
         #[test]
+        fn two_concurrent_installs_both_end_with_the_binary() {
+            let (pin, sdk, work) = served("race", false);
+            let (pin, sdk) = (std::sync::Arc::new(pin), std::sync::Arc::new(sdk));
+            let bins: Vec<PathBuf> = (0..2)
+                .map(|_| {
+                    let (pin, sdk) = (pin.clone(), sdk.clone());
+                    std::thread::spawn(move || sdk.install_qemu(&pin, LINUX).expect("installs"))
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|t| t.join().expect("thread"))
+                .collect();
+            assert_eq!(bins[0], bins[1]);
+            assert!(bins[0].is_file());
+            let left: Vec<_> = std::fs::read_dir(dir(sdk.root(), &pin.release).parent().expect("parent")).expect("dir").flatten().collect();
+            assert_eq!(left.len(), 1, "no unpack directory is left behind: {left:?}");
+            let _ = std::fs::remove_dir_all(work);
+        }
+
+        #[test]
         fn an_archive_off_the_pin_is_deleted_and_never_unpacked() {
             let (pin, sdk, work) = served("bad", true);
             let err = sdk.install_qemu(&pin, LINUX).expect_err("sha mismatch");
             assert!(matches!(err, Error::Verify { what: "sha256", .. }), "{err}");
             assert!(sdk.installed_qemu(&pin).is_none());
-            assert!(!sdk.downloads().join("q.tar.gz.part").exists(), "the bad download is deleted");
+            assert!(!sdk.downloads().join(format!("{}-q.tar.gz.part", &SHA[..16])).exists(), "the bad download is deleted");
             let _ = std::fs::remove_dir_all(work);
         }
     }

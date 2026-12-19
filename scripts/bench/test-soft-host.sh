@@ -98,7 +98,28 @@ check "cloud-host.sh: missing build dependencies are exit 2 before any run direc
   rc=$?
   [ "$rc" = 2 ] && grep -q 'QEMU cannot be built here' "$work/cloud.out" && [ ! -e "$work/cloud2" ] && echo ok
 )"
-check "cloud-host.sh --skip-boot does not ask for QEMU's dependencies" "$(
-  env -u EMU_QEMU SIMEE_QEMU_DEPS="$work/deps-fail" "$here/cloud-host.sh" --skip-boot --plan --out "$work/cloud3" >/dev/null 2>&1 && echo ok
+check "cloud-host.sh --skip-boot, a given --qemu or EMU_QEMU, and a cached QEMU don't ask for dependencies" "$(
+  e() { env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/empty-cache" "$@" "$here/cloud-host.sh" --plan --out "$work/cloud3"; }
+  mkdir -p "$work/warm/qemu/bin"
+  : >"$work/warm/qemu/bin/qemu-system-x86_64"
+  chmod +x "$work/warm/qemu/bin/qemu-system-x86_64"
+  grep -q '^qemu-deps: checked first$' <<<"$(e env)" &&
+    grep -q '^qemu-deps: not needed$' <<<"$(e env EMU_QEMU=/x)" &&
+    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU SIMEE_BENCH_CACHE="$work/warm" "$here/cloud-host.sh" --plan --out "$work/cloud3")" &&
+    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU "$here/cloud-host.sh" --plan --skip-boot --out "$work/cloud3")" &&
+    grep -q '^qemu-deps: not needed$' <<<"$(env -u EMU_QEMU "$here/cloud-host.sh" --plan --out "$work/cloud3" -- --qemu /x)" && echo ok
+)"
+# A QEMU that is given but missing or too old is found before the build rounds, not after.
+printf '#!/bin/sh\necho "QEMU emulator version 8.2.2"\n' >"$work/qemu-old"
+chmod +x "$work/qemu-old"
+check "soft-host.sh: a stale EMU_QEMU (missing) is exit 2 before any build" "$(
+  [ "$(soft "$work/deps-ok" --qemu "$work/gone")" = 2 ] && grep -q 'not QEMU 11.1 or newer' "$work/soft.out" && echo ok
+)"
+check "soft-host.sh: an EMU_QEMU older than 11.1 is exit 2 before any build" "$(
+  [ "$(soft "$work/deps-ok" --qemu "$work/qemu-old")" = 2 ] && grep -q 'not QEMU 11.1 or newer' "$work/soft.out" && echo ok
+)"
+check "soft-host.sh --skip-boot gets past the QEMU check (the deps checker is never run)" "$(
+  rc=$(soft "$work/deps-fail" --skip-boot --build-qemu --quick --no-quiet-gate)
+  [ "$rc" != 2 ] && ! grep -q 'qemu-deps: missing' "$work/soft.out" && echo ok
 )"
 [ "$fails" = 0 ] || exit 1

@@ -60,13 +60,15 @@ out=$(PATH="$work/nobin" QEMU_BASE_URL="file://$work/nowhere" "$(command -v bash
 check "a missing ninja is named" "$(is grep -q 'missing: ninja' <<<"$out")"
 
 # 3b. qemu-deps.sh names every missing dependency and prints the apt line for exactly those (#4388).
-out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" 2>&1)
+out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" --for bench 2>&1)
 rc=$?
 check "qemu-deps.sh: missing dependencies are exit 1" "$(is test "$rc" -eq 1)"
 check "...it names the missing tool and library" "$(is grep -q 'missing: .*ninja.*flex.*bison' <<<"$out")"
-out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" --apt 2>&1)
+out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" --for bench --apt 2>&1)
 check "...--apt prints one apt-get line with ninja-build, flex and bison" "$(is grep -Eq '^apt-get install -y .*ninja-build.*flex.*bison' <<<"$out")"
 check "...and doesn't list what is present" "$(is test -z "$(grep -E 'build-essential|xz-utils' <<<"$out")")"
+out=$(PATH="$work/nobin" "$(command -v bash)" "$here/qemu-deps.sh" --apt 2>&1)
+check "qemu-deps.sh --for build (qemu-build.sh's path) needs ninja but not flex or bison" "$(grep -Eq '^apt-get install -y .*ninja-build' <<<"$out" && ! grep -Eq 'flex|bison|libfdt' <<<"$out" && echo ok)"
 "$here/qemu-deps.sh" --bogus >/dev/null 2>&1
 check "qemu-deps.sh: an unknown argument is exit 2" "$(is test $? -eq 2)"
 

@@ -123,10 +123,20 @@ case $kind in
 esac
 stamp=$(date -u +%Y%m%d-%H%M%S)
 run="$out/cloud-host-$kind-$stamp"
+# QEMU's build dependencies, checked before the first of the cargo build rounds (about 25 minutes),
+# not after (#4388). Not needed when boot is skipped or a QEMU is given.
+need_qemu=1
+[ -n "${EMU_QEMU:-}" ] && need_qemu=0
+# soft-host.sh reuses the QEMU an earlier run built in its cache.
+[ -x "${SIMEE_BENCH_CACHE:-${HOME:-${TMPDIR:-/tmp}}/.cache/simee-bench}/qemu/bin/qemu-system-x86_64" ] && need_qemu=0
+for a in ${soft[@]+"${soft[@]}"}; do
+  case $a in --skip-boot | --qemu) need_qemu=0 ;; *) ;; esac
+done
 soft_cmd=("$dir/soft-host.sh" --build-qemu --out "$run" ${pass[@]+"${pass[@]}"} ${soft[@]+"${soft[@]}"})
 enc_cmd=("$dir/encode-linux.sh" --out "$run" ${pass[@]+"${pass[@]}"})
 if [ "$plan" = 1 ]; then
   echo "kind: $kind"
+  if [ "$need_qemu" = 1 ]; then echo "qemu-deps: checked first"; else echo "qemu-deps: not needed"; fi
   echo "out: $run"
   echo "profile: $dir/host-profile.sh --window 5"
   echo "soft-host: ${soft_cmd[*]}"
@@ -137,15 +147,8 @@ if [ "$(uname -s)" != Linux ]; then
   echo "cloud-host.sh: a cloud agent host is Linux; this is $(uname -s)" >&2
   exit 3
 fi
-# QEMU's build dependencies, checked before the first of the cargo build rounds (about 25 minutes),
-# not after (#4388). Not needed when boot is skipped or a QEMU is given.
-need_qemu=1
-[ -n "${EMU_QEMU:-}" ] && need_qemu=0
-for a in ${soft[@]+"${soft[@]}"}; do
-  case $a in --skip-boot | --qemu) need_qemu=0 ;; *) ;; esac
-done
 if [ "$need_qemu" = 1 ]; then
-  "${SIMEE_QEMU_DEPS:-$dir/../qemu-deps.sh}" || {
+  "${SIMEE_QEMU_DEPS:-$dir/../qemu-deps.sh}" --for bench || {
     echo "cloud-host.sh: QEMU cannot be built here, so nothing was run (install what is listed above, or --skip-boot for the build alone)" >&2
     exit 2
   }
