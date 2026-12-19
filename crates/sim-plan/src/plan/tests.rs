@@ -113,6 +113,24 @@ fn a_plain_launch_does_not_restart() {
 }
 
 #[test]
+fn a_selectors_matching_keys_go_with_it_beside_the_tool_or_beside_its_mapping() {
+    let m = mapped(
+        "  - tool: tapOn\n    text: Save\n    exactText: true\n    caseSensitive: true\n    index: 1\n  - tool: tapOn\n    selector:\n      text: Save\n    exactText: true\n  - tool: tapOn\n    className: android.widget.Button\n    match: exact\n",
+    );
+    let sel = |i: usize| match &m[i].calls[0].resolve {
+        Some(Resolve::Element { selector }) => selector.clone(),
+        other => panic!("not an element: {other:?}"),
+    };
+    assert_eq!(sel(0), json!({"text": "Save", "exactText": true, "caseSensitive": true, "index": 1}).as_object().unwrap().clone());
+    assert_eq!(sel(1), json!({"text": "Save", "exactText": true}).as_object().unwrap().clone());
+    assert_eq!(sel(2), json!({"className": "android.widget.Button", "match": "exact"}).as_object().unwrap().clone());
+    assert!(m.iter().all(|s| s.ignored.is_empty()), "nothing is dropped");
+    // With no selector the keys are not a selector's: coordinates take no `index`.
+    let m = mapped("  - tool: tapOn\n    x: 1\n    y: 2\n    index: 3\n");
+    assert_eq!(m[0].ignored, ["index"]);
+}
+
+#[test]
 fn tap_resolves_a_selector_or_takes_coordinates() {
     let m = mapped(
         "  - tool: tapOn\n    text: Save\n  - tool: tapOn\n    x: 10\n    y: 20\n  - tool: tapOn\n    selector:\n      textAny: [A, B]\n    action: longPress\n    duration: 700\n  - tool: tapOn\n    id: a\n    action: doubleTap\n",
