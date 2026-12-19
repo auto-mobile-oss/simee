@@ -696,6 +696,17 @@ pub struct DiffFrame {
     pub truncation: Option<Vec<String>>,
 }
 
+/// AutoMobile's primary window among `windows` as read for `display`: `pickPrimaryAppWindowId`'s,
+/// else the active window. `None` with no window.
+fn primary_of(display: i64, windows: &[super::automobile::WindowRef<'_>]) -> Option<PrimaryWindow> {
+    use super::automobile as am;
+    let on: Vec<&am::WindowRef<'_>> = am::windows_for_display(display, windows).into_iter().map(|i| &windows[i]).collect();
+    let meta: Vec<am::WindowMeta> = on.iter().map(|w| w.meta()).collect();
+    let id = am::primary_window(&meta).or_else(|| on.iter().find(|w| w.active).map(|w| w.id))?;
+    let app = on.iter().find(|w| w.id == id).and_then(|w| w.app).map(str::to_owned);
+    Some(PrimaryWindow { window: id, app })
+}
+
 /// What [`Frame::refresh_derived`] changed: each `Some` is the new value (`None` inside: none now).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Derived {
@@ -713,17 +724,60 @@ impl Derived {
     }
 }
 
-/// Puts the derived fields ([`Frame::refresh_derived`]) in an observe frame's JSON: what a reader
-/// that doesn't send them is stamped with, and what a view frame has to carry.
+/// Puts the derived fields ([`Frame::refresh_derived`]'s) in an observe frame's JSON: what a reader
+/// that doesn't send them is stamped with, and what a view frame has to carry. Read straight from
+/// the JSON, so stamping every frame costs a walk of its nodes and no copy. An iOS frame has none.
 pub fn derive_into(observe: &mut Value) -> Result<(), String> {
-    let mut frame = Frame::new(observe)?;
-    frame.refresh_derived();
-    if let Some(members) = observe.as_object_mut() {
-        for name in ["primary_window", "a11y_focus", "foreground_activity"] {
-            if let Some(v) = frame.head.get(name) {
-                members.insert(name.to_owned(), v.clone());
+    if observe.get("platform").and_then(Value::as_str) != Some("android") {
+        return Ok(());
+    }
+    let windows = observe.get("windows").and_then(Value::as_array).ok_or("an observe frame has no windows")?;
+    let display = observe.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64).unwrap_or(0);
+    let refs: Vec<super::automobile::WindowRef<'_>> = windows
+        .iter()
+        .map(|w| {
+            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
+            super::automobile::WindowRef {
+                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
+                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
+                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                app: w.get("app").and_then(Value::as_str),
+                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
+                focused: flag("focused"),
+                active: flag("active"),
+                has_root: w.get("root").is_some_and(|r| !r.is_null()),
             }
+        })
+        .collect();
+    let primary = primary_of(display, &refs);
+    let state = observe.get("window_state").and_then(|s| WindowState::deserialize(s).ok());
+    let activity = primary.as_ref().and_then(|p| {
+        super::automobile::foreground_activity(
+            p.app.as_deref(),
+            state.as_ref().and_then(|s| s.package.as_deref()),
+            state.as_ref().and_then(|s| s.class.as_deref()),
+        )
+    });
+    // The first node, windows in order and each pre-order, that has accessibility focus.
+    fn focused_key(node: &Value) -> Option<&str> {
+        let has = node
+            .get("native")
+            .and_then(|n| n.get("flags"))
+            .and_then(Value::as_array)
+            .is_some_and(|f| f.iter().any(|v| v == "accessibility_focused"));
+        if has {
+            return node.get("key").and_then(Value::as_str);
         }
+        node.get("children").and_then(Value::as_array)?.iter().find_map(focused_key)
+    }
+    let focus = windows.iter().find_map(|w| {
+        let key = focused_key(w.get("root")?)?;
+        Some(Focus { window: w.get("id")?.as_i64()?, node: key.to_owned() })
+    });
+    if let Some(members) = observe.as_object_mut() {
+        members.insert("primary_window".into(), json!(primary));
+        members.insert("a11y_focus".into(), json!(focus));
+        members.insert("foreground_activity".into(), json!(activity));
     }
     Ok(())
 }
@@ -1477,13 +1531,7 @@ impl Frame {
     /// windows): `pickPrimaryAppWindowId`'s, else the active window, whose package AutoMobile takes
     /// for the hierarchy's. `None` with no window.
     pub fn primary_window(&self) -> Option<PrimaryWindow> {
-        use super::automobile as am;
-        let refs = self.window_refs();
-        let on: Vec<&am::WindowRef<'_>> = am::windows_for_display(self.read_display(), &refs).into_iter().map(|i| &refs[i]).collect();
-        let meta: Vec<am::WindowMeta> = on.iter().map(|w| w.meta()).collect();
-        let id = am::primary_window(&meta).or_else(|| on.iter().find(|w| w.active).map(|w| w.id))?;
-        let app = on.iter().find(|w| w.id == id).and_then(|w| w.app).map(str::to_owned);
-        Some(PrimaryWindow { window: id, app })
+        primary_of(self.read_display(), &self.window_refs())
     }
 
     /// The node with accessibility focus: the first in the held windows' order whose `native.flags`

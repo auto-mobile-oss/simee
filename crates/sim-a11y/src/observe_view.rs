@@ -130,7 +130,9 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
     let main_package = primary.or(active).and_then(|id| on.iter().find(|w| w.id == id)).and_then(|w| w.app.as_deref());
     let incomplete = am::incomplete_reason(&refs, primary, main_package);
 
-    let mut out: Map<String, Value> = observe.as_object().cloned().unwrap_or_default();
+    // Every member the frame had but its windows, which are written anew.
+    let mut out: Map<String, Value> =
+        observe.as_object().into_iter().flatten().filter(|(k, _)| k.as_str() != "windows").map(|(k, v)| (k.clone(), v.clone())).collect();
     let shown: HashSet<i64> = kept.iter().map(|w| w.display).chain([display]).collect();
     let displays: Vec<_> = frame.displays.iter().filter(|d| shown.contains(&d.id)).collect();
     out.insert("displays".into(), json_of(&displays)?);
@@ -151,10 +153,11 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
         .window_state
         .as_ref()
         .and_then(|s| am::foreground_activity(main.and_then(|w| w.app.as_deref()), s.package.as_deref(), s.class.as_deref()));
+    let keyboard = json!(keyboard::of_frame(&out));
     if let Some(m) = out.as_object_mut() {
         m.insert("primary_window".into(), json!(primary_window));
         m.insert("foreground_activity".into(), json!(activity));
-        m.insert("keyboard".into(), json!(keyboard::of_frame(&Value::Object(m.clone()))));
+        m.insert("keyboard".into(), keyboard);
     }
     Ok(out)
 }

@@ -559,3 +559,54 @@ fn a_complete_frame_and_a_frame_with_no_window_to_fill_take_nothing() {
     assert_eq!(answer["supplement"]["merged"], false);
     assert!(answer["supplement"]["why"].as_str().is_some_and(|w| w.contains("no_app_window_root")), "{answer}");
 }
+
+/// `cargo test -p simee-a11y --release --lib -- --ignored --nocapture view_cost_bench`
+#[test]
+#[ignore = "a benchmark"]
+fn view_cost_bench() {
+    fn median(mut times: Vec<f64>) -> f64 {
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+    fn timed(runs: usize, mut f: impl FnMut()) -> f64 {
+        median(
+            (0..runs)
+                .map(|_| {
+                    let at = std::time::Instant::now();
+                    f();
+                    at.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect(),
+        )
+    }
+    let big = {
+        let rows: Vec<Value> = (0..1500)
+            .map(|i| {
+                let wrapper = node(&format!("w{i}"), None, (0, i * 2, 1080, 2), &[], vec![]);
+                node(&format!("r{i}"), Some("row"), (0, i * 2, 1080, 2), &["clickable"], vec![wrapper])
+            })
+            .collect();
+        frame_of(vec![window(1, "app", "com.example", 0, (true, true), SCREEN, Some(node("a", None, SCREEN, &[], rows)))])
+    };
+    for (name, raw) in [("Chrome with Gboard, 196 nodes", recorded().swap_remove(2)), ("a list of 3000 nodes", big)] {
+        let held = Frame::new(&raw).expect("frame");
+        let stamp = timed(50, || {
+            let mut v = raw.clone();
+            crate::wire::derive_into(&mut v).expect("derived");
+        });
+        let clone = timed(50, || drop(raw.clone()));
+        let view = timed(50, || drop(automobile(&raw, 0, Some(36)).expect("a view")));
+        let step = {
+            let mut before = view_frame(&held, 0, Some(36)).expect("view");
+            timed(50, || {
+                let next = view_frame(&held, 0, Some(36)).expect("view");
+                drop(before.diff(&next));
+                before = next;
+            })
+        };
+        println!(
+            "{name}: derive_into {:.2} ms (of which cloning the frame {clone:.2}), view {view:.2} ms, a watch step {step:.2} ms",
+            stamp
+        );
+    }
+}
