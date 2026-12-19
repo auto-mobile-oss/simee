@@ -1,10 +1,11 @@
 //! `install` with options (#2441): downgrade, grant all, test-only, a user, several APKs
 //! (`install-multiple`) and `install-existing`, on the two paths the API's `backend` picks.
 //! Stock runs `adb install` / `install-multiple` / `pm install-existing` through the binary.
-//! Native pushes the files over simee's own adb client and commits one `pm` install session
-//! (`install-create`, `install-write`, `install-commit`) for splits, and plain `pm install -r` with
-//! the flags for one file, as before: no adb binary on the host. The argument
-//! building and the error text are `sim_core::android_install`'s.
+//! Native streams each file into `cmd package` over simee's own adb client, as `adb install`
+//! does (#4387): `install -r -S` for one file, one session (`install-create`, `install-write`,
+//! `install-commit`) for splits. A device that can't stream (Android 6 and older) gets the files
+//! pushed and `pm install -r` or `install-write` from the pushed path. No adb binary on the host.
+//! The argument building and the error text are `sim_core::android_install`'s.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -99,9 +100,12 @@ fn finish_existing(ok: bool, text: &str) -> Result<(), String> {
     Err(format!("pm install-existing failed{}: {}", if ok { "" } else { " (non-zero exit)" }, plan::explain(line)))
 }
 
-/// One install session over `ops`: a scratch directory on the device, each file pushed and
-/// written into the session, the session committed, the directory removed. A failed step
-/// abandons the session. `ops` is simee's adb client, or a fake in tests.
+/// One install over `ops`. Where `ops` streams ([`AdbOps::package_stream`], #4387) each file goes
+/// straight into `cmd package` as `adb install` sends it: one file is `install -r -S <bytes>`,
+/// several are one session (`install-create`, an `install-write` per file, `install-commit`).
+/// Elsewhere each file is pushed to a scratch directory first, then `pm install -r` (one file) or
+/// `install-write` from that path, and the directory is removed. A failed step abandons the
+/// session. `ops` is simee's adb client, or a fake in tests.
 pub fn install_session(ops: &dyn AdbOps, files: &[String], options: &Options, limit: Duration) -> Result<(), String> {
     static N: AtomicU64 = AtomicU64::new(0);
     let run = |command: &str| -> Result<String, String> {
@@ -119,27 +123,41 @@ pub fn install_session(ops: &dyn AdbOps, files: &[String], options: &Options, li
     let dir = format!("/data/local/tmp/simee-install-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     let names = plan::session_names(files);
     let mut session = None;
+    // Whether the scratch directory was made: only a push needs it.
+    let made = std::cell::Cell::new(false);
+    // `file` pushed into the scratch directory as `name`: its path on the device.
+    let push = |file: &str, name: &str| -> Result<String, String> {
+        if !made.get() {
+            run(&format!("mkdir -p {dir}"))?;
+            made.set(true);
+        }
+        let remote = format!("{dir}/{name}");
+        let pushed = ops.push(Path::new(file), &remote, limit).map_err(crate::adb::OpError::message)?;
+        if !pushed.ok {
+            return Err(format!("pushing {file} failed: {}", pushed.text.trim()));
+        }
+        Ok(remote)
+    };
+    let stream = |args: Vec<String>, file: &str| -> Result<Option<String>, String> {
+        Ok(ops.package_stream(&args, Path::new(file), limit).map_err(crate::adb::OpError::message)?.map(|ran| ran.text))
+    };
     let result = (|| -> Result<(), String> {
-        run(&format!("mkdir -p {dir}"))?;
-        if let [file] = files {
-            // One file: `pm install -r` with the flags, the route a plain install has always used.
-            let remote = format!("{dir}/{}", names[0]);
-            let pushed = ops.push(Path::new(file), &remote, limit).map_err(crate::adb::OpError::message)?;
-            if !pushed.ok {
-                return Err(format!("pushing {file} failed: {}", pushed.text.trim()));
+        if let ([file], [size]) = (files, sizes.as_slice()) {
+            if let Some(out) = stream(plan::stream_install_args(options, *size), file)? {
+                return finish(true, &out, "pm");
             }
+            // One file: `pm install -r` with the flags, the route a plain install has always used.
+            let remote = push(file, &names[0])?;
             let ran = ops.shell(&plan::install_command(options, &shell_quote(&remote)), limit).map_err(crate::adb::OpError::message)?;
             return finish(ran.ok, &ran.text, "pm");
         }
         let id = plan::session_id(&run(&plan::create_command(options, sizes.iter().sum()))?)?;
         session = Some(id);
         for ((file, name), size) in files.iter().zip(&names).zip(&sizes) {
-            let remote = format!("{dir}/{name}");
-            let pushed = ops.push(Path::new(file), &remote, limit).map_err(crate::adb::OpError::message)?;
-            if !pushed.ok {
-                return Err(format!("pushing {file} failed: {}", pushed.text.trim()));
-            }
-            let out = run(&plan::write_command(id, name, *size, &shell_quote(&remote)))?;
+            let out = match stream(plan::stream_write_args(id, name, *size), file)? {
+                Some(out) => out,
+                None => run(&plan::write_command(id, name, *size, &shell_quote(&push(file, name)?)))?,
+            };
             if !plan::succeeded(&out) {
                 return Err(plan::explain(out.trim()));
             }
@@ -157,7 +175,9 @@ pub fn install_session(ops: &dyn AdbOps, files: &[String], options: &Options, li
     {
         let _ = ops.shell(&plan::abandon_command(id), limit);
     }
-    let _ = ops.shell(&format!("rm -rf {dir}"), limit);
+    if made.get() {
+        let _ = ops.shell(&format!("rm -rf {dir}"), limit);
+    }
     result.map_err(|e| format!("native install failed: {e}"))
 }
 
@@ -167,15 +187,22 @@ mod tests {
     use crate::adb::{OpError, Ran};
     use std::cell::RefCell;
 
-    /// A device that records what it is asked and answers the install session's commands.
+    /// A device that records what it is asked and answers the install session's commands. One
+    /// that `streams` takes files on `cmd package`'s input; one that doesn't (Android 6 and older)
+    /// takes them pushed.
     struct FakeOps {
         log: RefCell<Vec<String>>,
         commit: &'static str,
+        streams: bool,
     }
 
     impl FakeOps {
         fn new(commit: &'static str) -> FakeOps {
-            FakeOps { log: RefCell::new(Vec::new()), commit }
+            FakeOps { log: RefCell::new(Vec::new()), commit, streams: false }
+        }
+
+        fn streaming(commit: &'static str) -> FakeOps {
+            FakeOps { streams: true, ..FakeOps::new(commit) }
         }
     }
 
@@ -205,6 +232,20 @@ mod tests {
         fn install(&self, _: &Path, _: Duration) -> Result<Ran, OpError> {
             unreachable!("a session never calls install")
         }
+        fn package_stream(&self, args: &[String], local: &Path, _: Duration) -> Result<Option<Ran>, OpError> {
+            if !self.streams {
+                return Ok(None);
+            }
+            let name = local.file_name().expect("name").to_string_lossy().into_owned();
+            self.log.borrow_mut().push(format!("stream {} < {name}", args.join(" ")));
+            let text = match args.first().map(String::as_str) {
+                // A single install's outcome is the commit's.
+                Some("install") => self.commit,
+                Some("install-write") => "Success: streamed 2 bytes\n",
+                _ => "",
+            };
+            Ok(Some(Ran { ok: true, text: text.into() }))
+        }
     }
 
     fn apks(tag: &str, names: &[&str]) -> (PathBuf, Vec<String>) {
@@ -227,8 +268,8 @@ mod tests {
         let options = Options { downgrade: true, grant_all: true, test_only: true, user: Some("10".into()) };
         assert_eq!(install_session(&ops, &files, &options, Duration::from_secs(1)), Ok(()));
         let log = ops.log.borrow();
-        let dir = log[0].strip_prefix("shell mkdir -p ").expect("mkdir first").to_owned();
-        assert_eq!(log[1], "shell pm install-create -r -d -g -t --user 10 -S 4");
+        assert_eq!(log[0], "shell pm install-create -r -d -g -t --user 10 -S 4");
+        let dir = log[1].strip_prefix("shell mkdir -p ").expect("mkdir before the first push").to_owned();
         assert_eq!(log[2], format!("push base.apk {dir}/0-base.apk"));
         assert_eq!(log[3], format!("shell pm install-write -S 2 42 0-base.apk '{dir}/0-base.apk'"));
         assert_eq!(log[4], format!("push split_en.apk {dir}/1-split_en.apk"));
@@ -251,6 +292,42 @@ mod tests {
         assert_eq!(log[2], format!("shell pm install -r -d --user 10 '{dir}/0-a.apk'"));
         assert_eq!(log[3], format!("shell rm -rf {dir}"));
         assert_eq!(log.len(), 4, "no session: {log:?}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn one_file_streams_into_cmd_package_install_with_no_scratch_file() {
+        let (root, files) = apks("stream-one", &["a.apk"]);
+        let ops = FakeOps::streaming("Success\n");
+        let options = Options { downgrade: true, user: Some("10".into()), ..Options::default() };
+        assert_eq!(install_session(&ops, &files, &options, Duration::from_secs(1)), Ok(()));
+        assert_eq!(*ops.log.borrow(), ["stream install -r -d --user 10 -S 2 < a.apk"], "no mkdir, push or rm");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_streamed_refusal_is_explained() {
+        let (root, files) = apks("stream-refused", &["a.apk"]);
+        let ops = FakeOps::streaming("Failure [INSTALL_FAILED_VERSION_DOWNGRADE]\n");
+        let err = install_session(&ops, &files, &Options::default(), Duration::from_secs(1)).expect_err("refused");
+        assert!(err.starts_with("native install failed: pm failed: downgrade refused"), "{err}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn splits_stream_into_one_session() {
+        let (root, files) = apks("stream-splits", &["base.apk", "split_en.apk"]);
+        let ops = FakeOps::streaming("Success\n");
+        assert_eq!(install_session(&ops, &files, &Options::default(), Duration::from_secs(1)), Ok(()));
+        assert_eq!(
+            *ops.log.borrow(),
+            [
+                "shell pm install-create -r -S 4",
+                "stream install-write -S 2 42 0-base.apk - < base.apk",
+                "stream install-write -S 2 42 1-split_en.apk - < split_en.apk",
+                "shell pm install-commit 42",
+            ]
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

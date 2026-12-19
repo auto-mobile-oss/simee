@@ -126,6 +126,13 @@ pub trait AdbOps {
     fn pull(&self, remote: &str, local: &Path, limit: Duration) -> Result<Ran, OpError>;
     /// `adb install -r <apk>`.
     fn install(&self, apk: &Path, limit: Duration) -> Result<Ran, OpError>;
+    /// `cmd package <args>` with `local`'s bytes on its input, as `adb install` streams an APK
+    /// (#4387): the command's output, or `None` where this transport or device can't stream, and
+    /// the caller pushes the file instead. The arguments need no shell quoting.
+    fn package_stream(&self, args: &[String], local: &Path, limit: Duration) -> Result<Option<Ran>, OpError> {
+        let _ = (args, local, limit);
+        Ok(None)
+    }
 }
 
 /// The `adb` binary bound to a device.

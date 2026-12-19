@@ -1,7 +1,8 @@
 //! Android `install` options (#2441): the arguments of both paths, built without touching a
 //! device. Stock is `adb install` / `adb install-multiple` / `pm install-existing`; native is
-//! `pm install -r` with the same flags for one file, `pm install-create`, `install-write` and
-//! `install-commit` for splits, over simee's own adb client.
+//! `cmd package install -r -S` with the same flags for one streamed file, `pm install-create`,
+//! a streamed `install-write` and `install-commit` for splits, over simee's own adb client (a
+//! device that can't stream takes pushed files: `pm install -r <path>`, `install-write <path>`).
 //! Also the error mapping: `pm`'s `Failure [CODE]` into what to do about it.
 
 use serde_json::Value;
@@ -97,6 +98,22 @@ pub fn install_command(options: &Options, remote: &str) -> String {
     parts.extend(options.flags());
     parts.push(remote.to_owned());
     parts.join(" ")
+}
+
+/// The arguments after `cmd package` that install one APK streamed on the command's input, as
+/// `adb install` does (#4387): `install -r [-d] [-g] [-t] [--user u] -S <bytes>`. No file lands
+/// in `/data/local/tmp` and the device copies the APK once, into the install session.
+pub fn stream_install_args(options: &Options, bytes: u64) -> Vec<String> {
+    let mut args = vec!["install".to_owned(), "-r".into()];
+    args.extend(options.flags());
+    args.extend(["-S".into(), bytes.to_string()]);
+    args
+}
+
+/// The arguments after `cmd package` that write one file of a session from the command's input:
+/// `install-write -S <bytes> <session> <name> -`, what `adb install-multiple` streams.
+pub fn stream_write_args(session: u64, name: &str, bytes: u64) -> Vec<String> {
+    ["install-write", "-S", &bytes.to_string(), &session.to_string(), name, "-"].map(String::from).to_vec()
 }
 
 /// `pm install-create -r [-d] [-g] [-t] [--user u] -S <total bytes>`.
@@ -205,6 +222,9 @@ mod tests {
         assert_eq!(adb_args(&o, &s(&["a.apk"])), s(&["install", "-r", "-d", "-g", "-t", "--user", "10", "a.apk"]));
         assert_eq!(install_command(&o, "'/data/local/tmp/a.apk'"), "pm install -r -d -g -t --user 10 '/data/local/tmp/a.apk'");
         assert_eq!(install_command(&Options::default(), "/x.apk"), "pm install -r /x.apk");
+        assert_eq!(stream_install_args(&o, 42), s(&["install", "-r", "-d", "-g", "-t", "--user", "10", "-S", "42"]));
+        assert_eq!(stream_install_args(&Options::default(), 7), s(&["install", "-r", "-S", "7"]));
+        assert_eq!(stream_write_args(3, "0-base.apk", 42), s(&["install-write", "-S", "42", "3", "0-base.apk", "-"]));
         assert_eq!(create_command(&o, 99), "pm install-create -r -d -g -t --user 10 -S 99");
     }
 
