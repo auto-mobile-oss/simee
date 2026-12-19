@@ -1696,7 +1696,9 @@ fn a_server_that_went_away_is_told_from_an_action_that_may_have_run() {
     assert!(!server_gone(&format!("{MAY_HAVE_RUN}: the connection failed after `act` was sent (the UI server closed the connection)")));
 }
 
+#[cfg(unix)]
 const CONNECT_TIMEOUT: &str = "simee-ui error connect: UiAutomation didn't connect: TimeoutException: Timeout while connecting UiAutomation@faa2326[id=-1, displayId=0, flags=1]\n";
+#[cfg(unix)]
 const READY: &str = "simee-ui ready pid=900 api=36 version=x\n";
 
 /// #4538: on a first boot in software mode, UiAutomation's connect times out while system_server is
