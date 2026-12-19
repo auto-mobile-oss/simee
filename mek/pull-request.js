@@ -74,7 +74,8 @@ await Promise.all([
   // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
   // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
   // repository cache in its bucket by the module files' hash; the build then runs offline, reading
-  // grotz through mek job's proxy.
+  // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a
+  // clean machine's 8 GB disk) and waits for one when both are busy.
   bazel({
     // when: ondevice, (off for this PR's trial run, so the job runs once)
     command: "test",
