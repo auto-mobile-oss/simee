@@ -1638,6 +1638,10 @@ jobs:
           case $rc in 0) result=pass ;; 3) result=none ;; *) result=fail ;; esac
           echo "result=$result" >>"$GITHUB_OUTPUT"
       # mek posted nothing: the job as this file ran it, on the merge commit, with lock-rules as ci-setup pins it.
+      # The checkout above is sparse (mek-check.sh alone), and a later checkout into the same directory keeps
+      # that setting, so the lock files would be missing: turn it off first.
+      - if: steps.mek-lock-rules.outputs.result == 'none'
+        run: git sparse-checkout disable
       - if: steps.mek-lock-rules.outputs.result == 'none'
         uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
