@@ -547,3 +547,24 @@ fn screen_compare_given_an_image_says_it_wants_an_observe_frame() {
     let e = call("screen_compare", json!({"a": txt.display().to_string(), "b": base})).unwrap_err();
     assert!(e.contains("x.txt") && e.contains("expected") && e.contains("observe"), "{e}");
 }
+
+/// #4463: `observe` now reads trees 100 levels deep, so a frame saved from it is nested far past
+/// serde_json's own limit of 128 JSON levels; `screen_compare` still reads it.
+#[test]
+fn a_saved_frame_one_hundred_levels_deep_is_read() {
+    let dir = Scratch::new("compare-deep-frame");
+    let mut v = small_frame();
+    let chain = (0..95).fold(None::<Value>, |child, i| {
+        Some(json!({"key": format!("deep{i}"), "role": "group", "bounds": {"x": -100, "y": -100, "width": 1, "height": 1},
+                    "children": child.into_iter().collect::<Vec<_>>()}))
+    });
+    v["windows"][0]["root"]["children"].as_array_mut().unwrap().push(chain.unwrap());
+    let text = v.to_string();
+    assert!(serde_json::from_str::<Value>(&text).is_err(), "deeper than serde_json's own limit");
+    let frame = dir.join("deep.json");
+    std::fs::write(&frame, text).unwrap();
+    let got =
+        call("screenshot_compare", json!({"a": fixture("screen.png"), "b": fixture("screen.png"), "frame": frame.display().to_string()}))
+            .unwrap();
+    assert_eq!(got["same"], true, "{got}");
+}

@@ -624,6 +624,11 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "tag blank skipped",
             "tag Fallback",
             "tag null",
+            "chain 101 max_depth",
+            "fan 257 max_children",
+            "bushy 10000 max_nodes",
+            "guard ok slow-skipped stuck-skipped other-ok",
+            "text null 3 8226 plain",
         ],
         "{text}"
     );
@@ -674,6 +679,83 @@ public final class SimeeUiBudgetHarness {
         System.out.println("tag " + (SimeeUi.testTag(extras("androidx.compose.ui.semantics.testTag", "  ", "testTag", "t")).equals("t") ? "blank skipped" : "wrong"));
         System.out.println("tag " + SimeeUi.testTag(extras("a", "b", "my.TESTTAG.key", "Fallback")));
         System.out.println("tag " + SimeeUi.testTag(extras("a", "b")));
+
+        // The walk over a fake tree (a node is an Integer): AutoMobile's limits, and no time limit.
+        System.out.println("chain " + walk(new Chain(), 100) + " max_depth");
+        System.out.println("fan " + walk(new Fan(), 100) + " max_children");
+        System.out.println("bushy " + walk(new Bushy(), 100) + " max_nodes");
+
+        // The guard: a read in time, one past its time (skipped), the same key again while its worker is stuck, another key.
+        String guard = "";
+        try {
+            guard += SimeeUi.guarded(7, 2000, 5000, () -> "ok").value + " ";
+            guard += (SimeeUi.guarded(8, 50, 5000, () -> {
+                Thread.sleep(600);
+                return "late";
+            }).skipped ? "slow-skipped" : "slow-read") + " ";
+            guard += (SimeeUi.guarded(8, 2000, 5000, () -> "again").skipped ? "stuck-skipped" : "stuck-read") + " ";
+            guard += "other-" + SimeeUi.guarded(9, 2000, 5000, () -> "ok").value;
+        } catch (Exception e) {
+            guard = "error " + e;
+        }
+        System.out.println("guard " + guard);
+        System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
+    }
+
+    /** A tree as ids: `Kids` over `Integer`, the children of node n listed by `child`. */
+    abstract static class Tree implements SimeeUi.Kids<Integer> {
+        public void release(Integer child) {
+        }
+    }
+
+    static final class Chain extends Tree {
+        public int count(Integer n) {
+            return 1;
+        }
+
+        public Integer child(Integer n, int i) {
+            return n + 1;
+        }
+    }
+
+    static final class Fan extends Tree {
+        public int count(Integer n) {
+            return n == 0 ? 300 : 0;
+        }
+
+        public Integer child(Integer n, int i) {
+            return i + 1;
+        }
+    }
+
+    /** Ten children each, to a depth no budget reaches. */
+    static final class Bushy extends Tree {
+        public int count(Integer n) {
+            return 10;
+        }
+
+        public Integer child(Integer n, int i) {
+            return n * 10 + i + 1;
+        }
+    }
+
+    static int visited;
+
+    static String walk(Tree tree, int maxDepth) {
+        SimeeUi.Budget b = new SimeeUi.Budget(maxDepth, 10_000, 1);
+        b.openScope(true);
+        TreeSet<String> why = new TreeSet<>();
+        visited = 1;
+        b.enter(0, why);
+        read(tree, 0, 0, b, why);
+        return visited + " " + String.join(",", why);
+    }
+
+    static void read(Tree tree, int node, int depth, SimeeUi.Budget b, TreeSet<String> why) {
+        SimeeUi.readChildren(node, depth, b, why, tree, (child, i) -> {
+            visited++;
+            read(tree, child, depth + 1, b, why);
+        });
     }
 }
 "#;

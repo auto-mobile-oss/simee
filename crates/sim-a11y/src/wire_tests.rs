@@ -1306,11 +1306,11 @@ fn a_windows_truncation_reasons_reach_the_trees_root() {
     let mut frame = frame_of(&[(2, "app", "com.example", true, true, None), (3, "keyboard", "ime", false, false, None)]);
     assert!(frame.windows.iter().all(|w| w.truncation.is_empty()));
     assert!(!frame.a11y_tree(0, Some(36)).native.contains_key("truncation"), "a whole read says nothing");
-    frame.windows[0].truncation = vec!["max_children".into(), "cancelled".into()];
-    frame.windows[1].truncation = vec!["cancelled".into()];
-    assert_eq!(frame.a11y_tree(0, Some(36)).native["truncation"], json!(["cancelled", "max_children"]));
+    frame.windows[0].truncation = vec!["max_children".into(), "root_timeout".into()];
+    frame.windows[1].truncation = vec!["root_timeout".into()];
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["truncation"], json!(["max_children", "root_timeout"]));
     let value = serde_json::to_value(&frame).expect("json");
-    assert_eq!(value["windows"][0]["truncation"], json!(["max_children", "cancelled"]), "sent with the window");
+    assert_eq!(value["windows"][0]["truncation"], json!(["max_children", "root_timeout"]), "sent with the window");
     assert!(value["windows"][1].get("truncation").is_some());
     let clean = serde_json::to_value(frame_of(&[(2, "app", "com.example", true, true, None)])).expect("json");
     assert!(clean["windows"][0].get("truncation").is_none(), "an untruncated window sends none");

@@ -322,15 +322,18 @@ children of a node (`HierarchySnapshotOptions`' defaults and `MAX_CHILDREN`). Th
 shared across the windows in the order the framework lists them, each window not yet read keeping
 `10000 / (2 x slots)` nodes for itself (`HierarchySnapshotBudget`, with AutoMobile's extra slot for
 the active window's fallback read). A read that stopped short says why in the root's
-`native.truncation` (`max_children`, `max_depth`, `max_nodes`, and `cancelled` from the reader).
+`native.truncation` (`max_children`, `max_depth`, `max_nodes`, and from the reader `root_timeout` and `window_list_timeout`).
 
 The reader (`SimeeUi.java`) enforces the same limits while it reads (#4463), so what it sends is
-already within them: it stops at depth 100, 10 000 nodes shared by the windows with the same
-reservations (`SimeeUi.Budget` is `sim_a11y::automobile::Budget`'s arithmetic) and 256 children, and
-gives each window 1 500 ms (`WindowReadGuard`'s budget). It checks the clock between nodes, so a
-single binder call that hangs isn't cut short and AutoMobile's quarantine of a timed-out window
-isn't ported. Each window's own `truncation` says which limits cut it, and the tree's
-`native.truncation` is their union with the host's budget's.
+already within them: it stops at depth 100, 10 000 nodes shared by the windows of a display with the
+same reservations (each display has its own budget; `SimeeUi.Budget` is
+`sim_a11y::automobile::Budget`'s arithmetic) and 256 children. The walk below a window's root has
+no time limit. What is bounded, as in AutoMobile's `WindowReadGuard`, is the call for a window's
+root and the call for the window list, each 1 500 ms on a worker, with a window that missed it left
+alone for 5 s and until its worker is done. A window whose root missed it is in the frame without a
+tree and with the reason `root_timeout`; a window list that missed it falls back to the active
+window, which carries `window_list_timeout`. Each window's own `truncation` says which limits cut
+it, and the tree's `native.truncation` is their union with the host's budget's.
 
 Each window root's `native` says its window's `window_kind` (`app`, `keyboard`, `system`, `alert`,
 `status_bar`, `overlay`) and, when the root has none, carries its window's app as `package`, also
@@ -453,7 +456,7 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 | `focused` | boolean | The window has input focus. |
 | `title` | string or null | The window's title, when the platform gives one. |
 | `pip` | boolean | The window is in picture-in-picture. |
-| `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children` or `cancelled` (the window's 1 500 ms read ran out). Sent, not hashed. |
+| `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children`, `root_timeout` (the call for its root took over 1 500 ms, so it has no tree) or `window_list_timeout` (the window list did, and this is the active window alone). Sent, not hashed. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
 | `root` | node or null | The window's tree; null when the window has no content to read (one being torn down). |
 

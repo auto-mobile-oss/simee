@@ -366,7 +366,7 @@ pub struct Window {
     pub title: Option<String>,
     pub pip: bool,
     /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
-    /// `max_children`, `cancelled`); empty when it read all of it. Sent, not hashed.
+    /// `max_children`, `root_timeout`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     pub hash: String,
