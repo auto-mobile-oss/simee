@@ -46,6 +46,12 @@ struct Fake {
     asserts: Arc<Mutex<Vec<(&'static str, Automation)>>>,
     /// The stock path's reads and actions (#2432): `observe` or the action's request.
     stock: Arc<Mutex<Vec<Value>>>,
+    /// The frame a watch starts from, instead of `frame(1, "first")`.
+    first: Arc<Mutex<Option<Value>>>,
+    /// The package in front, as `dumpsys` says it, before and after each dump (the same, by default).
+    front: Arc<Mutex<Vec<Option<String>>>>,
+    /// What the stock path's observe answers, instead of a one-window stock `frame(4, "stock")`.
+    dump: Arc<Mutex<Option<Result<Value, String>>>>,
 }
 
 impl Fake {
@@ -89,9 +95,18 @@ impl Reader for Fake {
 
     fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
         self.stock.lock().expect("lock").push(json!("observe"));
+        if let Some(dump) = self.dump.lock().expect("lock").clone() {
+            return dump;
+        }
         let mut f = frame(4, "stock");
         f["source"] = json!("uiautomator");
         Ok(f)
+    }
+
+    fn foreground_package(&mut self, _: &str) -> Option<String> {
+        // Each call takes the next answer, the last one for good; the default is the dump's app.
+        let mut front = self.front.lock().expect("lock");
+        if front.len() > 1 { front.remove(0) } else { front.first().cloned().unwrap_or_else(|| Some("com.example".to_owned())) }
     }
 
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
@@ -112,7 +127,8 @@ impl Reader for Fake {
         self.watches.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = channel();
         self.senders.lock().expect("lock").push(tx);
-        Ok(Box::new(FakeStream { rx, frame: Frame::new(&frame(1, "first")).expect("frame") }))
+        let first = self.first.lock().expect("lock").clone().unwrap_or_else(|| frame(1, "first"));
+        Ok(Box::new(FakeStream { rx, frame: Frame::new(&first).expect("frame") }))
     }
 
     fn assert_automation(&mut self, _: &str, automation: Automation) -> Result<(), String> {
@@ -1201,5 +1217,239 @@ fn the_ios_reader_still_runs_on_ios_and_tvos() {
     let rt = "com.apple.CoreSimulator.SimRuntime";
     for name in ["iOS-27-2", "tvOS-26-5"] {
         assert_eq!(check_ios_reader_runtime(&format!("{rt}.{name}")), Ok(()));
+    }
+}
+
+// ---- AutoMobile's view (#4462), the windows with no root (#4468), the frame's own fields (#4469) ----
+
+const RECORDED: &str = include_str!("../../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+
+/// Chrome's address bar with Gboard up, as the reader sent it.
+fn gboard() -> Value {
+    serde_json::from_str(RECORDED.lines().nth(2).expect("the third frame")).expect("json")
+}
+
+fn bounds(x: i32, y: i32, w: i32, h: i32) -> Value {
+    json!({"x": x, "y": y, "width": w, "height": h})
+}
+
+fn node(key: &str, text: Option<&str>, b: Value, flags: &[&str], children: Vec<Value>) -> Value {
+    json!({"key": key, "role": "group", "label": text, "bounds": b, "enabled": true, "actions": [],
+           "native": {"flags": flags, "text": text, "class": "android.widget.Button", "package": "com.example"}, "children": children})
+}
+
+/// A frame of one app window: a root, a wrapper that holds nothing AutoMobile keeps (at `x`), and a
+/// button reading `label`; read `seq`, hashes as the reader writes them.
+fn screen(seq: u64, label: &str, x: i32) -> Value {
+    let button = node("btn", Some(label), bounds(10, 10, 100, 100), &["clickable"], vec![]);
+    let root = node("a", None, bounds(0, 0, 1080, 2400), &[], vec![node("w", None, bounds(x, 0, 500, 500), &[], vec![button])]);
+    let mut w = json!({"id": 1, "kind": "app", "app": "com.example", "bounds": bounds(0, 0, 1080, 2400), "display": 0, "layer": 0,
+                       "active": true, "focused": true, "pip": false, "root": root});
+    w["hash"] = json!(sim_a11y::wire::window_hash(&w));
+    json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "emulator-5554", "epoch": "e1", "seq": seq, "captured_ns": 1,
+        "device_uptime_ms": 2, "source": "uiautomation", "read_ms": 3, "focus": null, "windows": [w],
+        "displays": [{"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0}]
+    })
+}
+
+fn observe(fake: &mut Fake, params: Value) -> Value {
+    call(fake, Platform::Android, "emulator-5554", "observe", &params).unwrap_or_else(|e| panic!("observe {params}: {e}"))
+}
+
+fn ids(frame: &Value) -> Vec<i64> {
+    frame["windows"].as_array().expect("windows").iter().filter_map(|w| w["id"].as_i64()).collect()
+}
+
+#[test]
+fn observe_without_a_view_is_the_frame_as_the_reader_read_it() {
+    let mut fake = Fake::default();
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    let raw = observe(&mut fake, json!({}));
+    assert_eq!(ids(&raw), [15, 22], "the reader's order: topmost first");
+    assert_eq!(raw["backend_used"], "native");
+    assert!(raw.get("view").is_none() && raw.get("incomplete").is_none() && raw.get("truncation").is_none());
+    assert_eq!(observe(&mut fake, json!({"view": "raw"})), raw, "`raw` is what none is");
+}
+
+#[test]
+fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
+    let mut fake = Fake::default();
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    let view = observe(&mut fake, json!({"view": "automobile"}));
+    assert_eq!(ids(&view), [22, 15], "bottom first");
+    assert_eq!(view["view"], json!({"name": "automobile", "display": 0, "api": null}));
+    assert_eq!(view["primary_window"], json!({"window": 22, "app": "com.android.chrome"}));
+    assert_eq!(
+        (view["backend_used"].clone(), view["device"].clone()),
+        (json!("native"), json!("emulator-5554")),
+        "the answer's own members stay"
+    );
+    let raw_nodes: usize = observe(&mut fake, json!({}))["windows"]
+        .as_array()
+        .expect("windows")
+        .iter()
+        .map(|w| w.to_string().matches("\"key\"").count())
+        .sum();
+    let view_nodes: usize = view["windows"].as_array().expect("windows").iter().map(|w| w.to_string().matches("\"key\"").count()).sum();
+    assert!(view_nodes < raw_nodes, "{view_nodes} of {raw_nodes}: pruned");
+    assert_eq!(view["view"]["api"], Value::Null, "the fake reader can't say the API level: the frame says the rules were assumed");
+    sim_a11y::wire::Frame::new(&view).expect("a frame").verify().expect("its windows hash as written");
+    // Another display than the frame has windows on is a bad parameter, not an `extract`.
+    let e = call(&mut fake, Platform::Android, "emulator-5554", "observe", &json!({"view": "automobile", "display": 4}))
+        .expect_err("no display 4");
+    assert!(e.contains("display 4") && !code::ALL.iter().any(|c| e.starts_with(&format!("{c}: "))), "{e}");
+}
+
+#[test]
+fn the_view_parameters_are_checked_where_they_would_mean_nothing() {
+    let mut fake = Fake::default();
+    for (platform, method, params, says) in [
+        (Platform::Android, "observe", json!({"view": "tree"}), "`raw` or `automobile`"),
+        (Platform::Ios, "observe", json!({"view": "automobile"}), "Android's"),
+        (Platform::Android, "observe", json!({"display": 0}), "picks the display of `view: automobile`"),
+        (Platform::Android, "watch", json!({"display": 1}), "picks the display"),
+        (Platform::Android, "observe", json!({"view": "automobile", "display": "main"}), "`display`"),
+        (Platform::Android, "watch", json!({"supplement": true}), "`observe`'s"),
+        (Platform::Ios, "observe", json!({"supplement": true}), "Android's"),
+        (Platform::Android, "observe", json!({"supplement": true, "backend": "stock"}), "the frame is the dump"),
+    ] {
+        let e = call(&mut fake, platform, "booted", method, &params).expect_err(&params.to_string());
+        assert!(e.contains(says), "{params}: {e}");
+    }
+    assert_eq!(
+        view_args(&json!({"view": "automobile", "display": 2}), Platform::Android, "watch"),
+        Ok(ViewArgs { automobile: Some(2), supplement: false })
+    );
+    assert_eq!(view_args(&json!({"view": null, "supplement": false}), Platform::Android, "observe"), Ok(ViewArgs::default()));
+}
+
+/// The app window Settings left with no root, under a status bar.
+fn unread() -> Value {
+    let mut f = screen(1, "x", 0);
+    f["windows"][0]["root"] = Value::Null;
+    f["windows"][0]["app"] = Value::Null;
+    f["windows"][0]["incomplete"] = json!("null_root");
+    f["windows"][0]["hash"] = json!(sim_a11y::wire::window_hash(&f["windows"][0]));
+    f
+}
+
+fn dump_of(label: &str) -> Value {
+    let mut f = screen(9, label, 0);
+    f["source"] = json!("uiautomator");
+    f["windows"][0]["incomplete"] = Value::Null;
+    f
+}
+
+#[test]
+fn supplement_reads_a_dump_only_for_a_frame_that_is_short_and_merges_what_the_reader_missed() {
+    let mut fake = Fake::default();
+    *fake.dump.lock().expect("lock") = Some(Ok(dump_of("Pay")));
+    // A complete frame: no dump is read, and the answer says why.
+    let done = observe(&mut fake, json!({"supplement": true}));
+    assert_eq!(done["supplement"]["merged"], false);
+    assert!(fake.stock.lock().expect("lock").is_empty(), "no hand-off of the reader's connection for nothing");
+    // A window with no root: the dump's nodes go under it.
+    *fake.screen.lock().expect("lock") = Some(unread());
+    let short = observe(&mut fake, json!({"supplement": true}));
+    assert_eq!(short["supplement"]["merged"], true, "{short}");
+    assert_eq!(short["supplement"]["reason"], "active_window_null_root");
+    assert_eq!(short["sources"], json!(["uiautomation", "uiautomator"]));
+    assert_eq!(fake.stock.lock().expect("lock").len(), 1);
+    assert!(short["windows"][0].get("incomplete").is_none_or(Value::is_null), "the window that took the nodes has a tree now");
+    let nodes = short["windows"][0]["root"].to_string();
+    assert!(nodes.contains("uia:") && nodes.contains("coordinate_only") && nodes.contains("Pay"), "{nodes}");
+    // Without `supplement` the same frame stays as it was, and says why it has no tree.
+    let plain = observe(&mut fake, json!({}));
+    assert!(plain.get("supplement").is_none() && plain["windows"][0]["incomplete"] == "null_root");
+    // With the view, the frame says what is short, and the dump fills it in all the same.
+    let both = observe(&mut fake, json!({"view": "automobile", "supplement": true}));
+    assert_eq!((both["incomplete"].clone(), both["supplement"]["merged"].clone()), (json!("active_window_null_root"), json!(true)));
+    // The app in front changed between the two reads of it, or couldn't be read: nothing is merged.
+    for front in [vec![Some("com.example".to_owned()), Some("com.other".to_owned())], vec![None]] {
+        *fake.front.lock().expect("lock") = front.clone();
+        let tied = observe(&mut fake, json!({"supplement": true}));
+        assert_eq!(tied["supplement"]["merged"], false, "{front:?}: {tied}");
+        assert!(tied["supplement"]["why"].as_str().is_some_and(|w| w.contains("foreground")), "{tied}");
+    }
+    *fake.front.lock().expect("lock") = vec![];
+    // A dump that can't be read leaves the frame as it was and says so; the observe is not an error.
+    *fake.dump.lock().expect("lock") = Some(Err("busy: another client".into()));
+    let failed = observe(&mut fake, json!({"supplement": true}));
+    assert_eq!(failed["supplement"]["merged"], false);
+    assert!(failed["supplement"]["why"].as_str().is_some_and(|w| w.contains("couldn't be read") && w.contains("busy")), "{failed}");
+    assert_eq!(failed["windows"], plain["windows"]);
+}
+
+/// Watches `view` of `fake`'s device, started from `first`; the cursor and the first frame.
+fn watch_view(fake: &mut Fake, dev: &str, first: Value, params: Value) -> (String, Value) {
+    *fake.first.lock().expect("lock") = Some(first);
+    let answer = watch(fake, dev, params);
+    (cursor(&answer), answer["frames"][0].clone())
+}
+
+#[test]
+fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
+    let mut fake = Fake::default();
+    let dev = device("view");
+    let view = json!({"view": "automobile"});
+    let (c, first) = watch_view(&mut fake, &dev, screen(1, "Pay", 0), view.clone());
+    assert_eq!(first["view"], json!({"name": "automobile", "display": 0, "api": null}));
+    let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
+    held.verify().expect("hashes");
+    // The reader's diff moved a wrapper the view prunes: no frame for the caller.
+    fake.send(Step::Diff(diff(2), screen(2, "Pay", 5)));
+    let quiet = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 300, "view": "automobile"}));
+    assert!(quiet["frames"].as_array().expect("frames").is_empty(), "nothing the view shows changed: {quiet}");
+    // A label changed: a diff, from the view the caller holds (read 1, not the skipped read 2).
+    fake.send(Step::Diff(diff(3), screen(3, "Pay now", 5)));
+    let moved = {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let a = watch(&mut fake, &dev, json!({"cursor": cursor(&quiet), "wait_ms": 500, "view": "automobile"}));
+            if !a["frames"].as_array().expect("frames").is_empty() || Instant::now() > deadline {
+                break a;
+            }
+        }
+    };
+    let frames = moved["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 1, "{moved}");
+    assert_eq!((frames[0]["frame"].clone(), frames[0]["base_seq"].clone(), frames[0]["seq"].clone()), (json!("diff"), json!(1), json!(3)));
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(frames[0].clone()).expect("a diff");
+    held.apply(&d).expect("the diff leads from the view held");
+    held.verify().expect("and its hashes hold");
+    assert!(held.to_value().to_string().contains("Pay now"));
+    // The raw feed of the same device is its own: it joins with the reader's order.
+    let (_, raw) = watch_view(&mut fake, &dev, screen(1, "Pay", 0), json!({}));
+    assert!(raw.get("view").is_none());
+    assert_eq!(fake.watches(), 2, "one reader watch per view");
+    // `stop` with the view feed's cursor, whatever view the call names, and `observe_stop` ends them all.
+    let stopped = watch(&mut fake, &dev, json!({"cursor": cursor(&moved), "stop": true}));
+    assert_eq!(stopped["stopped"], true);
+    let gone = call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+    assert_eq!(gone["watch_ended"], true, "the raw feed was still running");
+}
+
+#[test]
+fn a_watch_of_the_view_follows_a_reset_and_the_frame_the_reader_holds() {
+    let mut fake = Fake::default();
+    let dev = device("view-reset");
+    let (c, _) = watch_view(&mut fake, &dev, screen(1, "Pay", 0), json!({"view": "automobile"}));
+    fake.send(Step::Reset(screen(9, "Reset", 0)));
+    let after = next_frames_view(&mut fake, &dev, &c);
+    assert_eq!(after["reset"], true);
+    let frame = &after["frames"][0];
+    assert_eq!((frame["view"]["name"].clone(), frame["seq"].clone()), (json!("automobile"), json!(9)));
+    assert!(frame.to_string().contains("Reset"));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+fn next_frames_view(fake: &mut Fake, dev: &str, at: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let a = watch(fake, dev, json!({"cursor": at, "wait_ms": 500, "view": "automobile"}));
+        if !a["frames"].as_array().expect("frames").is_empty() || a.get("ended").is_some() || Instant::now() > deadline {
+            return a;
+        }
     }
 }
