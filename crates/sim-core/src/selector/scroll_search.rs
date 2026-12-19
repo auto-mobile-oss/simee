@@ -471,7 +471,7 @@ fn find(frame: &ObserveFrame, target: &Query, container: Bounds) -> Result<Optio
 // ---- The container ---------------------------------------------------------------------------
 
 /// The box a swipe goes across: the node `explicit` selects, else the scrollable
-/// [`auto_container`] picks, else `fallback` (the last frame's), else the screen.
+/// `auto_container` picks, else `fallback` (the last frame's), else the screen.
 pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>, fallback: Option<Bounds>) -> Result<Bounds, Error> {
     if let Some(q) = explicit {
         return match resolve(frame, q, Intent::Inspect) {
