@@ -29,5 +29,8 @@ leaves its size to it; without it reflection asks for gigabytes) and `-DUSE_D8_D
 
 Status (2026-12-19): on Linux x86_64 (clang 19, libc++) the runtime, `core-all.jar`, libcore's
 natives and `libicu_jni` build from the tag, and `smoke/smoke.sh` passes with the JIT on: no
-system image involved. macOS arm64 is in progress (#4514). Next: the image's framework jars and
-layoutlib's `libandroid_runtime` on top, for scripts/bench/host-art-tests.
+system image involved. `scripts/host-art/framework-smoke.sh <dir>/out ...` takes this build too:
+with the API 36 image's framework and layoutlib-runtime 16.0.1's `libandroid_runtime` (16.2.x
+expects newer framework fields), 50,979 of 51,466 framework classes initialize and Matrix, Path,
+Bitmap and Canvas calls work, which R8's host ART 15 couldn't run; Paint text aborts on missing
+fonts (#4519). macOS arm64 is in progress (#4514).

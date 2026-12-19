@@ -39,3 +39,5 @@ jar=$dir/out/framework/core-all.jar
 if [[ ! -f $jar || -n $(find "$tree/libcore" "$tree/external/icu/android_icu4j" "$here/java.py" -newer "$jar" -name '*.java' -o -newer "$jar" -name java.py | head -1) ]]; then
   python3 -I "$here/java.py" --tree "$tree" --out "$dir/out" --r8 "$r8"
 fi
+# The D8 scripts/host-art/lib.sh compiles with, where a prebuilt host ART keeps its own.
+cp "$r8" "$dir/out/framework/d8.jar"
