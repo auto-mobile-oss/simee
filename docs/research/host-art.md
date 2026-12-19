@@ -37,6 +37,8 @@ carries one tag, as in [container-backend.md](container-backend.md):
   `libandroid_runtime` loads under ART's JNI and, on the matched Android 15 set, runs `Parcel`,
   `Looper`, `Log`, `Bitmap` and `Canvas`; API 36 needs an Android 16 host ART nobody publishes
   **[verified]**.
+- macOS (section 10): the owner chose a native macOS arm64 build of host ART, staged from
+  interpreter-only to JIT, built from the same pinned AOSP tree as a Linux build of simee's own.
 - Recommendation: a four-milestone proof of concept (section 7). M0 and M1 are cheap and decide
   whether the rest is worth it: M0 measures host ART startup and a real app's release dex on it,
   M1 boots `android.*` classes from a real system image on host ART and lists every native that
@@ -347,3 +349,62 @@ on host ART means building ART for the host from an Android 16 branch
 layoutlib 15.0.1) is the runnable tier today. Before `host_test`, three small pieces: a property
 seed that lands before `JNI_OnLoad` (or a small JNI `SystemProperties` of simee's own), fonts for
 text, and a main `Looper` prepared by the runner. Binder and the window system are M3's fakes.
+
+## 10. Native host ART on macOS: the plan
+
+The owner chose (2026-12-19) a native macOS build of host ART, with simee carrying its upkeep,
+over running the Linux build in a VM on the Mac: simee's tools are meant to be fast on the
+platforms engineers develop on and run CI on. Windows follows macOS.
+
+**Where things stand.** AOSP stopped supporting platform builds on macOS in June 2021
+([android-building](https://groups.google.com/g/android-building/c/OjmWbdSfKFA)) **[cited]**,
+and the only public port of the runtime to Darwin is an old community fork
+([art-darwin](https://github.com/tiann/art-darwin/wiki)) **[cited]**. R8 pins Linux x86_64 host
+ART builds only (section 2) **[verified]**. layoutlib already publishes a macOS arm64
+`libandroid_runtime` (`layoutlib-runtime:<v>:mac-arm`), the same native half section 9 loads on
+Linux **[verified]**. Section 9 also found that API 36 needs a host ART simee builds itself from an
+Android 16 branch. So both platforms come from one build: simee's own host ART, from a pinned
+AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
+QEMU fork is.
+
+**What macOS arm64 needs that Linux doesn't** **[inferred, to check against the source]**:
+
+- A build outside Soong: Soong has no Darwin host target for ART any more. A CMake (or Bazel on
+  grotz) description of `libartbase`, `libdexfile`, `libart`, `libartpalette` (a host stub),
+  `libnativehelper`, `libnativeloader` and `libnativebridge` (stubs), `libbase`, `liblog`,
+  `libziparchive`, `libcutils` pieces, libcore's `libjavacore` and `libopenjdk`, ICU4C and its
+  data, zlib, lz4, and later BoringSSL for Conscrypt. `libunwindstack` is Linux-only: backtraces
+  start as a stub.
+- Linux calls with no macOS equivalent: `futex` (ART has a non-futex mutex path, `ART_USE_FUTEXES`
+  off), `/proc/self/maps`, `memfd_create`, `mremap`, `prctl`, `gettid`. Each gets a small Darwin
+  shim.
+- Mach-O instead of ELF for ART's own libraries. Boot and app oat files stay ELF: ART reads them
+  with its own ELF loader, not `dlopen`.
+- Signals: `sigchain` and the fault handler that turns SIGSEGV into null-pointer and stack-overflow
+  exceptions. The interpreter checks explicitly, so the first stage turns implicit checks off.
+- Apple's arm64 rules, for compiled code only: `x18` is reserved, JIT pages need `MAP_JIT` with
+  `pthread_jit_write_protect_np` toggling, and Apple's calling convention packs stack arguments by
+  natural size where AAPCS64 uses 8-byte slots, which changes ART's JNI and managed-to-native
+  stubs.
+
+**Stages, each one usable on its own:**
+
+1. **Interpreter only.** The switch interpreter, no nterp, no JIT, no boot image (imageless boot).
+   Runs the same `Suite` as `scripts/bench/host-art-tests.sh` with layoutlib's mac-arm natives.
+   Slower than Linux host ART, but it answers whether the port holds together.
+2. **nterp.** ART's assembly interpreter for arm64, with its `.S` macros made Mach-O-friendly.
+   Expected to close most of the gap to Linux for short test runs.
+3. **Boot image and JIT.** `dex2oat` for the boot image on macOS, then the JIT with Apple's
+   arm64 rules above.
+4. **The Linux build from the same tree**, replacing R8's pin and opening API 36.
+5. **Windows x86_64**, after macOS proves the build outside Soong. On top of the Darwin shims it
+   needs PE/COFF libraries built with clang-cl, vectored exception handling in place of signals
+   for the fault handler, Win32 replacements for `mmap`/`pthread`/file APIs (as simee's own
+   `sim_core::hostfs` does for its code), and the Windows x64 calling convention in the JNI
+   stubs once compiled code runs. layoutlib publishes a Windows `libandroid_runtime` too
+   **[cited]**.
+
+**Upkeep.** A patch series on a pinned AOSP release tag, rebased once per Android release
+(yearly, plus QPRs when the framework needs them), built on the owner's Mac runner and on Linux,
+with `host-art-tests.sh` as the gate on both. Fetching the source needs `android.googlesource.com`
+in the cloud environment's allowed hosts; building and testing the macOS stages needs a Mac.
