@@ -556,7 +556,7 @@ impl Reader for IosReader {
                     Ok(mut again) => {
                         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
                         shown.place(&mut again);
-                        ios_act::fallback_point(&o, &again, act.window, &act.key, screen, rotation)
+                        ios_act::fallback_point(&o, &again, act.window, act.press_key(acted.owner.as_ref()), screen, rotation)
                     }
                     Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
                 });
@@ -581,12 +581,14 @@ impl Reader for IosReader {
 /// identity (`activate_link`: on the link under it). A long press performs nothing here: the answer
 /// says where simee's input presses, on `screen` turned `rotation` quarter turns.
 fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, rotation: u8) -> Result<IosActed, String> {
-    let (_, node) = ios_wire::locate(o, act.window, &act.key).ok_or_else(|| {
+    let (w, node) = ios_wire::locate(o, act.window, &act.key).ok_or_else(|| {
         coded(code::STALE, format!("window {} has no node `{}` now: observe again and act on its key there", act.window, act.key))
     })?;
     if let Some(field) = act.mismatch(node) {
         return Err(coded(code::STALE, format!("the node's `{field}` isn't what `expect` names now: observe again")));
     }
+    // A press on something that isn't a control goes to the one that owns it, and says so.
+    let (node, owner) = act.target(&w.root, node);
     let offered = act.offered(node);
     let target = match &act.plan {
         Plan::Link { text, occurrence } => match ios_act::link_target(node, text.as_deref(), *occurrence) {
@@ -599,7 +601,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
     if let Plan::Hold(_) = act.plan {
         // Where the press lands: a point of the node on the screen with nothing drawn over it.
         let press = ios_act::press_point(o, act.window, target, screen, rotation).map_err(|b| b.reason());
-        return Ok(IosActed { offered, press: Some(press), ..IosActed::default() });
+        return Ok(IosActed { offered, press: Some(press), owner, ..IosActed::default() });
     }
     let ax_id = target
         .native
@@ -622,6 +624,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         custom_actions: acted.custom_actions,
         press: None,
         link,
+        owner,
     })
 }
 

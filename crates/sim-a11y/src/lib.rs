@@ -24,6 +24,7 @@ pub mod ios_act;
 pub mod ios_automation;
 pub mod ios_ax;
 pub mod ios_dupes;
+pub mod ios_owner;
 pub mod ios_wire;
 pub mod keyboard;
 pub mod screen;
@@ -248,38 +249,70 @@ fn is_shown(visible: &bool) -> bool {
 /// Whether a node clips what it holds to its box: a scroll view or a list (UIKit's tables and
 /// collection views are scroll views) with a box that has an area.
 pub fn clips(node: &A11yNode) -> bool {
-    matches!(node.role, Role::ScrollView | Role::List) && node.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+    clips_box(node.role, node.bounds)
+}
+
+/// [`clips`] for a node's role and box, whatever type holds them.
+pub fn clips_box(role: Role, bounds: Option<Bounds>) -> bool {
+    matches!(role, Role::ScrollView | Role::List) && bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+}
+
+/// Where a walk of an iOS tree stands in the clipping ancestors ([`clips`]) around the node it is
+/// at, so a row scrolled out of its list (#4190) is found the same way by the reader's
+/// [`mark_clipped`] and by whatever reads the wire frame, which carries no `visible`
+/// (`sim_core::selector`'s `on_screen`, #4508). Start with `ClipScope::default()` at a window's
+/// root and, at each node, [`enter`](ClipScope::enter) it, ask [`hides`](ClipScope::hides), and
+/// give its children [`within`](ClipScope::within).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClipScope {
+    clip: Option<Bounds>,
+    context: Option<u64>,
+}
+
+impl ClipScope {
+    /// The scope at a node whose `native` is given: another process's view hung in the tree (an
+    /// iOS node whose `window_context` differs from its parent's: the share sheet) starts
+    /// unclipped, as its boxes may be in its own space.
+    pub fn enter(self, native: &BTreeMap<String, Value>) -> ClipScope {
+        let own = native.get("window_context").and_then(Value::as_u64);
+        let clip = if own.is_some() && self.context.is_some() && own != self.context { None } else { self.clip };
+        ClipScope { clip, context: own.or(self.context) }
+    }
+
+    /// Whether a node with this box lies wholly outside the clip. A node with no box or an empty
+    /// one is never hidden, and one partly inside stays shown.
+    pub fn hides(self, bounds: Option<Bounds>) -> bool {
+        matches!((self.clip, bounds), (Some(c), Some(b)) if b.width > 0 && b.height > 0 && !c.intersects(&b))
+    }
+
+    /// The scope inside a node of this role and box: a clipping node narrows it to its box.
+    pub fn within(self, role: Role, bounds: Option<Bounds>) -> ClipScope {
+        match bounds.filter(|_| clips_box(role, bounds)) {
+            Some(b) => ClipScope { clip: Some(self.clip.map_or(b, |c| c.intersection(&b))), ..self },
+            None => self,
+        }
+    }
 }
 
 /// Marks `visible: false` each node whose box lies wholly outside a clipping ancestor's ([`clips`],
 /// each clip within the one around it), such as a row scrolled out of its list (#4190): iOS reads
 /// every row a list has loaded, at the place it would be drawn, so a row scrolled up past the list's
 /// top sits over whatever is above the list. A node with no box or an empty one is left as it is,
-/// and a node partly inside stays visible. Another process's view hung in the tree (an iOS node
-/// whose `native.window_context` differs from its parent's: the share sheet) starts unclipped, as
-/// its boxes may be in its own space. Android's trees don't need it: their readers give such a row
+/// and a node partly inside stays visible. Another process's view hung in the tree starts
+/// unclipped ([`ClipScope::enter`]). Android's trees don't need it: their readers give such a row
 /// an empty box.
 pub fn mark_clipped(root: &mut A11yNode) {
-    fn walk(node: &mut A11yNode, clip: Option<Bounds>, context: Option<u64>) {
-        let own = node.native.get("window_context").and_then(Value::as_u64);
-        let clip = if own.is_some() && context.is_some() && own != context { None } else { clip };
-        if let (Some(c), Some(b)) = (clip, node.bounds)
-            && b.width > 0
-            && b.height > 0
-            && !c.intersects(&b)
-        {
+    fn walk(node: &mut A11yNode, scope: ClipScope) {
+        let scope = scope.enter(&node.native);
+        if scope.hides(node.bounds) {
             node.visible = false;
         }
-        let inner = match (clips(node), node.bounds) {
-            (true, Some(b)) => Some(clip.map_or(b, |c| c.intersection(&b))),
-            _ => clip,
-        };
-        let context = own.or(context);
+        let inner = scope.within(node.role, node.bounds);
         for child in &mut node.children {
-            walk(child, inner, context);
+            walk(child, inner);
         }
     }
-    walk(root, None, None);
+    walk(root, ClipScope::default());
 }
 
 /// Puts a freshly read tree in reading order and numbers it.
