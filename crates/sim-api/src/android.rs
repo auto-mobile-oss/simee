@@ -988,7 +988,9 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671).
+/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671), or, while
+/// `observe` or `watch` holds the device's one UiAutomation connection, one read through simee's
+/// UI server (#2114), so neither reader is stopped for the other.
 struct A11yTarget<'a> {
     android: &'a sim_android::Android,
     d: &'a sim_android::Device,
@@ -996,9 +998,9 @@ struct A11yTarget<'a> {
 
 impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let mut tree = self.d.adb(self.android)?.a11y_tree()?;
+        let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
         crate::a11y::select_app(&mut tree, app)?;
-        Ok(crate::a11y::Reading { tree, source: "uiautomator", scale: None })
+        Ok(crate::a11y::Reading { tree, source, scale: None })
     }
 }
 

@@ -272,8 +272,15 @@ same backend first. `auto` acts through `input` only when the reader couldn't st
 since nothing was sent.
 
 UiAutomation has one connection. While simee's reader holds it (after a native `observe` or
-`watch`, until `observe_stop`), the system kills a dump, and the stock path answers `busy` saying
-so; it doesn't stop the reader, which a watch may be using.
+`watch`, until `observe_stop`), the system kills a dump. So simee's own callers share it (#2114):
+`a11y_tree`, `a11y_element`, `a11y_audit` and `biometric {action: "enroll"}` read the screen
+through the reader (one observe frame as the dump's tree, `source: "uiautomation"`), and the stock
+path, whose frames and keys are uiautomator's, hands the connection over: `observe`, `act` and
+`system_alert` with `backend: "stock"` stop the reader, run the dump (and `act`'s input), and
+start the reader again. A watch feed in the same process (`simee serve`, `simee mcp`) waits out
+the hand-off and answers its next poll with `reset: true` and the restarted reader's frame, then
+streams diffs as before; a feed in another process ends, as at an `observe_stop`. A hand-off costs
+the reader's restart, about 1 to 2 s on top of the dump.
 
 ## The envelope
 

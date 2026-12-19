@@ -107,6 +107,10 @@ struct Fake {
     log: Vec<String>,
     stale: bool,
     no_sensor: bool,
+    /// After this many touches the page is the last one (Settings refusing the finger).
+    refuse_after: Option<usize>,
+    locale: Option<String>,
+    front: Option<String>,
 }
 
 impl Fake {
@@ -121,6 +125,9 @@ impl Fake {
             log: Vec::new(),
             stale: false,
             no_sensor: false,
+            refuse_after: None,
+            locale: None,
+            front: None,
         }
     }
 }
@@ -142,6 +149,9 @@ impl Enroll for Fake {
 
     fn screen(&mut self) -> Result<A11yNode, String> {
         self.clock += Duration::from_secs(2);
+        if self.refuse_after.is_some_and(|n| self.log.iter().filter(|l| l.starts_with("touch")).count() >= n) {
+            self.page = self.pages.len() - 1;
+        }
         Ok(self.pages[self.page.min(self.pages.len() - 1)].clone())
     }
 
@@ -186,6 +196,14 @@ impl Enroll for Fake {
 
     fn elapsed(&self) -> Duration {
         self.clock
+    }
+
+    fn locale(&mut self) -> Option<String> {
+        self.locale.clone()
+    }
+
+    fn foreground(&mut self) -> Option<String> {
+        self.front.clone()
     }
 }
 
@@ -233,7 +251,7 @@ fn an_unknown_screen_stops_the_flow_and_is_named() {
     let mut f = Fake::new("4821");
     f.pages = vec![screen(vec![node(Role::Text, "Choose a screen lock", None, None)])];
     let err = run(&mut f, &plan("4821")).expect_err("unknown");
-    assert!(err.contains("Choose a screen lock") && err.contains("English"), "{err}");
+    assert!(err.contains("Choose a screen lock") && !err.contains("English"), "no locale read, no advice: {err}");
     assert_eq!(f.log, ["start", "home"], "nothing was tapped or typed, and Settings was left");
 }
 
@@ -245,4 +263,103 @@ fn the_call_stops_at_its_limit() {
     let err = run(&mut f, &p).expect_err("timed out");
     assert!(err.contains("ran out of its 30 s") && err.contains("still 0 enrolled"), "{err}");
     assert_eq!(f.log.last().map(String::as_str), Some("home"), "a timeout leaves Settings");
+}
+
+fn plan_any_finger(pin: &str) -> Plan {
+    Plan::new(Some(pin), None, None).expect("plan")
+}
+
+/// #4426: a second enroll with no `finger_id` reads the count first and answers that the work is
+/// done, opening nothing (it used to walk Settings to the launcher for 40 s).
+#[test]
+fn an_enrolled_device_answers_already_without_opening_settings() {
+    let mut f = Fake::new("4821");
+    f.count = 1;
+    let out = run(&mut f, &plan_any_finger("4821")).expect("already");
+    assert!(out.already && f.log.is_empty(), "nothing started, typed or touched: {:?}", f.log);
+    let json = out.to_json();
+    assert_eq!(
+        (json["already"].as_bool(), json["enrolled"].as_bool(), json["enrolled_count"].as_u64()),
+        (Some(true), Some(false), Some(1))
+    );
+    assert!(json["finger_id"].is_null(), "no finger was named: {json}");
+    assert!(json["note"].as_str().expect("note").contains("finger_id"), "{json}");
+    // The first enroll of a device still runs the flow and isn't `already`.
+    let mut f = Fake::new("4821");
+    let json = run(&mut f, &plan_any_finger("4821")).expect("enrolled").to_json();
+    assert_eq!((json["enrolled"].as_bool(), json["finger_id"].as_u64()), (Some(true), Some(1)));
+    assert!(json.get("already").is_none(), "{json}");
+}
+
+/// Another named finger is enrolled beside the first while the device takes more.
+#[test]
+fn a_named_finger_is_added_to_an_enrolled_device_until_it_is_full() {
+    let mut f = Fake::new("4821");
+    f.count = 1;
+    let out = run(&mut f, &plan("4821")).expect("finger 3 added");
+    assert_eq!((out.before, out.after, out.already), (1, 2, false));
+    let mut f = Fake::new("4821");
+    f.count = MAX_FINGERS;
+    let err = run(&mut f, &plan("4821")).expect_err("full");
+    assert!(err.contains("5 fingerprints are enrolled") && err.contains("unenroll"), "{err}");
+    assert!(f.log.is_empty(), "Settings wasn't opened: {:?}", f.log);
+}
+
+fn cant_complete() -> A11yNode {
+    screen(vec![
+        node(Role::Text, "Can\u{2019}t complete fingerprint setup", Some("com.android.settings:id/alertTitle"), Some((360, 545))),
+        node(Role::Text, "You can try again now or set up your fingerprint later.", Some("android:id/message"), None),
+        node(Role::Button, "OK", Some("android:id/button2"), Some((390, 738))),
+        node(Role::Button, "TRY AGAIN", Some("android:id/button1"), Some((550, 738))),
+    ])
+}
+
+/// #4426: a named finger already enrolled is refused by Settings after its touches ("Can't complete
+/// fingerprint setup", seen on an API 36 emulator); that is the work done, not a screen to tap OK on.
+#[test]
+fn settings_refusing_a_touched_finger_is_that_finger_already_enrolled() {
+    assert_eq!(classify(&cant_complete()), Screen::Failed { title: "Can\u{2019}t complete fingerprint setup".into() });
+    let mut over_touch = cant_complete();
+    over_touch.children.push(node(Role::Text, "Lift, then touch again", None, None));
+    assert!(matches!(classify(&over_touch), Screen::Failed { .. }), "the dialog over the enrolling page");
+    let mut f = Fake::new("4821");
+    f.count = 1;
+    f.needed = u32::MAX;
+    f.pages.push(cant_complete());
+    f.refuse_after = Some(3);
+    let out = run(&mut f, &plan("4821")).expect("already");
+    assert!(out.already && out.touches == 3, "{out:?}");
+    let json = out.to_json();
+    assert_eq!((json["finger_id"].as_u64(), json["enrolled_count"].as_u64()), (Some(3), Some(1)));
+    assert!(json["note"].as_str().expect("note").contains("already enrolled"), "{json}");
+    assert_eq!(f.log.last().map(String::as_str), Some("home"));
+    // Before any touch, the same dialog is a failure.
+    let mut f = Fake::new("4821");
+    f.pages = vec![cant_complete()];
+    let err = run(&mut f, &plan("4821")).expect_err("gave up");
+    assert!(err.contains("before the sensor was touched"), "{err}");
+}
+
+/// #4426: the unknown-screen error names the app in front, and asks for English only on a device
+/// whose language isn't English.
+#[test]
+fn an_unknown_screen_names_whats_in_front_and_asks_for_english_only_off_english() {
+    let launcher = "com.google.android.apps.nexuslauncher/.NexusLauncherActivity";
+    let why = unknown_screen("At a glance | Home", Some(launcher), Some("en-US"));
+    assert!(why.contains("Settings closed") && why.contains(launcher) && why.contains("At a glance"), "{why}");
+    assert!(!why.contains("English"), "{why}");
+    let why = unknown_screen("Fingerabdruck", Some("com.android.settings/.SubSettings"), Some("de-DE"));
+    assert!(why.contains("Settings screen it doesn't know") && why.contains("de-DE") && why.contains("English"), "{why}");
+    assert!(!unknown_screen("x", None, None).contains("English"), "an unread locale asks for nothing");
+    assert!(english("en-US") && english("en_GB") && english("EN") && !english("fr-FR") && !english("es-US"));
+}
+
+/// The walk asks the device for its locale and front app when it stops on an unknown screen.
+#[test]
+fn the_walk_reads_the_locale_and_front_app_where_it_stops() {
+    let mut f = Fake::new("4821");
+    f.pages = vec![screen(vec![node(Role::Text, "At a glance", None, None)])];
+    (f.locale, f.front) = (Some("en-US".into()), Some("com.google.android.apps.nexuslauncher/.NexusLauncherActivity".into()));
+    let err = run(&mut f, &plan("4821")).expect_err("unknown");
+    assert!(err.contains("nexuslauncher") && err.contains("At a glance") && !err.contains("English"), "{err}");
 }

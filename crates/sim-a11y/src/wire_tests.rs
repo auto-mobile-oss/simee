@@ -1068,3 +1068,52 @@ fn recorded_android_frames_show_web_links_alerts_the_keyboard_and_text_links() {
     );
     assert!(find(settings, |n| n.role == Role::Link).is_none(), "a text link is a range in its text, not a node");
 }
+
+/// #2114: the resident reader's frame read as `a11y_tree`'s tree, so `a11y_tree`, `a11y_audit` and
+/// `biometric enroll` read through the reader while it holds UiAutomation.
+#[test]
+fn an_observe_frame_is_the_tree_a_dump_would_give() {
+    let frame: Value = serde_json::from_str(include_str!("../testdata/a11y-observe-android-api36-permission.json")).expect("json");
+    let frame = ObserveFrame::from_value(&frame).expect("frame");
+    let tree = frame.a11y_tree(0);
+    assert_eq!((tree.role, tree.id.as_str(), tree.order), (Role::Application, "0", 0));
+    assert_eq!(tree.children.len(), 1, "one window on display 0");
+    assert_eq!(tree.count(), 19, "the window's 18 nodes under the root");
+    assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
+    assert_eq!(tree.native["rotation"], "0");
+    assert_eq!(tree.bounds, tree.children[0].bounds, "the root is the windows' union");
+    let deny = crate::flatten(&tree)
+        .into_iter()
+        .find(|f| f.node.identifier.as_deref() == Some("com.android.permissioncontroller:id/permission_deny_button"))
+        .expect("the deny button");
+    assert_eq!(deny.node.label.as_deref(), Some("Don’t allow"));
+    assert_eq!(deny.node.bounds, Some(Bounds { x: 98, y: 981, width: 524, height: 112 }));
+    let hit = crate::hit(&tree, 360, 1037).expect("a hit");
+    assert_eq!(hit.last().expect("element").identifier, deny.node.identifier, "a hit-test finds what observe shows there");
+    assert!(frame.a11y_tree(1).children.is_empty(), "another display's windows aren't the main one's");
+}
+
+#[test]
+fn windows_stack_bottom_first_and_a_root_without_a_package_takes_its_windows_app() {
+    let node = |key: &str, package: Option<&str>| {
+        let mut native = serde_json::Map::new();
+        if let Some(p) = package {
+            native.insert("package".into(), json!(p));
+        }
+        json!({"key": key, "role": "group", "bounds": {"x": 0, "y": 0, "width": 10, "height": 10}, "native": native, "children": []})
+    };
+    let window = |id: i64, app: &str, root: Value| {
+        json!({"id": id, "kind": "app", "app": app, "bounds": {"x": 0, "y": 0, "width": 10, "height": 10}, "display": 0,
+               "layer": id, "active": false, "focused": false, "pip": false, "hash": "h", "root": root})
+    };
+    let frame = json!({
+        "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation",
+        "read_ms": 1, "displays": [], "focus": null,
+        "windows": [window(2, "com.top", node("t", None)), window(1, "com.bottom", node("b", Some("com.bottom")))]
+    });
+    let tree = ObserveFrame::from_value(&frame).expect("frame").a11y_tree(0);
+    let packages: Vec<_> = tree.children.iter().map(|c| c.native["package"].as_str().expect("package")).collect();
+    assert_eq!(packages, ["com.bottom", "com.top"], "the top window is last, as in a dump");
+    assert_eq!(tree.native["package"], "com.top");
+    assert!(!tree.native.contains_key("rotation"), "no display listed");
+}

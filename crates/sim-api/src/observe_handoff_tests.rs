@@ -1,0 +1,360 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use sim_a11y::act::{Act, Acted};
+use sim_core::platform::Platform;
+
+use super::*;
+use crate::observe::{Automation, Reader};
+
+/// A serial no other test hands off (hand-offs are per process).
+fn serial(tag: &str) -> String {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    format!("emulator-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
+}
+
+/// A UI server that records what a hand-off asked of it.
+#[derive(Default)]
+struct FakeServer {
+    running: bool,
+    stop_fails: bool,
+    start_fails: bool,
+    log: Mutex<Vec<&'static str>>,
+}
+
+impl Server for FakeServer {
+    fn running(&self) -> Result<bool, String> {
+        self.log.lock().expect("lock").push("running?");
+        Ok(self.running)
+    }
+
+    fn stop(&self) -> Result<bool, String> {
+        self.log.lock().expect("lock").push("stop");
+        if self.stop_fails { Err("the UI server (pid 9) didn't exit within 5s".into()) } else { Ok(true) }
+    }
+
+    fn start(&self) -> Result<(), String> {
+        self.log.lock().expect("lock").push("start");
+        if self.start_fails { Err("the UI server couldn't start".into()) } else { Ok(()) }
+    }
+}
+
+impl FakeServer {
+    fn log(&self) -> Vec<&'static str> {
+        self.log.lock().expect("lock").clone()
+    }
+}
+
+#[test]
+fn a_running_server_is_stopped_for_the_stock_work_and_started_again() {
+    let s = serial("order");
+    let server = FakeServer { running: true, ..FakeServer::default() };
+    let before = generation(&s);
+    let out = released(&s, &server, || {
+        server.log.lock().expect("lock").push("dump");
+        Ok(7)
+    });
+    assert_eq!(out, Ok(7));
+    assert_eq!(server.log(), ["running?", "stop", "dump", "start"]);
+    assert_eq!(generation(&s), before + 1, "a hand-off was counted");
+    assert_eq!(after(&s, before + 1, Duration::ZERO), None, "and has ended");
+}
+
+#[test]
+fn without_a_server_the_stock_work_just_runs() {
+    let s = serial("idle");
+    let server = FakeServer::default();
+    assert_eq!(released(&s, &server, || Ok("dumped")), Ok("dumped"));
+    assert_eq!(server.log(), ["running?"]);
+    assert_eq!(generation(&s), 0, "no hand-off");
+}
+
+#[test]
+fn the_server_comes_back_whatever_the_stock_work_answered() {
+    let s = serial("fails");
+    let server = FakeServer { running: true, ..FakeServer::default() };
+    assert_eq!(
+        released::<()>(&s, &server, || Err("extract: uiautomator printed no dump".into())),
+        Err("extract: uiautomator printed no dump".into())
+    );
+    assert_eq!(server.log(), ["running?", "stop", "start"]);
+    // A server that won't start again doesn't turn a stock answer into an error.
+    let server = FakeServer { running: true, start_fails: true, ..FakeServer::default() };
+    assert_eq!(released(&s, &server, || Ok(1)), Ok(1));
+}
+
+#[test]
+fn a_server_that_wont_stop_is_busy_and_nothing_runs() {
+    let s = serial("stuck");
+    let server = FakeServer { running: true, stop_fails: true, ..FakeServer::default() };
+    let ran = std::cell::Cell::new(false);
+    let err = released(&s, &server, || {
+        ran.set(true);
+        Ok(())
+    })
+    .expect_err("busy");
+    assert!(err.starts_with("busy: ") && err.contains("didn't exit"), "{err}");
+    assert!(!ran.get());
+    assert_eq!(server.log(), ["running?", "stop"], "no start: the server still runs");
+}
+
+// ---- Watches across a hand-off --------------------------------------------------------------
+
+fn frame(seq: u64, label: &str) -> Value {
+    let mut w = json!({
+        "id": 1, "kind": "app", "app": "com.example", "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, "display": 0,
+        "layer": 1, "active": true, "focused": true, "pip": false,
+        "root": {"key": "k", "role": "text", "label": label, "actions": [], "native": {}, "children": []}
+    });
+    w["hash"] = json!(sim_a11y::wire::window_hash(&w));
+    json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "emulator-5554", "epoch": format!("e-{label}"), "seq": seq,
+        "captured_ns": 1, "device_uptime_ms": 2, "source": "uiautomation", "read_ms": 3,
+        "displays": [{"id": 0, "width": 100, "height": 100, "scale": 1.0, "rotation": 0}], "focus": null, "windows": [w]
+    })
+}
+
+enum Step {
+    Diff(Value),
+    Fail(String),
+}
+
+/// A watch on a fake server: each step the test sends, in turn.
+struct FakeWatch {
+    rx: Receiver<Step>,
+    frame: Frame,
+}
+
+impl UiWatch for FakeWatch {
+    fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
+        match self.rx.recv_timeout(timeout) {
+            Ok(Step::Diff(d)) => Ok(Some(Change::Diff(d))),
+            Ok(Step::Fail(e)) => Err(e),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err("extract: the UI server closed the connection".into()),
+        }
+    }
+}
+
+/// The device: each watch opened on it, and the label its next watch starts from.
+#[derive(Clone, Default)]
+struct Device {
+    watches: Arc<Mutex<Vec<Sender<Step>>>>,
+    label: Arc<Mutex<String>>,
+}
+
+impl Device {
+    fn open(&self) -> Result<FakeWatch, String> {
+        let (tx, rx) = channel();
+        let mut watches = self.watches.lock().expect("lock");
+        watches.push(tx);
+        let label = self.label.lock().expect("lock").clone();
+        Ok(FakeWatch { rx, frame: Frame::new(&frame(watches.len() as u64, &label))? })
+    }
+
+    fn send(&self, step: Step) {
+        let _ = self.watches.lock().expect("lock").last().expect("a watch").send(step);
+    }
+
+    fn opened(&self) -> usize {
+        self.watches.lock().expect("lock").len()
+    }
+
+    fn resuming(&self, serial: &str) -> Resuming<FakeWatch> {
+        let device = self.clone();
+        Resuming::new(self.open().expect("watch"), serial, Box::new(move || device.open()))
+    }
+}
+
+fn label(stream: &dyn Stream) -> Option<String> {
+    stream.frame().observe().expect("typed").windows[0].root.as_ref().expect("root").label.clone()
+}
+
+#[test]
+fn a_watch_failing_with_no_hand_off_ends_as_before() {
+    let s = serial("plain");
+    let device = Device::default();
+    let mut stream = device.resuming(&s);
+    device.send(Step::Fail("extract: the UI server closed the connection".into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Err("extract: the UI server closed the connection".into()));
+    assert_eq!(device.opened(), 1, "not watched again");
+}
+
+#[test]
+fn a_watch_waits_out_a_hand_off_and_resets_to_the_restarted_server() {
+    let s = serial("resume");
+    let device = Device::default();
+    *device.label.lock().expect("lock") = "before".into();
+    let mut stream = device.resuming(&s);
+    assert_eq!(label(&stream).as_deref(), Some("before"));
+    // The hand-off stops the server (the watch fails), the screen changes, and it starts again.
+    let (stopped_tx, stopped_rx) = channel();
+    let handing = {
+        let (s, device) = (s.clone(), device.clone());
+        std::thread::spawn(move || {
+            struct Stops(Device, Sender<()>);
+            impl Server for Stops {
+                fn running(&self) -> Result<bool, String> {
+                    Ok(true)
+                }
+                fn stop(&self) -> Result<bool, String> {
+                    self.0.send(Step::Fail("extract: the UI server closed the connection".into()));
+                    let _ = self.1.send(());
+                    Ok(true)
+                }
+                fn start(&self) -> Result<(), String> {
+                    *self.0.label.lock().expect("lock") = "after".into();
+                    Ok(())
+                }
+            }
+            released(&s, &Stops(device, stopped_tx), || {
+                std::thread::sleep(Duration::from_millis(200));
+                Ok(())
+            })
+        })
+    };
+    stopped_rx.recv().expect("stopped");
+    assert_eq!(stream.next(Duration::from_secs(5)), Ok(Some(Change::Reset)), "a reset, not the end");
+    assert_eq!(handing.join().expect("thread"), Ok(()));
+    assert_eq!(device.opened(), 2, "watched again once the hand-off ended");
+    assert_eq!(label(&stream).as_deref(), Some("after"), "the restarted server's frame");
+    device.send(Step::Diff(json!({"seq": 3})));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Diff(json!({"seq": 3})))), "and it keeps streaming");
+}
+
+#[test]
+fn a_server_that_doesnt_come_back_ends_the_watch_saying_so() {
+    let s = serial("gone");
+    let device = Device::default();
+    let mut stream = Resuming::new(device.open().expect("watch"), &s, Box::new(|| Err("busy: uiautomator holds it".into())));
+    let server = FakeServer { running: true, ..FakeServer::default() };
+    released(&s, &server, || Ok(())).expect("handed off");
+    device.send(Step::Fail("extract: the UI server closed the connection".into()));
+    let err = stream.next(Duration::from_secs(1)).expect_err("ended");
+    assert!(err.contains("didn't come back") && err.contains("uiautomator holds it"), "{err}");
+}
+
+// ---- Through the API: a feed and a stock observe on one device --------------------------------
+
+/// An Android reader whose watches resume across hand-offs and whose stock path hands the device
+/// over, as `AndroidReader`'s do, over a fake device.
+struct Handing {
+    serial: String,
+    device: Device,
+    server: Arc<Mutex<Vec<&'static str>>>,
+}
+
+struct SharedServer<'a>(&'a Handing);
+
+impl Server for SharedServer<'_> {
+    fn running(&self) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn stop(&self) -> Result<bool, String> {
+        self.0.server.lock().expect("lock").push("stop");
+        self.0.device.send(Step::Fail("extract: the UI server closed the connection".into()));
+        Ok(true)
+    }
+
+    fn start(&self) -> Result<(), String> {
+        self.0.server.lock().expect("lock").push("start");
+        *self.0.device.label.lock().expect("lock") = "after".into();
+        Ok(())
+    }
+}
+
+impl Reader for Handing {
+    fn observe(&mut self, _: &str, _: Automation) -> Result<Value, String> {
+        Ok(frame(1, "native"))
+    }
+
+    fn watch(&mut self, _: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
+        Ok(Box::new(self.device.resuming(&self.serial)))
+    }
+
+    fn stop(&mut self, _: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
+        released(&self.serial, &SharedServer(self), || {
+            self.server.lock().expect("lock").push("dump");
+            let mut f = frame(1, "stock");
+            f["source"] = json!("uiautomator");
+            Ok(f)
+        })
+    }
+
+    fn act_stock(&mut self, _: &str, _: &Act) -> Result<Acted, String> {
+        released(&self.serial, &SharedServer(self), || {
+            self.server.lock().expect("lock").push("input");
+            Ok(Acted { accepted: true, offered: Some(false) })
+        })
+    }
+}
+
+/// Polls the feed with `at` until it gives a frame (or 5 s pass).
+fn poll(reader: &mut Handing, device: &str, at: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let a = crate::observe::call(reader, Platform::Android, device, "watch", &json!({"cursor": at, "wait_ms": 500})).expect("watch");
+        if !a["frames"].as_array().expect("frames").is_empty() || a.get("ended").is_some() || Instant::now() > deadline {
+            return a;
+        }
+    }
+}
+
+/// #2114's pin: a stock observe and a stock act on a device whose watch feed runs answer, and the
+/// feed keeps streaming after them (a reset to the restarted reader's frame, then its diffs)
+/// instead of ending.
+#[test]
+fn a_watch_feed_keeps_streaming_across_stock_calls() {
+    let s = serial("feed");
+    let dev = format!("feed-{s}");
+    let mut reader = Handing { serial: s, device: Device::default(), server: Arc::default() };
+    *reader.device.label.lock().expect("lock") = "before".into();
+    let first = crate::observe::call(&mut reader, Platform::Android, &dev, "watch", &json!({})).expect("watch");
+    let c0 = first["cursor"].as_str().expect("cursor").to_owned();
+    let stock = crate::observe::call(&mut reader, Platform::Android, &dev, "observe", &json!({"backend": "stock"})).expect("stock observe");
+    assert_eq!((stock["source"].as_str(), stock["backend_used"].as_str()), (Some("uiautomator"), Some("stock")));
+    assert_eq!(*reader.server.lock().expect("lock"), ["stop", "dump", "start"]);
+    let reset = poll(&mut reader, &dev, &c0);
+    assert!(reset.get("ended").is_none(), "the feed didn't end: {reset}");
+    assert_eq!(reset["reset"], true, "{reset}");
+    assert_eq!(reset["frames"][0]["windows"][0]["root"]["label"], "after", "{reset}");
+    let c1 = reset["cursor"].as_str().expect("cursor").to_owned();
+    // A stock act hands over again; the feed resets once more and then streams its diffs.
+    let acted = crate::observe::call(
+        &mut reader,
+        Platform::Android,
+        &dev,
+        "act",
+        &json!({"backend": "stock", "window": 1, "key": "p0", "action": "click"}),
+    )
+    .expect("stock act");
+    assert_eq!((acted["accepted"].as_bool(), acted["via"].as_str()), (Some(true), Some("input")));
+    let again = poll(&mut reader, &dev, &c1);
+    assert_eq!(again["reset"], true, "{again}");
+    let c2 = again["cursor"].as_str().expect("cursor").to_owned();
+    let next = Frame::new(&frame(9, "later")).expect("frame");
+    let diff = reader_frame(&reader).diff(&next);
+    reader.device.send(Step::Diff(serde_json::to_value(&diff).expect("diff")));
+    let streamed = poll(&mut reader, &dev, &c2);
+    assert!(streamed.get("ended").is_none() && streamed.get("reset").is_none(), "{streamed}");
+    assert_eq!(streamed["frames"][0]["frame"], "diff", "{streamed}");
+    let stopped = crate::observe::call(&mut reader, Platform::Android, &dev, "watch", &json!({"cursor": c2, "stop": true})).expect("stop");
+    assert_eq!(stopped["stopped"], true);
+}
+
+/// The frame the latest watch started from (what the feed holds after its reset).
+fn reader_frame(reader: &Handing) -> Frame {
+    let label = reader.device.label.lock().expect("lock").clone();
+    Frame::new(&frame(reader.device.opened() as u64, &label)).expect("frame")
+}

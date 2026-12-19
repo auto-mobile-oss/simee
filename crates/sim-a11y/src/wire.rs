@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
-use super::{Bounds, Role};
+use super::{A11yNode, Bounds, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -362,6 +362,61 @@ pub struct ObserveFrame {
 impl ObserveFrame {
     pub fn from_value(value: &Value) -> Result<ObserveFrame, String> {
         ObserveFrame::deserialize(value).map_err(|e| format!("an observe frame this client can't read: {e}"))
+    }
+
+    /// The windows of `display` as one accessibility tree, the shape `uiautomator::parse` gives
+    /// (#2114): a synthetic `application` root over each window's root, bottom window first, so
+    /// `a11y_tree` and the readers above it can read through the resident reader while it holds
+    /// the device's one UiAutomation connection. The root's bounds are the windows' union and its
+    /// `native` holds the display's `rotation` and the top window's `package`; a window root
+    /// without a `package` takes its window's app. Ids and reading order are numbered anew
+    /// (`finish_windows`): an observe frame's `key`s aren't kept.
+    pub fn a11y_tree(&self, display: i64) -> A11yNode {
+        let mut root = A11yNode::new(Role::Application);
+        if let Some(d) = self.displays.iter().find(|d| d.id == display) {
+            root.native.insert("rotation".into(), json!(d.rotation.to_string()));
+        }
+        root.children = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| w.display == display)
+            .filter_map(|w| {
+                let mut tree = w.root.as_ref()?.to_a11y();
+                if let Some(app) = &w.app {
+                    tree.native.entry("package".to_owned()).or_insert_with(|| json!(app));
+                }
+                Some(tree)
+            })
+            .collect();
+        root.bounds = super::uiautomator::union(&root.children);
+        if let Some(package) = root.children.last().and_then(|c| c.native.get("package")).cloned() {
+            root.native.insert("package".into(), package);
+        }
+        super::finish_windows(&mut root);
+        root
+    }
+}
+
+impl Node {
+    /// This node and its subtree as the shared model: the same fields without `key`.
+    pub fn to_a11y(&self) -> A11yNode {
+        let mut n = A11yNode::new(self.role);
+        n.label = self.label.clone();
+        n.value = self.value.clone();
+        n.hint = self.hint.clone();
+        n.identifier = self.identifier.clone();
+        n.bounds = self.bounds;
+        n.enabled = self.enabled;
+        n.focusable = self.focusable;
+        n.focused = self.focused;
+        n.selected = self.selected;
+        n.checked = self.checked;
+        n.heading = self.heading;
+        n.actions = self.actions.clone();
+        n.native = self.native.clone();
+        n.children = self.children.iter().map(Node::to_a11y).collect();
+        n
     }
 }
 

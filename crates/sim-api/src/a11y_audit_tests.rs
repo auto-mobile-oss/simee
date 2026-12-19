@@ -197,7 +197,7 @@ fn a_damaged_baseline_is_named() {
 fn the_method_table_says_where_each_platform_reads() {
     let row = crate::METHODS.iter().find(|(n, ..)| *n == "a11y_audit").expect("a11y_audit is a method");
     assert!(row.1.starts_with("device") && row.1.contains("iOS: set?, backend?"), "{}", row.1);
-    assert!(row.2.contains("Android: stock path only") && row.2.contains("#2104"), "{}", row.2);
+    assert!(row.2.contains("Android: `uiautomator dump`") && row.2.contains("simee's UI server") && row.2.contains("#2114"), "{}", row.2);
     assert_eq!(crate::backend::help("a11y_audit"), Some(json!({"ios": {"native": "all", "stock": "all"}})));
 }
 

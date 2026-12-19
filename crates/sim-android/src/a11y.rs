@@ -53,6 +53,36 @@ impl Adb {
     }
 }
 
+/// What read a [`Adb::screen_tree`]: simee's UI server or a dump.
+pub const SOURCE_SERVER: &str = "uiautomation";
+pub const SOURCE_DUMP: &str = "uiautomator";
+
+impl Adb {
+    /// The screen's accessibility tree from whichever reader can have the device's one UiAutomation
+    /// connection (#2114): simee's UI server when it runs (started by `observe` or `watch`, which
+    /// hold the connection until `observe_stop`), read through it as one observe frame and turned
+    /// into the dump's shape (`ObserveFrame::a11y_tree`); otherwise [`Adb::a11y_tree`]'s dump. The
+    /// server isn't started here. With the source that read it: [`SOURCE_SERVER`] or [`SOURCE_DUMP`].
+    pub fn screen_tree(&self) -> Result<(A11yNode, &'static str), String> {
+        shared_tree(|| self.ui_running(), || self.ui_connect()?.observe(), || self.a11y_tree())
+    }
+}
+
+/// [`Adb::screen_tree`] over its three reads. A server that runs but can't be read (it is going
+/// away) leaves the dump to say who holds the connection.
+fn shared_tree(
+    running: impl FnOnce() -> Result<bool, String>,
+    observe: impl FnOnce() -> Result<sim_a11y::wire::ObserveFrame, String>,
+    dump: impl FnOnce() -> Result<A11yNode, String>,
+) -> Result<(A11yNode, &'static str), String> {
+    if running().unwrap_or(false)
+        && let Ok(frame) = observe()
+    {
+        return Ok((frame.a11y_tree(0), SOURCE_SERVER));
+    }
+    dump().map(|tree| (tree, SOURCE_DUMP))
+}
+
 /// What a dump prints when another UiAutomation client (simee's UI reader, a running uiautomator
 /// or an instrumentation test) holds the connection: the system kills it.
 const KILLED: &str = "Killed";
@@ -289,6 +319,29 @@ cat "$d/answer-$n"
         assert!(!why.contains(crate::ui::MAY_HAVE_RUN), "nothing was sent: {why}");
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir2);
+    }
+
+    /// #2114: while simee's UI server runs, the tree is read through it and no dump runs (one
+    /// would be killed); without it, or when it can't be read, the dump runs as before.
+    #[test]
+    fn the_tree_is_read_through_the_ui_server_while_it_holds_the_connection() {
+        let frame: serde_json::Value =
+            serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
+        let frame = || sim_a11y::wire::ObserveFrame::from_value(&frame).map_err(|e| e.to_string());
+        let dumped = std::cell::Cell::new(0);
+        let dump = || {
+            dumped.set(dumped.get() + 1);
+            uiautomator::parse(FORM)
+        };
+        let (tree, source) = shared_tree(|| Ok(true), frame, dump).expect("through the server");
+        assert_eq!((source, dumped.get()), (SOURCE_SERVER, 0));
+        assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
+        let (tree, source) = shared_tree(|| Ok(false), || panic!("no server to read"), dump).expect("dumped");
+        assert_eq!((source, tree.count(), dumped.get()), (SOURCE_DUMP, 9, 1));
+        let (_, source) = shared_tree(|| Ok(true), || Err("connection refused".into()), dump).expect("dumped");
+        assert_eq!((source, dumped.get()), (SOURCE_DUMP, 2), "a server going away leaves the dump to name the holder");
+        let (_, source) = shared_tree(|| Err("adb: device offline".into()), || panic!("not probed"), dump).expect("dumped");
+        assert_eq!(source, SOURCE_DUMP);
     }
 
     #[test]

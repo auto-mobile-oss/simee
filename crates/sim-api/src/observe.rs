@@ -541,26 +541,35 @@ impl Reader for AndroidReader {
     }
 
     fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
-        let (adb, _) = self.ready(device)?;
-        stock_observe(&adb)
+        let (adb, sdk) = self.ready(device)?;
+        released(device, &adb, sdk, || stock_observe(&adb))
     }
 
     fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
-        let (adb, _) = self.ready(device)?;
-        let frame = ObserveFrame::from_value(&stock_observe(&adb)?).map_err(|e| coded(code::EXTRACT, e))?;
-        let input = sim_a11y::uiautomator_wire::plan(&frame, act).map_err(|e| coded(code::EXTRACT, e))?;
-        adb.stock_input(&input.script()).map_err(reader_error)?;
-        Ok(input.acted())
+        let (adb, sdk) = self.ready(device)?;
+        // The input runs before the reader comes back: it needs no UiAutomation, and the action
+        // isn't held up by the reader's start.
+        released(device, &adb, sdk, || {
+            let frame = ObserveFrame::from_value(&stock_observe(&adb)?).map_err(|e| coded(code::EXTRACT, e))?;
+            let input = sim_a11y::uiautomator_wire::plan(&frame, act).map_err(|e| coded(code::EXTRACT, e))?;
+            adb.stock_input(&input.script()).map_err(reader_error)?;
+            Ok(input.acted())
+        })
     }
 
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
-        let watch = after_start(
-            || adb.ui_start(sdk.as_deref()).map(drop),
-            android_start_error(sdk.as_deref()),
-            || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
-        )?;
-        Ok(Box::new(AndroidStream(watch)))
+        let serial = adb.serial.clone();
+        let open = move || {
+            after_start(
+                || adb.ui_start(sdk.as_deref()).map(drop),
+                android_start_error(sdk.as_deref()),
+                || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
+            )
+        };
+        let watch = open()?;
+        // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114).
+        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(open))))
     }
 
     fn running(&mut self, device: &str) -> Result<bool, String> {
@@ -600,24 +609,38 @@ fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))
 }
 
-struct AndroidStream(sim_android::ui::Watch);
+/// The UI server on the device `adb` reaches, as a hand-off stops and starts it.
+struct AdbServer<'a> {
+    adb: &'a sim_android::apps::Adb,
+    sdk: Option<PathBuf>,
+}
 
-impl Stream for AndroidStream {
-    fn frame(&self) -> &Frame {
-        self.0.frame()
+impl crate::observe_handoff::Server for AdbServer<'_> {
+    fn running(&self) -> Result<bool, String> {
+        self.adb.ui_running()
     }
 
-    fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
-        use sim_android::ui::Update;
-        match self.0.next(timeout).map_err(reader_error)? {
-            None => Ok(None),
-            Some(Update::Diff(d)) => {
-                serde_json::to_value(&*d).map(|v| Some(Change::Diff(v))).map_err(|e| coded(code::EXTRACT, e.to_string()))
-            }
-            Some(Update::Reset(_)) => Ok(Some(Change::Reset)),
-            Some(Update::Event(e)) => Ok(Some(Change::Event(e))),
-        }
+    fn stop(&self) -> Result<bool, String> {
+        self.adb.ui_stop()
     }
+
+    fn start(&self) -> Result<(), String> {
+        self.adb.ui_start(self.sdk.as_deref()).map(drop)
+    }
+}
+
+/// Runs the stock path's `stock` on `device` with the UiAutomation connection simee's reader holds
+/// handed over (#2114, `observe_handoff::released`): the kept connection is closed and the reader
+/// stopped and started again with the device's slot held, so an `observe` that comes meanwhile
+/// waits for the reader instead of connecting to one going away.
+fn released<T>(
+    device: &str,
+    adb: &sim_android::apps::Adb,
+    sdk: Option<PathBuf>,
+    stock: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let server = AdbServer { adb, sdk };
+    ANDROID_CONNS.close_with(device, || crate::observe_handoff::released(&adb.serial, &server, stock)).1
 }
 
 /// Each platform's reader, per connection.
