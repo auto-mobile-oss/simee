@@ -77,14 +77,18 @@ const linux = [
   lint({ when: rust, profile: "ci" }),
   docs({ when: rust, profile: "ci" }),
   lint({ when: rust && has("simee"), profile: "ci", features: [...codecs, "simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"] }),
-  // linux: the reached crates' tests, with the codecs when the CLI is one of them.
-  test({
-    when: rust && crates.length > 0,
-    profile: "ci",
-    threads: 8,
-    ...(reach.everything ? {} : { packages: crates }),
-    ...(has("simee") ? { features: codecs } : {}),
-  }),
+  // linux: the reached crates' tests, with the codecs when the CLI is one of them, in two shares on two machines
+  // (every other test each, from one build).
+  ...["1/2", "2/2"].map((partition) =>
+    test({
+      when: rust && crates.length > 0,
+      profile: "ci",
+      threads: 8,
+      partition,
+      ...(reach.everything ? {} : { packages: crates }),
+      ...(has("simee") ? { features: codecs } : {}),
+    }),
+  ),
   // wasm
   check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
   // mac-cross-lint (root workspace)
