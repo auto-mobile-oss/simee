@@ -461,6 +461,21 @@ fn withheld(method: &str) -> Option<&'static str> {
     WITHHELD.iter().find(|(m, ..)| *m == method).map(|(_, p, _)| *p)
 }
 
+/// Withheld parameters that name a file to read, not an image to write (the rest of [`WITHHELD`]).
+const INPUT_FILES: &[&str] = &["recording_attach"];
+
+/// What a call with a withheld parameter is told: an output path's image comes back in the
+/// result; an input file is one the host reads, which MCP doesn't offer (#4205).
+fn withheld_refusal(method: &str, param: &str) -> String {
+    if INPUT_FILES.contains(&method) {
+        format!(
+            "`{param}` isn't available through MCP: `{method}` would read a file from the host; name the capture with `record_id` instead"
+        )
+    } else {
+        format!("`{param}` isn't available through MCP: `{method}` returns the image in its result")
+    }
+}
+
 /// Tools whose results can be long lists, and where the list is (`None`: the result is the list).
 /// They take `limit` and `cursor`; without either the result is the whole list, as the API's.
 pub const PAGED: &[(&str, Option<&str>)] =
@@ -1000,7 +1015,7 @@ impl Pages {
 /// `owner` is the client the call is for, whose snapshots its pages are.
 pub fn run(backend: &dyn Backend, pages: &Pages, owner: &str, name: &str, args: &Value) -> Result<Value, String> {
     if let Some(param) = withheld(name).filter(|p| args.get(*p).is_some_and(|v| !v.is_null())) {
-        return Err(format!("`{param}` isn't available through MCP: `{name}` returns the image in its result"));
+        return Err(withheld_refusal(name, param));
     }
     if name == VIEW_TOOL {
         let device = args.get("device").and_then(Value::as_str).unwrap_or("booted");

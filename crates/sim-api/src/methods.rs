@@ -1053,16 +1053,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above \
          (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, \
          and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so \
-         every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has no lease, \
-         shared encoder, logs or audio (lease_token and lease_s are null; `video.fps`, `lease_s`, `logs` and `audio` are ignored), takes `video.max_size` and \
+         every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, \
+         `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and \
          `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
     ),
     (
         "record_stop",
         "id | device; Android: backend?(auto|native|stock); iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
-         recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
-         disarm its ring. Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
+         recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark \
+         {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
          its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
     ),
     (
@@ -1075,7 +1075,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_mark",
         "id | device, label; iOS: set?",
-        "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
+        "Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with \
          `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
     ),
     (
@@ -6790,7 +6790,7 @@ pub(crate) mod tests {
         let err = call(&mut s, "dynamic_island", &json!({"device": "watch"})).expect_err("iOS-only");
         assert_eq!(err, "`dynamic_island` isn't available on Android devices (it works on iOS)");
         let err = call(&mut s, "fold", &json!({"device": "watch", "posture": "closed"})).expect_err("not a foldable");
-        assert!(err.starts_with("folding needs a device with Hinge; watch is Wear OS · Watch"), "{err}");
+        assert!(err.starts_with("folding needs a foldable (Hinge); watch is Wear OS · Watch"), "{err}");
         assert_eq!(
             call(&mut s, "fold", &json!({"device": "fold", "posture": "ajar"})).expect_err("posture"),
             "unknown posture `ajar` (closed, half-opened, opened, flipped, tent)"
@@ -7311,7 +7311,7 @@ pub(crate) mod tests {
             assert!(refused.contains("on Android has one path and takes no `backend`"), "{method}: {refused}");
         }
         assert_eq!(fake.console.lock().expect("console").len(), before, "nothing reached the emulator");
-        assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a device with Rotary"));
+        assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a Wear OS watch (Rotary"));
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
         assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
@@ -9182,7 +9182,10 @@ pub(crate) mod tests {
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
 
         let err = call(&mut s, "vehicle", &json!({"device": "phone"})).expect_err("not a car");
-        assert!(err.starts_with("the vehicle HAL needs a device with Automotive head unit; phone is Android · Phone"), "{err}");
+        assert!(
+            err.starts_with("the vehicle HAL needs an Android Automotive device (Automotive head unit); phone is Android · Phone"),
+            "{err}"
+        );
         let err = call(&mut s, "vehicle", &json!({"device": "car", "property": "warp", "value": 1})).expect_err("unknown property");
         assert!(err.contains("unknown vehicle property `warp`"), "{err}");
         let err = call(&mut s, "vehicle", &json!({"device": "car", "property": "gear", "value": "fast"})).expect_err("bad value");

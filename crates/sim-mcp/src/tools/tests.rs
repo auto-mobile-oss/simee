@@ -992,3 +992,18 @@ fn is_tool_knows_every_method_and_the_view() {
     assert!(is_tool(VIEW_TOOL));
     assert!(!is_tool("no_such_tool"));
 }
+
+#[test]
+fn a_withheld_input_file_is_not_called_an_image() {
+    let fake = Fake::default();
+    let err = run_plain(&fake, "recording_attach", &json!({"recording": "r", "path": "/tmp/trace.pb"})).expect_err("refused");
+    assert!(
+        err.contains("`path` isn't available through MCP") && err.contains("read a file from the host") && err.contains("`record_id`"),
+        "{err}"
+    );
+    assert!(!err.contains("image"), "{err}");
+    assert!(fake.called("recording_attach").is_empty(), "never reaches the API");
+    // A neighbor: an output path still says the image comes back in the result.
+    let err = run_plain(&fake, "screenshot", &json!({"device": "d", "path": "/tmp/x.png"})).expect_err("refused");
+    assert!(err.contains("returns the image in its result"), "{err}");
+}

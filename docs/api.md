@@ -16,7 +16,7 @@ straight from the result, so read up to the newline before parsing.
 The JSON lines above, and the binary replies below, are the same on every host; what carries them
 is not.
 
-- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`. A socket file left by
+- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET`, else `<state dir>/simee.sock` when `SIMEE_STATE_DIR` is set (so servers of different state directories never share one), else `$TMPDIR/simee.sock`. A socket file left by
   a server that died is replaced when nothing listens on it. A socket's path holds at most 103 bytes
   on macOS and 107 on Linux (`sockaddr_un`): a longer one is refused before anything starts, by
   `simee serve`, the desktop and every client alike, with its length, the limit and a shorter path
@@ -124,7 +124,7 @@ and exactly `<len>` raw bytes follow the newline before the next response:
 - The MCP server stays base64: its tool results are JSON text.
 
 **The CLI and a server.** When a matching `simee serve` is listening on the default socket
-(`$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`), other `simee` commands run their method on that
+(`$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock`), other `simee` commands run their method on that
 server instead of in their own process: they skip connecting to the simulator service, reuse the
 server's per-device HID and display connections, and drop the CLI's 100 ms post-input wait (the
 server's HID client outlives the command). The output is byte for byte the same.
@@ -2648,8 +2648,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
   transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
-  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` is
-  an error that names the device's takes.
+  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` and
+  `record_mark {device}` act on the device's newest running take (older ones by `id`).
 - **Transcode (#1048).** When a take ends, a worker thread of that process turns `video/` into
   `video.webm` (VP9) with the host's ffmpeg (`SIMEE_FFMPEG`, else `PATH`), at low priority (`nice -n
   19`, plus `taskpolicy -b` on macOS and `ionice -c3` on Linux when present), one job at a time per
