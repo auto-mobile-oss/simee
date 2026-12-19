@@ -129,7 +129,7 @@ fn settings_windows(root: &A11yNode) -> std::borrow::Cow<'_, A11yNode> {
 
 /// What the screen `root` asks for: the PIN, nothing (Settings gave up), a sensor touch, a button
 /// that moves on (the first of `ADVANCE` on screen with a box), or nothing known. Read in
-/// Settings' windows when it has any on screen ([`settings_windows`]).
+/// Settings' windows when it has any on screen (`settings_windows`).
 pub fn classify(root: &A11yNode) -> Screen {
     let root = settings_windows(root);
     let all = nodes(&root);
