@@ -78,6 +78,7 @@
 - `parity.sh`
 - `pf-shape.sh` (pf/dummynet, needs sudo); Android: `sign-run.sh` (the cargo runner: hypervisor entitlement)
 - `publish.sh` (publishes every publishable workspace crate whose version is not yet on crates.io, safe to rerun; `--dry-run` packages without uploading; run by `release.yml`)
+- `pytests/` (Python unittests that `pythonTest` and `python3 -I -m unittest discover -s scripts/pytests` run: `test_ci_scope.py` runs `ci-scope.py check`, so a runner of Python tests, such as mek, checks the scopes too)
 - `qemu-build.sh` (builds simee's patched QEMU for software mode (pinned release, SHA-256 checked, plus `qemu/patches/`) as `qemu-system-x86_64`, cached under `~/.cache/simee/qemu`; `--no-patches`, `--only`, `--also`)
 - `qemu/` (software mode's QEMU inputs: `patches/` (default patches, `0001-tcg-pcid.patch`), `optional/` (research patches, `0002-tcg-jmp-cache-lazy.patch`) and `guest-bench.sh` with `guest_bench.py` (boot time and host CPU of a small Linux guest under a build))
 - `release-changelog.py` (the CHANGELOG step of `release.sh`, and the lint for its `changelog.d/` fragments: moves fragments under Unreleased by kind and number, deletes them; `check` fails a bad name, kind or body)

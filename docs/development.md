@@ -1724,7 +1724,7 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
 The pipeline also runs the rest of `ci.yml`'s pull request jobs as shadows on mek's machines, so
 each job's `MEK_JOBS` switch can hand it over. What mek can't run yet, so a job keeps it in `ci.yml`:
 
-- `checks`: `scripts/ci-scope.py check`, `test-repo-rules.sh`, the script tests, typos and lychee.
+- `checks`: the script tests (`test-repo-rules.sh` among them), typos and lychee.
 - `linux`: the `simee-emu-kvm` tests that need `/dev/kvm` (Fly Machines have none).
 - `kvm-arm64-smoke`, `windows-cross-lint`, `windows` and `windows-openh264`.
 - `mac-cross-lint`: the desktop workspace's clippy.

@@ -92,8 +92,8 @@ const jobs = [
   check({ locked: true, workspace: "desktop" }),
   check({ locked: true, workspace: "website" }),
   check({ locked: true, workspace: "tear" }),
-  // The Python client against its fake server (#4126).
-  pythonTest({ paths: ["clients/python/tests"] }),
+  // The Python client against its fake server (#4126), and `scripts/ci-scope.py check` as a test.
+  pythonTest({ paths: ["clients/python/tests", "scripts/pytests"] }),
   // scripts/lint.sh --require shellcheck shfmt actionlint yamllint (typos and lychee wait on mek).
   shellLint({ tools: ["shellcheck", "shfmt", "actionlint", "yamllint"] }),
   // linux-lint
