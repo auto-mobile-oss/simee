@@ -1,0 +1,251 @@
+# Host ART: an Android test tier with no emulator and no KVM
+
+Research for [#4483](https://github.com/auto-mobile-oss/simee/issues/4483): run an app's own dex, and the tests that drive it, on
+Android's runtime (ART) built for a plain Linux host, with no kernel, no boot and no hypervisor. The
+goal is a test tier that sits between JVM unit tests (Robolectric) and a booted device (`emu` on
+KVM or Hypervisor.framework), runs on CI machines with no `/dev/kvm` (mek's Fly machines), and
+starts in well under a second. This is a research and design pass: no product code. Every claim
+carries one tag, as in [container-backend.md](container-backend.md):
+
+- **[verified]**: run or read in a cloud container on 2026-12-19, command given.
+- **[cited]**: from the linked source, not re-run here.
+- **[inferred]**: reasoned from the above, not run. The proof of concept (section 7) answers these.
+
+## 1. Summary
+
+- Google already runs ART on Linux hosts every day: ART's own test suites run there
+  (`art/test.py --host`), and R8 runs the dex it produces on host ART builds of Android 5 to 15.
+  A prebuilt Android 15 host ART is downloadable today, sha1-pinned, from a public bucket
+  **[verified]** (section 2).
+- Host ART gives you the runtime and libcore only: `java.*`, `javax.*`, `dalvik.*`, ICU,
+  Conscrypt, OkHttp. It has no `framework.jar` (no `android.*`), no `libandroid_runtime`, no
+  graphics, no system services and no zygote **[verified]** (inventory below). Everything that
+  makes an "Android app" is missing, and that is the work.
+- What it uniquely tests is **the dex you ship, on the runtime you ship to**: R8-minified and
+  desugared code, keep rules, reflection after obfuscation, ART's verifier, class init order, JNI
+  under CheckJNI. Robolectric and Ravenwood run javac's class files on HotSpot and see none of
+  that **[inferred]**.
+- The `android.*` half can come from two places simee already touches: the framework jars inside
+  the exact system image an AVD uses (`emu-ext4` reads ext4 and EROFS images), and the host build
+  of `libandroid_runtime` with null-GPU hwui that layoutlib and Robolectric's native runtime ship
+  for Linux, macOS and Windows **[cited]**.
+- First numbers (smoke runs, section 2): host ART starts and exits an empty program in 41 ms
+  (HotSpot 52 ms), and 19,114 of the 21,053 classes of API 30's framework Java initialize on it in
+  1.35 s. Nearly every failure traces to missing `libandroid_runtime` natives **[verified]**.
+- Recommendation: a four-milestone proof of concept (section 7). M0 and M1 are cheap and decide
+  whether the rest is worth it: M0 measures host ART startup and a real app's release dex on it,
+  M1 boots `android.*` classes from a real system image on host ART and lists every native that
+  fails. Activities with real layout and rendering (M3) are the expensive part; the doc proposes
+  in-process fake services rather than a host `system_server`, which would be the container
+  backend over again.
+
+## 2. Host ART today
+
+**How Google builds it** **[cited]**: from an AOSP checkout,
+`./art/tools/buildbot-build.sh --host`, then `./art/test.py --host --gtest` and
+`./art/test.py --host --run-test` ([ART's build notes](https://android.googlesource.com/platform/art/+/94de59d3a0/GEMINI.md),
+[ART testing](https://android.googlesource.com/platform/art/+/94de59d3a0/test/README.md)). The host
+build targets `linux_glibc` x86_64 (and 32-bit x86). R8 keeps one host ART per Android release,
+built from AOSP branches with `scripts/update-host-art.sh` and uploaded to the `r8-deps` Google
+Cloud Storage bucket, addressed by the sha1 in `tools/linux/host/art-*.tar.gz.sha1`
+([README.art-versions](https://r8.googlesource.com/r8/+/refs/heads/8.9/tools/linux/README.art-versions)).
+
+**What the Android 15 build holds** **[verified]**:
+
+```bash
+curl -o art.tgz https://storage.googleapis.com/r8-deps/b793914b82da4e1b94ec14750788981063b8c57f
+sha1sum art.tgz        # b793914b82da4e1b94ec14750788981063b8c57f (art-15.0.0-beta2.tar.gz.sha1)
+tar xzf art.tgz        # 11.3 s; 979,241,909 bytes packed, 1.5 GB unpacked
+```
+
+- `bin/dalvikvm64`, `bin/dex2oat64`, `bin/art` (the wrapper that sets `ANDROID_ROOT`,
+  `ANDROID_ART_ROOT`, `ANDROID_I18N_ROOT`, `ANDROID_DATA` and the boot image). `dalvikvm64` is a
+  glibc x86-64 PIE (`interpreter /lib64/ld-linux-x86-64.so.2`).
+- A boot image for x86 and x86_64 (`apex/art_boot_images/javalib/x86_64/boot*.{art,oat,vdex}`)
+  over the ART module's jars (`core-oj`, `core-libart`, `okhttp`, `bouncycastle`, `apache-xml`)
+  and `conscrypt`, `core-icu4j` as `*-hostdex.jar`.
+- `lib64/`: `libart.so`, `libopenjdk.so`, `libjavacore.so`, `libnativeloader.so`,
+  `libnativebridge.so`, `libsigchain.so`, ICU, BoringSSL, and also host builds of `libbinder.so`,
+  `libbinder_ndk.so`, `libsqlite.so`, `libutils.so`, `libcutils.so`.
+- No `framework.jar`, `framework-res.apk`, `libandroid_runtime.so`, `libhwui.so` or Skia.
+- The tarball also carries Cuttlefish's host tools and build jars (d8, r8, tradefed). The runtime
+  itself is about 140 MB: `apex/` 36 MB, the hostdex jars 12 MB, the ART and libcore `.so` files
+  61 MB, `com.android.i18n/` 27 MB **[verified]** (`du`). simee would pin and ship only that.
+
+**Running dex on it** **[verified]**, a smoke run in a 4-vCPU cloud container (Xeon @ 2.10GHz),
+no quiet-host gate, 11 runs each, so these are not benchmark rows:
+
+| Run | Median | Min–max |
+|---|---|---|
+| host ART, empty `main`, with the boot image | 41 ms | 37–49 ms |
+| host ART, empty `main`, no boot image | 110 ms | 100–127 ms |
+| host ART, 200k `HashMap` puts, with the boot image | 101 ms | 89–246 ms |
+| HotSpot 21, empty `main` (same class) | 52 ms | 50–57 ms |
+| HotSpot 21, 200k `HashMap` puts | 161 ms | 141–184 ms |
+
+Process start to exit on host ART is faster than HotSpot's once the boot image loads. The boot
+image only loads when `-Xbootclasspath-locations` names the jars as the build recorded them
+(`out/host/linux-x86/apex/<apex>/javalib/<jar>.jar`) while `-Xbootclasspath` points at the real
+files; otherwise ART falls back to running without the image (the second row). `bin/art` also
+refuses to run unless its directory path contains `/host/`. `-Xmx` above the default aborted the
+runtime (`No region space mem map`), still to understand. The command, with `A` the unpacked
+directory and `$BCP`/`$LOC` the seven boot jars as real paths and as recorded locations:
+
+```bash
+ANDROID_DATA=/tmp/hart ANDROID_ROOT=$A ANDROID_ART_ROOT=$A/com.android.art \
+ANDROID_I18N_ROOT=$A/com.android.i18n ANDROID_TZDATA_ROOT=$A/com.android.tzdata \
+LD_LIBRARY_PATH=$A/lib64 $A/bin/dalvikvm64 -XXlib:libart.so -Xnorelocate \
+  -Ximage:$A/apex/art_boot_images/javalib/boot.art \
+  -Xbootclasspath:$BCP -Xbootclasspath-locations:$LOC -XjdwpProvider:none -cp hello.dex Hello
+```
+
+**The framework on it** **[verified]**: a first look at M1. Robolectric's `android-all`
+11-robolectric-6757853 (API 30's framework Java from Maven Central, not instrumented) has 21,053
+classes under `android/` and `com/android/internal/`. Dexed with `dx` (33 s) and put on the
+classpath beside [Probe.java](host-art/Probe.java), which initializes every class
+(`Class.forName(name, true, ...)`) and calls a few APIs: **19,114 initialized (91%) in 1.35 s**,
+1.52 s for the whole process. The 1,939 failures:
+
+- 1,655 `VerifyError`, nearly all a cascade: `android.os.Binder` fails to initialize (its
+  natives are missing), and every `Stub` that extends it is then rejected.
+- 166 `UnsatisfiedLinkError`: `SystemProperties.native_get*`, `Log.println_native`,
+  `SystemClock.uptimeMillis` and the rest of `libandroid_runtime`.
+- 43 `ClassCastException` (`Bootstrap method returned null`): `dx` doesn't desugar lambdas; d8
+  does. 65 `ClassNotFoundException`: packages this probe didn't copy out of the jar, such as
+  `com.android.framework.protobuf`.
+- 9 from `android.icu` classes, which `android-all` duplicates from the boot classpath's ICU.
+- 1 `NullPointerException`: `NullVibrator` asks `ActivityThread` for a system context.
+
+`Uri.parse`, `TextUtils.join`, `ArrayMap`, `Bundle`, `SparseArray`, `Rect` and `Color.parseColor`
+worked. `Log.d` and `SystemClock.uptimeMillis` failed on missing natives, and `Handler` on a
+missing main `Looper`. So the framework's Java runs on host ART almost as it is, and the gap is
+almost entirely `libandroid_runtime`'s natives: M1's second step.
+
+**Hosts** **[inferred]**: Linux x86-64 only. AOSP doesn't build ART for macOS hosts, so on the
+owner's Apple silicon Mac it needs a Linux environment (a Linux VM, or an arm64 `linux_glibc`
+host build that AOSP would have to produce). Windows is out. Linux CI is where it pays: every Fly
+machine mek starts can run it, and none has KVM.
+
+## 3. What a device has that host ART lacks
+
+| Piece | On a device | Host ART | Where it could come from |
+|---|---|---|---|
+| Runtime, libcore, ICU, TLS | ART APEX | present **[verified]** | the pinned host ART |
+| `android.*` classes | `framework.jar`, `framework-*.jar`, APEX jars | absent | the AVD's own system image, read with `emu-ext4` **[inferred]**; or Robolectric's `android-all` |
+| Framework natives (`Bitmap`, `Canvas`, `Paint`, text, `SQLiteConnection`, `Parcel`, `Binder`) | `libandroid_runtime.so` + hwui, Skia, minikin | absent | the host `libandroid_runtime` that layoutlib and Robolectric's native runtime build (null-GPU hwui, CPU Skia; Linux x86-64, macOS, Windows) **[cited]** |
+| Resources | `framework-res.apk`, `ResourcesManager`, `libandroidfw` | absent | `framework-res.apk` from the image; `libandroidfw` is in the same host runtime build **[inferred]** |
+| Binder IPC to system services | kernel binder, `servicemanager`, `system_server` | `libbinder` built, no driver | in-process fakes (section 6) |
+| Zygote, app process start, `ActivityThread` | zygote forks, AMS drives lifecycle | absent | a host launcher that does what `ActivityThread.main` needs |
+| App native libraries (`lib/x86_64/*.so`) | bionic | glibc host: NDK libraries won't load **[inferred]** | a `linux_bionic` host build of ART, or skip JNI-heavy apps |
+| Rendering, input, SurfaceFlinger, HALs, sensors | device | absent | out of scope: that is `emu` |
+
+The biggest single risk is the app's NDK libraries: they link against bionic, and host ART
+links against glibc. AOSP also has a `linux_bionic` host target (bionic on a Linux host kernel);
+whether ART's host build can target it today is a question for M0.
+
+## 4. Neighbors: Robolectric, Ravenwood, layoutlib
+
+| | Runtime | Framework | Natives | Who it's for | What it can't see |
+|---|---|---|---|---|---|
+| Robolectric | HotSpot JVM | `android-all` (real AOSP Java, instrumented) plus shadows | its native runtime (`libandroid_runtime` host build) for SQLite, graphics, text **[cited]** | app developers | the shipped dex, R8 output, ART behavior, real binder |
+| Ravenwood | HotSpot JVM | `framework-minus-apex` rewritten by HostStubGen, APIs opt in and the rest throw **[cited]** | per-API | platform engineers, inside AOSP ([README](https://android.googlesource.com/platform/frameworks/base/+/468fecb73fa3/ravenwood/README.md)) | apps; un-opted APIs |
+| layoutlib | HotSpot JVM | framework classes with layoutlib's delegates | host `libandroid_runtime`, hwui with null GPU | Android Studio previews | app logic, lifecycle |
+| Host ART (this doc) | ART | the image's own framework jars **[inferred]** | the same host `libandroid_runtime` | apps, through simee | rendering on a GPU, HALs, real system services |
+
+Host ART doesn't replace Robolectric: Robolectric's shadows are 15 years of answers to "what does
+the system say back", and host ART would need its own. What host ART adds is the runtime that
+ships, running the dex that ships. A test can pass in Robolectric and crash on a device because R8
+removed a class reached only by reflection, or because ART's verifier rejects a method; host ART
+catches that class of bug without a device **[inferred]**.
+
+## 5. Which tests it serves
+
+1. **Release dex smoke tests** (M0 to M1): load every class of a release APK's `classes*.dex` on
+   host ART, run static initializers, call app-defined entry points by reflection. Catches R8 and
+   keep-rule regressions, desugaring gaps, verifier failures. Needs only host ART and the image's
+   framework jars on the boot classpath.
+2. **JUnit tests against the shipped dex** (M2): an instrumentation-free runner that runs the
+   app's own unit tests (pure Kotlin/Java logic, ViewModels with fakes, parsers, Room DAOs with
+   host SQLite) compiled to dex alongside release code.
+3. **Framework-backed tests** (M2 to M3): `Context`, `SharedPreferences`, `Bitmap`/`Canvas`
+   drawing on CPU Skia, text measurement, SQLite, resources from the APK.
+4. **Activity tests without a device** (M3): an Activity created, laid out and drawn to a bitmap,
+   driven by simee's existing gestures and observe model. This is where cost rises sharply.
+5. Not served: anything that needs a real system (permissions UI, notifications, other apps,
+   WebView, camera, Play services, GPU rendering, timing on device hardware). Those stay on `emu`.
+
+Speed is the reason to do it. The smoke runs in section 2 put host ART's process start at about
+40 ms and loading and initializing 19,000 framework classes at about 1.4 s, with no boot and no
+kernel, and the dex already compiled (R8) so there is no javac or instrumentation pass. Those
+are not benchmark rows (no quiet-host gate, one cloud container). M0 measures them properly,
+with a real release APK, and [benchmarks-pending.md](../benchmarks-pending.md) carries the claim
+until then.
+
+## 6. How it fits simee
+
+- **Where the code goes.** A new crate, `crates/emu-hostart` (name to settle), next to
+  `emu-container`: provision a pinned host ART (`emu-sdk`'s verified downloads and staging), build
+  the boot classpath, run `dalvikvm64` as a child with a recorded PID, collect results. Pure
+  logic (classpath composition, the jar list per API level, the result protocol) goes in
+  `sim-core` with unit tests, as AGENTS.md asks.
+- **Framework jars from the AVD's image.** `emu` already provisions SDK system images, and
+  `emu-ext4` reads ext4 and EROFS. Extracting `/system/framework/*.jar` and the APEX jars from the
+  same image an AVD boots gives host ART the exact `android.*` bytecode of that API level. Whether
+  image builds keep `classes.dex` inside boot jars or only in `.vdex` files is an M1 question
+  **[inferred]**; ART can read dex from `.vdex`.
+- **System services.** Two options, decision in M3:
+  1. **In-process fakes (recommended)**: implement the handful of `IActivityManager`,
+     `IPackageManager`, `IWindowManager` and `IDisplayManager` calls an app process makes at
+     start as local Binder objects, registered in `ServiceManager`'s cache before
+     `ActivityThread` runs. Real framework Java, fake answers. Close to Robolectric in spirit but
+     running real framework code; no binder driver needed.
+  2. **Host `system_server`** over `libbinder` with binderfs: needs a host kernel with binder,
+     which is exactly the container backend (#210) and its Redroid image. Not worth a second path.
+- **API.** One method, `host_test` (platform android, form factor none): run a test APK's or
+  dex's tests on host ART and report results in the same shape as an instrumentation run. The
+  two-backend rule fits: native is host ART; stock is the project's Gradle unit test task
+  (Robolectric). `auto` prefers native and falls back to stock where host ART can't run (macOS
+  without a Linux VM, NDK-heavy apps). The CLI and MCP get it from the method table.
+- **CI and mek.** Host ART needs no KVM and no GPU, so it runs on every Fly machine mek starts.
+  As a mek function it would be `test()`'s Android sibling: fetch phase pulls the pinned runtime
+  (about 140 MB, cached on the slot volume like Bazel's), then the job runs offline with no network
+  as mek's jobs do. KVM stays for the `emu` jobs.
+- **Tier list.** JVM unit tests and Robolectric (the project's own) → host ART (no device, real
+  runtime, release dex) → `emu` in a container on hosts with binder (#210) → `emu` on KVM or
+  Hypervisor.framework, booted from a golden clone → software mode under TCG (#55) as the last
+  resort.
+
+## 7. Proof of concept, milestones
+
+Each milestone ends with a number in `docs/benchmarks.md` or a decision, and stops the work if
+the answer is bad.
+
+- **M0, measure (size S, #4484).** Pin R8's Android 15 host ART. Measure on a Fly-class Linux machine:
+  `dalvikvm64` start to `main`, hello world end to end, and loading every class of a real release
+  APK (the `playground` fixture in `ondevice/android`) with no framework on the boot classpath (count
+  `NoClassDefFoundError` by package). Check whether ART builds for `linux_bionic` today. Decide:
+  continue if start is well under a second.
+- **M1, framework on the boot classpath (size M, #4485).** Extract the framework jars from an API 36
+  x86_64 system image with `emu-ext4`, put them on host ART's boot classpath, initialize
+  `android.*` classes and list each missing JNI method. Then load the host `libandroid_runtime`
+  (Robolectric's native runtime or layoutlib's build) under ART's JNI and recount. Output: a table
+  of what works by package, and the release-dex smoke test (section 5, item 1) as a script.
+- **M2, `host_test` (size M, #4486).** The API method and CLI subcommand, a JUnit runner in dex, results
+  in instrumentation's shape, pinned runtime provisioning, Linux only. Run the
+  `playground` fixture's unit tests through it and compare wall time with Gradle's Robolectric run on the same
+  machine, median of 3, under the quiet-host protocol.
+- **M3, Activities (size L, needs a decision, #4487).** In-process fake services, `ActivityThread` bring-up
+  without zygote, an Activity laid out and drawn to a bitmap with CPU Skia, observe and gestures
+  over it. Decision before starting: is this worth it next to snapshot-restored `emu`?
+- **M4, mek (size S, #4488).** A mek function that runs `host_test` on Fly machines, the runtime cached in
+  the fetch phase.
+
+## 8. Not done in this pass
+
+- The runs in section 2 are smoke runs: no quiet-host gate, one machine, `dx` rather than d8,
+  Robolectric's framework jar rather than a system image's, on the classpath rather than the boot
+  classpath. M0 and M1 redo them properly.
+- Robolectric's baseline was not measured: its `androidx.test` dependencies resolve only from
+  Google's Maven (`dl.google.com`), which this container's network doesn't allow.
+- No AOSP source was read directly (`android.googlesource.com` and `ci.android.com` aren't
+  reachable from here); the cited facts come from the linked pages.
