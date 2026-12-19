@@ -116,20 +116,21 @@ fn a_bad_name_is_refused() {
 }
 
 #[test]
-fn an_isolated_client_refuses_the_default_server() {
+fn an_isolated_client_refuses_the_shared_server() {
     let root = Root::new("guard");
     let state = root.0.join("mine");
-    let default = root.0.join("simee.sock");
+    // The shared socket, named outright: with `SIMEE_STATE_DIR` the default is the state dir's own (#4204).
+    let shared = root.0.join("simee.sock");
     let refused = |c: &mut Command| {
         let out = c.output().expect("simee");
         assert!(!out.status.success());
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(err.contains("--allow-shared") && err.contains("SIMEE_STATE_DIR"), "{err}");
     };
-    // It would start a server at the default socket.
-    refused(root.simee(&["form-factors"]).env("SIMEE_STATE_DIR", &state).env("SIMEE_AUTOSTART", "1"));
-    refused(root.simee(&["serve"]).env("SIMEE_STATE_DIR", &state));
-    assert!(!default.exists(), "nothing was started");
+    // It would start a server at the shared socket.
+    refused(root.simee(&["form-factors"]).env("SIMEE_STATE_DIR", &state).env("SIMEE_SOCKET", &shared).env("SIMEE_AUTOSTART", "1"));
+    refused(root.simee(&["serve"]).env("SIMEE_STATE_DIR", &state).env("SIMEE_SOCKET", &shared));
+    assert!(!shared.exists(), "nothing was started");
     // With no server there and none to start, the command runs here as it always did.
     let out = root.simee(&["form-factors"]).env("SIMEE_STATE_DIR", &state).output().expect("simee");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -137,15 +138,34 @@ fn an_isolated_client_refuses_the_default_server() {
     let _server = Server(
         root.simee(&["serve", "--allow-shared"])
             .env("SIMEE_STATE_DIR", &state)
+            .env("SIMEE_SOCKET", &shared)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("simee"),
     );
-    wait_for(&default);
-    refused(root.simee(&["form-factors"]).env("SIMEE_STATE_DIR", &state));
-    let out = root.simee(&["--allow-shared", "form-factors"]).env("SIMEE_STATE_DIR", &state).output().expect("simee");
+    wait_for(&shared);
+    refused(root.simee(&["form-factors"]).env("SIMEE_STATE_DIR", &state).env("SIMEE_SOCKET", &shared));
+    let out = root
+        .simee(&["--allow-shared", "form-factors"])
+        .env("SIMEE_STATE_DIR", &state)
+        .env("SIMEE_SOCKET", &shared)
+        .output()
+        .expect("simee");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// #4204: with `SIMEE_STATE_DIR` set the default socket is in it, so two state directories have
+/// two servers and neither is the one at `$TMPDIR/simee.sock`.
+#[test]
+fn the_default_socket_is_in_the_state_directory() {
+    let root = Root::new("statesock");
+    let (a, b) = (root.0.join("state-a"), root.0.join("state-b"));
+    let _server =
+        Server(root.simee(&["serve"]).env("SIMEE_STATE_DIR", &a).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("simee"));
+    wait_for(&a.join("simee.sock"));
+    assert!(!root.0.join("simee.sock").exists(), "not the shared socket");
+    assert!(!b.join("simee.sock").exists(), "another state directory has its own");
 }
 
 fn wait_for(path: &Path) {

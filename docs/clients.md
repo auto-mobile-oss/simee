@@ -21,7 +21,7 @@ with simee.Client() as client:
         screen = client.observe(device=session.device, owner=session.owner)
 ```
 
-The client finds the server the way the CLI does (`$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`; a
+The client finds the server the way the CLI does (`$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock`; a
 named pipe on Windows). A failed call raises `simee.ApiError`, with `.code` when the message starts
 with a stable code. Live streams, starting a server, and typed results are not in step 1; see the
 client's README for what is missing.
