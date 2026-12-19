@@ -4,9 +4,10 @@
 // are still shadows, compared with ci.yml's.
 //
 // mek runs this on the files as they would be after the merge. Only the functions that need no
-// machine are here: the plan, repo-rules and lock-rules. They read the files from mek's git mirror of
-// simee: nothing builds and no script runs.
-await plan({
+// machine read the files from mek's git mirror of simee: the plan, repo-rules and lock-rules. `test`
+// runs on the owner's Mac through mek's runner (tinkworks/mek#231, docs/runners.md there): a shadow of
+// ci.yml's `lint-test`, compared with it while both run, that nothing waits for.
+const { rust } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -45,4 +46,6 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
+  // The workspace's tests on macOS, with no network, as a user of their own on the owner's Mac.
+  test({ when: rust, on: "mac" }),
 ]);
