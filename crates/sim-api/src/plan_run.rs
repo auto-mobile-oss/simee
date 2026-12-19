@@ -681,7 +681,7 @@ impl Port<'_> {
     /// answer to, fails the step.
     fn query(&self, selector: &Map<String, Value>) -> Result<Query, PortError> {
         let named = |e: String| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone())));
-        let q = Query::from_json(selector).map_err(named)?;
+        let q = Query::from_json_for(selector, self.exact).map_err(named)?;
         if self.exact { q.legacy().map_err(named) } else { Ok(q) }
     }
 }

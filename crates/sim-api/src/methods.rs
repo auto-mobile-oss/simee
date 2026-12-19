@@ -1229,13 +1229,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
          container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, \
-         else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step, `caseSensitive: true` \
+         else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step of `text`, not of `textAny`'s; `caseSensitive: true` \
          keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; \
          the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, \
          `selectionStrategy: unique` fails on more than one, and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
-         else the step fails naming the selector. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
+         else the step fails naming the selector, or, on Android, a tap whose selector names only a node a dialog or an overlay app covers entirely fails naming the \
+         covering window (#4527). `testTag` is the nodes with that tag, else those with no tag whose resource id is it. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
          selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
-         promotion to a clickable owner; a selector with `container`, `index`, `selectionStrategy` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \

@@ -246,12 +246,70 @@ fn an_id_and_a_text_both_have_to_hold() {
     assert_eq!(text_of(&r), Some("Bluetooth"));
 }
 
+/// A button as the Android reader sends it: its identifier is its resource id.
+fn android_button(native: Value, y: i32) -> Value {
+    let mut b = button(native.clone(), y);
+    if let Some(id) = native.get("resource-id") {
+        b["identifier"] = id.clone();
+    }
+    b
+}
+
+fn y_of(f: &ObserveFrame, v: Value, exact: bool) -> Result<i32, Error> {
+    let q = if exact { exact_query(v) } else { query(v) };
+    resolve(f, &q, Intent::Inspect).map(|r| r.bounds.y)
+}
+
 #[test]
-fn a_test_tag_is_the_identifier_or_a_resource_id() {
-    let mut f = android(vec![button(json!({"resource-id": "tag_a"}), 0), button(json!({}), 50)]);
-    assert!(find(&f, json!({"testTag": "tag_a"}), Intent::Inspect).is_ok(), "Compose's resource id");
+fn a_test_tag_wins_over_a_resource_id_on_another_node() {
+    // AutoMobile's `matchTestTag`: the nodes that carry the tag first; the resource id only when none does.
+    let f = android(vec![
+        android_button(json!({"resource-id": "submit"}), 0),
+        android_button(json!({"resource-id": "app:id/other", "test-tag": "submit"}), 50),
+    ]);
+    for exact in [false, true] {
+        assert_eq!(y_of(&f, json!({"testTag": "submit"}), exact), Ok(50), "exact: {exact}");
+    }
+    assert_eq!(resolve_all(&f, &query(json!({"testTag": "submit"})), Intent::Inspect).expect("all").len(), 1, "the tag tier alone");
+}
+
+#[test]
+fn a_resource_id_is_the_fallback_when_no_node_has_the_tag() {
+    // Compose with `testTagsAsResourceId` reports the tag as the resource id alone.
+    let f = android(vec![
+        android_button(json!({"resource-id": "app:id/submit"}), 0),
+        android_button(json!({"resource-id": "submit", "test-tag": "other"}), 50),
+        android_button(json!({"resource-id": "submit"}), 100),
+    ]);
+    for exact in [false, true] {
+        // Exactly: not the `:id/` short name, and not a node whose own tag says otherwise.
+        assert_eq!(y_of(&f, json!({"testTag": "submit"}), exact), Ok(100), "exact: {exact}");
+        assert_eq!(y_of(&f, json!({"testTag": "nothing"}), exact), Err(Error::NotFound), "exact: {exact}");
+    }
+}
+
+#[test]
+fn a_test_tag_ignores_match_and_case_and_is_never_skipped() {
+    let f = android(vec![android_button(json!({"resource-id": "app:id/a", "test-tag": "Submit"}), 0)]);
+    for exact in [false, true] {
+        assert_eq!(y_of(&f, json!({"testTag": "Submit"}), exact), Ok(0));
+        assert_eq!(y_of(&f, json!({"testTag": "submit"}), exact), Err(Error::NotFound), "case matters");
+    }
+    for mode in ["exact", "contains", "regex"] {
+        assert_eq!(y_of(&f, json!({"testTag": "Submit", "match": mode}), false), Ok(0), "match {mode}");
+        assert_eq!(y_of(&f, json!({"testTag": "Sub", "match": mode}), false), Err(Error::NotFound), "match {mode}");
+    }
+    assert_eq!(y_of(&f, json!({"testTag": "Submit", "caseSensitive": false}), false), Ok(0));
+}
+
+#[test]
+fn an_ios_identifier_is_a_test_tag() {
+    let mut f = android(vec![button(json!({}), 0), button(json!({}), 50)]);
+    f.platform = "ios".into();
     f.windows[0].root.as_mut().expect("root").children[1].identifier = Some("tag_b".into());
-    assert!(find(&f, json!({"testTag": "tag_b"}), Intent::Inspect).is_ok());
+    for exact in [false, true] {
+        assert_eq!(y_of(&f, json!({"testTag": "tag_b"}), exact), Ok(50), "exact: {exact}");
+    }
 }
 
 // ---- What counts ----------------------------------------------------------------------------
@@ -407,12 +465,12 @@ fn a_container_confines_the_search() {
 #[test]
 fn a_query_reads_the_keys_a_plan_writes() {
     let q = query(json!({"textAny": ["a", "b"], "caseSensitive": true, "match": "contains", "index": 2, "selectionStrategy": "unique"}));
-    assert_eq!(q.text, ["a", "b"]);
+    assert_eq!(q.text_any, ["a", "b"]);
     assert_eq!(q.matching, Matching { mode: Some(Mode::Contains), case_sensitive: true, verbatim: false, legacy: false });
     assert_eq!((q.index, q.strategy), (Some(2), Strategy::Unique));
     assert_eq!(query(json!({"text": "x", "exactText": true})).matching.mode, Some(Mode::Exact));
     assert_eq!(query(json!({"text": "x", "exactText": false})).matching.mode, None);
-    assert_eq!(query(json!({"text": 5})).text, ["5"], "a number is its text");
+    assert_eq!(query(json!({"text": 5})).text.as_deref(), Some("5"), "a number is its text");
     assert_eq!(query(json!({"text": "x"})).legacy().expect("legacy").matching, Matching::legacy());
 }
 
@@ -421,7 +479,8 @@ fn a_query_refuses_what_it_does_not_know() {
     let err = |v: Value| Query::from_json(v.as_object().expect("object")).expect_err("an error");
     assert!(err(json!({"text": "x", "shade": "red"})).contains("shade"));
     assert!(err(json!({"exactText": true})).contains("names an element"));
-    assert!(err(json!({"text": "x", "contentDescription": "y"})).contains("not both"));
+    assert!(err(json!({"text": "x", "contentDescription": "y"})).contains("not several"));
+    assert!(err(json!({"text": "x", "textAny": ["y"]})).contains("not several"), "text and textAny are not combined either");
     assert!(err(json!({"text": "x", "sibling": {"text": "y"}})).contains("sibling"));
     assert!(err(json!({"text": "x", "selectionStrategy": "random"})).contains("random"));
     assert!(err(json!({"text": "x", "match": "fuzzy"})).contains("match"));
@@ -541,6 +600,49 @@ fn the_old_lookup_refuses_what_it_could_not_do() {
     // `exactText` and `caseSensitive` agree with it.
     assert!(query(json!({"text": "x", "exactText": true, "caseSensitive": true})).legacy().is_ok());
     assert!(query(json!({"text": "x", "match": "exact"})).legacy().is_ok());
+    // `selectionStrategy: first` is what it does anyway; only `unique` has no answer.
+    assert!(query(json!({"text": "x", "selectionStrategy": "first"})).legacy().is_ok());
+}
+
+fn exact_query(v: Value) -> Query {
+    Query::from_json_for(v.as_object().expect("object"), true).expect("query").legacy().expect("legacy")
+}
+
+#[test]
+fn the_old_lookup_combines_text_with_a_description_or_textany() {
+    let f = android(vec![
+        button(json!({"text": "Save", "desc": "Save draft"}), 0),
+        button(json!({"text": "Save", "desc": "Save copy"}), 50),
+        button(json!({"text": "Send", "desc": "Save copy"}), 100),
+    ]);
+    let y = |v: Value| resolve(&f, &exact_query(v), Intent::Inspect).map(|r| r.bounds.y);
+    assert_eq!(y(json!({"text": "Save", "contentDescription": "Save copy"})), Ok(50), "both hold");
+    assert_eq!(y(json!({"text": "Send", "contentDescription": "Save draft"})), Err(Error::NotFound), "and one failing is no match");
+    // `text` is not dropped for `textAny`: each narrows the other.
+    assert_eq!(y(json!({"text": "Save", "textAny": ["Nope", "Send"]})), Err(Error::NotFound));
+    assert_eq!(y(json!({"text": "Send", "textAny": ["Nope", "Send"]})), Ok(100));
+    assert_eq!(y(json!({"text": "Save", "textAny": ["Save", "Send"]})), Ok(0));
+    // A container's selector is read the same way (`legacy` then refuses the container itself).
+    let nested = json!({"text": "Save", "container": {"text": "x", "contentDescription": "y"}});
+    assert!(Query::from_json_for(nested.as_object().expect("object"), true).is_ok());
+    assert!(Query::from_json(nested.as_object().expect("object")).is_err());
+    let both = json!({"text": "Save", "contentDescription": "Save copy"});
+    assert!(Query::from_json_for(both.as_object().expect("object"), false).is_err());
+    assert!(Query::from_json(both.as_object().expect("object")).is_err());
+}
+
+#[test]
+fn exact_text_is_for_the_single_text_not_its_variants() {
+    // AutoMobile's `exactText` skips the substring fallback of `text` alone (`selectPartialText`).
+    let f = android(vec![button(json!({"text": "Wi-Fi settings"}), 0)]);
+    assert_eq!(find(&f, json!({"text": "wi-fi", "exactText": true}), Intent::Inspect).expect_err("exact"), Error::NotFound);
+    assert!(find(&f, json!({"textAny": ["wi-fi"], "exactText": true}), Intent::Inspect).is_ok(), "variants keep the fallback");
+    assert_eq!(query(json!({"textAny": ["wi-fi"], "exactText": true})).matching.mode, None);
+    assert_eq!(
+        query(json!({"exactText": true, "text": "x", "match": "contains"})).matching.mode,
+        Some(Mode::Contains),
+        "`match` names the tier"
+    );
 }
 
 // ---- Ranking, from AutoMobile's selectionRank.test.ts ------------------------------------------
