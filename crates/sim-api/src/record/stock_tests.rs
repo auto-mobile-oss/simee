@@ -479,6 +479,7 @@ fn record_stock_take_has_the_logs_track() {
     assert!(raw.starts_with("{\"t\":") && raw.contains("boom"), "{raw}");
 }
 
+#[cfg(unix)]
 #[test]
 fn record_stock_without_logs_has_no_logs_track() {
     let rig = Rig::new();
