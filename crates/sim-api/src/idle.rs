@@ -83,8 +83,11 @@ pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device,
             .to_owned());
     }
     let (hold, timeout, _) = options(p)?;
+    // The foreground check and the reset count against `timeout_ms` too.
+    let begun = Instant::now();
     let (adb, package) = stock_check(android, d, p)?;
-    adb.reset_frame_stats(&package, timeout)?;
+    adb.reset_frame_stats(&package, timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1)))?;
+    let timeout = timeout.saturating_sub(begun.elapsed());
     let mut criterion = sim_core::frames::JankCriterion::default();
     // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.
     let read = |left: Duration| Ok(adb.frame_stats_if_any(&package, left)?.map(|s| criterion.calm(&s)));
