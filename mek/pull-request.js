@@ -8,13 +8,14 @@
 // of mek's, with no network: a shadow of the `checks` job's three format steps, compared with them
 // while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
 // it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
+// `bazel` is a shadow of `ondevice-android` on a mek machine, which nothing waits for either.
 
 // `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files. Called first,
 // before the plan is awaited: a machine job's machine starts at its call, so it boots while the plan
 // and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
 const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
 
-const { rust } = await plan({
+const { rust, ondevice } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -39,6 +40,20 @@ const { rust } = await plan({
         "xtask/**",
       ],
     },
+    // ci-scope.py's ONDEVICE: what the `ondevice-android` job reads.
+    ondevice: {
+      paths: [
+        ".bazelignore",
+        ".bazelrc",
+        ".bazelversion",
+        "BUILD.bazel",
+        "MODULE.bazel",
+        "bazel/**",
+        "ondevice/**",
+        "scripts/ondevice-bazel-pin.py",
+        "scripts/ondevice-build.sh",
+      ],
+    },
   },
   // The workspace crates the change reaches, from Cargo.lock and the crates' Cargo.toml (one-unit):
   // compared with ci-scope.py's `tests=` while both run.
@@ -57,4 +72,27 @@ await Promise.all([
   formats[1],
   // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 7). Not for merge.
   lint({ when: rust }),
+  // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
+  // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
+  // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
+  // repository cache in its bucket by the module files' hash; the build then runs offline, reading
+  // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a
+  // clean machine's 8 GB disk) and waits for one when both are busy.
+  bazel({
+    when: ondevice,
+    command: "test",
+    configs: ["android", "ci"],
+    targets: [
+      "//ondevice/android:apks",
+      "//ondevice/android/auto-mobile-sdk:tests",
+      "//ondevice/android/control-proxy:tests",
+      "//ondevice/android/junit-runner:tests",
+      "//ondevice/android/protocol:tests",
+      "//ondevice/android/protoviewer:tests",
+      "//ondevice/android/prototype-app-shell:tests",
+      "//ondevice/android/prototype-compose:tests",
+      "//ondevice/android/prototype-saved:tests",
+      "//ondevice/android/test-plan-validation:tests",
+    ],
+  }),
 ]);

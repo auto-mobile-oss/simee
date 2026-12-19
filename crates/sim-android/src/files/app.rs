@@ -310,11 +310,23 @@ impl Adb {
             if files.is_empty() {
                 return Err("the bundle's binary part holds no APK".into());
             }
-            let mut args: Vec<String> = vec!["install-multiple".into(), "-r".into()];
-            args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
-            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (_, text) = self.run(&refs, self.deadlines.install)?;
-            if !text.lines().any(|l| l.trim() == "Success") || text.contains("Failure") {
+            let install = |test_only: bool| -> Result<String, String> {
+                let mut args: Vec<String> = vec!["install-multiple".into(), "-r".into()];
+                if test_only {
+                    args.push("-t".into());
+                }
+                args.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                Ok(self.run(&refs, self.deadlines.install)?.1)
+            };
+            let ok = |text: &str| text.lines().any(|l| l.trim() == "Success") && !text.contains("Failure");
+            let mut text = install(false)?;
+            // A bundle of a debug build holds a `testOnly` APK, which only `-t` installs (older
+            // bundles don't say so, hence the retry on exactly that error).
+            if text.contains("INSTALL_FAILED_TEST_ONLY") {
+                text = install(true)?;
+            }
+            if !ok(&text) {
                 return Err(format!("installing {package}: {}", last_line(&text)));
             }
             installed = true;
@@ -600,6 +612,36 @@ mod tests {
         assert!(!chowns.iter().any(|c| c.starts_with("10123")), "the export's uid is never reused: {chowns:?}");
         let labels = f.fake.restorecons();
         assert!(labels.contains(&"data/user/0/com.example.release/databases/app.db".to_owned()), "{labels:?}");
+    }
+
+    #[test]
+    fn an_import_of_a_test_only_apk_retries_with_t() {
+        let f = fixture("testonly", Root::Su);
+        seed(&f);
+        let to = f.root.join("t.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary"]), NONE, &to, &Options::default()).expect("export");
+        f.fake.install_as(RELEASE);
+        f.fake.test_only();
+        let done = f.adb.app_import(files_of(&to), NONE).expect("import");
+        assert!(done.installed);
+        let calls = f.fake.calls();
+        let installs: Vec<_> = calls.iter().filter(|c| c.starts_with("install-multiple")).collect();
+        assert_eq!(installs.len(), 2, "{calls:?}");
+        assert!(installs[0].starts_with("install-multiple -r ") && installs[1].starts_with("install-multiple -r -t "), "{installs:?}");
+    }
+
+    #[test]
+    fn an_import_of_a_normal_apk_installs_once_without_t() {
+        let f = fixture("notestonly", Root::Su);
+        seed(&f);
+        let to = f.root.join("n.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary"]), NONE, &to, &Options::default()).expect("export");
+        f.fake.install_as(RELEASE);
+        f.adb.app_import(files_of(&to), NONE).expect("import");
+        let calls = f.fake.calls();
+        let installs: Vec<_> = calls.iter().filter(|c| c.starts_with("install-multiple")).collect();
+        assert_eq!(installs.len(), 1, "{calls:?}");
+        assert!(!installs[0].contains(" -t "), "{installs:?}");
     }
 
     #[test]

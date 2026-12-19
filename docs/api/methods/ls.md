@@ -7,4 +7,4 @@
 - **MCP toolsets:** `files`
 - **Parameters:** `device, path?; iOS: set?; Android: root?`
 
-List a directory under the device data dir (Android: in an app's container)
+List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read)
