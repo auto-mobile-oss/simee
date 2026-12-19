@@ -2498,7 +2498,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
          pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): \
          click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, \
-         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A long press, and the \
+         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on \
+         a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the \
+         switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} \
+         acts on the named node itself (#4452). A long press, and the \
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \

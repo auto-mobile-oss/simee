@@ -64,6 +64,25 @@ fn a_long_press_is_held_input_not_a_helper_request() {
 }
 
 #[test]
+fn a_click_and_a_press_held_go_to_the_control_unless_exact() {
+    // #4452: the presses that a tap or a long press on a label would be.
+    for action in ["click", "long_click", "press_and_hold"] {
+        assert!(parse(action, Value::Null).expect(action).promotes(), "{action}");
+        let exact = parse(action, json!({"exact": true})).expect(action);
+        assert!(exact.exact && !exact.promotes(), "{action}");
+        assert!(parse(action, json!({"exact": false})).expect(action).promotes(), "{action}");
+        assert!(parse(action, json!({"exact": "yes"})).expect_err(action).contains("`args.exact` must be true or false"), "{action}");
+    }
+    // Neighboring behavior: every other action acts on the node it names, and takes no `exact`.
+    for action in ["focus", "increment", "show_on_screen", "scroll_forward", "dismiss", "custom:Edit", "activate_link"] {
+        assert!(!parse(action, Value::Null).expect(action).promotes(), "{action}");
+    }
+    for action in ["focus", "increment", "show_on_screen"] {
+        assert!(parse(action, json!({"exact": true})).expect_err(action).contains("takes no argument `exact`"), "{action}");
+    }
+}
+
+#[test]
 fn arguments_and_names_are_checked_before_anything_is_sent() {
     let e = parse("click", json!({"text": "x"})).expect_err("refused");
     assert!(e.contains("takes no argument `text`"), "{e}");
@@ -823,4 +842,91 @@ fn a_row_scrolled_out_of_its_list_neither_covers_nor_is_pressed() {
     assert!((840..899).contains(&y), "y {y} is below the list's top");
     let (_, row16) = find(&o, "UIWindow", &labeled(Role::Text, "row 16"));
     assert_eq!(press_point(&o, id, row16, IPHONE_17, 0), Ok(row16.bounds.expect("box").center()));
+}
+
+/// A row of a list: a label with no action, then a switch with no label of its own, as SwiftUI's
+/// `Toggle` reads, so the label is the switch's (#4452).
+fn switch_row() -> Observation {
+    let mut switch = boxed(Role::Switch, "", "app/UIWindow[0]/list[0]/switch[0]", (900, 800, 200, 120), vec![]);
+    switch.checked = Some(false);
+    let label = boxed(Role::Text, "Airplane Mode", "app/UIWindow[0]/list[0]/text[0]", (60, 800, 700, 120), vec![]);
+    app(vec![label, switch], false)
+}
+
+fn click(key: &str, args: Value) -> IosAct {
+    IosAct::parse(&json!({"window": 1, "key": key, "action": "click", "args": args})).expect("click")
+}
+
+#[test]
+fn a_click_on_a_label_is_performed_on_the_switch_it_labels_and_the_tap_after_a_refusal_is_keyed_to_it() {
+    let o = switch_row();
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let named = "app/UIWindow[0]/list[0]/text[0]";
+    let switch_key = "app/UIWindow[0]/list[0]/switch[0]";
+    let act = click(named, Value::Null);
+    let (w, label) = crate::ios_wire::locate(&o, id, named).expect("the label");
+    let (target, promoted) = act.target(&w.root, label);
+    assert_eq!(target.role, Role::Switch, "the switch is what the action is performed on");
+    let promoted = promoted.expect("promoted");
+    assert_eq!((promoted.key.as_str(), promoted.role, promoted.why), (switch_key, "switch", "label"));
+    // The key the fallback tap looks the node up by is the switch's, and the point is the switch's.
+    assert_eq!(act.press_key(Some(&promoted)), switch_key);
+    let (found_window, found) = crate::ios_wire::locate(&o, id, act.press_key(Some(&promoted))).expect("the switch");
+    assert!(std::ptr::eq(found, target) && std::ptr::eq(found_window, w));
+    assert_eq!(fallback_point(&o, &o.clone(), id, act.press_key(Some(&promoted)), IPHONE_17, 0), Ok((1000, 860)));
+    assert_eq!(fallback_point(&o, &o.clone(), id, act.press_key(None), IPHONE_17, 0), Ok((410, 860)), "the label's own point is another");
+    // A press held goes there too, and says the same.
+    let hold = IosAct::parse(&json!({"window": 1, "key": named, "action": "long_click"})).expect("long");
+    assert_eq!(hold.target(&w.root, label).1.map(|p| p.key), Some(switch_key.to_owned()));
+}
+
+#[test]
+fn exact_and_the_other_actions_stay_on_the_node_named() {
+    let o = switch_row();
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let named = "app/UIWindow[0]/list[0]/text[0]";
+    let (w, label) = crate::ios_wire::locate(&o, id, named).expect("the label");
+    let exact = click(named, json!({"exact": true}));
+    let (target, promoted) = exact.target(&w.root, label);
+    assert!(std::ptr::eq(target, label) && promoted.is_none());
+    assert_eq!(exact.press_key(promoted.as_ref()), named);
+    for action in ["focus", "increment", "show_on_screen"] {
+        let act = IosAct::parse(&json!({"window": 1, "key": named, "action": action})).expect(action);
+        let (target, promoted) = act.target(&w.root, label);
+        assert!(std::ptr::eq(target, label) && promoted.is_none(), "{action}");
+    }
+    // A node that does something is pressed as it is.
+    let (_, switch) = crate::ios_wire::locate(&o, id, "app/UIWindow[0]/list[0]/switch[0]").expect("the switch");
+    let (target, promoted) = click("app/UIWindow[0]/list[0]/switch[0]", Value::Null).target(&w.root, switch);
+    assert!(std::ptr::eq(target, switch) && promoted.is_none());
+}
+
+#[test]
+fn a_click_on_a_label_in_a_recorded_settings_row_goes_to_the_row_button_by_its_frame_key() {
+    let o = capture("accessibility");
+    let (i, id) = crate::ios_wire::window_ids(&o)
+        .into_iter()
+        .find(|&(i, _)| o.windows[i].bundle_id.as_deref() == Some("com.apple.Preferences"))
+        .expect("Settings' window");
+    let root = &o.windows[i].root;
+    // A label in a row: the first labeled text with a control above it that has a box.
+    let mut checked = 0;
+    for text in all(root).into_iter().filter(|n| n.role == Role::Text && n.label.is_some() && n.bounds.is_some()) {
+        let Some(key) = crate::ios_wire::key_of(root, text) else { continue };
+        let act = click(&key, Value::Null);
+        let (target, promoted) = act.target(root, text);
+        let Some(promoted) = promoted else { continue };
+        assert_eq!(promoted.why, "ancestor", "{key}");
+        assert_eq!(promoted.role, target.role.as_str());
+        assert!(target.bounds.is_some_and(|b| b.width > 0 && b.height > 0), "the owner has a box: {key}");
+        assert!(crate::ios_owner::pressable(target), "{key}");
+        let (_, found) = crate::ios_wire::locate(&o, id, act.press_key(Some(&promoted))).expect("the owner by its key");
+        assert!(std::ptr::eq(found, target), "{key}");
+        checked += 1;
+    }
+    assert!(checked > 3, "{checked} rows");
+}
+
+fn all(n: &A11yNode) -> Vec<&A11yNode> {
+    std::iter::once(n).chain(n.children.iter().flat_map(all)).collect()
 }

@@ -92,6 +92,17 @@ pub const ACTIONS: &[(&str, Option<i32>)] = &[
     ("activate_link", None),
 ];
 
+/// The control a press went to in place of the node named, and why (#4452).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Promoted {
+    /// The control's key in the read the press ran on.
+    pub key: String,
+    pub role: &'static str,
+    pub label: Option<String>,
+    /// `ancestor` (the nearest control around the node) or `label` (the switch or slider it labels).
+    pub why: &'static str,
+}
+
 /// The names [`ACTIONS`] lists, for errors and help.
 pub fn names() -> String {
     ACTIONS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
@@ -107,6 +118,9 @@ pub struct IosAct {
     pub plan: Plan,
     /// What the node must still show ([`super::act::EXPECT_FIELDS`]), as Android's `act` takes it.
     pub expect: Option<Map<String, Value>>,
+    /// `args.exact` on a press: act on the named node itself, not the control that owns it
+    /// ([`IosAct::promotes`]).
+    pub exact: bool,
 }
 
 impl IosAct {
@@ -140,11 +154,11 @@ impl IosAct {
         } else {
             match action {
                 "long_click" => {
-                    takes(&[])?;
+                    takes(&["exact"])?;
                     Plan::Hold(HOLD_MS)
                 }
                 "press_and_hold" => {
-                    takes(&["duration_ms"])?;
+                    takes(&["duration_ms", "exact"])?;
                     let ms = match args.get("duration_ms") {
                         None | Some(Value::Null) => HOLD_MS,
                         Some(v) => v
@@ -175,7 +189,7 @@ impl IosAct {
                 }
                 _ => match ACTIONS.iter().find(|(n, _)| *n == action) {
                     Some((_, Some(n))) => {
-                        takes(&[])?;
+                        takes(if *n == ax::ACTIVATE { &["exact"] } else { &[] })?;
                         Plan::Ax(*n)
                     }
                     _ => {
@@ -187,7 +201,44 @@ impl IosAct {
                 },
             }
         };
-        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect })
+        let exact = match args.get("exact") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("`{action}`'s `args.exact` must be true or false")),
+        };
+        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect, exact })
+    }
+
+    /// The node the action is performed on, given the named `node` of window tree `root`: the
+    /// control that owns it ([`IosAct::promotes`], [`super::ios_owner::owner_of`]), with where it
+    /// went, else the node itself.
+    pub fn target<'a>(&self, root: &'a A11yNode, node: &'a A11yNode) -> (&'a A11yNode, Option<Promoted>) {
+        let owner = self.promotes().then(|| super::ios_owner::owner_of(root, node)).flatten();
+        match owner {
+            Some((control, why)) => {
+                let promoted = Promoted {
+                    key: ios_wire::key_of(root, control).unwrap_or_else(|| self.key.clone()),
+                    role: control.role.as_str(),
+                    label: control.label.clone(),
+                    why: why.as_str(),
+                };
+                (control, Some(promoted))
+            }
+            None => (node, None),
+        }
+    }
+
+    /// The key of the node the action went to: the owner's when it was promoted, else the one named.
+    /// The tap after a refused `click` finds the node in the read after the refusal by it.
+    pub fn press_key<'a>(&'a self, promoted: Option<&'a Promoted>) -> &'a str {
+        promoted.map_or(self.key.as_str(), |p| p.key.as_str())
+    }
+
+    /// Whether the action goes to the control that owns the named node when it isn't one itself
+    /// ([`super::ios_owner`], #4452): a `click` and a press held, as a tap or a long press on a
+    /// label reaches its control, unless `args.exact` asks for the node itself.
+    pub fn promotes(&self) -> bool {
+        !self.exact && matches!(self.plan, Plan::Hold(_) | Plan::Ax(ax::ACTIVATE))
     }
 
     /// Whether `node` still shows what `expect` names; the first field that differs when not.

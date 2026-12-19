@@ -149,7 +149,8 @@ Bad parameters are the API's usual refusal and carry no code.
   the action answers `accepted: false`.
 - `hit_test {device, x, y, display?}`: one observe read, then the topmost window (highest `layer`)
   on the display (0 unless given) whose bounds hold the pixel, then its deepest node holding it
-  whose `native.flags` has `visible_to_user`, the later of overlapping siblings on top. It answers
+  whose `native.flags` has `visible_to_user` (Android only: an iOS node's `flags` are its own, a secure field's
+  `password`, #4508), the later of overlapping siblings on top. It answers
   `{hit, window, key, node, seq}`, the node without its children, or `hit: false` with nulls.
 - An action is never sent twice. A `ping` on the kept connection goes first: when it fails (the
   reader went away), the action was never written and is sent on a new connection. Once the action
@@ -174,8 +175,8 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 
 | `action` | What runs |
 | --- | --- |
-| `click` | `accessibilityActivate` (2010). When the app refuses it (some table rows answer -25200), a tap on the node, as XCUITest's `tap()` does (see below) |
-| `long_click`, `press_and_hold {duration_ms?}` | A press held on the node through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
+| `click` | `accessibilityActivate` (2010), on the control that owns the node (see below). When the app refuses it (some table rows answer -25200), a tap on the node, as XCUITest's `tap()` does (see below) |
+| `long_click`, `press_and_hold {duration_ms?, exact?}` | A press held on the node (or its owner) through HID (1000 ms by default, at most 10000): UIKit has no accessibility long press |
 | `increment`, `decrement` | 2004, 2005 (a slider, a stepper, anything adjustable) |
 | `show_on_screen` | Scroll to visible (2003); an element already on screen may answer `accepted: false` |
 | `scroll_forward`, `scroll_down`, `page_down` / `scroll_backward`, `scroll_up`, `page_up` / `scroll_right`, `page_right` / `scroll_left`, `page_left` | A page of a scroll view or list (2006 / 2007 / 2008 / 2009): forward moves the content toward its end |
@@ -184,6 +185,15 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 | `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
 | `activate_link {text?, occurrence?}` | The node itself when it is a link; else the `occurrence`-th link (from 0, in reading order) under it whose label is `text`, case ignored (a WebKit `<a>` and the link inside it count once), activated with 2010. The answer's `link` names it; no match answers `accepted: false, offered: false` |
 | `set_text`, `append_text`, `clear_text` | Text edits through HID (#2434) |
+
+A `click` or a press held on a node that does nothing when pressed goes to the control that owns it
+(#4452, `sim_a11y::ios_owner`, AutoMobile's `tapOn` promotion): the nearest ancestor that lists `click`
+or is a button, link, switch, checkbox, radio or tab, else the switch, checkbox, radio or slider the node
+labels (AutoMobile gives an unlabeled one the text drawn right before it, so a press on `Airplane Mode`
+reaches its switch). The answer's `promoted_to` says where it went (`{key, role, label, why}`, `why` being
+`ancestor` or `label`) and is absent when the named node was pressed. `expect` is still checked on the
+node named. `args: {exact: true}` on `click`, `long_click` or `press_and_hold` acts on the named node itself,
+as before. Nothing around a node that does something leaves it as it is. The other actions never move.
 
 The answer is Android's `{accepted, offered, window, key, action}` plus `via` (`ax` or `hid`),
 `ax_error` (the action's AX error; 0 when accepted) and `backend_used` (`native`; simctl has no element
