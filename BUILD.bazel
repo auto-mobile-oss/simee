@@ -89,6 +89,15 @@ filegroup(
     visibility = ["//crates/sim-core:__pkg__"],
 )
 
+# Files above crates/ that crates/emu-sdk's tests read.
+filegroup(
+    name = "simee_emu_sdk_repo_files",
+    srcs = [
+        "scripts/qemu-build.sh",
+    ],
+    visibility = ["//crates/emu-sdk:__pkg__"],
+)
+
 # Files above crates/ that crates/sim-host's tests read.
 filegroup(
     name = "simee_host_repo_files",
