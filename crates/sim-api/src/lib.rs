@@ -1051,7 +1051,7 @@ thread_local! {
 
 /// Pins this thread's [`holds_across_calls`], for a test that must not depend on the process-wide
 /// flags another test sets (a crate's tests run as threads of one process under `cargo test` and Bazel).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn pin_holds_on_thread(holds: bool) {
     HOLDS_PIN.with(|pin| pin.set(Some(holds)));
 }
