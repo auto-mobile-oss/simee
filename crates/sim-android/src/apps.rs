@@ -57,7 +57,7 @@ pub struct Deadlines {
     /// on the app's main thread, so a busy app answers late.
     pub answer: Duration,
     /// How long simee's UI server gets to serve after it is launched (a JVM start on the guest).
-    /// A guest without hardware acceleration needs [`SOFTWARE_UI_START`] ([`Deadlines::for_host`]).
+    /// A guest in software mode gets [`SOFTWARE_UI_START`] instead when that is longer (`Adb::ui_start_budget`).
     pub ui_start: Duration,
 }
 
@@ -65,14 +65,6 @@ pub struct Deadlines {
 /// several times slower than with acceleration, so 20 s isn't enough while the guest is still
 /// settling after `sys.boot_completed`.
 pub const SOFTWARE_UI_START: Duration = Duration::from_secs(120);
-
-impl Deadlines {
-    /// The defaults for a host that runs guests in software mode (`software`) or not.
-    pub fn for_host(software: bool) -> Deadlines {
-        let d = Deadlines::default();
-        if software { Deadlines { ui_start: SOFTWARE_UI_START, ..d } } else { d }
-    }
-}
 
 impl Default for Deadlines {
     fn default() -> Self {

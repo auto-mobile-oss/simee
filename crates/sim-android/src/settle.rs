@@ -59,6 +59,26 @@ impl Adb {
     }
 }
 
+/// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): QEMU's
+/// TCG names itself ("QEMU TCG CPU version ..."), while a KVM guest runs the host's model. `None`
+/// when the line says nothing (an arm64 guest has none).
+pub fn cpu_emulated(cpuinfo: &str) -> Option<bool> {
+    let model = cpuinfo.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, m)| m.trim()))?;
+    Some(model.starts_with("QEMU"))
+}
+
+impl Adb {
+    /// Whether this device's guest runs in software mode (TCG), asked of the guest, not the host:
+    /// `-accel off` on a KVM host is software, and a client that can't open `/dev/kvm` can still
+    /// talk to a KVM guest (#4389). A guest that can't say counts as accelerated.
+    pub fn software_guest(&self) -> bool {
+        self.run(&["shell", "grep -m1 'model name' /proc/cpuinfo"], self.deadlines.query)
+            .ok()
+            .and_then(|(_, out)| cpu_emulated(&out))
+            .unwrap_or(false)
+    }
+}
+
 /// The process that used the most CPU between two samples, as `(name, pid, percent of one core)`:
 /// what a settle wait that timed out names as the busiest. A process only in `new` counts all it
 /// has used; `None` when no time passed or nothing ran.
@@ -192,6 +212,14 @@ pub fn boot_anr_up(process: &str, waited_s: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cpu_model_says_whether_the_guest_is_emulated() {
+        assert_eq!(cpu_emulated("model name\t: QEMU TCG CPU version 2.5+\n"), Some(true));
+        assert_eq!(cpu_emulated("processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU\n"), Some(false));
+        assert_eq!(cpu_emulated(""), None);
+        assert_eq!(cpu_emulated("Hardware\t: arm\n"), None);
+    }
 
     /// What an API 36 guest's probe prints (trimmed): the probe's shell is 7000, its `cat` 7001.
     const PROBE_OUT: &str = "@self 7000

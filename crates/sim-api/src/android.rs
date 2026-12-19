@@ -1036,20 +1036,17 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// the emulator around it. A guest that settled with an "Application Not Responding" dialog in
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    settle_in(android, d, p, sim_android::software_mode())
-}
-
-/// [`settle`] on a host that runs guests in software mode or not: there the default CPU threshold
-/// is higher (an emulated CPU runs the same idle work for a larger share of the guest's time), and
-/// a wait that times out names the busiest process it saw (#4389).
-fn settle_in(android: &Android, d: &sim_android::Device, p: &Value, software: bool) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
-    let (rule, timeout) = crate::settle::options_for(p, software)?;
+    crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
-    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
+    // Asked of this guest, not the host: the default CPU threshold is higher where the guest's CPU
+    // is emulated (an emulated CPU runs the same idle work for a larger share of a core), and a
+    // wait that times out names the busiest process it saw (#4389).
+    let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
     // The samples of the last window, for naming the busiest process if the wait runs out.
     let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();

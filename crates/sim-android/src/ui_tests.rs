@@ -854,6 +854,7 @@ case "$1" in
       "echo api "*)
         n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
+      "grep -m1 'model name'"*) cat "$D/cpuinfo" 2>/dev/null ;;
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
         if [ -f "$D/log.$n" ]; then cat "$D/log.$n"; else cat "$D/log" 2>/dev/null; fi ;;
@@ -1202,12 +1203,74 @@ fn a_start_still_running_at_the_limit_is_not_launched_again() {
     assert!(err.contains("still starting"), "{err}");
 }
 
+/// #4389: the budget follows the device's guest, not the host: a guest that names QEMU's TCG CPU
+/// gets the software budget, a KVM guest (the host's own model) and one that can't say get the
+/// short one. Nothing here asks whether this host could open `/dev/kvm`.
+#[cfg(unix)]
 #[test]
-fn software_mode_gets_a_longer_start_budget_and_its_own_advice() {
-    use crate::apps::{Deadlines, SOFTWARE_UI_START};
-    assert_eq!(Deadlines::for_host(false), Deadlines::default());
-    assert_eq!(Deadlines::for_host(true).ui_start, SOFTWARE_UI_START);
-    assert!(SOFTWARE_UI_START > Deadlines::default().ui_start * 4);
-    let e = start_timeout(SOFTWARE_UI_START, "a\nb", true);
+fn the_start_budget_is_decided_per_device_from_its_guest() {
+    use crate::apps::SOFTWARE_UI_START;
+    let d = FakeDevice::new("budget");
+    assert_eq!(d.adb.ui_start_budget(), d.adb.deadlines.ui_start, "a guest that can't say");
+    d.set("cpuinfo", "model name\t: QEMU TCG CPU version 2.5+\n");
+    assert_eq!(d.adb.ui_start_budget(), SOFTWARE_UI_START, "`-accel off` on a KVM host");
+    d.set("cpuinfo", "model name\t: Intel(R) Xeon(R) CPU @ 2.20GHz\n");
+    assert_eq!(d.adb.ui_start_budget(), d.adb.deadlines.ui_start, "a KVM guest, whatever this client can open");
+    assert!(SOFTWARE_UI_START > d.adb.deadlines.ui_start * 4);
+}
+
+#[test]
+fn a_software_budget_error_says_so() {
+    let e = start_timeout(crate::apps::SOFTWARE_UI_START, "a\nb", true, Stop::Budget);
     assert!(e.contains("120s") && e.contains("a | b") && e.contains("runs in software mode"), "{e}");
+    let e = start_timeout(Duration::from_secs(20), "", false, Stop::Exited);
+    assert!(!e.contains("within") && e.contains("its process had exited"), "{e}");
+}
+
+/// #4389 review: a server that exited with its output is not launched again and not waited for:
+/// the error comes in seconds with what it printed, though the budget is the software mode's.
+#[cfg(unix)]
+#[test]
+fn a_server_that_crashed_at_once_fails_fast_with_its_stderr() {
+    let mut d = FakeDevice::new("crashed");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", "java.lang.NoClassDefFoundError: SimeeUi\n");
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("crashed");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("NoClassDefFoundError") && err.contains("its process had exited"), "{err}");
+}
+
+/// A server that vanished without a word is launched again within seconds, not after the budget.
+#[cfg(unix)]
+#[test]
+fn a_silent_death_is_noticed_in_seconds_whatever_the_budget() {
+    let mut d = FakeDevice::new("vanished");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("never serves");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    assert_eq!(d.start_logs().len(), LAUNCHES as usize);
+    assert!(err.contains("its process had exited"), "{err}");
+}
+
+/// A caller's own bound (a `waitFor`'s remaining time, a cancel) cuts a start short.
+#[cfg(unix)]
+#[test]
+fn a_callers_deadline_and_cancel_end_a_start_that_is_still_running() {
+    let mut d = FakeDevice::new("bound");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\nstarting\n");
+    let started = Instant::now();
+    let bound = StartBound { deadline: Instant::now() + Duration::from_millis(300), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("out of time");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(err.contains("still starting") && err.contains("the call's own timeout"), "{err}");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled"), "{err}");
+    assert!(start_bound().is_none(), "the bound is gone with its scope");
 }
