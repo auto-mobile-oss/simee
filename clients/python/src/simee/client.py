@@ -16,7 +16,8 @@ _WINDOWS = sys.platform == "win32"
 
 
 def default_endpoint() -> str:
-    """`$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`, as the server picks it.
+    """`$SIMEE_SOCKET`, else `simee.sock` in an absolute `$SIMEE_STATE_DIR`, else
+    `$TMPDIR/simee.sock`, as the server picks it.
 
     On Windows the default pipe is named for the account's SID, which this package does not
     look up: set `SIMEE_SOCKET` there.
@@ -26,6 +27,16 @@ def default_endpoint() -> str:
         return given
     if _WINDOWS:
         raise ConnectError("set SIMEE_SOCKET to the server's pipe name: the default one is named for your SID")
+    state = os.environ.get("SIMEE_STATE_DIR")
+    if state and os.path.isabs(state):
+        path = os.path.join(state, "simee.sock")
+        if len(path.encode()) <= (107 if sys.platform.startswith("linux") else 103):
+            return path
+        # Too long for a Unix socket: the server's `/tmp/simee-<FNV-1a of the directory>.sock`.
+        h = 0xCBF29CE484222325
+        for byte in state.encode():
+            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+        return "/tmp/simee-%08x.sock" % h
     return os.path.join(os.environ.get("TMPDIR") or "/tmp", "simee.sock")
 
 

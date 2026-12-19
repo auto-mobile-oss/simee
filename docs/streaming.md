@@ -390,7 +390,7 @@ through `simee-api` and the CLI:
 sudo apt-get install -y nasm g++        # g++ builds OpenH264's C++; nasm is the x86_64 speed-up (below)
 cargo install simee --features openh264 # or: cargo build --release -p simee --features openh264
 simee serve &                           # streams live in the serving process
-simee stream start emulator-5554 --whip http://127.0.0.1:8889/phone/whip
+simee stream start emulator-5554 --whip-url http://127.0.0.1:8889/phone/whip
 ```
 
 On Linux the device is an Android one (emu's display socket and frame ring, `AndroidSource`;
