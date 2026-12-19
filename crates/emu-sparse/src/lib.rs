@@ -8,6 +8,8 @@
 use std::fs::File;
 use std::io;
 
+use emu_blockmath::{Punch, close_run, scan_block};
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -98,11 +100,11 @@ mod private_tests {
 }
 
 /// The block size zero runs are found and punched in (APFS's; also a page).
-pub const BLOCK: u64 = 4096;
+pub const BLOCK: u64 = emu_blockmath::BLOCK;
 
 /// Zero runs shorter than this many blocks are left alone: each punch is a filesystem transaction,
 /// and a run this short frees little.
-pub const MIN_RUN_BLOCKS: u64 = 16;
+pub const MIN_RUN_BLOCKS: u64 = emu_blockmath::MIN_RUN_BLOCKS;
 
 /// What [`compact`] found in a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,17 +118,18 @@ pub struct Scan {
 
 /// Finds the all-zero runs of `src` (blocks of [`BLOCK`] bytes from offset 0, runs of at least
 /// [`MIN_RUN_BLOCKS`]) and passes each as `(offset, len)` to `on_run` in order. A short last block
-/// is never part of a run. Reads `src` once, in large chunks.
+/// is never part of a run. Reads `src` once, in large chunks. Which runs it punches is
+/// `emu_blockmath`'s `scan_block` and `close_run`, proved to cover only blocks read as zero.
 pub fn zero_runs<R: io::Read>(mut src: R, mut on_run: impl FnMut(u64, u64) -> io::Result<()>) -> io::Result<Scan> {
     const CHUNK: usize = 1 << 20;
     let mut buf = vec![0u8; CHUNK];
     let mut offset = 0u64;
     let mut run_start: Option<u64> = None;
     let mut zero_bytes = 0u64;
-    let mut end_run = |start: u64, end: u64, zero_bytes: &mut u64| -> io::Result<()> {
-        if end - start >= MIN_RUN_BLOCKS * BLOCK {
-            *zero_bytes += end - start;
-            on_run(start, end - start)?;
+    let mut punch = |p: Punch, zero_bytes: &mut u64| -> io::Result<()> {
+        if let Punch::Hole { offset, len } = p {
+            *zero_bytes += len;
+            on_run(offset, len)?;
         }
         Ok(())
     };
@@ -141,19 +144,16 @@ pub fn zero_runs<R: io::Read>(mut src: R, mut on_run: impl FnMut(u64, u64) -> io
             }
         }
         for (i, block) in buf[..filled].as_chunks::<{ BLOCK as usize }>().0.iter().enumerate() {
-            let at = offset + i as u64 * BLOCK;
-            if block.iter().all(|&b| b == 0) {
-                run_start.get_or_insert(at);
-            } else if let Some(start) = run_start.take() {
-                end_run(start, at, &mut zero_bytes)?;
-            }
+            let (run, p) = scan_block(run_start, offset + i as u64 * BLOCK, block.iter().all(|&b| b == 0));
+            run_start = run;
+            punch(p, &mut zero_bytes)?;
         }
         let whole = filled - filled % BLOCK as usize;
         offset += filled as u64;
         if filled < CHUNK {
             // The end: a trailing short block is data, so a run ends where whole blocks do.
             if let Some(start) = run_start.take() {
-                end_run(start, offset - (filled - whole) as u64, &mut zero_bytes)?;
+                punch(close_run(start, offset - (filled - whole) as u64), &mut zero_bytes)?;
             }
             return Ok(Scan { len: offset, zero_bytes });
         }

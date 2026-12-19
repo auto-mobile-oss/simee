@@ -6,4 +6,7 @@ exports_files(["Cargo.toml"])
 simee_library(
     name = "simee-emu-ext4",
     crate_name = "emu_ext4",
+    deps = [
+        "//crates/emu-blockmath:simee-emu-blockmath",
+    ],
 )
