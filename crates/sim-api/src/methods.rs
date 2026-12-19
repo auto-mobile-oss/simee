@@ -5792,7 +5792,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::camera::is_method(m) => crate::camera::call(s, m, p),
         // Each names its devices (`devices`, `device`) or a link: resolved there.
         m if crate::links::is_method(m) => crate::links::call(s, m, p),
-        m if crate::perf::is_method(m) => crate::perf::call(m, p),
+        m if crate::perf::is_method(m) => {
+            // Records are filed under a device's id (a UDID, an AVD name): a name or serial finds
+            // them too. A device that no longer resolves filters on the literal value.
+            let p = crate::perf::resolve_device(p, &mut |_| resolve(s, p).ok().map(|(_, id)| id));
+            crate::perf::call(m, &p)
+        }
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
         // Needs no device: the host's speech engine writes a WAV file (#2950).
