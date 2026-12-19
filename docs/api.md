@@ -16,7 +16,7 @@ straight from the result, so read up to the newline before parsing.
 The JSON lines above, and the binary replies below, are the same on every host; what carries them
 is not.
 
-- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET` or `$TMPDIR/simee.sock`. A socket file left by
+- **macOS and Linux:** a unix socket, `$SIMEE_SOCKET`, else `<state dir>/simee.sock` when `SIMEE_STATE_DIR` is set (so servers of different state directories never share one), else `$TMPDIR/simee.sock`. A socket file left by
   a server that died is replaced when nothing listens on it. A socket's path holds at most 103 bytes
   on macOS and 107 on Linux (`sockaddr_un`): a longer one is refused before anything starts, by
   `simee serve`, the desktop and every client alike, with its length, the limit and a shorter path
@@ -124,7 +124,7 @@ and exactly `<len>` raw bytes follow the newline before the next response:
 - The MCP server stays base64: its tool results are JSON text.
 
 **The CLI and a server.** When a matching `simee serve` is listening on the default socket
-(`$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`), other `simee` commands run their method on that
+(`$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock`), other `simee` commands run their method on that
 server instead of in their own process: they skip connecting to the simulator service, reuse the
 server's per-device HID and display connections, and drop the CLI's 100 ms post-input wait (the
 server's HID client outlives the command). The output is byte for byte the same.

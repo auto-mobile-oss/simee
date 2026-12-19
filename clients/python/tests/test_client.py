@@ -182,7 +182,7 @@ class ClientTests(unittest.TestCase):
     def test_the_default_endpoint_follows_the_server(self) -> None:
         if sys.platform == "win32":
             self.skipTest("the Windows default is named for the account's SID")
-        old = {k: os.environ.get(k) for k in ("SIMEE_SOCKET", "TMPDIR")}
+        old = {k: os.environ.get(k) for k in ("SIMEE_SOCKET", "SIMEE_STATE_DIR", "TMPDIR")}
 
         def restore() -> None:
             for key, value in old.items():
@@ -196,7 +196,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(simee.default_endpoint(), "/x/y.sock")
         del os.environ["SIMEE_SOCKET"]
         os.environ["TMPDIR"] = "/t"
+        os.environ.pop("SIMEE_STATE_DIR", None)
         self.assertEqual(simee.default_endpoint(), "/t/simee.sock")
+        # #4204: a state directory has a socket of its own.
+        os.environ["SIMEE_STATE_DIR"] = "/state/a"
+        self.assertEqual(simee.default_endpoint(), "/state/a/simee.sock")
+        os.environ["SIMEE_STATE_DIR"] = "relative"
+        self.assertEqual(simee.default_endpoint(), "/t/simee.sock")
+        os.environ["SIMEE_STATE_DIR"] = "/" + "d" * 120
+        self.assertRegex(simee.default_endpoint(), r"^/tmp/simee-[0-9a-f]{8,16}\.sock$")
 
 
 class GeneratedTests(unittest.TestCase):
