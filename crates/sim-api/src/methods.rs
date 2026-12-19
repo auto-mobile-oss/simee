@@ -931,7 +931,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects \
          (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) \
-         or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
+         or _dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
          largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | \
          displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's \
          safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in \
@@ -2140,7 +2140,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
          min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
-         (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), \
+         (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), \
          CoreSimulator (iOS). Stock: adb logcat, simctl",
     ),
     (

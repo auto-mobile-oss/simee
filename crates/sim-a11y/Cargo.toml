@@ -24,6 +24,8 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 roxmltree.workspace = true
 # `audit`: a finding's fingerprint.
 sha2.workspace = true
+# `ios_ax`: a secure field's value is one bullet per grapheme.
+unicode-segmentation.workspace = true
 
 [lints]
 workspace = true
