@@ -29,6 +29,9 @@ carries one tag, as in [container-backend.md](container-backend.md):
   the exact system image an AVD uses (`emu-ext4` reads ext4 and EROFS images), and the host build
   of `libandroid_runtime` with null-GPU hwui that layoutlib and Robolectric's native runtime ship
   for Linux, macOS and Windows **[cited]**.
+- First numbers (smoke runs, section 2): host ART starts and exits an empty program in 41 ms
+  (HotSpot 52 ms), and 19,114 of the 21,053 classes of API 30's framework Java initialize on it in
+  1.35 s. Nearly every failure traces to missing `libandroid_runtime` natives **[verified]**.
 - Recommendation: a four-milestone proof of concept (section 7). M0 and M1 are cheap and decide
   whether the rest is worth it: M0 measures host ART startup and a real app's release dex on it,
   M1 boots `android.*` classes from a real system image on host ART and lists every native that
@@ -69,9 +72,54 @@ tar xzf art.tgz        # 11.3 s; 979,241,909 bytes packed, 1.5 GB unpacked
   itself is about 140 MB: `apex/` 36 MB, the hostdex jars 12 MB, the ART and libcore `.so` files
   61 MB, `com.android.i18n/` 27 MB **[verified]** (`du`). simee would pin and ship only that.
 
-**Running dex on it**: compiling a class and dexing it works here (`javac --release 8`, then
-Ubuntu's `dalvik-exchange`) **[verified]**; running it with `bin/art --64 --no-compile -cp
-hello.dex Hello` was not run in this pass (section 8), so startup time is unmeasured.
+**Running dex on it** **[verified]**, a smoke run in a 4-vCPU cloud container (Xeon @ 2.10GHz),
+no quiet-host gate, 11 runs each, so these are not benchmark rows:
+
+| Run | Median | Min–max |
+|---|---|---|
+| host ART, empty `main`, with the boot image | 41 ms | 37–49 ms |
+| host ART, empty `main`, no boot image | 110 ms | 100–127 ms |
+| host ART, 200k `HashMap` puts, with the boot image | 101 ms | 89–246 ms |
+| HotSpot 21, empty `main` (same class) | 52 ms | 50–57 ms |
+| HotSpot 21, 200k `HashMap` puts | 161 ms | 141–184 ms |
+
+Process start to exit on host ART is faster than HotSpot's once the boot image loads. The boot
+image only loads when `-Xbootclasspath-locations` names the jars as the build recorded them
+(`out/host/linux-x86/apex/<apex>/javalib/<jar>.jar`) while `-Xbootclasspath` points at the real
+files; otherwise ART falls back to running without the image (the second row). `bin/art` also
+refuses to run unless its directory path contains `/host/`. `-Xmx` above the default aborted the
+runtime (`No region space mem map`), still to understand. The command, with `A` the unpacked
+directory and `$BCP`/`$LOC` the seven boot jars as real paths and as recorded locations:
+
+```bash
+ANDROID_DATA=/tmp/hart ANDROID_ROOT=$A ANDROID_ART_ROOT=$A/com.android.art \
+ANDROID_I18N_ROOT=$A/com.android.i18n ANDROID_TZDATA_ROOT=$A/com.android.tzdata \
+LD_LIBRARY_PATH=$A/lib64 $A/bin/dalvikvm64 -XXlib:libart.so -Xnorelocate \
+  -Ximage:$A/apex/art_boot_images/javalib/boot.art \
+  -Xbootclasspath:$BCP -Xbootclasspath-locations:$LOC -XjdwpProvider:none -cp hello.dex Hello
+```
+
+**The framework on it** **[verified]**: a first look at M1. Robolectric's `android-all`
+11-robolectric-6757853 (API 30's framework Java from Maven Central, not instrumented) has 21,053
+classes under `android/` and `com/android/internal/`. Dexed with `dx` (33 s) and put on the
+classpath beside [Probe.java](host-art/Probe.java), which initializes every class
+(`Class.forName(name, true, ...)`) and calls a few APIs: **19,114 initialized (91%) in 1.35 s**,
+1.52 s for the whole process. The 1,939 failures:
+
+- 1,655 `VerifyError`, nearly all a cascade: `android.os.Binder` fails to initialize (its
+  natives are missing), and every `Stub` that extends it is then rejected.
+- 166 `UnsatisfiedLinkError`: `SystemProperties.native_get*`, `Log.println_native`,
+  `SystemClock.uptimeMillis` and the rest of `libandroid_runtime`.
+- 43 `ClassCastException` (`Bootstrap method returned null`): `dx` doesn't desugar lambdas; d8
+  does. 65 `ClassNotFoundException`: packages this probe didn't copy out of the jar, such as
+  `com.android.framework.protobuf`.
+- 9 from `android.icu` classes, which `android-all` duplicates from the boot classpath's ICU.
+- 1 `NullPointerException`: `NullVibrator` asks `ActivityThread` for a system context.
+
+`Uri.parse`, `TextUtils.join`, `ArrayMap`, `Bundle`, `SparseArray`, `Rect` and `Color.parseColor`
+worked. `Log.d` and `SystemClock.uptimeMillis` failed on missing natives, and `Handler` on a
+missing main `Looper`. So the framework's Java runs on host ART almost as it is, and the gap is
+almost entirely `libandroid_runtime`'s natives: M1's second step.
 
 **Hosts** **[inferred]**: Linux x86-64 only. AOSP doesn't build ART for macOS hosts, so on the
 owner's Apple silicon Mac it needs a Linux environment (a Linux VM, or an arm64 `linux_glibc`
@@ -126,11 +174,12 @@ catches that class of bug without a device **[inferred]**.
 5. Not served: anything that needs a real system (permissions UI, notifications, other apps,
    WebView, camera, Play services, GPU rendering, timing on device hardware). Those stay on `emu`.
 
-Expected speed is the reason to do it, and it is unmeasured. What is known: no boot, no
-kernel, a process start of one runtime with a prebuilt boot image, and the dex already compiled
-(R8) so there is no javac or instrumentation pass. M0 measures process start, a hello world and
-class-loading a real release APK; [benchmarks-pending.md](../benchmarks-pending.md) carries the
-claim until then.
+Speed is the reason to do it. The smoke runs in section 2 put host ART's process start at about
+40 ms and loading and initializing 19,000 framework classes at about 1.4 s, with no boot and no
+kernel, and the dex already compiled (R8) so there is no javac or instrumentation pass. Those
+are not benchmark rows (no quiet-host gate, one cloud container). M0 measures them properly,
+with a real release APK, and [benchmarks-pending.md](../benchmarks-pending.md) carries the claim
+until then.
 
 ## 6. How it fits simee
 
@@ -193,9 +242,9 @@ the answer is bad.
 
 ## 8. Not done in this pass
 
-- Running `dalvikvm64` was not done: the cloud container's safety check refused to execute
-  binaries from the downloaded tarball, so no startup number exists. M0 does it on a machine
-  where that's approved.
+- The runs in section 2 are smoke runs: no quiet-host gate, one machine, `dx` rather than d8,
+  Robolectric's framework jar rather than a system image's, on the classpath rather than the boot
+  classpath. M0 and M1 redo them properly.
 - Robolectric's baseline was not measured: its `androidx.test` dependencies resolve only from
   Google's Maven (`dl.google.com`), which this container's network doesn't allow.
 - No AOSP source was read directly (`android.googlesource.com` and `ci.android.com` aren't
