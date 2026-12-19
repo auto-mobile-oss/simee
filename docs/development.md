@@ -1729,6 +1729,16 @@ hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on 
 `mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
 Mac) and `ondevice-android` are their own pipelines' trials.
 
+Which mek checks stand for which `ci.yml` job, for its `MEK_JOBS` switch:
+
+- `checks`: `features`, `check` (desktop, website, tear), `pythonTest`, `shellLint`, `textLint`, `shellTest`, `repoRules`.
+- `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
+- `linux`: the two `test` partitions. `linux-tls-off`: `test` on its five packages.
+- `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
+- `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
+- `kvm-arm64-smoke`: `lint` for `aarch64-unknown-linux-gnu` and its `actions` check.
+- `windows`, `windows-openh264` and the KVM tests: the `actions` checks.
+
 ## Fly runners
 
 The owner's pull requests can run `linux` and `linux-coverage` on Linux runners on Fly Machines
