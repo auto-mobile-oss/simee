@@ -92,10 +92,13 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "id" | "app" => Str,
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
-        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id.
+        // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id,
+        // and observe's and watch's (#4462) the display of `view: automobile`.
         "window" if method == "act" => Int,
         "args" | "expect" if method == "act" => Obj,
-        "display" if method == "hit_test" => Int,
+        "display" if method == "hit_test" || method == "observe" || method == "watch" => Int,
+        // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
+        "supplement" if method == "observe" => Bool,
         "devices" | "args" | "commands" => Strings,
         // prefs_*
         "store" | "cursor" => Str,
