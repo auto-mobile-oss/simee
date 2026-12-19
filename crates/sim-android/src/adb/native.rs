@@ -592,14 +592,26 @@ impl NativeAdb {
         let mut out = Vec::new();
         let ran = (|| -> Result<(), IoStop> {
             // A payload at a time: `Chan::write` cuts it to the device's size.
+            // At most the length stat'ed at open, which `-S` names: a file that grows mid-install
+            // can't overrun the count, and one that shrinks is an error, not pm waiting out `limit`.
+            let size = file.metadata().map_err(IoStop::Io)?.len();
+            let mut file = (&mut file).take(size);
+            let mut sent = 0u64;
             let mut buf = vec![0u8; wire::MAX_PAYLOAD as usize];
             loop {
                 let n = match file.read(&mut buf) {
+                    Ok(0) if sent < size => {
+                        return Err(IoStop::Io(std::io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            format!("{} shrank while it was installed ({sent} of {size} bytes)", local.display()),
+                        )));
+                    }
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(e) => return Err(IoStop::Io(e)),
                 };
+                sent += n as u64;
                 // Closed early: the command stopped reading (a refused install); its output says why.
                 if !chan.write(&buf[..n])? {
                     break;
