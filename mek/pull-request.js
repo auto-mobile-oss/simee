@@ -89,8 +89,6 @@ const linux = [
       ...(has("simee") ? { features: codecs } : {}),
     }),
   ),
-  // Trial: storage_dedupe's tests alone, to read why they fail on a mek machine.
-  test({ when: rust, profile: "ci", packages: ["simee-api-tooling"], filter: "test(storage_dedupe)" }),
   // wasm
   check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
   // mac-cross-lint (root workspace)
