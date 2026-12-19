@@ -19,6 +19,15 @@ const KEY_LEFT_ALT: u32 = 0xe2;
 /// The most one `select` extends by: a runaway count would be thousands of key reports.
 pub const MAX_SELECT_COUNT: u32 = 1000;
 
+/// `select`'s `count` (default 1, capped at [`MAX_SELECT_COUNT`]); 0 selects nothing and is
+/// refused on both platforms (#4207).
+pub fn select_count(given: Option<u64>) -> Result<u32, String> {
+    match given {
+        Some(0) => Err("`count` must be at least 1: a count of 0 selects nothing".to_owned()),
+        n => Ok(n.unwrap_or(1).min(u64::from(MAX_SELECT_COUNT)) as u32),
+    }
+}
+
 /// How `type` enters text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TypeMode {
@@ -486,6 +495,13 @@ pub fn ios_clear_events() -> Vec<KeyEvent> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn select_count_refuses_zero_and_caps() {
+        assert!(super::select_count(Some(0)).expect_err("zero").contains("at least 1"));
+        assert_eq!((super::select_count(None), super::select_count(Some(3))), (Ok(1), Ok(3)));
+        assert_eq!(super::select_count(Some(5000)), Ok(super::MAX_SELECT_COUNT));
+    }
+
     use super::*;
 
     fn t(s: &str) -> Run {

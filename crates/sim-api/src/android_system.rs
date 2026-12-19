@@ -271,6 +271,15 @@ pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<
             run(sh, &awake::stayon_args(false), &mut ran)?;
         }
         Awake::Off(back) => {
+            // A timeout that was unset before `on: true` has no prior to put back: the row `on`
+            // wrote is deleted instead, so the screen times out again (#4208).
+            if !back.iter().any(|(s, _)| *s == Setting::ScreenTimeout)
+                && get(sh, Namespace::System, sys::TIMEOUT_KEY)?.and_then(|v| v.trim().parse::<u64>().ok()) == Some(sys::MAX_TIMEOUT_MS)
+            {
+                sh.setting(&Request::parse("delete", Namespace::System.as_str(), Some(sys::TIMEOUT_KEY), None, None)?)?;
+                ran.push(format!("settings delete system {}", sys::TIMEOUT_KEY));
+                restored.push(Setting::ScreenTimeout.name());
+            }
             for (setting, value) in back {
                 match setting {
                     Setting::StayOn => put(Namespace::Global, awake::STAY_ON_KEY, value, &mut ran)?,
@@ -283,7 +292,15 @@ pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<
     }
     let plugs = stay()?;
     let timeout = get(sh, Namespace::System, sys::TIMEOUT_KEY)?.and_then(|v| v.trim().parse::<i64>().ok());
-    let mut state = json!({"on": plugs != 0, "stay_on_while_plugged_in": plugs, "screen_timeout_ms": timeout, "commands": ran});
+    // `on: false` answers off: simee's hold is gone, whatever stay-on the device's own setting
+    // brought back (still reported as stay_on_while_plugged_in) (#4208).
+    let on = plugs != 0 && !matches!(plan, Awake::Off(_));
+    let mut state = json!({"on": on, "stay_on_while_plugged_in": plugs, "screen_timeout_ms": timeout, "commands": ran});
+    if matches!(plan, Awake::Off(_)) && plugs != 0 {
+        state["note"] = json!(format!(
+            "simee's hold is released; the device's own stay-on setting ({plugs}) is back, so the screen still stays on while plugged in"
+        ));
+    }
     if *plan == Awake::On {
         let prior_ms = priors.iter().find(|(s, _)| *s == Setting::ScreenTimeout).and_then(|(_, v)| v.parse::<i64>().ok());
         let prior_plugs = priors.iter().find(|(s, _)| *s == Setting::StayOn).map(|(_, v)| awake::parse_stay_on(Some(v)));
@@ -377,6 +394,10 @@ mod tests {
                 ["put", ns, k, v] => {
                     rows.insert(((*ns).into(), (*k).into()), (*v).into());
                     String::new()
+                }
+                ["delete", ns, k] => {
+                    let gone = rows.remove(&((*ns).into(), (*k).into())).is_some();
+                    format!("Deleted {} rows\n", u8::from(gone))
                 }
                 other => return Err(format!("fake settings: {other:?}")),
             })
@@ -659,6 +680,25 @@ mod tests {
             (Some("0".into()), Some("60000".into()))
         );
         assert_eq!(state["restored"], json!(["stay_on_while_plugged_in", "screen_off_timeout"]));
+    }
+
+    /// `on: false` answers off and an unset timeout comes back unset (#4208): the max timeout `on`
+    /// wrote doesn't stay behind, and a stay-on setting the device had is named, not called `on`.
+    #[test]
+    fn screen_awake_off_answers_off_and_unsets_the_timeout_it_set() {
+        let g = fake(0);
+        g.rows.borrow_mut().insert(("global".into(), "stay_on_while_plugged_in".into()), "1".into());
+        let (on, priors) = screen_awake(&g, &Awake::On).expect("on");
+        assert_eq!(on["on"], true);
+        let (off, _) = screen_awake(&g, &Awake::Off(priors)).expect("off");
+        assert_eq!(
+            (&off["on"], &off["stay_on_while_plugged_in"], &off["screen_timeout_ms"]),
+            (&json!(false), &json!(1), &json!(null)),
+            "{off}"
+        );
+        assert!(off["note"].as_str().is_some_and(|n| n.contains("plugged in")), "{off}");
+        assert_eq!(row(&g, "system", "screen_off_timeout"), None);
+        assert!(off["restored"].as_array().is_some_and(|r| r.contains(&json!("screen_off_timeout"))), "{off}");
     }
 
     #[test]

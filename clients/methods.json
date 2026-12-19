@@ -2809,10 +2809,11 @@
     },
     {
       "deprecated": null,
-      "description": "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a default_input_method naming one now, and the rows that go with those: accessibility_enabled, selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored (system-managed Android rows that changed on their own, left alone and not counted against clean: `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't reset: `reset_keychain`, `privacy` and `erase` cover those",
+      "description": "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a default_input_method naming one now, and the rows that go with those: accessibility_enabled, selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored (system-managed Android rows that changed on their own, left alone and not counted against clean: `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't reset: `reset_keychain`, `privacy` and `erase` cover those",
       "input_schema": {
         "properties": {
           "action": {
+            "description": "default status",
             "enum": [
               "capture",
               "apply",
@@ -2853,7 +2854,7 @@
         "type": "object"
       },
       "name": "reset",
-      "parameters": "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
+      "parameters": "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7210,11 +7211,10 @@
     },
     {
       "deprecated": null,
-      "description": "Installed bundle ids (Android: third-party packages; all adds the system's)",
+      "description": "Installed bundle ids (third-party apps; all adds the system's)",
       "input_schema": {
         "properties": {
           "all": {
-            "description": "Android only",
             "type": "boolean"
           },
           "device": {
@@ -7239,7 +7239,7 @@
         "type": "object"
       },
       "name": "apps",
-      "parameters": "device; iOS: set?; Android: all?",
+      "parameters": "device; iOS: set?; all?",
       "platforms": [
         "Android",
         "iOS"
@@ -7297,7 +7297,7 @@
     },
     {
       "deprecated": null,
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced",
+      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}",
       "input_schema": {
         "properties": {
           "device": {
@@ -7305,11 +7305,9 @@
             "type": "string"
           },
           "follow_host": {
-            "description": "give one of `mode`, `follow_host`",
             "type": "boolean"
           },
           "mode": {
-            "description": "give one of `mode`, `follow_host`",
             "enum": [
               "light",
               "dark",
@@ -7335,7 +7333,7 @@
         "type": "object"
       },
       "name": "appearance",
-      "parameters": "device, mode(light|dark|auto) | follow_host; iOS: set?",
+      "parameters": "device, mode?(light|dark|auto) | follow_host?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9024,7 +9022,7 @@
     },
     {
       "deprecated": null,
-      "description": "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS: `simctl addmedia` (no WebM). Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31",
+      "description": "Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS: `simctl addmedia` (no WebM). Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: `simctl addmedia` can't pick or create one",
       "input_schema": {
         "properties": {
           "album": {
@@ -14705,7 +14703,7 @@
     },
     {
       "deprecated": null,
-      "description": "Shake the device. Android: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
+      "description": "Shake the device. Android: the accelerometer swings intensity m/s² each way along the device's x axis every 50 ms for duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it. Both answer {backend_used}",
       "input_schema": {
         "properties": {
           "backend": {
@@ -15001,7 +14999,7 @@
     },
     {
       "deprecated": null,
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; iOS refuses them",
       "input_schema": {
         "properties": {
           "device": {

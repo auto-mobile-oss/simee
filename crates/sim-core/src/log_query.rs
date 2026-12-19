@@ -148,6 +148,15 @@ pub fn log_show_start(ms: i64) -> String {
     format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}+0000")
 }
 
+/// A Unix time as local time in RFC 3339, `2026-12-18T14:48:15-06:00`, for a zone `offset_s` east
+/// of UTC (#4208).
+pub fn rfc3339_at(epoch_s: i64, offset_s: i64) -> String {
+    let (y, mo, d, h, mi, s) = civil(epoch_s + offset_s);
+    let sign = if offset_s < 0 { '-' } else { '+' };
+    let abs = offset_s.abs();
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}{sign}{:02}:{:02}", abs / 3600, abs % 3600 / 60)
+}
+
 /// A Unix time in seconds as (year, month, day, hour, minute, second), UTC.
 fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
@@ -273,6 +282,13 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rfc3339_at_prints_local_time_with_the_zone() {
+        assert_eq!(rfc3339_at(1_797_653_295, -21_600), "2026-12-18T22:08:15-06:00");
+        assert_eq!(rfc3339_at(0, 0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(rfc3339_at(1_797_653_295, 19_800), "2026-12-19T09:38:15+05:30");
+    }
 
     #[test]
     fn buffers_read_names_lists_and_the_shorthands() {
