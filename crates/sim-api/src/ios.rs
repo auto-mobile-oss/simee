@@ -5556,7 +5556,7 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
         let include = include_param(p, sim_core::platform::Platform::Ios)?;
         let ex = sim_bundle::app_ios::export(&svc, &Files(&control), &udid, id, include, Path::new(to), &sim_bundle::Options::default())
             .map_err(err)?;
-        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out);
+        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out, crate::app_bundle::prefs_note(p, &ex.manifest));
     }
     let from = need_str(p, "from")?;
     let reader = sim_bundle::Reader::open(Path::new(from)).map_err(err)?;
