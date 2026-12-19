@@ -10831,7 +10831,7 @@
     },
     {
       "deprecated": null,
-      "description": "List a directory under the device data dir (Android: in an app's container)",
+      "description": "List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read)",
       "input_schema": {
         "properties": {
           "device": {
@@ -11002,7 +11002,7 @@
     },
     {
       "deprecated": null,
-      "description": "Size in bytes (Android: of a path in an app's container)",
+      "description": "Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read)",
       "input_schema": {
         "properties": {
           "device": {
