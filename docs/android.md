@@ -901,7 +901,10 @@ mode is read from that guest (its `/proc/cpuinfo` names QEMU's TCG CPU), not fro
 on a KVM host counts and a client that can't open `/dev/kvm` doesn't turn a KVM guest into one. `observe`
 and `watch` notice a server process that exited within seconds: one that printed nothing is launched again
 (three launches), one that printed something fails at once with what it printed; only a process still
-starting gets the whole budget. A `plan_run` `waitFor` step holds the start to the step's own `timeout`
+starting gets the whole budget. A server whose UiAutomation connect timed out (`connect: ... TimeoutException`, system_server still
+busy right after a first boot, #4538) is launched again until the budget ends (these launches don't use up the three), and
+the error says how many times and how long it tried; `busy`, another client holding the connection, and any other refusal
+return at once. A `plan_run` `waitFor` step holds the start to the step's own `timeout`
 and ends it on a cancel. `settle`'s default `cpu_pct` is 60
 instead of 10 (an idle guest read 44 % of a core). A `cpu_pct` you pass stands. A `settle` that times out
 names the busiest process of its last window. The 60 and 120 s are first estimates from that report, not

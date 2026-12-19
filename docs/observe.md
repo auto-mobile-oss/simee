@@ -1063,6 +1063,25 @@ Ending a feed closes its connection to the reader; on Android the UiAutomation s
 running, and holding the device's one UiAutomation connection, until `observe_stop` (or a reboot)
 stops it, so `uiautomator dump` and instrumentation tests can't connect meanwhile.
 
+A framework restart (`locale` restarts it; so does `am restart`) ends the framework that server's
+UiAutomation connection is to, and the process, started from the shell, would otherwise outlive it
+and read nothing (#4524). The server holds a binder death notification on a system_server service
+and exits at once when it fires (a healthy read pays nothing). A read that finds no window checks
+the same binder in case the notification never came, and if it is dead the server stops serving first
+(its pid file and abstract socket go, and a `framework <pid>` line in `/data/local/tmp/simee-ui.exit`
+says why), answers
+`restarted`, and exits a second later, so the read's second ask reaches a new server and not this one.
+`locale` stops the server as it issues the restart, not after the new locales have come back (a watch
+that had already reopened would lose its new server to that stop), and writes the same exit line first,
+so a watch on it follows. It does this whenever the restart was accepted, however the call then ended. The next `observe`
+starts a server on the new system_server, and a read that finds the server gone (`restarted`, or a
+closed connection) asks once more on a new one. An open `watch` in this process follows the server
+the same way: it reopens and answers `reset: true` with the new frame when the server said `restarted`,
+or when its connection closed and `simee-ui.exit` has a line for the pid of the server it was on; a close at
+another client's `observe_stop` still ends the feed. The file keeps the last eight such lines and a
+starting server removes only a line for its own pid, so another client starting a server meanwhile
+doesn't take the answer away.
+
 In a process that outlives each call (`simee serve`, `simee mcp`), `observe` keeps one connection
 to each device's reader and reads through it, so a warm `observe` is one round trip (#2175). When
 that connection fails (the reader restarted, the device rebooted) the call checks the device, starts
