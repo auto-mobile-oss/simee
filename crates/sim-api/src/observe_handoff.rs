@@ -21,9 +21,19 @@ use sim_a11y::wire::Frame;
 
 use crate::observe::{Change, Stream, code, coded};
 
-/// How long a watch waits for a hand-off to finish: a stock read (a dump, about 2 s, retried on an
-/// animating screen) and the server's restart (a JVM; up to its 20 s start limit).
-pub const WAIT_LIMIT: Duration = Duration::from_secs(60);
+/// What a hand-off's stock read gets (a dump, about 2 s, retried on an animating screen), with room
+/// to spare.
+const STOCK_READ: Duration = Duration::from_secs(40);
+
+/// How long a watch waits for a hand-off to finish when the server's start gets its 20 s limit: a
+/// stock read and the server's restart.
+pub const WAIT_LIMIT: Duration = wait_limit(Duration::from_secs(20));
+
+/// How long a watch waits for a hand-off to finish: a stock read and the server's restart, which
+/// gets `start`, the device's own start budget (`Adb::ui_start_budget`: minutes in software mode, #4389).
+pub const fn wait_limit(start: Duration) -> Duration {
+    Duration::from_secs(STOCK_READ.as_secs() + start.as_secs())
+}
 
 /// The hand-offs of each device (by adb serial) in this process: whether one runs, and how many
 /// began.
@@ -162,11 +172,19 @@ pub struct Resuming<W> {
     reopen: Reopen<W>,
     /// Set by the feed when it ends ([`Stream::end_flag`]): no reopen after that.
     ended: Arc<AtomicBool>,
+    /// How long it waits for a hand-off to end ([`wait_limit`]).
+    wait: Duration,
 }
 
 impl<W: UiWatch> Resuming<W> {
     pub fn new(watch: W, serial: &str, reopen: Reopen<W>) -> Resuming<W> {
-        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen, ended: Arc::default() }
+        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen, ended: Arc::default(), wait: WAIT_LIMIT }
+    }
+
+    /// This stream waiting `wait` for a hand-off to end, in place of [`WAIT_LIMIT`].
+    pub fn waiting(mut self, wait: Duration) -> Resuming<W> {
+        self.wait = wait;
+        self
     }
 }
 
@@ -183,7 +201,7 @@ impl<W: UiWatch> Stream for Resuming<W> {
         match self.watch.next(timeout) {
             Ok(change) => Ok(change),
             Err(e) => {
-                let Some(now) = after(&self.serial, self.seen, WAIT_LIMIT) else { return Err(e) };
+                let Some(now) = after(&self.serial, self.seen, self.wait) else { return Err(e) };
                 if self.ended.load(Ordering::SeqCst) {
                     return Err(e);
                 }

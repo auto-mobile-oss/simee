@@ -20,6 +20,10 @@ struct Fake {
     /// Cancel this run through another process's file on the Nth `observe`.
     file_cancel_on_observe: Option<(String, PathBuf, usize)>,
     observes: usize,
+    /// What each `observe` saw of the start bound (`waitFor` sets one): its remaining time.
+    bounds: Vec<Option<Duration>>,
+    /// An `observe` whose start bound reads canceled fails, as a UI server start that gave way does.
+    fail_observe_when_canceled: bool,
 }
 
 impl Dispatch for Fake {
@@ -35,11 +39,16 @@ impl Dispatch for Fake {
             }
             "observe" => {
                 self.observes += 1;
+                let bound = sim_android::ui::start_bound();
+                self.bounds.push(bound.as_ref().map(|b| b.deadline.saturating_duration_since(std::time::Instant::now())));
                 if let Some((run, state, n)) = &self.file_cancel_on_observe
                     && self.observes == *n
                 {
                     let me = std::process::id() + 1;
                     cancel_as(&Some(state.clone()), &json!({"run": run}), me).expect("cancel from another process");
+                }
+                if self.fail_observe_when_canceled && bound.is_some_and(|b| (b.canceled)()) {
+                    return Err("canceled while the UI server was starting".into());
                 }
                 Ok(serde_json::from_str(self.frame.as_deref().unwrap_or(FRAME)).expect("frame"))
             }
@@ -387,6 +396,29 @@ fn plan_run_includes_come_from_the_plans_directory_and_inline_yaml_has_none() {
     // A relative path is refused, not resolved against the plan's own directory.
     let e = parse_request(&json!({"plan": "dir/plan.yaml", "run": "x"})).err().expect("refused");
     assert!(e.contains("give an absolute path"), "{e}");
+}
+
+/// #4389: the observe a `waitFor` polls with may start the UI server (minutes in software mode):
+/// it runs under the step's remaining time, and a cancel that comes during it ends the run canceled.
+#[test]
+fn plan_run_wait_for_bounds_the_server_start_by_its_timeout_and_a_cancel() {
+    let d = dir("plan-wait-bound");
+    let mut f = Fake::default();
+    let rec =
+        go(&mut f, d.path(), "bound_run", "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: Settings\n      timeout: 5000\n");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let left = f.bounds.first().copied().flatten().expect("the observe ran under a start bound");
+    assert!(left > Duration::from_secs(3) && left <= Duration::from_secs(5), "{left:?}");
+
+    let mut f = Fake {
+        file_cancel_on_observe: Some(("bound_cancel".into(), d.path().to_owned(), 1)),
+        fail_observe_when_canceled: true,
+        ..Fake::default()
+    };
+    let mut clock = Ticks::default();
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, request("bound_cancel", LONG_WAIT), &mut clock)
+        .expect("run");
+    assert_eq!(rec["status"], "canceled", "a cancel during the start is a cancel, not a failure: {rec}");
 }
 
 // ---- Element lookup follows AutoMobile's resolver (#4459, #4456) ------------------------------

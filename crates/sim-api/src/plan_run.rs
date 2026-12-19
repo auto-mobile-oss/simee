@@ -36,7 +36,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use sim_core::a11y::wire::ObserveFrame;
@@ -703,7 +703,23 @@ impl StepPort for Port<'_> {
                         self.stopped_wait = true;
                         return Err(PortError::Interrupted("canceled while waiting".into()));
                     }
-                    let frame = self.observe()?;
+                    // The observe may start the UI server, which can take minutes in software mode:
+                    // it gets only what's left of the step's timeout, and gives way to a cancel.
+                    let left = timeout_ms.saturating_sub(self.clock.now_ms().saturating_sub(start));
+                    let bound = sim_android::ui::StartBound {
+                        deadline: std::time::Instant::now() + Duration::from_millis(left.max(1)),
+                        canceled: Box::new({
+                            let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
+                            move || watch.poll()
+                        }),
+                    };
+                    let frame = match sim_android::ui::with_start_bound(bound, || self.observe()) {
+                        Err(_) if self.watch.poll() => {
+                            self.stopped_wait = true;
+                            return Err(PortError::Interrupted("canceled while waiting".into()));
+                        }
+                        frame => frame?,
+                    };
                     match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
                         Ok(_) => return Ok(()),
                         // A selector that can't be used, or one that names several nodes, won't

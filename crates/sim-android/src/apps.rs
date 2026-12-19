@@ -56,7 +56,15 @@ pub struct Deadlines {
     /// How long each process gets to answer the Compose inspector's `start` or `stop`. The agent runs
     /// on the app's main thread, so a busy app answers late.
     pub answer: Duration,
+    /// How long simee's UI server gets to serve after it is launched (a JVM start on the guest).
+    /// A guest in software mode gets [`SOFTWARE_UI_START`] instead when that is longer (`Adb::ui_start_budget`).
+    pub ui_start: Duration,
 }
+
+/// How long the UI server gets to start on a guest in software mode (TCG): a JVM start there runs
+/// several times slower than with acceleration, so 20 s isn't enough while the guest is still
+/// settling after `sys.boot_completed`.
+pub const SOFTWARE_UI_START: Duration = Duration::from_secs(120);
 
 impl Default for Deadlines {
     fn default() -> Self {
@@ -66,6 +74,7 @@ impl Default for Deadlines {
             query: Duration::from_secs(10),
             dump_poll: Duration::from_millis(500),
             answer: Duration::from_secs(5),
+            ui_start: Duration::from_secs(20),
         }
     }
 }
