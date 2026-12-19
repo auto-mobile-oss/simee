@@ -2,14 +2,18 @@
 // cause and by package; or, with --calls, calls a few framework APIs instead. Run by
 // scripts/host-art/framework-smoke.sh.
 //
-//   FrameworkProbe <out-dir> [--load <native lib>] [--props <build.prop>] [--app <apk>]
-//                  [--calls <name>,...] <jar>...
+//   FrameworkProbe <out-dir> [--load <native lib>] [--props <build.prop>] [--fonts <dir>]
+//                  [--app <apk>] [--calls <name>,...] <jar>...
 //   FrameworkProbe <out-dir> [--load <native lib>] [--props <build.prop>] --main <class> [arg...]
 //                  (a launcher: <class> must be on the classpath; the program's own exit stands)
 //
 // Writes <out-dir>/natives.txt (every native method the classes declare, "class method"),
 // <out-dir>/unsatisfied.txt (each UnsatisfiedLinkError message seen) and
 // <out-dir>/failures.txt (class, root cause, message), and prints a summary.
+//
+// --fonts <dir> loads the system fonts from <dir> (font_fallback.xml and the font files, as
+// layoutlib's data/fonts has them) the way Typeface.loadPreinstalledSystemFontMap does from
+// /system/etc and /system/fonts, so text measures and draws (#4519).
 import dalvik.system.DexFile;
 import java.io.*;
 import java.lang.reflect.*;
@@ -68,6 +72,28 @@ public class FrameworkProbe {
     });
   }
 
+  // Typeface.loadPreinstalledSystemFontMap with the directories as arguments; reflection, since
+  // these are hidden APIs whose signatures move between releases.
+  @SuppressWarnings("unchecked")
+  static int fonts(String dir) throws Exception {
+    Class<?> sf = Class.forName("android.graphics.fonts.SystemFonts");
+    Class<?> tf = Class.forName("android.graphics.Typeface");
+    Class<?> fc = Class.forName("android.text.FontConfig");
+    Method internal = sf.getDeclaredMethod("getSystemFontConfigInternal", String.class, String.class,
+        String.class, String.class, Map.class, long.class, int.class);
+    internal.setAccessible(true);
+    String d = dir.endsWith("/") ? dir : dir + "/";
+    Object config = internal.invoke(null, d + "font_fallback.xml", d, d + "no-oem.xml", d,
+        new HashMap<String, File>(), 0L, 0);
+    Map<String, ?> fallback = (Map<String, ?>) sf.getMethod("buildSystemFallback", fc).invoke(null, config);
+    Map<String, ?> faces = (Map<String, ?>) sf.getMethod("buildSystemTypefaces", fc, Map.class)
+        .invoke(null, config, fallback);
+    tf.getMethod("initSystemDefaultTypefaces", Map.class, List.class, Map.class)
+        .invoke(null, fallback, fc.getMethod("getAliases").invoke(config), faces);
+    tf.getMethod("setSystemFontMap", Map.class).invoke(null, faces);
+    return faces.size();
+  }
+
   static void inc(Map<String, Integer> m, String k) { m.merge(k, 1, Integer::sum); }
 
   @SuppressWarnings("deprecation")
@@ -84,6 +110,8 @@ public class FrameworkProbe {
         System.out.printf("loaded %s in %.0f ms%n", a[i + 1], (System.nanoTime() - t) / 1e6);
       } else if (a[i].equals("--props")) {
         System.out.printf("set %d system properties from %s%n", props(a[i + 1]), a[i + 1]);
+      } else if (a[i].equals("--fonts")) {
+        System.out.printf("loaded %d system typefaces from %s%n", fonts(a[i + 1]), a[i + 1]);
       } else if (a[i].equals("--main")) {
         // A launcher: the native lib loaded and the properties set, run that class's main.
         Class.forName(a[i + 1]).getMethod("main", String[].class)
