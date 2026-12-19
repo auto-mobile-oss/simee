@@ -77,7 +77,7 @@ await Promise.all([
   // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a
   // clean machine's 8 GB disk) and waits for one when both are busy.
   bazel({
-    // when: ondevice, (off for this PR's trial run, so the job runs once)
+    when: ondevice,
     command: "test",
     configs: ["android", "ci"],
     targets: [
