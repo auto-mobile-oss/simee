@@ -47,12 +47,19 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   chrome). With nothing matching, an input field's hint (placeholder) is tried the same way.
   `contentDescription` reads the content description (on iOS, the label).
 - **Keys that change the comparison**, beside the selector or inside it: `exactText: true` (equal
-  text only, no contains), `match: exact|contains|regex`, `caseSensitive: true`. `match: regex` is
+  text only, no contains; for `text`, not for the variants of `textAny`, which keep the contains
+  step, as AutoMobile's `tapOn` does), `match: exact|contains|regex` (which wins over `exactText`),
+  `caseSensitive: true`. `match: regex` is
   Rust's `regex` syntax (no look-around or back-references), case-insensitive unless `caseSensitive`;
   a bad expression fails the step with the reason.
 - **Ids.** `elementId` (also `id`, `resourceId`) is the full resource id or identifier, else its short
-  name after `:id/`, and is case-sensitive. `testTag` is the identifier, or on Compose the resource id.
-  `className` is the whole platform class. A selector may combine an id with a text; every key must hold.
+  name after `:id/`, and is case-sensitive. `testTag` is two tiers (AutoMobile's `matchTestTag`): the
+  nodes that carry that tag (an Android `test-tag`, an iOS identifier) alone; only when none does, the
+  nodes with no tag of their own whose resource id is exactly the tag (Compose with
+  `testTagsAsResourceId` reports a tag as the resource id alone). It is exact and case-sensitive:
+  `match` and `caseSensitive` don't change it, and no mode skips the tag. `className` is the whole
+  platform class. A selector may combine an id with a text; every key must hold. A selector takes one
+  of `text`, `textAny` and `contentDescription`.
 - **Only what is on screen counts**: a node with no area, one past the display's edge, or one the Android
   reader doesn't flag `visible_to_user` is skipped, so a duplicate scrolled away neither wins nor makes
   the selector ambiguous.
@@ -71,14 +78,22 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   (#4452). A label with no owner at all is tapped where it is. `waitFor` and `highlight` use the node
   itself, not its owner. On iOS only the nodes a person can see count: a row scrolled out of the list
   or scroll view that holds it (its box wholly outside it) is not found, a row partly in it is (#4508). Where inside the box the tap lands is #4460's: on Android the visible part of the node, off the keyboard and any window over it.
+- **A covered node names its cover** (#4527). On Android, a `tapOn` whose selector finds nothing a person
+  can see, but names a node that a dialog or an overlay app hides entirely, fails with the covering
+  window (its kind, package and title, and where it is) instead of `no element matches`. The node is
+  looked for among the nodes the frame holds but doesn't show, and among what an AutoMobile view
+  dropped as `covered`; a selector that names nothing at all is still `no element matches`, and so
+  is a `waitFor` that looks (a covered node isn't there to see).
 - **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) looks every
   selector up as plans did before: the first node in reading order, topmost window first, whose own
   text or id equals the selector's, case-sensitively and as written (`text` reads label, value and
   native text; `contentDescription` the description and label; an id the full id or its short name),
-  with nodes off screen counted, no ranking, and a tap on the node itself rather than its clickable owner. That lookup has no
-  `container`, `index`, `selectionStrategy`, `match: contains` or `match: regex`, so a step that
-  uses one fails naming it. One step alone can say `exactText: true` and `caseSensitive: true`,
-  which tighten the new comparison and leave the rest of it on.
+  with nodes off screen counted, no ranking, and a tap on the node itself rather than its clickable owner.
+  Every key must hold, as the old lookup took them: `text` with `contentDescription`, or with `textAny`
+  (one of its texts), narrow one another (the default takes one of the three). That lookup has no
+  `container`, `index`, `selectionStrategy: unique`, `match: contains` or `match: regex`, so a step that
+  uses one fails naming it; `selectionStrategy: first`, what it does anyway, is accepted. One step alone can
+  say `exactText: true` and `caseSensitive: true`, which tighten the new comparison and leave the rest of it on.
 - **`textAny`** tries its texts in order, each with its own exact-then-contains tiers, and the first
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
 - **A hint** (a placeholder) names an input field when no text matches: an Android `editable` node or

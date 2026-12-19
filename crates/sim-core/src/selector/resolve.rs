@@ -14,7 +14,9 @@
 //!   the same way. `textAny` tries its texts in order, and the first
 //!   one that matches anything decides, as AutoMobile's `tapOn` does.
 //! - **Ids** (`elementId`, `id`, `resourceId`) match the full resource id or identifier; with no
-//!   such node, the short name after `:id/`. `testTag` and `className` match exactly.
+//!   such node, the short name after `:id/`. `testTag` has two tiers (`matchTestTag`, [`by_test_tag`]):
+//!   the nodes carrying the tag, and only when none does the untagged nodes whose resource id is it;
+//!   neither reads `match` or `caseSensitive`. `className` matches exactly.
 //! - Only nodes a person can see count (see [`super::flatten`]; on iOS a row scrolled out of the list
 //!   or scroll view that holds it does not, #4508), so a duplicate scrolled away neither wins nor makes
 //!   a selector ambiguous.
@@ -29,8 +31,12 @@
 //!
 //! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
 //!   description equals the query's, case-sensitively and as written, boxes off screen and all, with
-//!   no ranking and no promotion. It has no `container`, `index` or `selectionStrategy`, and
+//!   no ranking and no promotion. Every key of the selector must hold, so `text` combines with
+//!   `contentDescription` and with `textAny` there ([`Query::from_json_for`]); a default lookup takes
+//!   one of the three. It has no `container`, `index` or `selectionStrategy: unique`, and
 //!   [`Query::legacy`] refuses a query that asks for one, or for `contains` or `regex`.
+//! - **A covered node** (#4527): a tap that finds nothing visible but names a node a window hides is
+//!   an [`Error::Covered`] naming that window (`covered.rs`), not [`Error::NotFound`].
 //!
 //! Left for later, with a hook: where inside a node's box a tap lands is [`Resolved::tap_point`]
 //! (#4460, done for Android); scrolling to an element not yet on screen builds on [`resolve_all`] and this module's
@@ -45,10 +51,11 @@ use std::sync::OnceLock;
 
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
+use sim_a11y::android_press::{Blocked, Cover};
 use sim_a11y::wire::{Node, ObserveFrame};
 use sim_a11y::{Bounds, Role, ios_owner};
 
-use super::{Flat, class, description, element_id, flatten, native_str, non_empty, password};
+use super::{Flat, class, covered, description, element_id, flatten, native_str, non_empty, password};
 
 /// How a text or id query compares with a node's field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,8 +123,11 @@ pub struct Query {
     pub element_id: Option<String>,
     pub test_tag: Option<String>,
     pub class_name: Option<String>,
-    /// `text` (one) or `textAny`: a node matches when any does.
-    pub text: Vec<String>,
+    /// `text`.
+    pub text: Option<String>,
+    /// `textAny`: a node matches when any does. Beside `text`, only the old lookup takes both
+    /// ([`Query::legacy`]), where each narrows the other.
+    pub text_any: Vec<String>,
     pub content_description: Option<String>,
     pub matching: Matching,
     /// The nth ranked candidate.
@@ -136,6 +146,9 @@ pub enum Error {
     NotFound,
     /// `selectionStrategy: unique` and more than one matches.
     Ambiguous { count: usize, candidates: Vec<String> },
+    /// A tap's selector names only a node that a window over it hides (#4527): nothing of it can
+    /// be pressed. The cover is the window on top.
+    Covered(Cover),
 }
 
 impl fmt::Display for Error {
@@ -146,6 +159,7 @@ impl fmt::Display for Error {
             Error::Ambiguous { count, candidates } => {
                 write!(f, "{count} elements match, and the selector is unique: {}; add `index` or narrow it", candidates.join("; "))
             }
+            Error::Covered(cover) => f.write_str(&Blocked::Covered(cover.clone()).reason()),
         }
     }
 }
@@ -207,7 +221,20 @@ impl Query {
     /// A selector as plan steps and AutoMobile's tools write it. An unknown key is an error that
     /// names it, so a typo can't match nothing silently.
     pub fn from_json(map: &Map<String, Value>) -> Result<Query, String> {
+        Query::read(map, false)
+    }
+
+    /// A selector for the lookup `exact` asks for. [`Query::from_json`]'s keys, and with `exact`,
+    /// the combinations the old lookup took: each key a node must satisfy, so `text` with
+    /// `contentDescription`, or with `textAny`, narrow one another as they did. A default lookup
+    /// takes one of the three, as AutoMobile's selectors do.
+    pub fn from_json_for(map: &Map<String, Value>, exact: bool) -> Result<Query, String> {
+        Query::read(map, exact)
+    }
+
+    fn read(map: &Map<String, Value>, exact: bool) -> Result<Query, String> {
         let mut q = Query::default();
+        let mut exact_text = false;
         let string = |k: &str, v: &Value| -> Result<String, String> {
             match v {
                 Value::String(s) => Ok(s.clone()),
@@ -221,20 +248,16 @@ impl Query {
                 continue;
             }
             match k.as_str() {
-                "text" => q.text = vec![string(k, v)?],
+                "text" => q.text = Some(string(k, v)?),
                 "textAny" => {
                     let list = v.as_array().ok_or("`textAny` is a list of texts")?;
-                    q.text = list.iter().map(|t| string(k, t)).collect::<Result<_, _>>()?;
+                    q.text_any = list.iter().map(|t| string(k, t)).collect::<Result<_, _>>()?;
                 }
                 "id" | "elementId" | "resourceId" => q.element_id = Some(string(k, v)?),
                 "contentDescription" => q.content_description = Some(string(k, v)?),
                 "testTag" => q.test_tag = Some(string(k, v)?),
                 "className" => q.class_name = Some(string(k, v)?),
-                "exactText" => {
-                    if flag(k, v)? {
-                        q.matching.mode = Some(Mode::Exact);
-                    }
-                }
+                "exactText" => exact_text = flag(k, v)?,
                 "caseSensitive" => q.matching.case_sensitive = flag(k, v)?,
                 "match" => {
                     q.matching.mode = Some(match v.as_str() {
@@ -258,20 +281,33 @@ impl Query {
                 }
                 "container" => {
                     let m = v.as_object().ok_or("`container` is a selector")?;
-                    q.container = Some(Box::new(Query::from_json(m)?));
+                    q.container = Some(Box::new(Query::read(m, exact)?));
                 }
                 "sibling" => return Err("`sibling` is not supported yet".into()),
                 other => return Err(format!("`{other}` is not a selector key (the keys are {})", KEYS.join(", "))),
             }
         }
-        if q.element_id.is_none() && q.test_tag.is_none() && q.class_name.is_none() && q.text.is_empty() && q.content_description.is_none()
+        // `exactText` is for the one `text`: AutoMobile's `textAny` variants keep the substring
+        // fallback. An explicit `match` says which tier and wins.
+        if exact_text && q.text_any.is_empty() && q.matching.mode.is_none() {
+            q.matching.mode = Some(Mode::Exact);
+        }
+        if q.element_id.is_none()
+            && q.test_tag.is_none()
+            && q.class_name.is_none()
+            && q.text.is_none()
+            && q.text_any.is_empty()
+            && q.content_description.is_none()
         {
             return Err(
                 "a selector names an element: `text`, `textAny`, `elementId`, `contentDescription`, `testTag` or `className`".into()
             );
         }
-        if !q.text.is_empty() && q.content_description.is_some() {
-            return Err("a selector takes `text` or `contentDescription`, not both".into());
+        let texts = usize::from(q.text.is_some()) + usize::from(!q.text_any.is_empty()) + usize::from(q.content_description.is_some());
+        if texts > 1 && !exact {
+            return Err(
+                "a selector takes one of `text`, `textAny` and `contentDescription`, not several (`exact: true` combines them)".into()
+            );
         }
         Ok(q)
     }
@@ -306,8 +342,10 @@ impl Query {
     }
 
     fn text_clause(&self) -> Option<(&[String], bool)> {
-        if !self.text.is_empty() {
-            Some((&self.text, false))
+        if let Some(t) = &self.text {
+            Some((std::slice::from_ref(t), false))
+        } else if !self.text_any.is_empty() {
+            Some((&self.text_any, false))
         } else {
             self.content_description.as_ref().map(|d| (std::slice::from_ref(d), true))
         }
@@ -482,6 +520,25 @@ fn by_id(flat: &[Flat<'_>], pool: &[usize], want: &str, m: Matching) -> Result<(
     }
 }
 
+/// The test tag a node carries: an Android `test-tag` (Compose's `Modifier.testTag`, read from the
+/// accessibility extras), an iOS accessibility identifier. An Android identifier is the resource
+/// id, so it is no tag.
+fn own_tag(node: &Node, ios: bool) -> Option<&str> {
+    native_str(node, "test-tag").or_else(|| if ios { non_empty(node.identifier.as_deref()) } else { None })
+}
+
+/// Nodes of `pool` with the test tag `tag`, as AutoMobile's `matchTestTag` ranks them: the nodes
+/// that carry that tag alone; only when none does, the nodes with no tag of their own whose resource
+/// id is exactly `tag`, for Compose with `testTagsAsResourceId`, which reports a tag as the resource
+/// id alone. Neither tier reads `match` or `caseSensitive`, and no mode skips the tag.
+fn by_test_tag(flat: &[Flat<'_>], pool: &[usize], tag: &str, ios: bool) -> Vec<usize> {
+    let tagged: Vec<usize> = pool.iter().copied().filter(|&i| own_tag(flat[i].node, ios) == Some(tag)).collect();
+    if !tagged.is_empty() {
+        return tagged;
+    }
+    pool.iter().copied().filter(|&i| own_tag(flat[i].node, ios).is_none() && native_str(flat[i].node, "resource-id") == Some(tag)).collect()
+}
+
 /// An input field: the only kind of node whose hint (its placeholder) names it. Android marks one
 /// `editable`; both platforms give a text field's role.
 fn editable(node: &Node) -> bool {
@@ -518,17 +575,7 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
         (pool, mode) = by_id(flat, &pool, id, q.matching)?;
     }
     if let Some(tag) = &q.test_tag {
-        let tagged: Vec<usize> = pool
-            .iter()
-            .copied()
-            .filter(|&i| non_empty(flat[i].node.identifier.as_deref()) == Some(tag) || native_str(flat[i].node, "test-tag") == Some(tag))
-            .collect();
-        // Compose reports a test tag as the resource id alone.
-        pool = if tagged.is_empty() {
-            pool.into_iter().filter(|&i| native_str(flat[i].node, "resource-id") == Some(tag)).collect()
-        } else {
-            tagged
-        };
+        pool = by_test_tag(flat, &pool, tag, ios);
     }
     if let Some(c) = &q.class_name {
         pool.retain(|&i| class(flat[i].node) == Some(c));
@@ -655,27 +702,36 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
 }
 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box
-/// that has area, every key of the selector holding as an exact, case-sensitive equality.
-fn legacy_hits(flat: &[Flat<'_>], q: &Query) -> Vec<usize> {
+/// that has area, every key of the selector holding as an exact, case-sensitive equality: `text`
+/// and one of `textAny` and `contentDescription` beside it, each narrowing the others. A `testTag`
+/// has AutoMobile's two tiers ([`by_test_tag`]), over the nodes the id left.
+fn legacy_hits(flat: &[Flat<'_>], q: &Query, ios: bool) -> Vec<usize> {
     // An empty field (iOS sends `""` for one, #4494) is no name.
     let same = |have: &[Option<&str>], want: &str| !want.is_empty() && have.iter().flatten().any(|h| *h == want);
-    (0..flat.len())
+    let named = |n: &Node, t: &String| same(&[n.label.as_deref(), n.value.as_deref(), native_str_raw(n, "text")], t);
+    let mut pool: Vec<usize> = (0..flat.len())
         .filter(|&i| {
             let n = flat[i].node;
             n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
-                && (q.text.is_empty()
-                    || q.text.iter().any(|t| same(&[n.label.as_deref(), n.value.as_deref(), native_str_raw(n, "text")], t)))
                 && q.element_id.as_ref().is_none_or(|w| {
                     [n.identifier.as_deref(), native_str_raw(n, "resource-id")]
                         .iter()
                         .flatten()
                         .any(|h| !w.is_empty() && (h == w || h.rsplit_once(":id/").is_some_and(|(_, tail)| tail == w)))
                 })
-                && q.content_description.as_ref().is_none_or(|w| same(&[native_str_raw(n, "desc"), n.label.as_deref()], w))
-                && q.test_tag.as_ref().is_none_or(|w| same(&[n.identifier.as_deref()], w))
-                && q.class_name.as_ref().is_none_or(|w| class(n) == Some(w.as_str()))
         })
-        .collect()
+        .collect();
+    if let Some(tag) = &q.test_tag {
+        pool = by_test_tag(flat, &pool, tag, ios);
+    }
+    pool.retain(|&i| {
+        let n = flat[i].node;
+        q.text.as_ref().is_none_or(|t| named(n, t))
+            && (q.text_any.is_empty() || q.text_any.iter().any(|t| named(n, t)))
+            && q.content_description.as_ref().is_none_or(|w| same(&[native_str_raw(n, "desc"), n.label.as_deref()], w))
+            && q.class_name.as_ref().is_none_or(|w| class(n) == Some(w.as_str()))
+    });
+    pool
 }
 
 /// A native string field as the old lookup read it: present, even when empty.
@@ -686,7 +742,7 @@ fn native_str_raw<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
 fn legacy<'a>(frame: &'a ObserveFrame, q: &Query) -> Result<Vec<Resolved<'a>>, Error> {
     let flat = flatten(frame);
     let hit = |i: usize| Hit { target: i, source: i };
-    Ok(legacy_hits(&flat, q).into_iter().filter_map(|i| resolved(&flat, frame, hit(i), Mode::Exact)).collect())
+    Ok(legacy_hits(&flat, q, frame.platform == "ios").into_iter().filter_map(|i| resolved(&flat, frame, hit(i), Mode::Exact)).collect())
 }
 
 fn resolved<'a>(flat: &[Flat<'a>], frame: &'a ObserveFrame, h: Hit, mode: Mode) -> Option<Resolved<'a>> {
@@ -709,10 +765,23 @@ pub fn resolve_all<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
 }
 
 /// The node `q` selects: the best ranked, the `index`th, or the only one, as the query says.
+///
+/// A tap whose selector finds nothing a person can see says what covers it when the selector names
+/// a node a window hides ([`Error::Covered`]); a look, or a selector that names nothing at all,
+/// is [`Error::NotFound`].
 pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
-    if q.matching.legacy {
-        return legacy(frame, q)?.into_iter().next().ok_or(Error::NotFound);
+    let found =
+        if q.matching.legacy { legacy(frame, q)?.into_iter().next().ok_or(Error::NotFound) } else { resolve_visible(frame, q, intent) };
+    match found {
+        // Only a selector that finds nothing: an `index` past the last of several is not a cover.
+        Err(Error::NotFound) if intent == Intent::Tap && resolve_all(frame, q, intent).is_ok_and(|all| all.is_empty()) => {
+            Err(covered::covering(frame, q).map_or(Error::NotFound, Error::Covered))
+        }
+        found => found,
     }
+}
+
+fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
     let flat = flatten(frame);
     let ios = frame.platform == "ios";
     let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;

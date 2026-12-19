@@ -655,10 +655,17 @@ fn a_view_records_what_it_dropped_as_covered_and_says_which_rules_it_used() {
     raw["windows"][0]["root"]["children"][0]["bounds"] = bounds((0, 1000, 100, 100));
     let view = automobile(&raw, 0, Some(31)).expect("a view");
     assert_eq!(view["view"], json!({"name": "automobile", "display": 0, "api": 31}));
+    let records = &view["covered"];
+    assert_eq!(records.as_array().map(Vec::len), Some(1), "{records}");
+    let mut record = records[0].clone();
+    // The dropped subtree's named nodes, as the frame writes nodes, are what a selector reads.
+    let nodes = record.as_object_mut().and_then(|r| r.remove("nodes")).expect("nodes");
+    assert_eq!(nodes.as_array().map(Vec::len), Some(1));
+    assert_eq!((&nodes[0]["key"], &nodes[0]["native"]["text"]), (&json!("btn"), &json!("Pay")));
     assert_eq!(
-        view["covered"],
-        json!([{"window": 1, "node": "btn", "label": "Pay", "bounds": {"x": 0, "y": 1000, "width": 100, "height": 100},
-                "by": {"window": 2, "node": "scrim", "label": "Banner"}}]),
+        record,
+        json!({"window": 1, "node": "btn", "label": "Pay", "bounds": {"x": 0, "y": 1000, "width": 100, "height": 100},
+               "by": {"window": 2, "node": "scrim", "label": "Banner"}}),
         "the button, named by what covers it"
     );
     assert!(automobile(&raw, 0, None).expect("a view")["view"]["api"].is_null(), "an API level that wasn't read says so");

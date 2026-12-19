@@ -17,10 +17,13 @@ use serde_json::{Map, Value, json};
 use sim_a11y::wire::{Node, ObserveFrame};
 use sim_a11y::{Bounds, ClipScope, ios_owner};
 
+mod covered;
 mod resolve;
 pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, resolve, resolve_all};
 pub mod scroll_search;
 
+#[cfg(test)]
+mod covered_tests;
 #[cfg(test)]
 mod resolve_tests;
 #[cfg(test)]
@@ -163,7 +166,7 @@ impl Selector {
         let mut q = Query::default();
         match &self.field {
             Field::ElementId(v) => q.element_id = Some(v.clone()),
-            Field::Text(v) => q.text = vec![v.clone()],
+            Field::Text(v) => q.text = Some(v.clone()),
             Field::ContentDescription(v) => q.content_description = Some(v.clone()),
             Field::ClassName(v) => q.class_name = Some(v.clone()),
         }
