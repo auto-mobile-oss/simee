@@ -182,10 +182,15 @@ guest), so build one with the script in the simee source tree: it downloads the 
 (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
 checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
 missing; `scripts/bench/cloud-host.sh` runs it before its build rounds and exits 2, not 0, when QEMU
-can't be had. `emu -provision` also fetches a prebuilt, patched QEMU (SHA-256 checked) from
-auto-mobile-oss/qemu's releases into `<sdk>/simee/qemu/` once the pin in `crates/emu-sdk/qemu-pin.txt`
-names a release (none yet: it says so and the build above stays the way); `SIMEE_QEMU_BASE_URL`
-mirrors the download. `emu -accel-check` points at both.
+can't be had.
+
+Instead of building, `emu -provision` fetches the prebuilt, patched QEMU 11.1.3 of auto-mobile-oss/qemu's
+release `simee-2026.12.19` (about 52 MB, SHA-256 checked against `crates/emu-sdk/qemu-pin.txt`) into
+`<sdk>/simee/qemu/`, when no usable QEMU is found; `emu` uses it when `EMU_QEMU` is unset and no new enough
+QEMU is on the `PATH`, and passes its `share/qemu` with `-L`. It needs x86_64 Linux and glibc 2.35 or newer
+(Ubuntu 22.04's); on an older or musl host provisioning says so and the build above is the way.
+A download that fails is a warning: the image and the AVD are still made, and `emu -provision` again
+retries. `SIMEE_QEMU_BASE_URL` mirrors the download. `emu -accel-check` points at both ways.
 
 This is the whole path on a fresh Ubuntu 24.04 x86_64 host (4 vCPUs, 4 GB of RAM, no `/dev/kvm`),
 as run on 2026-12-15 in a clean Ubuntu 24.04 chroot on a 4-vCPU VM (a different machine from the

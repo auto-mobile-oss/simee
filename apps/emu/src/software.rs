@@ -12,7 +12,7 @@ use emu_vmm::soft::Accel;
 use crate::{args, console, display_server, instance};
 
 /// What to tell someone without a usable QEMU.
-const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or fetch a prebuilt, patched one with `emu -provision 36` (SHA-256 checked, installed beside the SDK; none is released yet, #4397), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
+const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newer, which distro packages don't ship: build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh); scripts/qemu-deps.sh checks the host first, and on Debian/Ubuntu the build needs: apt-get install -y build-essential ninja-build pkg-config python3-venv python3-tomli libglib2.0-dev libpixman-1-dev libslirp-dev xz-utils), or fetch a prebuilt, patched one with `emu -provision 36` (SHA-256 checked, installed beside the SDK; needs glibc 2.35 or newer), or point EMU_QEMU at a qemu-system-x86_64 that is 11.1 or newer (docs/install.md, \"Linux: Android in software mode\")";
 
 /// The QEMU to run: `EMU_QEMU`, else the one on `PATH` when it is new enough, else the prebuilt
 /// one `emu -provision` installed under the SDK (`emu_sdk::qemu`), else whatever is on `PATH`
@@ -20,7 +20,17 @@ const NEED_QEMU: &str = "software mode runs the guest's CPU in QEMU 11.1 or newe
 pub fn find_qemu() -> Option<std::path::PathBuf> {
     let env_qemu = std::env::var("EMU_QEMU").ok();
     let path = std::env::var("PATH").unwrap_or_default();
-    let installed = || emu_sdk::qemu::installed(emu_avd::Env::from_env().sdk_or_default().as_path());
+    let installed = || {
+        let q = emu_sdk::qemu::installed(emu_avd::Env::from_env().sdk_or_default().as_path())?;
+        // A prebuilt binary this host can't load is no QEMU: say why, and fall to the build hint.
+        match emu_sdk::qemu::host_glibc_verdict() {
+            Ok(()) => Some(q),
+            Err(why) => {
+                eprintln!("emu: not using {}: {why}", q.display());
+                None
+            }
+        }
+    };
     choose_qemu(emu_vmm::soft::find_qemu(env_qemu.as_deref(), &path), env_qemu.is_some_and(|q| !q.is_empty()), installed, |q| {
         emu_vmm::soft::check_qemu(q).is_ok()
     })

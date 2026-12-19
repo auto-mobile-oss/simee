@@ -163,7 +163,13 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         image.clone_from(&d.path);
         install(&sdk, opts, &image, || Ok(d))?;
     }
-    qemu(&sdk, opts)?;
+    // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
+    // fetched now is fetched by running this again, and a boot says what is missing.
+    if let Err(e) = qemu(&sdk, opts) {
+        eprintln!(
+            "emu: warning: QEMU wasn't installed: {e:#}\nemu: software mode needs one to boot: run `emu -provision {api}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
+        );
+    }
     if !opts.no_renderer {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
@@ -197,6 +203,11 @@ fn qemu(sdk: &Sdk, opts: &Opts) -> Result<()> {
         && let Ok((major, minor)) = emu_vmm::soft::check_qemu(&q)
     {
         println!("have QEMU {major}.{minor} ({})", q.display());
+        return Ok(());
+    }
+    // Before a 50 MB download: a binary this host can't load is no use.
+    if let Err(why) = qemu::host_glibc_verdict() {
+        println!("note: {why}");
         return Ok(());
     }
     let pin = qemu::pin()?;
