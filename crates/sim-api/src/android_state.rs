@@ -8,7 +8,7 @@
 //! (`ime`, `settings`) sets it without a subtype id the IME computes, so the method says so in
 //! its help rather than pretending.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use sim_android::state::{DemoStatusBar, Radio};
 use sim_android::{Android, Device};
 use sim_core::{debug, input_check};
@@ -48,11 +48,13 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         "increase_contrast" => {
             let on = need_bool(p, "on")?;
             let api = d.avd.as_ref().and_then(|a| a.api_level());
-            done(d.adb(android)?.set_increase_contrast(on, api))
+            d.adb(android)?.set_increase_contrast(on, api)?;
+            Ok(json!({"on": on, "backend_used": "stock"}))
         }
         "hardware_keyboard" => {
             let on = need_bool(p, "on")?;
-            done(d.adb(android)?.set_hardware_keyboard(on))
+            d.adb(android)?.set_hardware_keyboard(on)?;
+            Ok(json!({"on": on, "backend_used": "stock"}))
         }
         _ => {
             let package = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
@@ -249,8 +251,13 @@ mod tests {
         let bar = json!({"time": "09:41", "battery_state": "charged", "battery_level": 100});
         assert_eq!(run(&mut s, "status_bar", bar), Ok(Value::Null));
         assert_eq!(run(&mut s, "clear_status_bar", json!({})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "increase_contrast", json!({"on": true})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "hardware_keyboard", json!({"on": false})), Ok(Value::Null));
+        // Each answer is what the method's published output schema accepts.
+        for (method, on) in [("increase_contrast", true), ("hardware_keyboard", false)] {
+            let answer = run(&mut s, method, json!({"on": on}));
+            assert_eq!(answer, Ok(json!({"on": on, "backend_used": "stock"})), "{method}");
+            let schema = crate::output_schema(method).expect("schema");
+            assert!(crate::outputs::conforms(&schema, &answer.expect("answer")), "{method}: {schema}");
+        }
         assert_eq!(run(&mut s, "memory_warning", json!({})), Ok(Value::Null));
         assert_eq!(run(&mut s, "memory_warning", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let demo = "am broadcast -a com.android.systemui.demo -e command";

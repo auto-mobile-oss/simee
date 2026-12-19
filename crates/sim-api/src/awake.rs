@@ -134,7 +134,8 @@ fn appearance(s: &mut Session, platform: Platform, id: &str, key: &str, owner: O
         (Some(_), true) => return Err("`mode` and `follow_host` are alternatives: give one".into()),
         (Some(mode), false) => mode.to_owned(),
         (None, true) => host_appearance()?.to_owned(),
-        (None, false) => return Err("give `mode` (light or dark) or `follow_host`".into()),
+        // Neither: a read of the mode in force, nothing changed (#4207).
+        (None, false) => return read_appearance(s, platform, id, p),
     };
     if let Some(owner) = owner {
         // A prior already recorded stays, and becomes this owner's (as `screen_awake`'s do), so
@@ -164,6 +165,28 @@ fn appearance(s: &mut Session, platform: Platform, id: &str, key: &str, owner: O
         }
     };
     if follow { Ok(json!({"mode": mode, "following": following})) } else { Ok(result) }
+}
+
+/// `appearance` with neither `mode` nor `follow_host`: the mode in force, `light` or `dark` (Android
+/// also `auto`, or the night mode's own word for a schedule set in Settings).
+fn read_appearance(s: &mut Session, platform: Platform, id: &str, p: &Value) -> Result<Value, String> {
+    let mode = match platform {
+        Platform::Ios => {
+            let mut q = p.clone();
+            q["device"] = json!(id);
+            crate::ios::appearance_now(&mut s.ios, &q)?.to_owned()
+        }
+        // The settings module's own read, which says the path it ran (adb, so `stock`).
+        Platform::Android => {
+            let mut q = p.clone();
+            if let Some(o) = q.as_object_mut() {
+                o.remove("mode");
+                o.remove("follow_host");
+            }
+            return crate::android::call(&mut s.android, "appearance", &q, id);
+        }
+    };
+    Ok(json!({"mode": mode, "backend_used": "native"}))
 }
 
 /// The platform's `appearance` with `mode`.
@@ -376,8 +399,6 @@ mod tests {
         let mut s = Session::default();
         let both = appearance(&mut s, Platform::Android, "x", "x", None, &json!({"mode": "dark", "follow_host": true}));
         assert_eq!(both.expect_err("both"), "`mode` and `follow_host` are alternatives: give one");
-        let neither = appearance(&mut s, Platform::Android, "x", "x", None, &json!({}));
-        assert!(neither.expect_err("neither").contains("follow_host"));
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -423,7 +444,10 @@ mod tests {
             crate::methods::call(&mut s, method, &p)
         };
         run("device_lease", json!({"action": "acquire", "owner": "a", "ttl_s": 30})).expect("a acquires");
+        // No mode and no follow_host reads the mode in force (#4207).
+        assert_eq!(run("appearance", json!({"owner": "a"})).expect("read")["mode"], "light");
         run("appearance", json!({"mode": "dark", "owner": "a"})).expect("a's dark");
+        assert_eq!(run("appearance", json!({"owner": "a"})).expect("read")["mode"], "dark");
         // Shorten the lease only after a's change is recorded, so a slow runner can't end it first.
         run("device_lease", json!({"action": "renew", "owner": "a", "ttl_s": 0.05})).expect("a renews");
         std::thread::sleep(Duration::from_millis(100));

@@ -40,6 +40,7 @@ pub(crate) struct SuiteRequest {
     suite: String,
     params: Value,
     screenshots: Option<String>,
+    exact: bool,
     fail_fast: bool,
     report: Option<PathBuf>,
 }
@@ -86,6 +87,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<SuiteRequest, String> {
         suite,
         params,
         screenshots: str_param(p, "screenshots").map(str::to_owned),
+        exact: flag(p, "exact")?,
         fail_fast: flag(p, "fail_fast")?,
         report,
     })
@@ -164,6 +166,9 @@ pub(crate) fn run_suite(
         if let Some(s) = &req.screenshots {
             args["screenshots"] = json!(s);
         }
+        if req.exact {
+            args["exact"] = json!(true);
+        }
         let mut secret: Option<Vec<String>> = None;
         let mut values: Vec<(String, String)> = Vec::new();
         let outcome = match parse_plan(&args) {
@@ -196,7 +201,11 @@ pub(crate) fn run_suite(
         if outcome.is_failure() {
             // A plan that didn't parse has no secret list: leave every parameter out of its command.
             let params = if secret.is_some() { values.as_slice() } else { &[] };
-            row["rerun"] = json!(suite::rerun_command(device_id, &entry.path, params, secret.as_deref().unwrap_or(&[])));
+            let mut rerun = suite::rerun_command(device_id, &entry.path, params, secret.as_deref().unwrap_or(&[]));
+            if req.exact {
+                rerun.push_str(" --exact");
+            }
+            row["rerun"] = json!(rerun);
         }
         if outcome == Outcome::Canceled {
             stop = Some("the suite stopped: a plan was canceled");

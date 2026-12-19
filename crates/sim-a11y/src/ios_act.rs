@@ -511,7 +511,7 @@ fn to_i32(n: u32) -> i32 {
 }
 
 /// The overlap of two boxes; `None` when they don't overlap.
-fn intersect(a: Bounds, b: Bounds) -> Option<Bounds> {
+pub(crate) fn intersect(a: Bounds, b: Bounds) -> Option<Bounds> {
     let left = a.x.max(b.x);
     let top = a.y.max(b.y);
     let right = (a.x + a.width).min(b.x + b.width);

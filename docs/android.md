@@ -294,8 +294,8 @@ running adb server's and `adb devices` keeps listing the device. It signs adbd's
 `~/.android/adbkey` (made in adb's format, mode 0600, when there is none), the key emu
 pre-authorizes, so simee and stock adb are one host to the device.
 
-Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (push, `pm install -r`,
-remove); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
+Phase 1 moves `adb shell`, `push`, `pull` and `install -r` of an APK (streamed into `cmd package install -S`
+as `adb install` does, #4387; push, `pm install -r` and remove on Android 6 and older); every other call still runs the binary. `SIMEE_ADB` picks the transport: `auto` (the
 default) uses it for simee's emu and falls back to the binary when adbd can't be reached and
 nothing ran; `native` uses it for every emulator and never falls back (a device that doesn't know
 the key is offered it, as adb does); `binary` never uses it. Informal, not a published number:
@@ -894,6 +894,18 @@ frame drawn on the CPU. On an x86_64 Linux host, `emu -avd NAME` boots an AVD ma
 x86_64 image this way. The console port, adb, `display.sock` (screenshots and input) and `emu
 kill` work as on a Mac. What follows records what was decided and why. The numbers are in
 [benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm).
+
+Client waits scale with it (#4389). The guest's CPU is emulated, so the same work takes several times
+longer: simee's UI server gets 120 s to start (20 s with acceleration). Whether a guest is in software
+mode is read from that guest (its `/proc/cpuinfo` names QEMU's TCG CPU), not from the host, so `-accel off`
+on a KVM host counts and a client that can't open `/dev/kvm` doesn't turn a KVM guest into one. `observe`
+and `watch` notice a server process that exited within seconds: one that printed nothing is launched again
+(three launches), one that printed something fails at once with what it printed; only a process still
+starting gets the whole budget. A `plan_run` `waitFor` step holds the start to the step's own `timeout`
+and ends it on a cancel. `settle`'s default `cpu_pct` is 60
+instead of 10 (an idle guest read 44 % of a core). A `cpu_pct` you pass stands. A `settle` that times out
+names the busiest process of its last window. The 60 and 120 s are first estimates from that report, not
+yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
 
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone

@@ -154,6 +154,7 @@ mod prefs_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
 mod observe;
+mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod outputs;
@@ -1036,7 +1037,42 @@ pub fn set_long_lived() {
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
 pub(crate) fn holds_across_calls() -> bool {
+    #[cfg(test)]
+    if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
+        return pinned;
+    }
     serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`pin_holds_on_thread`]'s answer for this thread.
+    static HOLDS_PIN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins this thread's [`holds_across_calls`], for a test that must not depend on the process-wide
+/// flags another test sets (a crate's tests run as threads of one process under `cargo test` and Bazel).
+#[cfg(all(test, unix))]
+pub(crate) fn pin_holds_on_thread(holds: bool) {
+    HOLDS_PIN.with(|pin| pin.set(Some(holds)));
+}
+
+/// `touch`: refuses an `up` with no `down` before it, where a `down` can have been remembered: a
+/// server, or a long-lived in-process caller. A one-shot process (each CLI command without a
+/// server) can't know, so it lets the `up` through (#4207).
+pub(crate) fn touch_check(device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    touch_check_if(holds_across_calls(), device, phase)
+}
+
+fn touch_check_if(holds: bool, device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    if holds { params::touch_check(device, phase) } else { Ok(()) }
+}
+
+/// `touch`: notes a sample that reached `device`, where a later call can see it.
+pub(crate) fn touch_sent(device: &str, phase: sim_core::gesture::Phase) {
+    if holds_across_calls() {
+        params::touch_sent(device, phase);
+    }
 }
 
 fn bind(path: &Path) -> std::io::Result<Listener> {
@@ -1142,6 +1178,16 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_up_with_no_down_is_refused_only_where_a_down_is_remembered() {
+        use sim_core::gesture::Phase;
+        let e = super::touch_check_if(true, "touch-gate-dev", Phase::Up).expect_err("a server remembers no down");
+        assert!(e.contains("send `down` first"), "{e}");
+        super::touch_check_if(false, "touch-gate-dev", Phase::Up)
+            .expect("a one-shot CLI process can't know: `simee touch --phase down` ran in another");
+        super::touch_check_if(true, "touch-gate-dev", Phase::Move).expect("neighboring phases are unchanged");
+    }
+
     use serde_json::json;
 
     use super::*;

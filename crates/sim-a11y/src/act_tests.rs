@@ -180,3 +180,16 @@ fn hit_test_finds_the_deepest_visible_node_in_the_top_window() {
     assert_eq!(at(500, 10), None);
     assert_eq!(hit_test(&f, 1, 10, 10), None, "another display");
 }
+
+#[test]
+fn a_point_off_the_display_is_refused_and_one_on_it_is_not() {
+    let mut f = frame(vec![]);
+    f.displays = serde_json::from_value(json!([{"id": 0, "width": 100, "height": 200, "scale": 2.0, "rotation": 0}])).expect("displays");
+    assert_eq!(check_point_on_display(&f, 0, 0, 0), Ok(()));
+    assert_eq!(check_point_on_display(&f, 0, 99, 199), Ok(()), "the last pixel");
+    for (x, y) in [(100, 0), (0, 200), (-1, 5), (99999, 99999)] {
+        let e = check_point_on_display(&f, 0, x, y).expect_err("off screen");
+        assert!(e.contains("outside display 0") && e.contains("100x200"), "{e}");
+    }
+    assert_eq!(check_point_on_display(&f, 7, 99999, 1), Ok(()), "a display the frame doesn't list has no size");
+}

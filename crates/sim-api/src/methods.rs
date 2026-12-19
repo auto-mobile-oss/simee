@@ -645,7 +645,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          only foreground-QoS CPU counts), SpringBoard running; returns settle_s, cpu_pct, foreground_cpu_pct and background_cpu_pct, and cpu_s and background_cpu_s (CPU-seconds used since the first sample). \
          Android: the guest's processes and kernel threads from /proc over adb, once a second on the guest's clock (the probe's own \
          shell left out), all of it foreground (no QoS split: background_cpu_pct is 0), with sys.boot_completed and system_server \
-         running in place of SpringBoard; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone. \
+         running in place of SpringBoard; in software mode (the guest's CPU is emulated, read from the guest's /proc/cpuinfo, so an idle guest still reads tens of % of a core) the default cpu_pct is 60, and a cpu_pct you give stands; \
+         a wait that times out names the busiest process it saw; an \"Application Not Responding\" dialog in front fails it, naming the process (nothing dismisses it). settle_trace adds `trace`: the samples, and where 3, 5 and 10 s windows would have settled and come undone. \
          iOS: ready ui first waits until SpringBoard's screen reads (native: as observe reads it, until SpringBoard shows a labeled button or an app is in front; \
          stock: simctl bootstatus -b, then simctl io screenshot until it gives a PNG, which confirms a frame only, not that taps land; \
          auto prefers native and takes stock only when native can't read at all, never after a timeout; iPhone and iPad only), \
@@ -786,11 +787,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A booted device back at its baseline between sessions, in place (#2464).
     (
         "reset",
-        "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
+        "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
          provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
-         `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
+         `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
          adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
@@ -931,7 +932,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device; iOS: set?",
         "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects \
          (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) \
-         or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
+         or _dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the \
          largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | \
          displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's \
          safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in \
@@ -1223,12 +1224,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), run?, owner?",
+        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
-         container) is resolved against a fresh `observe`: exact `text`, `textAny`, `id` or `contentDescription`, then the center of the node found, \
-         else the step fails naming the selector. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, \
+         else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step, `caseSensitive: true` \
+         keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; \
+         the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, \
+         `selectionStrategy: unique` fails on more than one, and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
+         else the step fails naming the selector. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
+         selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
+         promotion to a clickable owner; a selector with `container`, `index`, `selectionStrategy` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
@@ -1237,10 +1244,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_suite",
-        "device, dir, params?, screenshots?(on_failure|never), filter?, recursive?, fail_fast?, suite?, report?, owner?",
+        "device, dir, params?, screenshots?(on_failure|never), exact?, filter?, recursive?, fail_fast?, suite?, report?, owner?",
         "Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record \
          and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with \
-         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params` and `screenshots` \
+         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params`, `screenshots` and `exact` \
          go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
          with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, \
          failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, \
@@ -1372,18 +1379,22 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          no heading flag; a switch's state is `checked` on both. iOS reads the frontmost app (its windows, its keyboard and SpringBoard's alerts over it, under \
          one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
          backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
-         running TalkBack may lose its focus ring) and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
+         running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, \
+         reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) \
+         and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \
+         \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
     (
         "a11y_element",
         "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
-         element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
+         element is null when the pixel is outside every element. The topmost window at the pixel answers: on Android read through simee's UI server, each window's elements are clipped to its window, so the keyboard answers only over the keyboard. \
+         Reads the whole tree to answer, so it costs what a11y_tree does",
     ),
     (
         "a11y_audit",
-        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); Android: include_keyboard?(false); iOS: set?, backend?(auto|native|stock)",
         "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: \
          missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), \
          insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) \
@@ -1395,7 +1406,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          touching the edge doesn't count, an element with no bounds is left out, and a compare under a region judges only the baseline's findings on those elements. A baseline keeps the level and region it was recorded under: a compare at another level leaves insufficient-contrast out, and one judges only the elements inside both regions. \
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
          passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, \
-         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: stock path only, `uiautomator dump` over adb, about 2 s, and it refuses backend; native: #2104) and takes one screenshot. \
+         1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump` over adb, about 2 s, or simee's UI server while observe or watch holds UiAutomation, #2114; it refuses backend) and takes one screenshot. \
+         On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). \
          summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
          Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),
@@ -1559,7 +1571,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
-    ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
+    ("apps", "device; iOS: set?; all?", "Installed bundle ids (third-party apps; all adds the system's)"),
     (
         "app_info",
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
@@ -1578,9 +1590,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "appearance",
-        "device, mode(light|dark|auto) | follow_host; iOS: set?",
+        "device, mode?(light|dark|auto) | follow_host?; iOS: set?",
         "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced",
+         puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: \
+         {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -1964,7 +1977,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
-         case, as /sdcard is; HEIC from API 28, AVIF 31",
+         case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: `simctl addmedia` can't pick or create one",
     ),
     (
         "add_files",
@@ -2108,8 +2121,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          touches an enrolled finger (finger_id, default 1), nomatch one that isn't (default 99); enroll (#2473) drives \
          Settings' enroll flow until `dumpsys fingerprint` counts one more: it confirms the screen lock with pin (required: \
          set one with screen_lock first; never logged or echoed), taps through the intro and consent, and touches the sensor \
-         with finger_id (default 1); screens are matched in English; up to timeout_s (180); returns {enrolled, finger_id, \
-         enrolled_before, enrolled_count, touches, taps, pin_entries}; clearing the screen lock removes the fingers. unenroll \
+         with finger_id (default 1); screens are matched in English (an unknown screen names the app in front, and asks for English only on a \
+         device in another language); read through simee's UI server while observe holds UiAutomation (#2114); up to timeout_s (180); returns {enrolled, finger_id, \
+         enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
+         counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
+         Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \
+         already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. Clearing the screen lock removes the fingers. unenroll \
          and face are iOS's",
     ),
     (
@@ -2131,7 +2148,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, \
          min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix \
          ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear \
-         (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), \
+         (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), \
          CoreSimulator (iOS). Stock: adb logcat, simctl",
     ),
     (
@@ -2408,8 +2425,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          next start does); automation: off never sets it, assert fails busy instead of reading. backend: native is the resident reader, which \
          auto runs first. Android's stock path (#2432) is uiautomator dump in the same frame shape (source: uiautomator, \
          path keys p0.1.2, the active window only, no heading, state description or keyboard; docs/observe.md \"The stock \
-         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); it answers busy while simee's reader holds UiAutomation \
-         (observe_stop releases it). iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
+         path\"), which auto reads when the reader can't start on the device (unsupported, not_built); while simee's reader holds UiAutomation \
+         it stops the reader for the dump and starts it again after (#2114), and a watch feed of this process resets to the restarted reader's frame instead of ending. iOS's stock answers unsupported and says what simctl lacks. An error starts with its code, busy (another UiAutomation client holds the connection, or another \
          simee process asserts the iOS device's automation mode), not_booted, not_built (the reader can't be built: \
          Android's dex, iOS's helper), unsupported or extract",
     ),
@@ -2474,7 +2491,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          center, long_click holds it 1 s, scroll_forward and scroll_backward swipe across it, set_text and clear_text tap \
          it, press Delete once per character it shows and type with input text (printable ASCII only); other actions \
          answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, \
-         and input only when the reader couldn't start on the device. append_text is iOS's",
+         and input only when the reader couldn't start on the device. Stock stops simee's reader for its dump and the input and starts it again after, \
+         as observe's stock path does (#2114). append_text is iOS's",
     ),
     (
         "global_action",
@@ -2587,7 +2605,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          App info is refused, so the method never kills a process the device needs. A press with no alert showing, or one that \
          names no button, is refused before anything is sent (and doesn't fall back to the other path, which would read the same \
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
-         dump` (about 2 s) and taps the node's bounds with `input tap`. Both report backend_used. iOS answers unsupported until \
+         dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS answers unsupported until \
          its alerts land (#2449)",
     ),
     (
@@ -3195,7 +3213,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. \
          iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no \
          duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through \
-         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
+         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it. Both answer {backend_used}",
     ),
     (
         "siri",
@@ -3250,7 +3268,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead",
+        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; \
+         iOS refuses them",
     ),
     (
         "fold",
@@ -5989,6 +6008,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         made["system_image_picked"] =
                             json!(format!("{image} (`system_image` was omitted: the newest installed image that fits)"));
                     }
+                    if device.is_none() && matches!(p.get("lcd"), None | Some(Value::Null)) {
+                        made["device_picked"] = json!(device_picked_note(
+                            made["device_type_id"].as_str().unwrap_or_default(),
+                            made["screen_width"].as_f64(),
+                            made["screen_height"].as_f64(),
+                        ));
+                    }
                     if let Some(tag) = created_by {
                         made["created_by"] = json!(tag);
                     }
@@ -6204,6 +6230,13 @@ fn put_parked(entry: &mut Value, state: Option<(bool, Option<u64>)>) {
     let (parked, since) = state.unwrap_or((false, None));
     entry["parked"] = Value::Bool(parked);
     entry["parked_since"] = since.map_or(Value::Null, |s| Value::String(crate::prefs::Date::from_unix(s as i64, 0).to_iso8601()));
+}
+
+/// What an Android `create` with neither `device` nor `lcd` made, so the default isn't silent
+/// (#4207).
+fn device_picked_note(device_type_id: &str, width: Option<f64>, height: Option<f64>) -> String {
+    let size = width.zip(height).map_or(String::new(), |(w, h)| format!(" {w:.0}x{h:.0}"));
+    format!("{device_type_id}{size} (`device` was omitted: pass `device` for a named hardware profile, or `lcd` for the screen)")
 }
 
 /// `boot_many` past admission: its backend's boot window, with `hook` asked before each device

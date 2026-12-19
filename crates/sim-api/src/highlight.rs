@@ -171,6 +171,8 @@ fn act(store: &Store, device: &str, p: &Value, now_ms: u64) -> Result<Value, Str
         return Err("`clear` removes the device's shapes: leave out `shapes`".to_owned());
     }
     let before = store.read(device, now_ms)?;
+    // What the shapes were set with, for a read to say; a set or an append reports this call's.
+    let mut shown_ttl = store.ttl_ms(device).filter(|_| !before.shapes.is_empty()).unwrap_or(DEFAULT_TTL_MS);
     let after = match new {
         // Nothing to change: read what shows.
         None if !clear => before,
@@ -183,17 +185,18 @@ fn act(store: &Store, device: &str, p: &Value, now_ms: u64) -> Result<Value, Str
             if all.len() > MAX_SHAPES {
                 return Err(format!("at most {MAX_SHAPES} shapes, not {}", all.len()));
             }
+            shown_ttl = ttl;
             Active { shapes: all, expires_at_ms: now_ms.saturating_add(ttl) }
         }
     };
     if p.get("shapes").is_some_and(|v| !v.is_null()) || clear {
-        store.write(device, &after)?;
+        store.write_with_ttl(device, &after, Some(shown_ttl))?;
     }
     Ok(json!({
         "device": device,
         "count": after.shapes.len(),
         "shapes": after.shapes,
-        "ttl_ms": ttl,
+        "ttl_ms": shown_ttl,
         "expires_in_ms": after.expires_in_ms(now_ms),
     }))
 }
@@ -238,6 +241,18 @@ mod tests {
         assert_eq!((read["count"].as_u64(), read["expires_in_ms"].as_u64()), (Some(2), Some(500)));
         assert_eq!(read["shapes"], set["shapes"]);
         assert_eq!(go(&st, json!({}), 3_000).expect("ended")["count"], 0, "at its ttl the shapes are gone");
+    }
+
+    #[test]
+    fn a_read_says_the_ttl_the_shapes_were_set_with() {
+        let st = temp("readttl");
+        assert_eq!(go(&st, json!({}), 0).expect("empty")["ttl_ms"], DEFAULT_TTL_MS, "nothing set: the default");
+        go(&st, json!({"shapes": [rect(1)], "ttl_ms": 60_000}), 1_000).expect("set");
+        let read = go(&st, json!({}), 2_000).expect("read");
+        assert_eq!((read["ttl_ms"].as_u64(), read["expires_in_ms"].as_u64()), (Some(60_000), Some(59_000)));
+        let again = go(&st, json!({"shapes": [rect(2)]}), 3_000).expect("default ttl");
+        assert_eq!(again["ttl_ms"], DEFAULT_TTL_MS, "a set without ttl_ms uses the default");
+        assert_eq!(go(&st, json!({}), 3_500).expect("read")["ttl_ms"], DEFAULT_TTL_MS);
     }
 
     #[test]

@@ -101,6 +101,23 @@ pub struct Board<'a> {
     /// The goldfish pipe's SSDT, with graphics.
     pub acpi_table: Option<&'a Path>,
     pub accel: Accel,
+    /// QEMU's data directory (`-L`: the BIOS and option ROMs), for a QEMU emu provisioned
+    /// ([`provisioned_data_dir`]); `None` leaves QEMU's own relocatable default.
+    pub data_dir: Option<&'a Path>,
+}
+
+/// `<prefix>/share/qemu` for a QEMU installed by `emu -provision` (`<sdk>/simee/qemu/<release>/bin/
+/// qemu-system-x86_64`): its firmware is passed with `-L` rather than left to QEMU's guess from its
+/// own path. `None` for any other QEMU, which keeps its own search path.
+pub fn provisioned_data_dir(qemu: &Path) -> Option<PathBuf> {
+    let prefix = qemu.parent().filter(|b| b.file_name().is_some_and(|n| n == "bin"))?.parent()?;
+    let mut up = prefix.ancestors().skip(1);
+    let (kind, owner) = (up.next()?, up.next()?);
+    if kind.file_name()? != "qemu" || owner.file_name()? != "simee" {
+        return None;
+    }
+    let data = prefix.join("share/qemu");
+    data.is_dir().then_some(data)
 }
 
 /// QEMU's command line (after the binary) for `board`.
@@ -113,6 +130,9 @@ pub fn qemu_args(b: &Board) -> Vec<String> {
         ["-nodefaults", "-no-user-config", "-display", "none", "-M", "pc,memory-backend=mem", "-accel", accel, "-cpu", cpu]
             .map(String::from)
             .to_vec();
+    if let Some(d) = b.data_dir {
+        a.extend(["-L".into(), d.display().to_string()]);
+    }
     a.extend(["-smp".into(), b.cpus.to_string(), "-m".into(), format!("{}M", b.ram_mb)]);
     // Shared, so emu maps the same pages (vhost-user's memory table, vfio-user's DMA).
     a.extend(["-object".into(), format!("memory-backend-memfd,id=mem,size={}M,share=on", b.ram_mb)]);
@@ -355,6 +375,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
         served.push(Served::Generic(name, id, queues, config));
     }
 
+    let data_dir = provisioned_data_dir(&cfg.qemu);
     // Shared by every QEMU this run starts (a TCG retry after KVM fails).
     let console = Arc::new(Mutex::new(cfg.console));
     let mut accel = cfg.accel;
@@ -371,6 +392,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
             served: &served,
             acpi_table: acpi_table.as_deref(),
             accel,
+            data_dir: data_dir.as_deref(),
         });
         if cfg.verbose {
             eprintln!("emu: {} {}", cfg.qemu.display(), args.join(" "));
@@ -754,6 +776,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            data_dir: None,
         });
         let line = joined(&args);
         // Stock's slots: system 3, cache 4, userdata 5, metadata 6, vendor 7, rng 8.
@@ -775,6 +798,47 @@ mod tests {
     }
 
     #[test]
+    fn a_provisioned_qemu_gets_its_firmware_directory_with_dash_l() {
+        let disks = disks();
+        let board = |data_dir| Board {
+            cpus: 2,
+            ram_mb: 1024,
+            kernel: Path::new("/k"),
+            initrd: Path::new("/r/initrd"),
+            cmdline: "",
+            disks: &disks,
+            disk_fsync: false,
+            dir: Path::new("/r"),
+            served: &[],
+            acpi_table: None,
+            accel: Accel::Tcg,
+            data_dir,
+        };
+        let with = joined(&qemu_args(&board(Some(Path::new("/sdk/simee/qemu/t/share/qemu")))));
+        assert!(with.contains("-L /sdk/simee/qemu/t/share/qemu "), "{with}");
+        assert!(!joined(&qemu_args(&board(None))).contains("-L "), "any other QEMU keeps its own search path");
+    }
+
+    #[test]
+    fn only_a_qemu_under_the_sdks_simee_qemu_directory_is_provisioned() {
+        let tmp = std::env::temp_dir().join(format!("emu-prov-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let prefix = tmp.join("sdk/simee/qemu/simee-2026.12.19");
+        std::fs::create_dir_all(prefix.join("bin")).expect("bin");
+        let bin = prefix.join("bin/qemu-system-x86_64");
+        assert_eq!(provisioned_data_dir(&bin), None, "no share/qemu yet");
+        std::fs::create_dir_all(prefix.join("share/qemu")).expect("share");
+        assert_eq!(provisioned_data_dir(&bin), Some(prefix.join("share/qemu")));
+        // The same layout anywhere else (a source build's prefix, a distro's /usr) is left alone.
+        let other = tmp.join("elsewhere/qemu-x/bin");
+        std::fs::create_dir_all(&other).expect("other");
+        std::fs::create_dir_all(tmp.join("elsewhere/qemu-x/share/qemu")).expect("other share");
+        assert_eq!(provisioned_data_dir(&other.join("qemu-system-x86_64")), None);
+        assert_eq!(provisioned_data_dir(Path::new("/usr/bin/qemu-system-x86_64")), None);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn served_devices_attach_through_their_sockets() {
         let disks = disks();
         let served = [Served::Vsock, Served::Generic("gpu".into(), 16, 2, 24), Served::Vfio("goldfish-pipe".into(), Some(PIPE_SLOT))];
@@ -790,6 +854,7 @@ mod tests {
             served: &served,
             acpi_table: Some(Path::new("/r/goldfish-pipe.aml")),
             accel: Accel::Kvm,
+            data_dir: None,
         }));
         assert!(line.contains("-chardev socket,id=vsock,path=/r/vsock.sock -device vhost-user-vsock-pci,chardev=vsock"));
         assert!(line.contains(
