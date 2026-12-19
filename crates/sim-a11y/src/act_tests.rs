@@ -142,8 +142,12 @@ fn window(id: i64, layer: i64, b: [i32; 4], root: Value) -> Value {
 }
 
 fn frame(windows: Vec<Value>) -> ObserveFrame {
+    frame_on("android", windows)
+}
+
+fn frame_on(platform: &str, windows: Vec<Value>) -> ObserveFrame {
     ObserveFrame::from_value(&json!({
-        "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
+        "wire": 1, "frame": "observe", "platform": platform, "device": "d", "epoch": "e", "seq": 1, "captured_ns": 0,
         "device_uptime_ms": 0, "source": "uiautomation", "read_ms": 0, "displays": [], "focus": null, "windows": windows
     }))
     .expect("frame")
@@ -179,6 +183,32 @@ fn hit_test_finds_the_deepest_visible_node_in_the_top_window() {
     assert_eq!(at(10, 160), Some((2, "kb".into())), "the higher layer is on top");
     assert_eq!(at(500, 10), None);
     assert_eq!(hit_test(&f, 1, 10, 10), None, "another display");
+}
+
+#[test]
+fn hit_test_finds_an_ios_secure_field_whose_only_flag_is_password() {
+    // #4508: an iOS reader sends `flags: ["password"]` for a secure field and no `visible_to_user`.
+    let secure = |flags: &[&str]| {
+        window(1, 1, [0, 0, 100, 200], node("root", [0, 0, 100, 200], &[], json!([node("pw", [10, 10, 80, 30], flags, json!([]))])))
+    };
+    let ios = frame_on("ios", vec![secure(&["password"])]);
+    assert_eq!(hit_test(&ios, 0, 20, 20).map(|(_, n)| n.key.clone()), Some("pw".into()), "the field, not what is under it");
+    assert_eq!(hit_test(&ios, 0, 20, 100).map(|(_, n)| n.key.clone()), Some("root".into()));
+    // Neighbouring behaviour: Android's reader lists `visible_to_user`, and a node without it is passed over.
+    let android = frame_on(
+        "android",
+        vec![window(
+            1,
+            1,
+            [0, 0, 100, 200],
+            node("root", [0, 0, 100, 200], &["visible_to_user"], json!([node("pw", [10, 10, 80, 30], &["password"], json!([]))])),
+        )],
+    );
+    assert_eq!(
+        hit_test(&android, 0, 20, 20).map(|(_, n)| n.key.clone()),
+        Some("root".into()),
+        "a flagged node without visible_to_user is hidden"
+    );
 }
 
 #[test]

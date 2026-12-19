@@ -14,8 +14,8 @@
 //! [`Query::from_json`] reads it back.
 
 use serde_json::{Map, Value, json};
-use sim_a11y::Bounds;
 use sim_a11y::wire::{Node, ObserveFrame};
+use sim_a11y::{Bounds, ClipScope, ios_owner};
 
 mod resolve;
 pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, resolve, resolve_all};
@@ -55,32 +55,56 @@ struct Flat<'a> {
     /// One past the last descendant: the subtree is `i + 1..end`.
     end: usize,
     on_screen: bool,
+    /// iOS: the flat index of the switch, checkbox, radio or slider this node is the label of
+    /// ([`sim_a11y::ios_owner`], #4452).
+    labels: Option<usize>,
     /// The window's place in the frame, topmost first (windows with no root don't count).
     window: usize,
 }
 
 fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
-    fn walk<'a>(node: &'a Node, parent: Option<usize>, screen: Option<Bounds>, window: usize, ios: bool, out: &mut Vec<Flat<'a>>) {
+    fn walk<'a>(
+        node: &'a Node,
+        parent: Option<usize>,
+        screen: Option<Bounds>,
+        scope: ClipScope,
+        window: usize,
+        ios: bool,
+        out: &mut Vec<Flat<'a>>,
+    ) {
         let at = out.len();
-        out.push(Flat { node, parent, end: at + 1, on_screen: on_screen(node, screen, ios), window });
+        // iOS: a row scrolled out of the list that holds it is drawn off screen (#4508).
+        let scope = scope.enter(&node.native);
+        let shown = on_screen(node, screen, ios) && !(ios && scope.hides(node.bounds));
+        out.push(Flat { node, parent, end: at + 1, on_screen: shown, labels: None, window });
+        let inner = scope.within(node.role, node.bounds);
         for child in &node.children {
-            walk(child, Some(at), screen, window, ios, out);
+            walk(child, Some(at), screen, inner, window, ios, out);
         }
         out[at].end = out.len();
     }
     let mut out = Vec::new();
+    let ios = frame.platform == "ios";
     for (rank, window) in frame.windows.iter().filter(|w| w.root.is_some()).enumerate() {
         let Some(root) = &window.root else { continue };
         let screen =
             frame.displays.iter().find(|d| d.id == window.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
-        walk(root, None, screen, rank, frame.platform == "ios", &mut out);
+        let base = out.len();
+        walk(root, None, screen, ClipScope::default(), rank, ios, &mut out);
+        if ios {
+            // Pre-order, as the walk is: a node's number in the tree is its flat index less `base`.
+            for (text, control) in ios_owner::labelled_controls(root).into_iter().enumerate() {
+                out[base + text].labels = control.map(|c| base + c);
+            }
+        }
     }
     out
 }
 
 /// Whether a person can see the node: a box with area that meets the display, and, on Android,
 /// the reader's `visible_to_user` flag when it gives flags. An iOS node's `flags` are not that
-/// reader's: a secure field carries `password` alone (#4494) and is as visible as any other.
+/// reader's: a secure field carries `password` alone (#4494) and is as visible as any other. The
+/// caller clips an iOS node by the scroll views that hold it ([`flatten`]).
 fn on_screen(node: &Node, screen: Option<Bounds>, ios: bool) -> bool {
     let Some(b) = node.bounds.filter(|b| b.width > 0 && b.height > 0) else { return false };
     if let Some(s) = screen {

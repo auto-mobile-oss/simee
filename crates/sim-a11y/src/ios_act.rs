@@ -107,6 +107,9 @@ pub struct IosAct {
     pub plan: Plan,
     /// What the node must still show ([`super::act::EXPECT_FIELDS`]), as Android's `act` takes it.
     pub expect: Option<Map<String, Value>>,
+    /// `args.exact` on a press: act on the named node itself, not the control that owns it
+    /// ([`IosAct::promotes`]).
+    pub exact: bool,
 }
 
 impl IosAct {
@@ -140,11 +143,11 @@ impl IosAct {
         } else {
             match action {
                 "long_click" => {
-                    takes(&[])?;
+                    takes(&["exact"])?;
                     Plan::Hold(HOLD_MS)
                 }
                 "press_and_hold" => {
-                    takes(&["duration_ms"])?;
+                    takes(&["duration_ms", "exact"])?;
                     let ms = match args.get("duration_ms") {
                         None | Some(Value::Null) => HOLD_MS,
                         Some(v) => v
@@ -175,7 +178,7 @@ impl IosAct {
                 }
                 _ => match ACTIONS.iter().find(|(n, _)| *n == action) {
                     Some((_, Some(n))) => {
-                        takes(&[])?;
+                        takes(if *n == ax::ACTIVATE { &["exact"] } else { &[] })?;
                         Plan::Ax(*n)
                     }
                     _ => {
@@ -187,7 +190,19 @@ impl IosAct {
                 },
             }
         };
-        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect })
+        let exact = match args.get("exact") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(format!("`{action}`'s `args.exact` must be true or false")),
+        };
+        Ok(IosAct { window, key: key.to_owned(), action: action.to_owned(), plan, expect, exact })
+    }
+
+    /// Whether the action goes to the control that owns the named node when it isn't one itself
+    /// ([`super::ios_owner`], #4452): a `click` and a press held, as a tap or a long press on a
+    /// label reaches its control, unless `args.exact` asks for the node itself.
+    pub fn promotes(&self) -> bool {
+        !self.exact && matches!(self.plan, Plan::Hold(_) | Plan::Ax(ax::ACTIVATE))
     }
 
     /// Whether `node` still shows what `expect` names; the first field that differs when not.

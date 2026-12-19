@@ -171,6 +171,28 @@ fn every_key_a_frame_sends_locates_its_node_with_its_ax_identity() {
     }
 }
 
+#[test]
+fn key_of_gives_the_key_a_frame_sends_for_each_node_and_locate_finds_it_again() {
+    // #4452: `act` names the control a press went to by the key a frame sends for it.
+    for capture in [KEYBOARD, ALERT] {
+        let o = observe(capture);
+        let v = frame(&o, 1);
+        let mut checked = 0;
+        for w in v["windows"].as_array().expect("windows") {
+            let id = w["id"].as_i64().expect("id");
+            for n in nodes(&w["root"]) {
+                let key = n["key"].as_str().expect("key");
+                let (window, found) = locate(&o, id, key).expect("located");
+                assert_eq!(key_of(&window.root, found).as_deref(), Some(key), "{key} in {id}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "{checked}");
+        let stranger = A11yNode::new(crate::Role::Group);
+        assert_eq!(key_of(&o.windows[0].root, &stranger), None, "a node of no tree has no key");
+    }
+}
+
 /// An observation as the helper answered it with one process failing (`ios_ax_tests.rs`'s capture
 /// shape): an app whose accessibility server isn't loaded, beside SpringBoard.
 fn with_failed_app() -> Observation {

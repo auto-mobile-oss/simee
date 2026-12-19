@@ -64,6 +64,25 @@ fn a_long_press_is_held_input_not_a_helper_request() {
 }
 
 #[test]
+fn a_click_and_a_press_held_go_to_the_control_unless_exact() {
+    // #4452: the presses that a tap or a long press on a label would be.
+    for action in ["click", "long_click", "press_and_hold"] {
+        assert!(parse(action, Value::Null).expect(action).promotes(), "{action}");
+        let exact = parse(action, json!({"exact": true})).expect(action);
+        assert!(exact.exact && !exact.promotes(), "{action}");
+        assert!(parse(action, json!({"exact": false})).expect(action).promotes(), "{action}");
+        assert!(parse(action, json!({"exact": "yes"})).expect_err(action).contains("`args.exact` must be true or false"), "{action}");
+    }
+    // Neighbouring behaviour: every other action acts on the node it names, and takes no `exact`.
+    for action in ["focus", "increment", "show_on_screen", "scroll_forward", "dismiss", "custom:Edit", "activate_link"] {
+        assert!(!parse(action, Value::Null).expect(action).promotes(), "{action}");
+    }
+    for action in ["focus", "increment", "show_on_screen"] {
+        assert!(parse(action, json!({"exact": true})).expect_err(action).contains("takes no argument `exact`"), "{action}");
+    }
+}
+
+#[test]
 fn arguments_and_names_are_checked_before_anything_is_sent() {
     let e = parse("click", json!({"text": "x"})).expect_err("refused");
     assert!(e.contains("takes no argument `text`"), "{e}");
