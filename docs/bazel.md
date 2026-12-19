@@ -158,10 +158,13 @@ scripts/ondevice-bazel-pin.py                        # after a dependency change
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
-It needs an Android SDK with platform 37.1 and build-tools 37.0.0 (`ANDROID_HOME`). Bazel brings
-its own JDK 21, Kotlin and Maven artifacts. `--config=android` picks platform 37.1, Gradle's
-compileSdk; it is a config, not a default, because the flag names a target of the SDK's repository,
-which has none on a machine with no Android SDK.
+It needs no Android SDK installed: `@androidsdk` downloads platform 37.1 and build-tools 37.0.0
+from Google, each checked against a pinned sha256 (`bazel/android/sdk.bzl`, #4430), on macOS and
+Linux. `ANDROID_HOME` is not read, so every machine, and a remote executor, runs the same actions on
+the same SDK. Bazel also brings its own JDK 21, Kotlin and Maven artifacts. `--config=android`
+turns the SDK on and picks platform 37.1, Gradle's compileSdk; without it `@androidsdk` is empty,
+so a build of the Rust targets doesn't download it. To bump a package, change its url and sha256 in
+`bazel/android/sdk.bzl` (its docstring says where they come from).
 
 - **Rules.** `ondevice/android/android.MODULE.bazel`, which the root `MODULE.bazel` includes:
   rules_android 0.8.3, rules_jvm_external 7.3, rules_robolectric 4.18.1 and rules_kotlin 2.5.0
@@ -204,7 +207,7 @@ which has none on a machine with no Android SDK.
   friend paths into two modules, as control-proxy's tests do under Gradle.
 - **CI.** The job restores Bazel's repository cache, then builds and tests with `--config=cache`:
   grotz caches every action, so a pull request recompiles and retests only the modules its change
-  reaches. The actions run on the runner, which has the Android SDK; grotz's build machine doesn't. A
-  warm run is about 5,600 cache lookups, so the job runs with `--jobs=64`: the lookups wait on the
-  network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
+  reaches. The actions run on the runner; now that the SDK is an input like any other, running them
+  on grotz is an experiment to measure (#4431). A warm run is about 5,600 cache lookups, so the
+  job runs with `--jobs=64`: the lookups wait on the network, not the runner's 4 cores. The job first frees disk (.NET, Haskell, CodeQL): without
   that the runner ran out of space.

@@ -506,8 +506,31 @@ impl Adb {
         Ok(apps)
     }
 
-    /// The entries of a directory.
+    /// The data dirs this host can read now, `data/user/0/<package>` for each, as locations with
+    /// the access that reaches them: what `ls` and `du` with no path work over (a release app
+    /// without root is left out, as `containers` leaves its size unknown).
+    fn reachable_data_dirs(&self, allow: Allow) -> Result<Vec<(Location, Access)>, String> {
+        let mut root = None;
+        let mut dirs = Vec::new();
+        for app in self.containers(false, allow)? {
+            let Some(loc) = app.data.as_deref().and_then(|d| locate(d).ok()) else { continue };
+            if let Ok(access) = self.access_with(&loc, &mut root, allow) {
+                dirs.push((loc, access));
+            }
+        }
+        Ok(dirs)
+    }
+
+    /// The entries of a directory; with an empty `path`, the app data dirs that can be read
+    /// (named as `containers` names them, each with its size).
     pub fn ls(&self, path: &str, allow: Allow) -> Result<Vec<Entry>, String> {
+        if path.is_empty() {
+            let dirs = self.reachable_data_dirs(allow)?;
+            return Ok(dirs
+                .iter()
+                .map(|(loc, access)| Entry { name: loc.given.clone(), dir: true, bytes: self.du_at(access, loc).unwrap_or(0) })
+                .collect());
+        }
         let loc = locate(path)?;
         let access = self.access(&loc, allow)?;
         let p = shell_quote(&loc.path);
@@ -712,8 +735,12 @@ impl Adb {
     }
 
     /// The bytes of a file, or of the files in a tree (symlinks not followed); 0 for nothing
-    /// there, as iOS's.
+    /// there, as iOS's. With an empty `path`, the sum over the app data dirs that can be read.
     pub fn du(&self, path: &str, allow: Allow) -> Result<u64, String> {
+        if path.is_empty() {
+            let dirs = self.reachable_data_dirs(allow)?;
+            return Ok(dirs.iter().filter_map(|(loc, access)| self.du_at(access, loc).ok()).sum());
+        }
         let loc = locate(path)?;
         let access = self.access(&loc, allow)?;
         self.du_at(&access, &loc)

@@ -435,7 +435,7 @@ fn defaults_read_and_write_work_as_before_with_a_deprecation_warning() {
         (
             "defaults_write",
             "device, domain, key, value, type?, set?",
-            "Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool)"
+            "Deprecated, removed next release: for an app's own defaults use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`); it writes inside that app's container, so it doesn't reach the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this does. Write a preference (type: string|int|float|bool)"
         )
     );
     for (m, new) in [("defaults_read", "prefs_read"), ("defaults_write", "prefs_write")] {
@@ -445,6 +445,8 @@ fn defaults_read_and_write_work_as_before_with_a_deprecation_warning() {
     // The pointer says how the arguments map: `prefs_write` names the domain as `store`, not `domain`.
     let pointer = crate::deprecation("defaults_write").expect("deprecated");
     assert!(pointer.contains("`store`") && pointer.contains("`domain`") && pointer.contains("`type`"), "{pointer}");
+    // `prefs_write` writes in one app's container, so the pointer says it isn't the device-wide domains' replacement.
+    assert!(pointer.contains("app's own") && pointer.contains("device-wide") && pointer.contains("NSGlobalDomain"), "{pointer}");
     assert_eq!(crate::deprecation("prefs_read"), None);
     // The wire reply carries it beside the result, and only for these methods.
     let mut out = Vec::new();

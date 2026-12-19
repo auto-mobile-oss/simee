@@ -10829,7 +10829,7 @@
     },
     {
       "deprecated": null,
-      "description": "List a directory under the device data dir (Android: in an app's container)",
+      "description": "List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read)",
       "input_schema": {
         "properties": {
           "device": {
@@ -11000,7 +11000,7 @@
     },
     {
       "deprecated": null,
-      "description": "Size in bytes (Android: of a path in an app's container)",
+      "description": "Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read)",
       "input_schema": {
         "properties": {
           "device": {
@@ -11119,8 +11119,8 @@
       ]
     },
     {
-      "deprecated": "`defaults_write` is deprecated and will be removed in the next release: use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required)",
-      "description": "Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool)",
+      "deprecated": "`defaults_write` is deprecated and will be removed in the next release: for an app's own defaults use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required); `prefs_write` writes inside that app's container, not the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this method writes",
+      "description": "Deprecated, removed next release: for an app's own defaults use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`); it writes inside that app's container, so it doesn't reach the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this does. Write a preference (type: string|int|float|bool)",
       "input_schema": {
         "properties": {
           "device": {

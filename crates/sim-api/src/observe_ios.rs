@@ -275,6 +275,7 @@ fn ios_error(e: Error) -> String {
 /// The helper built for `device`'s simulator SDK (cached by its source): `not_built` when it can't
 /// be, `unsupported` on a runtime it isn't built for.
 fn program(device: &Device) -> Result<PathBuf, String> {
+    crate::observe::check_ios_reader_runtime(&device.info().runtime_id)?;
     let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
     let built = || {
         let dir = sim_netshape::cache_dir();
