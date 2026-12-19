@@ -70,7 +70,7 @@ await Promise.all([
   }),
   formats[0],
   formats[1],
-  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 7). Not for merge.
+  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 8). Not for merge.
   lint({ when: rust }),
   // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
   // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
