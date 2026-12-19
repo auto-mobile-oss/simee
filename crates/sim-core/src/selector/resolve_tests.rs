@@ -121,20 +121,57 @@ fn an_android_input_named_only_by_its_hint_is_found_when_no_text_matches() {
 }
 
 #[test]
-fn a_hint_names_only_an_android_input_field() {
-    // A button's hint is not a placeholder, and iOS's hint is its accessibility help text.
+fn a_hint_names_only_an_input_field() {
+    // A button's hint is not a placeholder.
     let mut f = android(vec![button(json!({}), 0), button(json!({"flags": ["editable", "enabled", "visible_to_user"]}), 50)]);
     let root = f.windows[0].root.as_mut().expect("root");
     root.children[0].hint = Some("Double tap to open".into());
     root.children[1].hint = Some("Double tap to edit".into());
     assert_eq!(find(&f, json!({"text": "double tap to open"}), Intent::Inspect).expect_err("a button"), Error::NotFound);
     assert!(find(&f, json!({"text": "double tap to edit"}), Intent::Inspect).is_ok());
-    // A text-field role on Android counts as an input, an iOS one doesn't.
+    // A text-field role counts as an input.
     f.windows[0].root.as_mut().expect("root").children[0].role = sim_a11y::Role::TextField;
     assert!(find(&f, json!({"text": "double tap to open"}), Intent::Inspect).is_ok());
+}
+
+#[test]
+fn an_ios_text_field_is_found_by_its_placeholder_and_a_button_by_nothing_but_its_label() {
+    // #4494: iOS sends a text field's placeholder as its hint, and `""` for an empty label or value.
+    let mut f = android(vec![button(json!({}), 0), button(json!({}), 50)]);
     f.platform = "ios".into();
-    assert_eq!(find(&f, json!({"text": "double tap to open"}), Intent::Inspect).expect_err("ios help text"), Error::NotFound);
-    assert_eq!(find(&f, json!({"text": "double tap to edit"}), Intent::Inspect).expect_err("ios help text"), Error::NotFound);
+    let root = f.windows[0].root.as_mut().expect("root");
+    for n in &mut root.children {
+        n.native.clear();
+        n.value = Some(String::new());
+        n.label = Some(String::new());
+    }
+    root.children[0].role = sim_a11y::Role::TextField;
+    root.children[0].hint = Some("Search".into());
+    root.children[1].role = sim_a11y::Role::Button;
+    root.children[1].hint = Some("Double tap to open".into());
+    let r = find(&f, json!({"text": "search"}), Intent::Inspect).expect("the placeholder");
+    assert_eq!(r.node.role, sim_a11y::Role::TextField);
+    assert_eq!(find(&f, json!({"text": "double tap to open"}), Intent::Inspect).expect_err("not an input"), Error::NotFound);
+    // An empty string is no name, to the default lookup and to `exact`'s.
+    assert!(matches!(find(&f, json!({"text": " "}), Intent::Inspect), Err(Error::Invalid(_))));
+    let legacy = query(json!({"text": ""})).legacy().expect("legacy");
+    assert_eq!(resolve(&f, &legacy, Intent::Inspect).expect_err("empty"), Error::NotFound);
+}
+
+#[test]
+fn a_secure_field_is_named_by_its_label_and_never_by_its_bullets() {
+    // #4494: an iOS secure field's value is bullets and it carries the `password` flag; its label is
+    // its name. Android's reader masks a password's text the same way.
+    let mut f = android(vec![button(json!({"flags": ["password", "enabled", "visible_to_user"], "text": "••••"}), 0)]);
+    f.platform = "ios".into();
+    let n = &mut f.windows[0].root.as_mut().expect("root").children[0];
+    n.role = sim_a11y::Role::TextField;
+    n.label = Some("Password".into());
+    n.value = Some("••••".into());
+    assert!(find(&f, json!({"text": "password"}), Intent::Inspect).is_ok());
+    assert!(find(&f, json!({"text": "••••"}), Intent::Inspect).is_err());
+    let legacy = query(json!({"text": "Password"})).legacy().expect("legacy");
+    assert!(resolve(&f, &legacy, Intent::Inspect).is_ok());
 }
 
 #[test]
@@ -559,4 +596,27 @@ fn the_status_bar_battery_is_not_what_a_text_selector_names() {
     let r = find(&none, json!({"text": label}), Intent::Inspect).expect("found");
     assert_eq!((r.mode, r.node.native["desc"].as_str()), (Mode::Exact, Some(label)));
     assert!(find(&none, json!({"text": "Battery", "match": "contains"}), Intent::Inspect).is_ok());
+}
+
+#[test]
+fn an_ios_secure_field_is_found_by_id_by_label_and_tapped() {
+    // #4494: an iOS secure field has `password` as its only flag, and bullets for a value.
+    let mut f = android(vec![button(json!({"flags": ["password"]}), 0), button(json!({}), 50)]);
+    f.platform = "ios".into();
+    let root = f.windows[0].root.as_mut().expect("root");
+    root.children[1].native.clear();
+    let field = &mut root.children[0];
+    field.role = sim_a11y::Role::TextField;
+    field.identifier = Some("login.password".into());
+    field.label = Some("Password".into());
+    field.value = Some("\u{2022}\u{2022}\u{2022}".into());
+    field.actions = vec!["click".into()];
+    for q in [json!({"elementId": "login.password"}), json!({"text": "password"}), json!({"testTag": "login.password"})] {
+        let r = find(&f, q.clone(), Intent::Tap).unwrap_or_else(|e| panic!("{q}: {e}"));
+        assert_eq!(r.node.identifier.as_deref(), Some("login.password"), "{q}");
+        assert_eq!(r.tap_point(&f), Ok((50, 20)), "{q}");
+    }
+    // The bullets are not a name, and `exact` finds it by id as before.
+    assert!(find(&f, json!({"text": "\u{2022}\u{2022}\u{2022}"}), Intent::Tap).is_err());
+    assert!(resolve(&f, &query(json!({"elementId": "login.password"})).legacy().expect("legacy"), Intent::Tap).is_ok());
 }

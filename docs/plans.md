@@ -44,7 +44,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   `Wi-Fi` finds `Wi‑Fi`), runs of whitespace are one space, and case is ignored. The exact tier goes
   first: if any node's text equals the query, only those nodes match; otherwise the nodes whose text
   contains it do (SystemUI's status bar clock, battery and signal are skipped there, as they are
-  chrome). With nothing matching, an Android input field's hint (placeholder) is tried the same way.
+  chrome). With nothing matching, an input field's hint (placeholder) is tried the same way.
   `contentDescription` reads the content description (on iOS, the label).
 - **Keys that change the comparison**, beside the selector or inside it: `exactText: true` (equal
   text only, no contains), `match: exact|contains|regex`, `caseSensitive: true`. `match: regex` is
@@ -77,8 +77,8 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   which tighten the new comparison and leave the rest of it on.
 - **`textAny`** tries its texts in order, each with its own exact-then-contains tiers, and the first
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
-- **A hint** (a placeholder) names a field only on Android, and only an input field's: iOS's hint is
-  help text that isn't on the screen.
+- **A hint** (a placeholder) names an input field when no text matches: an Android `editable` node or
+  text field, an iOS text field. No other node's hint counts.
 - Not done: scrolling until an element shows (`lookFor`, #4461); `resolve_all` in
   `sim_core::selector` is where it starts.
 

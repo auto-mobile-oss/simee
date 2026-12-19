@@ -9,8 +9,9 @@
 //!   whitespace are normalized, and case is ignored. The exact tier goes first: when any node's
 //!   field equals the query, only those nodes match; otherwise the nodes whose field contains it
 //!   do, except SystemUI's status bar. `match` (`exact`, `contains`, `regex`) and `exactText`
-//!   name a tier and skip the fallback. With no match at all, the hint of an Android input field
-//!   (its placeholder) is tried the same way. `textAny` tries its texts in order, and the first
+//!   name a tier and skip the fallback. With no match at all, the hint of an input field
+//!   (its placeholder: an Android `editable` node or text-field role, an iOS text field) is tried
+//!   the same way. `textAny` tries its texts in order, and the first
 //!   one that matches anything decides, as AutoMobile's `tapOn` does.
 //! - **Ids** (`elementId`, `id`, `resourceId`) match the full resource id or identifier; with no
 //!   such node, the short name after `:id/`. `testTag` and `className` match exactly.
@@ -364,9 +365,10 @@ fn text_fields<'a>(node: &'a Node, ios: bool, description_only: bool) -> Vec<&'a
             add(node.label.as_deref());
         }
     } else {
-        // A password's text, and its value, are masked by the reader.
+        // A password's text and value are bullets the reader masked; its label (`Password`, an
+        // iOS secure field's name, #4494) is what names it.
+        add(node.label.as_deref());
         if !password(node) {
-            add(node.label.as_deref());
             add(node.value.as_deref());
             add(native_str(node, "text"));
         }
@@ -477,8 +479,8 @@ fn by_id(flat: &[Flat<'_>], pool: &[usize], want: &str, m: Matching) -> Result<(
     }
 }
 
-/// An Android input field: the only node whose hint (placeholder) names it. An iOS node's hint is
-/// its accessibility help text, which isn't what a person reads on the screen.
+/// An input field: the only kind of node whose hint (its placeholder) names it. Android marks one
+/// `editable`; both platforms give a text field's role.
 fn editable(node: &Node) -> bool {
     node.role == Role::TextField || node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == "editable"))
 }
@@ -532,14 +534,9 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
     }
     if let Some((queries, description_only)) = q.text_clause() {
         let fields = move |n: &Node| text_fields(n, ios, description_only).into_iter().map(str::to_owned).collect::<Vec<_>>();
-        // An Android input named only by its placeholder.
+        // An input field named only by its placeholder.
         let hints = move |n: &Node| {
-            Some(n)
-                .filter(|n| !ios && editable(n))
-                .and_then(|n| non_empty(n.hint.as_deref()))
-                .map(str::to_owned)
-                .into_iter()
-                .collect::<Vec<_>>()
+            Some(n).filter(|n| editable(n)).and_then(|n| non_empty(n.hint.as_deref())).map(str::to_owned).into_iter().collect::<Vec<_>>()
         };
         // Each text is a lookup of its own, in order: the first that finds anything decides.
         let mut found = Vec::new();
@@ -656,7 +653,8 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box
 /// that has area, every key of the selector holding as an exact, case-sensitive equality.
 fn legacy_hits(flat: &[Flat<'_>], q: &Query) -> Vec<usize> {
-    let same = |have: &[Option<&str>], want: &str| have.iter().flatten().any(|h| *h == want);
+    // An empty field (iOS sends `""` for one, #4494) is no name.
+    let same = |have: &[Option<&str>], want: &str| !want.is_empty() && have.iter().flatten().any(|h| *h == want);
     (0..flat.len())
         .filter(|&i| {
             let n = flat[i].node;
@@ -667,7 +665,7 @@ fn legacy_hits(flat: &[Flat<'_>], q: &Query) -> Vec<usize> {
                     [n.identifier.as_deref(), native_str_raw(n, "resource-id")]
                         .iter()
                         .flatten()
-                        .any(|h| h == w || h.rsplit_once(":id/").is_some_and(|(_, tail)| tail == w))
+                        .any(|h| !w.is_empty() && (h == w || h.rsplit_once(":id/").is_some_and(|(_, tail)| tail == w)))
                 })
                 && q.content_description.as_ref().is_none_or(|w| same(&[native_str_raw(n, "desc"), n.label.as_deref()], w))
                 && q.test_tag.as_ref().is_none_or(|w| same(&[n.identifier.as_deref()], w))

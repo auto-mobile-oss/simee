@@ -8,7 +8,7 @@
 //! scrolled out of view doesn't make a text ambiguous. A selector `for_node` gives selects its
 //! node and no other under those rules, and a tap on it reaches that node's clickable owner. A
 //! `text` selector matches a node's text, content description, label or value, or, with nothing
-//! else matching, the hint of an Android input field, as `tapOn`'s does.
+//! else matching, the hint of an input field, as `tapOn`'s does.
 //!
 //! Pure, no I/O. [`Selector::to_json`] is the object a plan step's `tapOn` takes, and
 //! [`Query::from_json`] reads it back.
@@ -60,11 +60,11 @@ struct Flat<'a> {
 }
 
 fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
-    fn walk<'a>(node: &'a Node, parent: Option<usize>, screen: Option<Bounds>, window: usize, out: &mut Vec<Flat<'a>>) {
+    fn walk<'a>(node: &'a Node, parent: Option<usize>, screen: Option<Bounds>, window: usize, ios: bool, out: &mut Vec<Flat<'a>>) {
         let at = out.len();
-        out.push(Flat { node, parent, end: at + 1, on_screen: on_screen(node, screen), window });
+        out.push(Flat { node, parent, end: at + 1, on_screen: on_screen(node, screen, ios), window });
         for child in &node.children {
-            walk(child, Some(at), screen, window, out);
+            walk(child, Some(at), screen, window, ios, out);
         }
         out[at].end = out.len();
     }
@@ -73,14 +73,15 @@ fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
         let Some(root) = &window.root else { continue };
         let screen =
             frame.displays.iter().find(|d| d.id == window.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
-        walk(root, None, screen, rank, &mut out);
+        walk(root, None, screen, rank, frame.platform == "ios", &mut out);
     }
     out
 }
 
 /// Whether a person can see the node: a box with area that meets the display, and, on Android,
-/// the reader's `visible_to_user` flag when it gives flags.
-fn on_screen(node: &Node, screen: Option<Bounds>) -> bool {
+/// the reader's `visible_to_user` flag when it gives flags. An iOS node's `flags` are not that
+/// reader's: a secure field carries `password` alone (#4494) and is as visible as any other.
+fn on_screen(node: &Node, screen: Option<Bounds>, ios: bool) -> bool {
     let Some(b) = node.bounds.filter(|b| b.width > 0 && b.height > 0) else { return false };
     if let Some(s) = screen {
         let inside = b.x < s.x + s.width && b.y < s.y + s.height && b.x + b.width > s.x && b.y + b.height > s.y;
@@ -88,7 +89,7 @@ fn on_screen(node: &Node, screen: Option<Bounds>) -> bool {
             return false;
         }
     }
-    node.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|v| v == "visible_to_user"))
+    ios || node.native.get("flags").and_then(Value::as_array).is_none_or(|f| f.iter().any(|v| v == "visible_to_user"))
 }
 
 fn non_empty(s: Option<&str>) -> Option<&str> {
