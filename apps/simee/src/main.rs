@@ -5601,7 +5601,10 @@ fn no_thumbnail(r: &Value) -> String {
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
-    let scale = r["scale"].as_f64().map_or_else(|| "scale unknown".to_owned(), |k| format!("{k:?} px/pt"));
+    let scale = r["scale"].as_f64().map_or_else(
+        || "scale unknown".to_owned(),
+        |k| format!("{k:?} px/{}", if r["platform"].as_str() == Some("android") { "dp" } else { "pt" }),
+    );
     let mut lines = vec![format!(
         "{} ({}), {}x{} turned {}°, {scale}",
         r["source"].as_str().unwrap_or("?"),
@@ -5611,8 +5614,10 @@ fn safe_area_lines(r: &Value) -> Vec<String> {
         r["rotation"],
     )];
     lines.push(format!("insets px: {}", side(&r["insets"])));
-    if r["insets_pt"].is_object() {
-        lines.push(format!("insets pt: {}", side(&r["insets_pt"])));
+    for (key, unit) in [("insets_pt", "pt"), ("insets_dp", "dp")] {
+        if r[key].is_object() {
+            lines.push(format!("insets {unit}: {}", side(&r[key])));
+        }
     }
     for c in r["cutouts"].as_array().into_iter().flatten() {
         lines.push(format!("cutout px: {}", rect(c)));
@@ -6400,19 +6405,23 @@ mod tests {
     fn safe_area_prints_the_source_insets_and_cutouts() {
         let r = json!({"platform": "android", "source": "os", "width": 720, "height": 1280, "rotation": 0, "scale": 2.0,
             "insets": {"top": 136.0, "left": 0.0, "bottom": 48.0, "right": 0.0},
-            "insets_pt": {"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0},
+            "insets_dp": {"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0},
             "cutouts": [{"left": 0.0, "top": 0.0, "width": 136.0, "height": 136.0}],
             "cutout_path": {"spec": "M 0,0 Z", "bounds": {"left": 40.0, "top": 39.0, "width": 88.0, "height": 88.0}}});
         assert_eq!(
             safe_area_lines(&r),
             [
-                "os (android), 720x1280 turned 0°, 2.0 px/pt",
+                "os (android), 720x1280 turned 0°, 2.0 px/dp",
                 "insets px: top 136.0, left 0.0, bottom 48.0, right 0.0",
-                "insets pt: top 68.0, left 0.0, bottom 24.0, right 0.0",
+                "insets dp: top 68.0, left 0.0, bottom 24.0, right 0.0",
                 "cutout px: 136.0x136.0 at (0.0, 0.0)",
                 "cutout path px: 88.0x88.0 at (40.0, 39.0)",
             ]
         );
+        let ios = json!({"platform": "ios", "source": "measured", "width": 2, "height": 4, "rotation": 0, "scale": 3.0,
+            "insets": {"top": 6, "left": 0, "bottom": 0, "right": 0}, "insets_pt": {"top": 2, "left": 0, "bottom": 0, "right": 0}, "cutouts": []});
+        assert_eq!(safe_area_lines(&ios)[0], "measured (ios), 2x4 turned 0°, 3.0 px/pt");
+        assert_eq!(safe_area_lines(&ios)[2], "insets pt: top 2, left 0, bottom 0, right 0");
         let unscaled = json!({"platform": "android", "source": "os", "width": 1, "height": 2, "rotation": 90, "scale": null,
             "insets": {"top": 0, "left": 0, "bottom": 0, "right": 0}, "cutouts": []});
         assert_eq!(safe_area_lines(&unscaled)[0], "os (android), 1x2 turned 90°, scale unknown");
