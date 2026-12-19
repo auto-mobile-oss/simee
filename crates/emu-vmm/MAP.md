@@ -42,3 +42,5 @@
 - `x86/probe.rs` (the first-boot check's initramfs: a `newc` cpio with `/dev/console` and a hand-assembled static `/init` that prints `simee-x86-boot-ok` and waits)
 - `x86/rtc.rs` (the CMOS RTC at `0x70`/`0x71`: BCD/binary, 12/24-hour, UIP, update/alarm/periodic flags on IRQ 8)
 - `x86/uart.rs` (the 16550A on COM1 `0x3f8`, IRQ 4: THR/LSR/IER/IIR, FIFO, loopback, to the console log)
+
+<!-- mek trial: main pipeline, do not merge -->
