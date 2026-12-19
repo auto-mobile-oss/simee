@@ -2437,11 +2437,15 @@ fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// How often `startup_time` looks at the display's seed while it waits for the app's content.
 const STARTUP_POLL: Duration = Duration::from_millis(4);
 
+/// Whether `bundle` is installed on `device`; `None` when the service's list can't be read.
+fn is_installed(device: &Device, bundle: &str) -> Option<bool> {
+    device.installed_apps().ok().map(|apps| apps.iter().any(|a| a == bundle))
+}
+
 /// Whether a `terminate` error says the app wasn't running (the service's "found nothing to
 /// terminate", or its `No such process` POSIX error): nothing to stop, not a failure.
 fn terminate_found_nothing(error: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    error.contains("found nothing to terminate") || error.contains("no such process")
+    sim_core::already::terminate_found_nothing(error)
 }
 
 /// How long `startup_time` waits for a terminated app's process to leave the device's tree.
@@ -5552,7 +5556,7 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
         let include = include_param(p, sim_core::platform::Platform::Ios)?;
         let ex = sim_bundle::app_ios::export(&svc, &Files(&control), &udid, id, include, Path::new(to), &sim_bundle::Options::default())
             .map_err(err)?;
-        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out);
+        return export_json(&udid, to, &ex.manifest, &ex.summary, &ex.left_out, crate::app_bundle::prefs_note(p, &ex.manifest));
     }
     let from = need_str(p, "from")?;
     let reader = sim_bundle::Reader::open(Path::new(from)).map_err(err)?;
@@ -5870,6 +5874,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         // A device that stops (or is erased, which removes its socket) takes its camera feed with it.
         "shutdown" | "erase" => {
             let d = s.device(p)?;
+            // A device that is off is already shut down (#4205): nothing to stop, nothing to journal.
+            if method == "shutdown" && d.state() == DeviceState::Shutdown {
+                return Ok(sim_core::already::answer());
+            }
             // Erasing wipes `<data>/`, the device's `links.json` with it: keep the links
             // (docs/design/device-links.md, "Persistence").
             let links_dir = std::path::PathBuf::from(d.data_path()).join("simee");
@@ -5880,7 +5888,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 if opt_bool(p, "force")?.unwrap_or(false) {
                     force_shutdown(&d)
                 } else {
-                    shutdown_device(&d).map_err(|e| with_way_out(&d, e)).map(|()| Value::Null)
+                    sim_core::already::settle(shutdown_device(&d).map(|()| Value::Null), sim_core::already::already_shut_down)
+                        .map_err(|e| with_way_out(&d, e))
                 }
             } else {
                 ok(d.erase())
@@ -6080,7 +6089,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             d.install(path).map_err(err)?;
             check.after(Path::new(&data), terminate)
         }
-        "uninstall" => ok(s.device(p)?.uninstall(need_str(p, "bundle_id")?)),
+        "uninstall" => {
+            let d = s.device(p)?;
+            let bundle = need_str(p, "bundle_id")?;
+            // An app that isn't installed is already uninstalled (#4205); a list that can't be read decides nothing.
+            if d.installed_apps().is_ok_and(|apps| !apps.iter().any(|a| a == bundle)) {
+                return Ok(sim_core::already::answer());
+            }
+            ok(d.uninstall(bundle))
+        }
         "launch" => {
             let d = s.device(p)?;
             let bundle = need_str(p, "bundle_id")?;
@@ -6106,7 +6123,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             add_app_shim(&mut env, crate::app_shim::launch_env(Path::new(&d.data_path()), bundle), || app_shim(&d))?;
             let wait_alive = sim_core::launch::wait_alive_ms(p)?;
-            let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)?;
+            let pid = launch_app(&d, bundle, &strings(p, "args"), &env, launch_restart(p)?)
+                .map_err(|e| sim_core::ios_error_text::launch_failed(bundle, &e, || is_installed(&d, bundle)))?;
             // An app that dies at once still gets a pid from the service (#4203): watch it.
             let alive = || u32::try_from(pid).is_ok_and(crate::process_alive);
             let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
@@ -6129,7 +6147,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 Err(why) => json!({"pid": pid, "nav_report": null, "nav_report_error": why}),
             })
         }
-        "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
+        // An app that isn't running is already stopped (#4205).
+        "terminate" => sim_core::already::settle(ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)), terminate_found_nothing),
         "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
         "appearance" => {
             let mode = match need_str(p, "mode")? {
@@ -6170,7 +6189,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         ),
         "push" => {
             let payload = p.get("payload").ok_or("missing parameter `payload`")?;
-            ok(s.device(p)?.push(need_str(p, "bundle_id")?, &payload.to_string()))
+            let (d, bundle) = (s.device(p)?, need_str(p, "bundle_id")?);
+            ok(d.push(bundle, &payload.to_string()))
+                .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
         "status_bar" => {
             let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
@@ -6237,7 +6258,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "accessibility_reset" => accessibility(s.set()?.as_deref(), &s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
         "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
-        "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),
+        "keyboard_language" => {
+            let language = need_str(p, "language")?;
+            sim_core::ios_error_text::check_keyboard_language(language)?;
+            ok(s.device(p)?.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))
+        }
         "hardware_keyboard" => ok(s.device(p)?.set_hardware_keyboard(need_bool(p, "on")?)),
         // The hardware keyboard's layout, the host's by default (#1244).
         "keyboard_layout" => keyboard_layout(s.set()?.as_deref(), &s.device(p)?, p),

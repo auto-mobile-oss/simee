@@ -111,6 +111,7 @@ pub fn fake_files_adb(android: &Android, root: Root) -> FakeFiles {
         "no-sha256sum",
         "chown-fails",
         "install-as",
+        "test-only",
         "settings.system",
         "settings.secure",
         "settings.global",
@@ -162,6 +163,11 @@ impl FakeFiles {
     /// Makes `adb install` and `install-multiple` install as `package` (the fake reads no APK).
     pub fn install_as(&self, package: &str) {
         std::fs::write(self.tools.join("install-as"), package).expect("install-as");
+    }
+
+    /// Makes the fake's installs refuse with `INSTALL_FAILED_TEST_ONLY` unless given `-t`.
+    pub fn test_only(&self) {
+        std::fs::write(self.tools.join("test-only"), "").expect("test-only");
     }
 
     /// Makes `package` debuggable, so `run-as` reaches it.
@@ -487,8 +493,11 @@ install|install-multiple)
   # Installs as the package named by `install-as`: the files (every one given) under a new APK dir.
   pkg=$(cat "$here/install-as" 2>/dev/null)
   [ -n "$pkg" ] || { echo "fake adb: no package to install as" >&2; exit 2; }
-  shift; first=
-  for a in "$@"; do case "$a" in -*) ;; *) [ -n "$first" ] || first=$a;; esac; done
+  shift; first=; t=
+  for a in "$@"; do case "$a" in -t) t=1;; -*) ;; *) [ -n "$first" ] || first=$a;; esac; done
+  if [ -f "$here/test-only" ] && [ -z "$t" ]; then
+    echo "adb: failed to install $first: Failure [INSTALL_FAILED_TEST_ONLY: Failed to install test-only apk. Did you forget to add -t?]"; exit 1
+  fi
   [ -f "$first" ] || { echo "Failure [INSTALL_FAILED_INVALID_APK]"; exit 1; }
   d="$dev/data/app/~~New==/$pkg-New=="; mkdir -p "$d" "$dev/data/user/0/$pkg"
   for a in "$@"; do case "$a" in -*) ;; *) cp "$a" "$d/$(basename "$a")";; esac; done

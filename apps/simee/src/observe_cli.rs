@@ -166,6 +166,9 @@ pub struct HitArgs {
     /// A display's `id` from observe (0 by default).
     #[arg(long)]
     pub display: Option<i64>,
+    /// Print the answer as one JSON line, not text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 type Call<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value>;
@@ -332,7 +335,11 @@ pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
         params["display"] = d.into();
     }
     let answer = call("hit_test", params)?;
-    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    if a.json {
+        writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    } else {
+        write!(out, "{}", crate::text_out::hit_test(&answer, a.x, a.y))?;
+    }
     Ok(())
 }
 

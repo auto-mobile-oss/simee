@@ -30,12 +30,27 @@ pub(crate) fn include_param(p: &Value, platform: Platform) -> Result<Include, St
     Include::parse(items.as_deref(), platform)
 }
 
+/// `prefs` asked for beside `data`: the data part holds the preferences, so no part of its own is
+/// written, and the answer says so in `dropped` rather than leaving `prefs` unaccounted for.
+pub(crate) fn prefs_note(p: &Value, m: &Manifest) -> Option<String> {
+    let listed = |name: &str| p.get("include").and_then(Value::as_array).is_some_and(|l| l.iter().any(|v| v.as_str() == Some(name)));
+    let has_data = m.app.as_ref().is_some_and(|a| a.part(sim_bundle::app::PartKind::Data).is_some());
+    (listed("prefs") && has_data).then(|| "prefs: not a part of its own, the `data` part already holds the preferences".to_owned())
+}
+
 fn parts_json(info: &AppInfo) -> Value {
     serde_json::to_value(&info.parts).unwrap_or(Value::Null)
 }
 
 /// The answer to `app_export`.
-pub(crate) fn export_json(device: &str, to: &str, m: &Manifest, summary: &Summary, left_out: &[String]) -> Result<Value, String> {
+pub(crate) fn export_json(
+    device: &str,
+    to: &str,
+    m: &Manifest,
+    summary: &Summary,
+    left_out: &[String],
+    note: Option<String>,
+) -> Result<Value, String> {
     let info = m.app.as_ref().ok_or("the export wrote no app")?;
     let mut v = json!({
         "device": device,
@@ -48,7 +63,7 @@ pub(crate) fn export_json(device: &str, to: &str, m: &Manifest, summary: &Summar
         "summary": summary,
         "identity": m.identity,
         "secrets": m.secrets,
-        "dropped": m.dropped,
+        "dropped": m.dropped.iter().cloned().chain(note).collect::<Vec<_>>(),
     });
     if !left_out.is_empty() {
         v["left_out"] = json!(left_out);
@@ -94,7 +109,7 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
         let include = include_param(p, Platform::Android)?;
         let source = sim_bundle::Device { name: d.info.name.clone(), form_factor: d.info.form_factor.map(|f| f.as_str().to_owned()) };
         let ex = adb.app_export(source, id, include, allow, Path::new(to), &sim_bundle::Options::default())?;
-        return export_json(&d.info.udid, to, &ex.manifest, &ex.summary, &[]);
+        return export_json(&d.info.udid, to, &ex.manifest, &ex.summary, &[], prefs_note(p, &ex.manifest));
     }
     let from = need_str(p, "from")?;
     let reader = Reader::open(Path::new(from)).map_err(|e| e.to_string())?;
@@ -182,6 +197,48 @@ mod tests {
         assert!(include_param(&json!({"include": "data"}), Platform::Ios).expect_err("string").contains("list of part names"));
         assert!(include_param(&json!({"include": [1]}), Platform::Ios).is_err());
         assert!(include_param(&json!({"include": ["keychain"]}), Platform::Ios).expect_err("keychain").contains("keychain database"));
+    }
+
+    #[test]
+    fn prefs_beside_data_are_accounted_for_in_dropped() {
+        use sim_bundle::app::{AppInfo, Part, PartKind};
+        let m_with = |kinds: &[PartKind]| {
+            let part = |kind| Part { kind, path: "p".into(), layout: sim_bundle::app::Layout::Tar, name: None, files: 0, bytes: 0 };
+            let info = AppInfo {
+                id: "com.example.demo".into(),
+                version: None,
+                build: None,
+                parts: kinds.iter().map(|k| part(*k)).collect(),
+                access: "host files".into(),
+                uid: None,
+            };
+            let mut m = sim_bundle::app::manifest(
+                Platform::Ios,
+                sim_bundle::Device { name: "n".into(), form_factor: None },
+                sim_bundle::Identity::Ios(sim_bundle::IosSimulator {
+                    device_type: String::new(),
+                    runtime: String::new(),
+                    build: String::new(),
+                    version: String::new(),
+                    runtime_name: String::new(),
+                }),
+                info,
+                Vec::new(),
+                Vec::new(),
+            );
+            m.dropped.clear();
+            m
+        };
+        let both = json!({"include": ["data", "prefs"]});
+        let data = m_with(&[PartKind::Data]);
+        let note = prefs_note(&both, &data).expect("prefs beside data is named");
+        assert!(note.starts_with("prefs:") && note.contains("`data`"), "{note}");
+        let out = export_json("U", "/t.tar", &data, &Default::default(), &[], Some(note)).expect("json");
+        assert_eq!(out["dropped"].as_array().map(Vec::len), Some(1), "{out}");
+        // Neighbors: prefs alone is a part, data alone says nothing, and no `include` says nothing.
+        assert_eq!(prefs_note(&json!({"include": ["prefs"]}), &m_with(&[PartKind::Prefs])), None);
+        assert_eq!(prefs_note(&json!({"include": ["data"]}), &data), None);
+        assert_eq!(prefs_note(&json!({}), &data), None);
     }
 
     #[test]

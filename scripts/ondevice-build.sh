@@ -12,8 +12,8 @@
 #            with CI set it runs `--no-daemon`.
 #            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device Android"): the
 #            same APKs and tests, Kotlin's incremental persistent workers, and the remote cache
-#            with `--config=cache` in BAZEL_FLAGS. Bazel's cache picks the tests to run, so it
-#            ignores --changed-since.
+#            with `--config=cache` in BAZEL_FLAGS, on an Android SDK Bazel downloads itself (no
+#            ANDROID_HOME). Bazel's cache picks the tests to run, so it ignores --changed-since.
 #            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
 #            all of them when the build, the catalog or the shared data changed.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
@@ -139,6 +139,11 @@ test_modules() {
 }
 
 build_android() {
+  # Bazel downloads its own pinned SDK (bazel/android/sdk.bzl); only Gradle needs one installed.
+  if ((use_bazel)); then
+    build_android_bazel
+    return
+  fi
   if [[ -z ${ANDROID_HOME:-} && -z ${ANDROID_SDK_ROOT:-} ]]; then
     local d
     for d in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
@@ -151,10 +156,6 @@ build_android() {
   if [[ -z ${ANDROID_HOME:-} && -z ${ANDROID_SDK_ROOT:-} ]]; then
     echo "android: no Android SDK: set ANDROID_HOME (docs/development.md \"On-device projects\")" >&2
     return 1
-  fi
-  if ((use_bazel)); then
-    build_android_bazel
-    return
   fi
   local tasks=(assembleDebug)
   # Debug variants only: the release unit tests run R8 and the baseline-profile checks (minutes).

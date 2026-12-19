@@ -236,12 +236,20 @@ mod walk {
     }
 }
 
+/// An I/O failure at `rel` (the path as the caller gave it, below the device's data) as a message:
+/// what happened and where inside the device, never the host's path or the `(os error N)` suffix.
+fn io_text(rel: &str, error: &std::io::Error) -> String {
+    let text = error.to_string();
+    let reason = text.split(" (os error").next().unwrap_or(&text);
+    format!("{reason}: {rel}")
+}
+
 /// A walk failure as the caller's message: the escape message, or the I/O error at `path`.
 #[cfg(unix)]
-fn failed(f: walk::Failure, path: &Path, rel: &str) -> String {
+fn failed(f: walk::Failure, rel: &str) -> String {
     match f {
         walk::Failure::Escapes => escapes(rel),
-        walk::Failure::Io(e) => format!("{}: {}", path.display(), std::io::Error::from(e)),
+        walk::Failure::Io(e) => io_text(rel, &std::io::Error::from(e)),
     }
 }
 
@@ -254,12 +262,12 @@ pub fn list(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
 fn list_with(root: &Path, rel: &str, hook: Hook) -> Result<Vec<Entry>, String> {
     let (croot, dir) = resolve(root, rel)?;
     #[cfg(unix)]
-    let raw = walk::read_dir(&croot, &parts(&croot, &dir), hook).map_err(|f| failed(f, &dir, rel))?;
+    let raw = walk::read_dir(&croot, &parts(&croot, &dir), hook).map_err(|f| failed(f, rel))?;
     #[cfg(not(unix))]
     let raw: Vec<Raw> = {
         let _ = hook;
         fs::read_dir(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .map_err(|e| io_text(rel, &e))?
             .flatten()
             .map(|e| {
                 let stat = e.path().symlink_metadata().ok().map(|m| (m.is_dir(), m.is_symlink(), m.len()));
@@ -288,20 +296,20 @@ fn list_with(root: &Path, rel: &str, hook: Hook) -> Result<Vec<Entry>, String> {
 fn open_walk(croot: &Path, path: &Path, rel: &str, write: bool, hook: Hook) -> Result<fs::File, String> {
     #[cfg(unix)]
     {
-        walk::open_file(croot, &parts(croot, path), write, hook).map_err(|f| failed(f, path, rel))
+        walk::open_file(croot, &parts(croot, path), write, hook).map_err(|f| failed(f, rel))
     }
     #[cfg(not(unix))]
     {
         let _ = (croot, rel, hook);
         if write {
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                fs::create_dir_all(parent).map_err(|e| io_text(rel, &e))?;
             }
             fs::File::create(path)
         } else {
             fs::File::open(path)
         }
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| io_text(rel, &e))
     }
 }
 
@@ -314,7 +322,7 @@ fn read_with(root: &Path, rel: &str, hook: Hook) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let (croot, path) = resolve(root, rel)?;
     let mut bytes = Vec::new();
-    open_walk(&croot, &path, rel, false, hook)?.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    open_walk(&croot, &path, rel, false, hook)?.read_to_end(&mut bytes).map_err(|e| io_text(rel, &e))?;
     Ok(bytes)
 }
 
@@ -326,7 +334,7 @@ pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<(), String> {
 fn write_with(root: &Path, rel: &str, bytes: &[u8], hook: Hook) -> Result<(), String> {
     use std::io::Write;
     let (croot, path) = resolve(root, rel)?;
-    open_walk(&croot, &path, rel, true, hook)?.write_all(bytes).map_err(|e| format!("{}: {e}", path.display()))
+    open_walk(&croot, &path, rel, true, hook)?.write_all(bytes).map_err(|e| io_text(rel, &e))
 }
 
 /// Removes a file or directory tree under the device data directory. A symlink is removed itself,
@@ -347,14 +355,14 @@ fn remove_with(root: &Path, rel: &str, hook: Hook) -> Result<(), String> {
     let path = within(&croot, parent, rel)?.join(name);
     #[cfg(unix)]
     {
-        walk::remove(&croot, &parts(&croot, &path), hook).map_err(|f| failed(f, &path, rel))
+        walk::remove(&croot, &parts(&croot, &path), hook).map_err(|f| failed(f, rel))
     }
     #[cfg(not(unix))]
     {
         let _ = hook;
-        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| io_text(rel, &e))?;
         // `remove_dir_all` doesn't follow symlinks inside the tree.
-        if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| format!("{}: {e}", path.display()))
+        if meta.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) }.map_err(|e| io_text(rel, &e))
     }
 }
 
@@ -876,6 +884,26 @@ mod tests {
         remove(&t.root, "Documents").expect("rm tree");
         assert!(!t.root.join("Documents").exists());
         assert_eq!(fs::read(t.host.join("secret.txt")).expect("target survives"), b"host secret");
+    }
+
+    #[test]
+    fn a_missing_file_is_named_by_its_device_path_not_the_hosts() {
+        let root = std::env::temp_dir().join(format!("sim-debug-missing-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("tmp");
+        let host = root.to_string_lossy().into_owned();
+        for err in [
+            read(&root, "Documents/nope.txt").expect_err("read"),
+            list(&root, "Documents/nope").expect_err("ls"),
+            remove(&root, "Documents/nope.txt").expect_err("rm"),
+        ] {
+            assert!(err.starts_with("No such file or directory: Documents/nope"), "{err}");
+            assert!(!err.contains(&host) && !err.contains("os error"), "{err}");
+        }
+        // Neighbors: a path that escapes still says so, and a read that works is unchanged.
+        assert!(read(&root, "../x").expect_err("escape").starts_with("path escapes"));
+        fs::write(root.join("here.txt"), b"x").expect("file");
+        assert_eq!(read(&root, "here.txt").expect("read"), b"x");
+        fs::remove_dir_all(root).ok();
     }
 
     #[test]

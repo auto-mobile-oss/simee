@@ -17,8 +17,8 @@ pub(crate) const METHODS: &[&str] = &["containers", "ls", "read", "write", "rm",
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
     let b64 = &base64::engine::general_purpose::STANDARD;
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
-    // `ls` and `du` without a path mean the root, as iOS's do: here the device's `/`, which is in
-    // no app's container, so it is refused as any path outside one is.
+    // `ls` and `du` without a path mean the root, as iOS's do: here the device's `/` is in no
+    // app's container, so an empty path lists (and sizes) the app data dirs that can be read.
     let root_or_path = str_param(p, "path").unwrap_or("");
     // `root: true` lets a call run `adb root` (it restarts adbd, dropping the device's forwards);
     // `pm_clear: true` lets clear_container run `pm clear`. Neither is done unasked.
@@ -154,13 +154,24 @@ mod tests {
     }
 
     #[test]
+    fn ls_and_du_with_no_path_cover_the_readable_app_containers() {
+        let mut f = fixture("nopath", Root::None);
+        // com.example.release isn't debuggable and there is no root: it is left out.
+        let app = "data/user/0/com.example.app";
+        assert_eq!(run(&mut f, "ls", json!({})), Ok(json!([{"name": app, "dir": true, "bytes": 15}])));
+        assert_eq!(run(&mut f, "du", json!({})), Ok(json!({"bytes": 15})));
+        // A path inside a container still works as before.
+        assert_eq!(run(&mut f, "du", json!({"path": format!("{app}/files")})), Ok(json!({"bytes": 5})));
+    }
+
+    #[test]
     fn parameters_are_checked_before_adb_runs() {
         let mut f = fixture("params", Root::None);
         for method in ["read", "write", "rm", "clear_container"] {
             assert_eq!(run(&mut f, method, json!({})), Err("missing string parameter `path`".into()), "{method}");
         }
         for method in ["ls", "du"] {
-            let err = run(&mut f, method, json!({})).expect_err(method);
+            let err = run(&mut f, method, json!({"path": "/"})).expect_err(method);
             assert!(err.starts_with("path is outside every app container: "), "{method}: {err}");
         }
         assert_eq!(run(&mut f, "write", json!({"path": "data/data/com.example.app/x"})), Err("give `text` or `base64`".into()));

@@ -276,7 +276,7 @@ fn jobs_and_alarms_list_what_the_guest_scheduled() {
 fn connectivity_sets_and_reads_back_by_either_backend() {
     let Some(avd) = avd() else { return };
     let run = |args: &[&str]| -> serde_json::Value {
-        let mut a = vec!["connectivity", avd.as_str()];
+        let mut a = vec!["connectivity", avd.as_str(), "--json"];
         a.extend_from_slice(args);
         serde_json::from_str(&ok(&a)).expect("json")
     };
@@ -315,7 +315,7 @@ fn connectivity_sets_and_reads_back_by_either_backend() {
 fn display_profile_sets_and_reads_back_over_stock() {
     let Some(avd) = avd() else { return };
     let run = |args: &[&str]| -> serde_json::Value {
-        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock"];
+        let mut a = vec!["display-profile", avd.as_str(), "--backend", "stock", "--json"];
         a.extend_from_slice(args);
         serde_json::from_str(&ok(&a)).expect("json")
     };
@@ -1252,7 +1252,7 @@ fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
             }
         }
     }
-    let set = json(&["screen-lock", &avd, "--pin", PIN]);
+    let set = json(&["screen-lock", &avd, "--pin", PIN, "--json"]);
     assert_eq!(set["lock"], "pin", "{set}");
     assert!(!set.to_string().contains(PIN), "the result holds the PIN: {set}");
     let mut guard = Clear(&avd, true);
@@ -1292,7 +1292,7 @@ fn screen_lock_pin_locks_enrolls_a_finger_and_clears() {
     } else {
         assert!(err.contains("no fingerprint sensor"), "enroll failed: {err}");
     }
-    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN]);
+    let cleared = json(&["screen-lock", &avd, "--none", "--old", PIN, "--json"]);
     assert_eq!(cleared["lock"], "none", "{cleared}");
     guard.1 = false;
     let f = json(&["foreground", &avd, "--json"]);

@@ -459,7 +459,9 @@ pub fn setup_consent(args: &serde_json::Value) -> String {
     tooling::setup::consent(state_dir().as_deref(), args)
 }
 
-/// The default socket path: `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock`. On Windows the API is a
+/// The default socket path: `$SIMEE_SOCKET`, else `simee.sock` in `$SIMEE_STATE_DIR` when that is
+/// set (so servers of different state directories don't share one, #4204), else
+/// `$TMPDIR/simee.sock`. On Windows the API is a
 /// named pipe: `$SIMEE_SOCKET` is `\\.\pipe\<name>` or a bare `<name>`, and the default is
 /// `\\.\pipe\simee-<sid>`, named for the account's SID ([`sim_core::pipe`]).
 pub fn default_socket() -> PathBuf {
@@ -472,7 +474,17 @@ pub fn default_socket() -> PathBuf {
         std::env::var("USERNAME").ok().as_deref(),
     ));
     #[cfg(not(windows))]
-    std::env::temp_dir().join("simee.sock")
+    socket_in(std::env::var_os("SIMEE_STATE_DIR").as_deref(), &std::env::temp_dir())
+}
+
+/// `simee.sock` in the absolute, non-empty `state_dir`, else in `tmp`; a path too long for a Unix
+/// socket falls back to `/tmp/simee-<hash of the directory>.sock`, still one per directory.
+#[cfg(not(windows))]
+fn socket_in(state_dir: Option<&std::ffi::OsStr>, tmp: &Path) -> PathBuf {
+    match state_dir.map(Path::new).filter(|d| d.is_absolute()) {
+        Some(dir) => fit_socket(dir, "simee", Path::new("/tmp")),
+        None => tmp.join("simee.sock"),
+    }
 }
 
 /// Where the desktop window serves the API: `$TMPDIR/simee-desktop.sock`, or on a host where that
@@ -1273,6 +1285,25 @@ mod tests {
         let result = call(&path, "help", Value::Null).expect("help");
         assert!(result.as_array().is_some_and(|m| m.iter().any(|x| x["method"] == "tap")));
         std::fs::remove_file(path).ok();
+    }
+
+    /// #4204: servers of different state directories have different default sockets; with none set
+    /// (or a relative one) the default is `$TMPDIR/simee.sock` as it always was.
+    #[cfg(unix)]
+    #[test]
+    fn the_default_socket_follows_the_state_directory() {
+        let tmp = Path::new("/var/tmp-x");
+        let (a, b) = (std::ffi::OsStr::new("/state/a"), std::ffi::OsStr::new("/state/b"));
+        assert_eq!(socket_in(Some(a), tmp), PathBuf::from("/state/a/simee.sock"));
+        assert_ne!(socket_in(Some(a), tmp), socket_in(Some(b), tmp));
+        assert_eq!(socket_in(None, tmp), PathBuf::from("/var/tmp-x/simee.sock"), "no state directory: as before");
+        assert_eq!(socket_in(Some(std::ffi::OsStr::new("")), tmp), PathBuf::from("/var/tmp-x/simee.sock"));
+        assert_eq!(socket_in(Some(std::ffi::OsStr::new("rel")), tmp), PathBuf::from("/var/tmp-x/simee.sock"), "relative: ignored");
+        let long = std::ffi::OsString::from(format!("/{}", "d".repeat(120)));
+        let short = socket_in(Some(&long), tmp);
+        assert!(short.starts_with("/tmp") && short.as_os_str().len() < 100, "{}", short.display());
+        // The Python client computes the same name (clients/python/src/simee/client.py).
+        assert_eq!(short, PathBuf::from("/tmp/simee-79cc3099d4ac92fe.sock"));
     }
 
     /// #725: a socket path too long for a `sockaddr_un` is refused up front, by the server (the

@@ -345,6 +345,28 @@ impl Adb {
         install_result(true, &self.shell(&format!("pm uninstall {flag}{package}"), self.deadlines.install)?)
     }
 
+    /// [`Adb::uninstall_for`], told apart from an uninstall of a package that isn't installed
+    /// (#4205): `Ok(false)` when `pm` failed with `DELETE_FAILED_INTERNAL_ERROR` and `pm path`
+    /// finds no such package, so nothing was left to remove. Any other failure stays an error.
+    pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+        match self.uninstall_for(package, user) {
+            Ok(()) => Ok(true),
+            Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed(package)? => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Whether `pm path` knows `package` (for any user). It prints nothing, and exits 1, for one it
+    /// doesn't.
+    pub fn is_installed(&self, package: &str) -> Result<bool, String> {
+        let command = format!("pm path {}", package_name(package)?);
+        match self.run(&["shell", &command], self.deadlines.query)? {
+            (true, text) => Ok(!text.trim().is_empty()),
+            (false, text) if text.trim().is_empty() => Ok(false),
+            (false, text) => Err(failure(&command, &text)),
+        }
+    }
+
     /// Starts the app's own launcher activity, the first one its package lists (an app can have
     /// more than one, as a debug build with LeakCanary's "Leaks" alias does, where resolving one
     /// gives the system's chooser), and returns it with the app's process id (`None` when no
@@ -475,6 +497,15 @@ impl Adb {
         let package = package_name(package)?;
         let flag = user.map(|u| format!("--user {} ", u.arg())).unwrap_or_default();
         self.shell(&format!("am force-stop {flag}{package}"), self.deadlines.query).map(|_| ())
+    }
+
+    /// [`Adb::terminate_for`], with whether the package had a process (`pidof`) when it ran
+    /// (#4205): `false` means it wasn't running, which the caller answers as already stopped. The
+    /// stop runs either way, so a process `pidof` doesn't match (a `:service` one) still goes.
+    pub fn terminate_reporting(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+        let running = self.pid(package_name(package)?)?.is_some();
+        self.terminate_for(package, user)?;
+        Ok(running)
     }
 
     /// The installed packages, sorted: the third-party ones, or with `all` the system's too.
@@ -1373,6 +1404,30 @@ mod tests {
                 "shell am start -a android.intent.action.VIEW -d 'nowhere://x'",
             ]
         );
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    #[test]
+    fn uninstall_and_terminate_say_when_there_was_nothing_to_do() {
+        let f = fixture("already");
+        assert_eq!(f.adb.uninstall_if_installed("com.example.app", None), Ok(true));
+        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", None), Ok(false), "pm path finds no such package");
+        assert_eq!(f.adb.terminate_reporting("com.example.app", None), Ok(true));
+        assert_eq!(f.adb.terminate_reporting("com.missing.app", None), Ok(false), "pidof finds no process");
+        assert_eq!(
+            f.calls.calls(),
+            [
+                "shell pm uninstall com.example.app",
+                "shell pm uninstall com.missing.app",
+                "shell pm path com.missing.app",
+                "shell pidof -s com.example.app",
+                "shell am force-stop com.example.app",
+                "shell pidof -s com.missing.app",
+                "shell am force-stop com.missing.app",
+            ],
+            "the stop runs either way"
+        );
+        assert!(f.adb.terminate_reporting("bad name", None).is_err(), "a package name is checked first");
         std::fs::remove_dir_all(&f.root).ok();
     }
 

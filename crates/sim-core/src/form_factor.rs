@@ -59,6 +59,27 @@ impl FormFactor {
         }
     }
 
+    /// The device a refusal asks for when a feature needs this form factor on `platform` (#4205):
+    /// `an iPad`, `a Wear OS watch`.
+    pub fn needed_device(self, platform: Platform) -> &'static str {
+        match (platform, self) {
+            (Platform::Ios, Self::Phone) => "an iPhone",
+            (Platform::Ios, Self::Tablet) => "an iPad",
+            (Platform::Ios, Self::Foldable) => "an iPhone Duo",
+            (Platform::Ios, Self::Watch) => "an Apple Watch",
+            (Platform::Ios, Self::Tv) => "an Apple TV",
+            (Platform::Ios, Self::Auto) => "a CarPlay head unit",
+            (Platform::Ios, Self::Vision) => "an Apple Vision Pro",
+            (Platform::Android, Self::Phone) => "a phone",
+            (Platform::Android, Self::Tablet) => "a tablet",
+            (Platform::Android, Self::Foldable) => "a foldable",
+            (Platform::Android, Self::Watch) => "a Wear OS watch",
+            (Platform::Android, Self::Tv) => "an Android TV device",
+            (Platform::Android, Self::Auto) => "an Android Automotive device",
+            (Platform::Android, Self::Vision) => "an Android XR headset",
+        }
+    }
+
     /// Parses a machine name (case-insensitive); `car` is accepted for `auto`.
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.to_ascii_lowercase();
@@ -352,6 +373,18 @@ pub enum InputMethod {
 }
 
 impl InputMethod {
+    /// The form factor a device needs for this input, `None` for an input every device has.
+    pub fn needs_form_factor(self) -> Option<FormFactor> {
+        match self {
+            Self::Touch | Self::Keyboard | Self::Buttons => None,
+            Self::Hinge => Some(FormFactor::Foldable),
+            Self::Rotary => Some(FormFactor::Watch),
+            Self::DPad => Some(FormFactor::Tv),
+            Self::HeadUnit => Some(FormFactor::Auto),
+            Self::Gaze | Self::Pinch => Some(FormFactor::Vision),
+        }
+    }
+
     /// The name each platform uses for this input.
     pub fn label(self, platform: Platform) -> &'static str {
         match (self, platform) {
@@ -583,6 +616,25 @@ pub fn runtime_order(platform: Platform, a: &str, b: &str, host_abi: &str) -> st
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_refusal_names_the_device_a_feature_needs() {
+        let needs = |input: InputMethod, platform| input.needs_form_factor().map(|f| f.needed_device(platform));
+        assert_eq!(needs(InputMethod::Hinge, Platform::Android), Some("a foldable"));
+        assert_eq!(needs(InputMethod::Rotary, Platform::Android), Some("a Wear OS watch"));
+        assert_eq!(needs(InputMethod::Rotary, Platform::Ios), Some("an Apple Watch"));
+        assert_eq!(FormFactor::Tablet.needed_device(Platform::Ios), "an iPad");
+        // Inputs every device has name no form factor.
+        for input in [InputMethod::Touch, InputMethod::Keyboard, InputMethod::Buttons] {
+            assert_eq!(input.needs_form_factor(), None, "{input:?}");
+        }
+        // Every other input's device is one that offers it.
+        for f in FormFactor::ALL {
+            for platform in [Platform::Android, Platform::Ios] {
+                assert!(f.needed_device(platform).starts_with("a"), "{f:?} {platform:?}");
+            }
+        }
+    }
 
     #[test]
     fn physical_kinds_validate() {
