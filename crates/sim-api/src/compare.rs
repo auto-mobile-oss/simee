@@ -164,7 +164,14 @@ fn observed(name: &str, source: &Source, capture: &mut dyn Capture) -> Result<Ob
         Source::Device(q) => capture.observe(*q),
         Source::Inline(_) => Err("an observe frame is a path or `device`, not inline data".to_owned()),
         Source::Path(path) => {
-            let value: Value = serde_json::from_slice(&read_file(path)?).map_err(|e| format!("{path}: {e}"))?;
+            let bytes = read_file(path)?;
+            let value: Value = serde_json::from_slice(&bytes).map_err(|e| {
+                if bytes.starts_with(b"\x89PNG") {
+                    format!("`{name}`: {path} is an image: screen_compare reads observe frames (a JSON file from `observe`) or `device`; use screenshot_compare for images")
+                } else {
+                    format!("`{name}`: {path}: {e}; screen_compare reads observe frames (a JSON file from `observe`) or `device`")
+                }
+            })?;
             ObserveFrame::from_value(&value)
         }
     }

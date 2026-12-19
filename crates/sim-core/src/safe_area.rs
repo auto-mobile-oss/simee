@@ -126,8 +126,19 @@ impl SafeArea {
         self.cutout_path.as_ref().and_then(|(_, b)| *b).or_else(|| self.cutouts.first().copied())
     }
 
-    /// The `safe_area` method's answer (without `platform`, which the caller adds).
+    /// The `safe_area` method's answer (without `platform`, which the caller adds), with iOS's
+    /// points: `insets_pt` and `cutouts_pt`.
     pub fn to_json(&self) -> Value {
+        self.to_json_in("pt")
+    }
+
+    /// Android's answer: its density-independent pixels, as `insets_dp` and `cutouts_dp`.
+    pub fn to_json_dp(&self) -> Value {
+        self.to_json_in("dp")
+    }
+
+    /// The answer with the scaled values under `insets_<unit>` and `cutouts_<unit>`.
+    fn to_json_in(&self, unit: &str) -> Value {
         let round = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
         let pt = |v: f32| self.scale.map(|k| round(v / k.max(f32::EPSILON)));
         let insets = |f: &dyn Fn(f32) -> Value| {
@@ -147,8 +158,8 @@ impl SafeArea {
             "cutouts": self.cutouts.iter().map(|r| rect(r, &px)).collect::<Vec<_>>(),
         });
         if self.scale.is_some() {
-            out["insets_pt"] = insets(&pts);
-            out["cutouts_pt"] = json!(self.cutouts.iter().map(|r| rect(r, &pts)).collect::<Vec<_>>());
+            out[format!("insets_{unit}")] = insets(&pts);
+            out[format!("cutouts_{unit}")] = json!(self.cutouts.iter().map(|r| rect(r, &pts)).collect::<Vec<_>>());
         }
         if let Some((spec, bounds)) = &self.cutout_path {
             out["cutout_path"] = json!({"spec": spec, "bounds": bounds.as_ref().map(|b| rect(b, &px))});
@@ -606,12 +617,14 @@ mod tests {
     #[test]
     fn json_round_trips_with_points_beside_pixels() {
         let a = android(HOLE_R0).expect("insets");
-        let v = a.to_json();
+        let v = a.to_json_dp();
         assert_eq!(v["source"], "os");
         assert_eq!(v["rotation"], 0);
         assert_eq!(v["insets"], json!({"top": 136.0, "left": 0.0, "bottom": 48.0, "right": 0.0}));
-        assert_eq!(v["insets_pt"], json!({"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0}));
-        assert_eq!(v["cutouts_pt"][0]["width"], 68.0);
+        assert_eq!(v["insets_dp"], json!({"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0}));
+        assert_eq!(v["cutouts_dp"][0]["width"], 68.0);
+        assert!(v.get("insets_pt").is_none() && v.get("cutouts_pt").is_none(), "dp is not labeled pt: {v}");
+        assert_eq!(a.to_json()["insets_pt"], v["insets_dp"], "iOS's `to_json` keeps its points");
         assert_eq!(v["cutout_path"]["bounds"]["left"], 40.0);
         assert_eq!(SafeArea::from_json(&v), Some(a));
     }
