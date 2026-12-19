@@ -895,6 +895,13 @@ x86_64 image this way. The console port, adb, `display.sock` (screenshots and in
 kill` work as on a Mac. What follows records what was decided and why. The numbers are in
 [benchmarks.md](benchmarks.md#android-software-mode-linux-without-kvm).
 
+Client waits scale with it (#4389). The guest's CPU is emulated, so the same work takes several times
+longer: simee's UI server gets 120 s to start (20 s with acceleration; `observe` and `watch` relaunch one
+that died, and say if the server's process was still starting), and `settle`'s default `cpu_pct` is 60
+instead of 10 (an idle guest read 44 % of a core). A `cpu_pct` you pass stands. A `settle` that times out
+names the busiest process of its last window. The 60 and 120 s are first estimates from that report, not
+yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
+
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
 emu -provision-renderer

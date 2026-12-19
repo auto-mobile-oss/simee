@@ -946,7 +946,7 @@ fn a_winner_that_exits_without_serving_makes_the_loser_start_again() {
     d.set("log", "simee-ui error busy: another UiAutomation client holds the device's accessibility connection\n");
     let started = Instant::now();
     let err = d.adb.ui_start_with(&no_build).expect_err("busy");
-    assert!(started.elapsed() < START_LIMIT / 2, "no wait for the limit: {:?}", started.elapsed());
+    assert!(started.elapsed() < d.adb.deadlines.ui_start / 2, "no wait for the limit: {:?}", started.elapsed());
     assert!(err.contains("another UiAutomation client") && !err.contains("socket"), "{err}");
     let logs = d.start_logs();
     assert_eq!(logs.len(), 2, "launched again: {:?}", d.calls());
@@ -1174,4 +1174,40 @@ fn the_kill_guard_spares_a_shell_that_mentions_the_server() {
     assert_eq!(run(b"/system/bin/sh\0-c\0ps -A | grep SimeeUi\0"), "");
     assert_eq!(run(b"app_process\0/system/bin\0SimeeUi\0"), "killed");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4389: a server that died without a word (empty log, no process) is launched again with a
+/// fresh budget, and the error that follows says what to do.
+#[cfg(unix)]
+#[test]
+fn a_start_that_died_silently_is_launched_again_and_the_error_says_what_to_do() {
+    let mut d = FakeDevice::new("died");
+    d.adb.deadlines.ui_start = Duration::from_millis(120);
+    d.set("probe", "api 36\npushed\n");
+    d.set("log", "");
+    let err = d.adb.ui_start_with(&no_build).expect_err("never serves");
+    assert_eq!(d.start_logs().len(), LAUNCHES as usize, "{:?}", d.calls());
+    assert!(err.contains("its process had exited") && err.contains("its log: (empty)") && err.contains("software mode"), "{err}");
+}
+
+/// Neighboring behavior: a server still starting is slow, not dead: no second launch.
+#[cfg(unix)]
+#[test]
+fn a_start_still_running_at_the_limit_is_not_launched_again() {
+    let mut d = FakeDevice::new("slow");
+    d.adb.deadlines.ui_start = Duration::from_millis(120);
+    d.set("probe", "api 36\npushed\nstarting\n");
+    let err = d.adb.ui_start_with(&no_build).expect_err("too slow");
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("still starting"), "{err}");
+}
+
+#[test]
+fn software_mode_gets_a_longer_start_budget_and_its_own_advice() {
+    use crate::apps::{Deadlines, SOFTWARE_UI_START};
+    assert_eq!(Deadlines::for_host(false), Deadlines::default());
+    assert_eq!(Deadlines::for_host(true).ui_start, SOFTWARE_UI_START);
+    assert!(SOFTWARE_UI_START > Deadlines::default().ui_start * 4);
+    let e = start_timeout(SOFTWARE_UI_START, "a\nb", true);
+    assert!(e.contains("120s") && e.contains("a | b") && e.contains("runs in software mode"), "{e}");
 }

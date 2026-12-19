@@ -59,6 +59,25 @@ impl Adb {
     }
 }
 
+/// The process that used the most CPU between two samples, as `(name, pid, percent of one core)`:
+/// what a settle wait that timed out names as the busiest. A process only in `new` counts all it
+/// has used; `None` when no time passed or nothing ran.
+pub fn busiest(old: &CpuSample, new: &CpuSample) -> Option<(String, i32, f64)> {
+    let dt = new.uptime_s - old.uptime_s;
+    if dt <= 0.0 {
+        return None;
+    }
+    new.procs
+        .iter()
+        .map(|p| {
+            let before = old.procs.iter().find(|o| o.pid == p.pid && o.name == p.name).map_or(0.0, |o| o.cpu_s);
+            (p, (p.cpu_s - before).max(0.0))
+        })
+        .filter(|(_, used)| *used > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, used)| (p.name.clone(), p.pid, 100.0 * used / dt))
+}
+
 /// The focus check: the window manager's display dump, which names the focused window
 /// (`mCurrentFocus=`). Run once a wait settles, not with every [`PROBE`]: a dump costs
 /// system_server CPU the probe would count.
@@ -198,6 +217,24 @@ mod tests {
         // utime 31710 + stime 9050 ticks at 100 Hz.
         assert!((server.cpu_s - 407.6).abs() < 1e-9, "{}", server.cpu_s);
         assert!(s.running("system_server") && !s.running("SpringBoard"));
+    }
+
+    #[test]
+    fn the_busiest_process_is_the_one_that_used_the_most_cpu_between_two_samples() {
+        let at = |uptime_s: f64, a: f64, b: f64| CpuSample {
+            uptime_s,
+            boot_completed: true,
+            procs: vec![
+                ProcCpu { pid: 1, ppid: 0, name: "init".into(), cpu_s: 10.0 },
+                ProcCpu { pid: 612, ppid: 1, name: "system_server".into(), cpu_s: a },
+                ProcCpu { pid: 700, ppid: 1, name: "dex2oat".into(), cpu_s: b },
+            ],
+        };
+        let (name, pid, pct) = busiest(&at(100.0, 50.0, 5.0), &at(110.0, 52.0, 9.0)).expect("busy");
+        assert_eq!((name.as_str(), pid), ("dex2oat", 700));
+        assert!((pct - 40.0).abs() < 1e-9, "{pct}");
+        assert_eq!(busiest(&at(100.0, 50.0, 5.0), &at(100.0, 52.0, 9.0)), None, "no time passed");
+        assert_eq!(busiest(&at(100.0, 50.0, 5.0), &at(110.0, 50.0, 5.0)), None, "nothing ran");
     }
 
     #[test]

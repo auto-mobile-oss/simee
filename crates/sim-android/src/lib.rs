@@ -419,7 +419,7 @@ impl Android {
             stock,
             settings_agent_dex: None,
             settle_every: None,
-            adb_deadlines: apps::Deadlines::default(),
+            adb_deadlines: apps::Deadlines::for_host(software_mode()),
         }
     }
 
@@ -432,7 +432,7 @@ impl Android {
             stock: std::sync::Arc::new(listing::StockCache::new(host)),
             settings_agent_dex: None,
             settle_every: None,
-            adb_deadlines: apps::Deadlines::default(),
+            adb_deadlines: apps::Deadlines::for_host(software_mode()),
         }
     }
 

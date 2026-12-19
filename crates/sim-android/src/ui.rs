@@ -42,8 +42,22 @@ const DEVICE_TMP: &str = "/data/local/tmp";
 const LOG: &str = "/data/local/tmp/simee-ui.log";
 /// Written by the server once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
-/// How long the server gets to start: a JVM on a loaded guest.
-const START_LIMIT: Duration = Duration::from_secs(20);
+/// What a start that never served says: its log's last lines (it holds the server's stdout and
+/// stderr), whether the server process still runs, and what to do (`limit` is the budget it had).
+fn start_timeout(limit: Duration, log: &str, running: bool) -> String {
+    let tail: Vec<&str> = log.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+    let log = if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") };
+    let state = if running { "its process was still starting" } else { "its process had exited" };
+    let more = if limit >= crate::apps::SOFTWARE_UI_START {
+        "the guest runs in software mode (no hardware acceleration), where a start can take minutes while it is busy: \
+         run `settle` and observe again, or check the device's CPU with `top`"
+    } else {
+        "a guest still starting up is slow to run it: wait for `settle` and observe again; in software mode (no KVM) \
+         allow two minutes or more after sys.boot_completed"
+    };
+    format!("the UI server didn't start within {limit:?} ({state}); its log: {log}. {more}")
+}
+
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -352,7 +366,7 @@ fn start_log() -> String {
 }
 
 /// Start logs and pushed dexes older than a minute: what a start whose host was killed left
-/// behind (a start takes at most [`START_LIMIT`], a push seconds). Removed before each start.
+/// behind (a start takes at most `Deadlines::ui_start`, a push seconds). Removed before each start.
 ///
 /// Age is the change time (`-cmin`), not the modification time: `adb push` stamps the pushed file
 /// with the host file's mtime, so another start's dex that just finished pushing would look stale.
@@ -450,7 +464,8 @@ impl Adb {
             }
             self.shell(&install_dex_script(&pushed), query)?;
         }
-        let deadline = Instant::now() + START_LIMIT;
+        let limit = self.deadlines.ui_start;
+        let mut deadline = Instant::now() + limit;
         let mut launches = 0;
         'launch: loop {
             launches += 1;
@@ -489,11 +504,14 @@ impl Adb {
                     }
                     None if Instant::now() >= deadline => {
                         let _ = self.shell(&format!("rm -f {log}"), query);
-                        let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
-                        Err(format!(
-                            "the UI server didn't start within {START_LIMIT:?}; its log: {}",
-                            if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
-                        ))
+                        // The server died without a word (killed, or the guest restarted it away):
+                        // launch it again with a fresh budget. One still running is slow, not dead.
+                        let probe = parse_probe(&self.shell(&probe_script(), query)?);
+                        if !probe.starting && launches < LAUNCHES {
+                            deadline = Instant::now() + limit;
+                            continue 'launch;
+                        }
+                        Err(start_timeout(limit, &text, probe.starting))
                     }
                     None => {
                         std::thread::sleep(POLL);
