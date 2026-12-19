@@ -3618,7 +3618,7 @@
     },
     {
       "deprecated": null,
-      "description": "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) or dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in measured_on, with a note on another runtime; iOS computes them inside an app, out of a host's reach) or model (simee's screen model, with a note saying why)",
+      "description": "The screen's safe area for its orientation now: insets (top, left, bottom, right) and the cutout's bounding rects (cutouts) in the screen's pixels as it shows (width, height, rotation), with insets_pt and cutouts_pt in points (iOS) or insets_dp and cutouts_dp in dp (Android) at scale pixels each, and source: os (Android: the window manager's insets state over adb, the largest status bar, navigation bar, caption bar or cutout inset per side, as an app's systemBars() | displayCutout() gets; cutout_path the cutout's own path and bounds), measured (iOS: what a full-screen app's safeAreaInsets and UIScreen's exclusion area were on a booted simulator of the device type, on the runtimes in measured_on, with a note on another runtime; iOS computes them inside an app, out of a host's reach) or model (simee's screen model, with a note saying why)",
       "input_schema": {
         "properties": {
           "device": {
@@ -9922,7 +9922,7 @@
     },
     {
       "deprecated": null,
-      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl",
+      "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android always answers {lines, buffers, cleared, backend_used}, with or without a backend; iOS's header row is not a line). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl",
       "input_schema": {
         "properties": {
           "backend": {

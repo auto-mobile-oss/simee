@@ -587,8 +587,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "safe_area",
         r#"{platform: string, source: "os"|"measured"|"model", width: number, height: number, rotation: number, scale: number|null,
-            insets: {top: number, left: number, bottom: number, right: number}, insets_pt?: object,
-            cutouts: [{left: number, top: number, width: number, height: number}], cutouts_pt?: [object],
+            insets: {top: number, left: number, bottom: number, right: number}, insets_pt?: object, insets_dp?: object,
+            cutouts: [{left: number, top: number, width: number, height: number}], cutouts_pt?: [object], cutouts_dp?: [object],
             cutout_path?: {spec: string, bounds: object|null}, measured_on?: [string], note?: string}"#,
     ),
     (

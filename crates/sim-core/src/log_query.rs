@@ -120,6 +120,22 @@ pub fn matching(lines: Vec<String>, re: Option<&LinePattern>) -> Vec<String> {
     }
 }
 
+/// An iOS `log` column header: `Timestamp  Ty Process[PID:TID]`, which `log show` and `log stream`
+/// print before the first line.
+pub fn is_log_header(line: &str) -> bool {
+    let line = line.trim_end();
+    line.starts_with("Timestamp") && line.ends_with("Process[PID:TID]")
+}
+
+/// `lines` without `log`'s column header (it is not a log line). Only the leading lines are
+/// checked: a header is printed before the first entry, after an optional "Filtering ..." note.
+pub fn without_log_header(lines: Vec<String>) -> Vec<String> {
+    match lines.iter().take(3).position(|l| is_log_header(l)) {
+        Some(i) => lines.into_iter().enumerate().filter(|(n, _)| *n != i).map(|(_, l)| l).collect(),
+        None => lines,
+    }
+}
+
 /// `logcat -t`'s and logd's `start=` time for a Unix time in ms: `<seconds>.<milliseconds>`.
 pub fn logcat_time(ms: i64) -> String {
     format!("{}.{:03}", ms.div_euclid(1000), ms.rem_euclid(1000))
@@ -241,6 +257,20 @@ pub fn names(buffers: &[Buffer]) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_log_column_header_is_dropped_from_the_leading_lines_only() {
+        let h = "Timestamp               Ty Process[PID:TID]";
+        let v = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(super::without_log_header(v(&[h, "a", "b"])), v(&["a", "b"]));
+        assert_eq!(
+            super::without_log_header(v(&["Filtering the log output using: x", h, "a"])),
+            v(&["Filtering the log output using: x", "a"])
+        );
+        assert_eq!(super::without_log_header(v(&["a", "b", "c", h])), v(&["a", "b", "c", h]), "a later line is a log line");
+        assert_eq!(super::without_log_header(v(&["Timestamp of x", "a"])), v(&["Timestamp of x", "a"]));
+        assert!(super::without_log_header(Vec::new()).is_empty());
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -6680,6 +6680,7 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
         Some(lines) => lines,
         None => source.show(last, predicate)?,
     };
+    let lines = sim_core::log_query::without_log_header(lines);
     Ok(crate::ios_logs::answer(sim_core::log_query::matching(lines, re.as_ref()), stopped))
 }
 

@@ -934,6 +934,7 @@ fn call_with(
             };
             let observed = reader.observe(device, Automation::Off)?;
             let frame = ObserveFrame::from_value(&observed).map_err(|e| coded(code::EXTRACT, e))?;
+            sim_a11y::act::check_point_on_display(&frame, display, x, y)?;
             Ok(match sim_a11y::act::hit_test(&frame, display, x, y) {
                 Some((window, node)) => {
                     let mut node = node.clone();
