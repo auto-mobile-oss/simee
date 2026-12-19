@@ -284,8 +284,14 @@ fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Optio
             let keep = d.inside.len().min(MAX_COVERED_NODES).min(room);
             room -= keep;
             let nodes: Vec<Node> = d.inside.iter().take(keep).map(|n| Node::from_a11y_keyed(n, BARE_ROOT)).collect();
-            json!({"window": d.window, "node": d.key, "label": d.label, "bounds": d.bounds, "by": {"window": d.by_window, "node": d.by_key, "label": d.by},
-                   "nodes": nodes})
+            let mut record = json!({"window": d.window, "node": d.key, "label": d.label, "bounds": d.bounds,
+                                    "by": {"window": d.by_window, "node": d.by_key, "label": d.by}, "nodes": nodes});
+            // The named nodes the caps left out of this record (#4539), so a selector that finds
+            // nothing in `nodes` knows the list was cut and not that nothing was there.
+            if d.inside.len() > keep {
+                record["nodes_omitted"] = json!(d.inside.len() - keep);
+            }
+            record
         })
         .collect();
     set_or_remove(&mut out, "covered", (!covered.is_empty()).then_some(Value::Array(covered)));

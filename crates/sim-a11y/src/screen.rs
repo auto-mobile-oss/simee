@@ -32,6 +32,10 @@ pub struct ScreenFingerprint {
     pub hash: String,
     /// The distinct kinds of element inside scrolling containers (role and class, no text or id): which rows a scroll shows changes, their kinds mostly don't.
     pub content: BTreeSet<String>,
+    /// The first pane title in the tree (`native.pane_title`, Android), when it has one. It is part
+    /// of `hash`: the same layout under another pane title is another screen (#4475).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_title: Option<String>,
 }
 
 /// Where a screen's name came from, most trustworthy first.
@@ -169,9 +173,17 @@ pub fn fingerprint(root: &A11yNode) -> ScreenFingerprint {
         text.push_str("\n~");
         text.push_str(s);
     }
+    // AutoMobile's `[package, paneTitle]` key: the app's own name for the screen is part of what it is.
+    let pane_title = first_pane_title(root).map(str::to_owned);
+    if let Some(title) = &pane_title {
+        text.push_str("\n^");
+        text.push_str(first_package(root).unwrap_or_default());
+        text.push('|');
+        text.push_str(title);
+    }
     let digest = Sha256::digest(text.as_bytes());
     let hash = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    ScreenFingerprint { hash, content }
+    ScreenFingerprint { hash, content, pane_title }
 }
 
 /// The overlap of the two content sets: the share of the smaller one the larger holds. Scrolling
@@ -197,6 +209,64 @@ fn first_pane_title(n: &A11yNode) -> Option<&str> {
         return None;
     }
     native_str(n, "pane_title").map(str::trim).filter(|t| !t.is_empty()).or_else(|| n.children.iter().find_map(first_pane_title))
+}
+
+/// The package of the first node that names one in document order, the keyboard skipped.
+fn first_package(n: &A11yNode) -> Option<&str> {
+    if is_keyboard(n) {
+        return None;
+    }
+    native_str(n, "package").filter(|p| !p.is_empty()).or_else(|| n.children.iter().find_map(first_package))
+}
+
+/// Where a screen's identity came from, most trustworthy first (#4475). AutoMobile's tiers are the
+/// SDK's route (high confidence), then `[package, paneTitle]` (medium); simee has no SDK route here
+/// yet, and falls back to the inferred fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityTier {
+    /// The foreground app window's `[package, paneTitle]`: what the app says the screen is.
+    PaneTitle,
+    /// The inferred [`ScreenFingerprint`]'s hash.
+    Fingerprint,
+}
+
+/// What a screen is, with how far to trust it: a key two reads of one screen share and two screens
+/// don't, in the tier that gave it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenIdentity {
+    pub tier: IdentityTier,
+    /// `PaneTitle`: AutoMobile's `[["package", p], ["paneTitle", t]]` (package empty when no node
+    /// names one); `Fingerprint`: the fingerprint's hash.
+    pub key: String,
+    /// 0 to 1.
+    pub confidence: f32,
+}
+
+/// The confidence of an identity from a pane title (AutoMobile's "medium") and from the inferred fingerprint.
+pub const PANE_TITLE_IDENTITY_CONFIDENCE: f32 = 0.7;
+pub const FINGERPRINT_IDENTITY_CONFIDENCE: f32 = 0.5;
+
+/// The identity of the screen whose app window root is `root`: its pane title's, else its fingerprint's.
+pub fn identity(root: &A11yNode) -> ScreenIdentity {
+    identity_of(root, &fingerprint(root))
+}
+
+fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenIdentity {
+    match &fp.pane_title {
+        Some(title) => ScreenIdentity {
+            tier: IdentityTier::PaneTitle,
+            key: serde_json::json!([["package", first_package(root).unwrap_or_default()], ["paneTitle", title]]).to_string(),
+            confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
+        },
+        None => ScreenIdentity { tier: IdentityTier::Fingerprint, key: fp.hash.clone(), confidence: FINGERPRINT_IDENTITY_CONFIDENCE },
+    }
+}
+
+/// [`identity`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
+/// without one.
+pub fn identity_frame(frame: &ObserveFrame) -> Option<ScreenIdentity> {
+    Some(identity(&foreground_app_window(frame)?.root.as_ref()?.to_a11y()))
 }
 
 /// The app window the user is looking at (AutoMobile's `foregroundAppWindow`): the frame's primary
@@ -290,6 +360,8 @@ pub struct Screen {
     pub id: usize,
     pub fingerprint: ScreenFingerprint,
     pub name: ScreenName,
+    /// The tier that identified the screen when it was first seen ([`identity`]).
+    pub identity: ScreenIdentity,
     pub visits: u32,
 }
 
@@ -309,7 +381,7 @@ pub struct Transition {
 pub struct Detector {
     screens: Vec<Screen>,
     current: Option<usize>,
-    pending: Option<(ScreenFingerprint, ScreenName, u32)>,
+    pending: Option<(ScreenFingerprint, ScreenName, ScreenIdentity, u32)>,
     settle: u32,
 }
 
@@ -330,19 +402,19 @@ impl Detector {
     pub fn observe(&mut self, root: &A11yNode, activity: Option<&str>) -> Option<Transition> {
         let fp = fingerprint(root);
         let seen = match &mut self.pending {
-            Some((p, _, n)) if same_screen(p, &fp) => {
+            Some((p, _, _, n)) if same_screen(p, &fp) => {
                 *n += 1;
                 *n
             }
             _ => {
-                self.pending = Some((fp.clone(), name(root, activity), 1));
+                self.pending = Some((fp.clone(), name(root, activity), identity_of(root, &fp), 1));
                 1
             }
         };
         if seen < self.settle {
             return None;
         }
-        let (fp, nm, _) = self.pending.take()?;
+        let (fp, nm, who, _) = self.pending.take()?;
         if self.current.is_some_and(|c| same_screen(&self.screens[c].fingerprint, &fp)) {
             return None;
         }
@@ -356,7 +428,7 @@ impl Detector {
             Some((id, sim)) => (id, sim, false),
             None => {
                 let id = self.screens.len();
-                self.screens.push(Screen { id, fingerprint: fp, name: nm, visits: 0 });
+                self.screens.push(Screen { id, fingerprint: fp, name: nm, identity: who, visits: 0 });
                 (id, 0.7, true)
             }
         };

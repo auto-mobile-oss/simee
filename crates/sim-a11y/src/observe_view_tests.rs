@@ -872,3 +872,24 @@ fn what_a_view_leaves_out_of_covered_past_its_cap_is_counted_and_follows_in_its_
     assert_eq!(consistent(&more, &fewer).covered_omitted, Some(0), "it goes in the diff that clears it");
     assert_eq!(consistent(&fewer, &view_at(&raw, 3)).covered_omitted, Some(70 - MAX_COVERED));
 }
+
+#[test]
+fn the_named_nodes_a_covered_record_leaves_out_past_its_cap_are_counted() {
+    // A panel a SystemUI node covers whole, with 70 named buttons in it: 71 named nodes, 64 kept.
+    let buttons = (0..70).map(|i| node(&format!("b{i}"), Some("x"), (i * 10, 1000, 10, 10), &["clickable"], vec![])).collect();
+    let panel = node("panel", Some("Panel"), (0, 1000, 700, 10), &["clickable"], buttons);
+    let app = node("a", None, SCREEN, &[], vec![panel]);
+    let scrim = node("scrim", Some("Banner"), (0, 1000, 700, 10), &["clickable"], vec![]);
+    let raw = frame_of(vec![
+        window(1, "app", "com.example", 0, (true, true), SCREEN, Some(app)),
+        window(2, "system", "com.android.systemui", 1, (false, false), (0, 1000, 700, 10), Some(scrim)),
+    ]);
+    let record = automobile(&raw, 0, Some(36)).expect("a view")["covered"][0].clone();
+    assert_eq!(record["node"], "panel", "{record}");
+    assert_eq!(record["nodes"].as_array().map(Vec::len), Some(MAX_COVERED_NODES));
+    assert_eq!(record["nodes_omitted"], 71 - MAX_COVERED_NODES);
+    // A record that holds all of its named nodes says nothing of the kind.
+    let mut hidden = covered();
+    hidden["windows"][0]["root"]["children"][0]["bounds"] = bounds((0, 1000, 100, 100));
+    assert!(automobile(&hidden, 0, Some(36)).expect("a view")["covered"][0].get("nodes_omitted").is_none());
+}

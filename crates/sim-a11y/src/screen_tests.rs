@@ -338,3 +338,44 @@ fn the_detector_settles_then_reports_moves_and_recognizes_a_return() {
     assert!(back.confidence >= SAME_SCREEN_SIMILARITY);
     assert_eq!((d.screens().len(), d.screens()[0].visits, d.current().map(|s| s.id)), (2, 2, Some(0)));
 }
+
+#[test]
+fn a_pane_title_is_the_screens_identity_ahead_of_its_fingerprint_and_part_of_the_fingerprint() {
+    let mut app = A11yNode::new(Role::Application);
+    app.native.insert("package".into(), Value::String("com.example".into()));
+    app.children = vec![pane("Wi-Fi", None, vec![])];
+    let who = identity(&app);
+    assert_eq!(who.tier, IdentityTier::PaneTitle);
+    assert_eq!(who.key, r#"[["package","com.example"],["paneTitle","Wi-Fi"]]"#, "AutoMobile's key");
+    assert_eq!(who.confidence, PANE_TITLE_IDENTITY_CONFIDENCE);
+    // The same layout under another pane title is another screen; without one the fingerprint identifies.
+    let mut other = app.clone();
+    other.children = vec![pane("Bluetooth", None, vec![])];
+    assert_ne!(fingerprint(&app).hash, fingerprint(&other).hash);
+    assert!(!same_screen(&fingerprint(&app), &fingerprint(&other)));
+    assert_ne!(identity(&other).key, who.key);
+    let plain = identity(&A11yNode::new(Role::Application));
+    assert_eq!(plain.tier, IdentityTier::Fingerprint);
+    assert!(plain.confidence < who.confidence);
+    // A tree with no pane title keeps the fingerprint it had: the hash is unchanged by this tier.
+    assert!(fingerprint(&app_tree(ANDROID_HOME)).pane_title.is_none());
+    // The frame's own: the foreground app window's, not the status bar's.
+    assert_eq!(identity_frame(&frame_with_panes(Some("Settings"))).map(|i| i.tier), Some(IdentityTier::PaneTitle));
+    assert_eq!(identity_frame(&frame_with_panes(None)).map(|i| i.tier), Some(IdentityTier::Fingerprint));
+}
+
+#[test]
+fn the_detector_tells_two_screens_apart_by_pane_title_and_keeps_each_ones_identity() {
+    let screen = |title: &str| {
+        let mut r = A11yNode::new(Role::Application);
+        r.children = vec![pane(title, None, vec![])];
+        r
+    };
+    let mut d = Detector::new(1);
+    let first = d.observe(&screen("Wi-Fi"), None).expect("a screen");
+    let second = d.observe(&screen("Bluetooth"), None).expect("another");
+    assert!(first.new_screen && second.new_screen && first.to != second.to);
+    assert_eq!(d.screens()[0].identity.tier, IdentityTier::PaneTitle);
+    assert_ne!(d.screens()[0].identity.key, d.screens()[1].identity.key);
+    assert_eq!(d.observe(&screen("Wi-Fi"), None).map(|t| (t.to, t.new_screen)), Some((first.to, false)), "a return is recognized");
+}
