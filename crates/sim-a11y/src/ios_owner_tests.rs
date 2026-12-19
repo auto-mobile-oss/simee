@@ -150,3 +150,18 @@ fn a_node_with_no_box_is_not_a_label_and_the_wrapper_around_it_does_not_split_it
     let tree = root(vec![boxless, switch]);
     assert_eq!(goes_to(&tree, "Mode"), None, "no box, no label");
 }
+
+#[test]
+fn an_owner_has_a_box_as_the_resolvers_does() {
+    // A row's button that has no box (a wrapper iOS gives none) is passed over for the one around it.
+    let mut boxless = n(Role::Button, "Inner", 0, &["click"], vec![n(Role::Text, "General", 0, &[], vec![])]);
+    boxless.bounds = None;
+    let tree = root(vec![n(Role::ListItem, "", 0, &["click"], vec![boxless])]);
+    let text = tree.walk_all()[3];
+    assert_eq!(owner_of(&tree, text).map(|(o, why)| (o.role, why)), Some((Role::ListItem, Why::Ancestor)));
+    // With no box anywhere above, nothing owns it: the node is pressed where it is.
+    let mut only = n(Role::Button, "Inner", 0, &["click"], vec![n(Role::Text, "General", 0, &[], vec![])]);
+    only.bounds = None;
+    let tree = root(vec![only]);
+    assert_eq!(owner_of(&tree, tree.walk_all()[2]), None);
+}

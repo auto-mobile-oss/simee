@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn a_press_that_went_to_a_control_says_which() {
         let act = IosAct::parse(&json!({"window": 3, "key": "text#1", "action": "click"})).expect("click");
-        let owner = crate::observe::IosOwner { key: "switch#2".into(), role: "switch", label: None, why: "label" };
+        let owner = sim_a11y::ios_act::Promoted { key: "switch#2".into(), role: "switch", label: None, why: "label" };
         let acted = IosActed { accepted: true, offered: true, ax_error: Some(0), owner: Some(owner), ..IosActed::default() };
         let out = answer(&act, &acted, true, "ax");
         assert_eq!(out["key"], "text#1", "the key asked for");

@@ -264,19 +264,7 @@ pub struct IosActed {
     pub link: Option<String>,
     /// The control a `click` or a press held went to because the named node isn't one
     /// (`sim_a11y::ios_owner`, #4452); `None` when it went to the named node.
-    pub owner: Option<IosOwner>,
-}
-
-/// The node an iOS press went to in place of the one named, and why.
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub struct IosOwner {
-    /// The node's key in the read the press ran on.
-    pub key: String,
-    pub role: &'static str,
-    pub label: Option<String>,
-    /// `ancestor` (the nearest control around the node) or `label` (the switch or slider it labels).
-    pub why: &'static str,
+    pub owner: Option<sim_a11y::ios_act::Promoted>,
 }
 
 /// A running watch.

@@ -43,7 +43,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_a11y::ios_ax::{self, AppOrder, Observation, Panel, Screen};
-use sim_a11y::ios_owner;
 use sim_a11y::ios_wire::{self, Read};
 use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
@@ -54,7 +53,7 @@ use sim_coresim::{
     AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, Watch, axserver,
 };
 
-use crate::observe::{Automation, Change, Conns, IosActed, IosOwner, Reader, Stream, code, coded};
+use crate::observe::{Automation, Change, Conns, IosActed, Reader, Stream, code, coded};
 
 /// One device's helper, its reader instance (`epoch`) and its read counter (`seq`), shared by the
 /// device's `observe` calls and its watch feed. A restart replaces the helper in `server` and
@@ -557,8 +556,7 @@ impl Reader for IosReader {
                     Ok(mut again) => {
                         h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
                         shown.place(&mut again);
-                        let key = acted.owner.as_ref().map_or(act.key.as_str(), |owner| owner.key.as_str());
-                        ios_act::fallback_point(&o, &again, act.window, key, screen, rotation)
+                        ios_act::fallback_point(&o, &again, act.window, act.press_key(acted.owner.as_ref()), screen, rotation)
                     }
                     Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
                 });
@@ -590,18 +588,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         return Err(coded(code::STALE, format!("the node's `{field}` isn't what `expect` names now: observe again")));
     }
     // A press on something that isn't a control goes to the one that owns it, and says so.
-    let (node, owner) = match act.promotes().then(|| ios_owner::owner_of(&w.root, node)).flatten() {
-        Some((control, why)) => {
-            let owner = IosOwner {
-                key: ios_wire::key_of(&w.root, control).unwrap_or_else(|| act.key.clone()),
-                role: control.role.as_str(),
-                label: control.label.clone(),
-                why: why.as_str(),
-            };
-            (control, Some(owner))
-        }
-        None => (node, None),
-    };
+    let (node, owner) = act.target(&w.root, node);
     let offered = act.offered(node);
     let target = match &act.plan {
         Plan::Link { text, occurrence } => match ios_act::link_target(node, text.as_deref(), *occurrence) {
