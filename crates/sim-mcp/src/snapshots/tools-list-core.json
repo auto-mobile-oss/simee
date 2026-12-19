@@ -205,7 +205,7 @@
         "readOnlyHint": false,
         "title": "boot"
       },
-      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
+      "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "admission": {
@@ -485,7 +485,7 @@
         "readOnlyHint": false,
         "title": "shutdown"
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Long-running: tasks-capable clients get a task. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "confirm": {
@@ -709,7 +709,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -752,8 +752,20 @@
           "repair": {
             "type": "boolean"
           },
+          "retry_if_no_change": {
+            "type": "boolean"
+          },
           "set": {
             "type": "string"
+          },
+          "system_alerts": {
+            "type": "string"
+          },
+          "wait_settled": {
+            "type": [
+              "boolean",
+              "object"
+            ]
           },
           "x": {
             "description": "device pixels",
@@ -793,7 +805,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), wait_settled?, system_alerts?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -850,6 +862,15 @@
           },
           "settle": {
             "type": "boolean"
+          },
+          "system_alerts": {
+            "type": "string"
+          },
+          "wait_settled": {
+            "type": [
+              "boolean",
+              "object"
+            ]
           },
           "x1": {
             "description": "device pixels",
@@ -983,7 +1004,7 @@
         "readOnlyHint": false,
         "title": "type"
       },
-      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
+      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1216,7 +1237,7 @@
         "readOnlyHint": false,
         "title": "install"
       },
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1294,7 +1315,7 @@
         "readOnlyHint": false,
         "title": "uninstall"
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes, stops or overwrites something; deleted data is not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1481,7 +1502,7 @@
         "readOnlyHint": false,
         "title": "terminate"
       },
-      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes, stops or overwrites something; deleted data is not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
+      "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes or overwrites data; not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1578,7 +1599,7 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1641,7 +1662,7 @@
         "readOnlyHint": false,
         "title": "location"
       },
-      "description": "Simulated location. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -2109,7 +2130,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; iOS refuses them. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; iOS refuses them. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {

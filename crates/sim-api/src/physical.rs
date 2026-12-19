@@ -315,6 +315,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     "keyboard",
     "ime_action",
     "system_alert",
+    "system_alert_policy",
     "db_list",
     "db_tables",
     "db_query",

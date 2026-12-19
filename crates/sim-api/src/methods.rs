@@ -1228,7 +1228,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?",
+        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
@@ -1251,7 +1251,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
          with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
          fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
-         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Not yet: a step naming a plan `device` label fails the step",
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Android steps that act (`tapOn`, a swipe, a node action) wait for the settled tree after the gesture (#4465): `wait_settled` (default true; false or \
+         {timeout_ms?, poll_ms?, stable_reads?, lead_ms?}) is `tap`'s, `retry_if_no_change` (default false) taps again once when a tap changed nothing, and \
+         `system_alerts` (default: the device's `system_alert_policy`) answers system alerts around each (#4471); each step's calls show what they did (settle, retry, system_alerts). \
+         Not yet: a step naming a plan `device` label fails the step; iOS steps don't wait for a settled tree (the parameters are refused there)",
     ),
     (
         "plan_suite",
@@ -1424,12 +1427,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 8)",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?; iOS: set?, panel?, repair?",
+        "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock); iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), wait_settled?, system_alerts?; iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (
@@ -2492,7 +2495,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "device, window, key, action, args?, expect?, backend?(auto|native|stock); iOS: set?",
+        "device, window, key, action, args?, expect?, backend?(auto|native|stock); Android: wait_settled?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?",
         "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as \
          observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list \
          (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, \
@@ -2528,7 +2531,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it, press Delete once per character it shows and type with input text (printable ASCII only); other actions \
          answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, \
          and input only when the reader couldn't start on the device. Stock stops simee's reader for its dump and the input and starts it again after, \
-         as observe's stock path does (#2114). append_text is iOS's",
+         as observe's stock path does (#2114). append_text is iOS's. Android's wait_settled (default: no wait) is tap's: after the \
+         action it reads until the tree holds still for 2 reads and adds settle {settled, waited_ms, polls, via} (an act is never retried); \
+         system_alerts answers a system alert before and after it by that mode, or the device's `system_alert_policy`, and adds system_alerts {mode, before, after}",
     ),
     (
         "global_action",
@@ -2643,6 +2648,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
          dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS answers unsupported until \
          its alerts land (#2449)",
+    ),
+    (
+        "system_alert_policy",
+        "device, mode?(off|report|allow|deny|allow_once), match?",
+        "Android: the device's opt-in answer to system alerts (#4471), off until set, applied before and after each `act`, `tap` and `swipe` \
+         (and plan step) of the device, as AutoMobile's SystemAlertPolicy is. Without mode it reads the policy: {mode, match}. With mode it sets it \
+         whole (off clears it): report only says what is showing, allow presses the first allow button, deny the first deny one, allow_once a \
+         one-time grant where the alert offers one, else allow. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an app's own \
+         dialog is answered only by a match entry: a list of {text_contains?, button}, the button to press (a label, matched whole, ignoring case, so any \
+         language) on an alert whose title or message contains the text (any alert without it); a match entry wins over the mode, and an ANR of a system process is \
+         still only ever answered with Wait. Each action's alerts: up to 3 answered, each once two reads 250 ms apart (8 at most) agree on its text and \
+         buttons' places, and one still showing after its answer is left; the action's result says what was answered or left in system_alerts \
+         {mode, before, after}, each {answered, warnings, reads}, and a read or press that fails is a warning, never a failure of the action. The policy is kept in the \
+         memory of the process serving the API and ends with it (a CLI call run in-process, with no `simee serve` to forward to, doesn't outlast itself: pass `system_alerts` on the action instead); \
+         `system_alerts` on a call overrides it for that call. No backend of its own: the reads and presses take the action's `backend`. iOS answers unsupported until its alerts land (#2449)",
     ),
     (
         "db_list",
@@ -3828,8 +3848,9 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // The system alert on top of the screen, and pressing its button (#3433).
+    // The system alert on top of the screen, and pressing its button (#3433), and the policy that does it around actions (#4471).
     "system_alert",
+    "system_alert_policy",
     // The crash feed over DropBox (#2469).
     "failures_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.
@@ -4304,7 +4325,8 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let prior = ensure_unparked(s, method, p, passive)?;
     // Under a lease, a journaled setter's prior is read first and recorded once it worked (#2462).
     let journaled = crate::journal::before(s, method, p);
-    let result = routed(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
+    let result =
+        routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
     crate::journal::after(journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
@@ -6181,7 +6203,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                 ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
                 return Err(not_on_platform(platform, m));
             }
-            let result = crate::system_alert::call(s, platform, &udid, p);
+            let result = crate::system_alert::call(s, platform, &udid, m, p);
             note_input(s, platform, &udid, m, result)
         }
         // The device's resident UI reader (#2121); the feed `watch` polls outlives the call.
@@ -6239,6 +6261,21 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         }
         other => Err(format!("unknown method `{other}`; call `help`")),
     }
+}
+
+/// [`routed`], with what the call asks around an Android gesture (`act_around.rs`: a settled-tree wait,
+/// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
+/// goes straight through.
+fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    if !crate::act_around::wanted(method, p) {
+        return routed(s, method, p);
+    }
+    let (platform, udid) = resolve(s, p)?;
+    if platform != Platform::Android {
+        crate::act_around::refuse_off_android(p, platform)?;
+        return routed(s, method, p);
+    }
+    crate::act_around::run(s, &udid, method, p, &|s, p| routed(s, method, p))
 }
 
 /// A shown software keyboard's top on the iOS device `p` names (resolved), for an iOS `scroll` on

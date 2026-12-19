@@ -263,6 +263,28 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
+    /// What each Android step that acts is asked to do around its gesture (`act_around.rs`):
+    /// `wait_settled` (on unless the call says `false` or its own settings), `retry_if_no_change`
+    /// and `system_alerts`. Added to a step's call only when the step names none of its own.
+    around: Map<String, Value>,
+}
+
+/// The parameters `plan_run` hands each acting step (#4465, #4471): the wait is on by default, as
+/// AutoMobile's steps settle, and the retry and the alert mode are the call's when it names them.
+fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
+    let mut around = Map::new();
+    let settle = p.get("wait_settled").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true));
+    sim_core::act_settle::Options::parse(Some(&settle), true)?;
+    around.insert("wait_settled".into(), settle);
+    for key in ["retry_if_no_change", "system_alerts"] {
+        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
+            around.insert(key.into(), v.clone());
+        }
+    }
+    if let Some(mode) = around.get("system_alerts").and_then(Value::as_str) {
+        sim_core::alert_policy::Mode::parse(mode)?;
+    }
+    Ok(around)
 }
 
 pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
@@ -315,7 +337,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("`exact` is true or false".into()),
     };
-    Ok(Request { plan, run, params, screenshots, exact })
+    Ok(Request { plan, run, params, screenshots, exact, around: around_of(p)? })
 }
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -489,6 +511,7 @@ pub(crate) fn execute_on(
         watch: &watch,
         stopped_wait: false,
         exact: req.exact,
+        around: req.around.clone(),
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -631,6 +654,8 @@ struct Port<'a> {
     stopped_wait: bool,
     /// Set by `exact`: every selector is looked up the old way (`Matching::legacy`).
     exact: bool,
+    /// What an acting step on Android is asked around its gesture ([`Request::around`]).
+    around: Map<String, Value>,
 }
 
 impl Port<'_> {
@@ -640,6 +665,14 @@ impl Port<'_> {
             _ => Map::new(),
         };
         gesture_args(method, &mut args);
+        if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
+            for (k, v) in &self.around {
+                // A retry is a tap's: a swipe or a node action is never sent twice.
+                if k != "retry_if_no_change" || method == "tap" {
+                    args.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         if let Value::Object(d) = &self.device {
             for (k, v) in d {
                 args.entry(k.clone()).or_insert_with(|| v.clone());
@@ -862,6 +895,10 @@ impl Surface for Probe<'_, '_> {
         let mut args = json!({"gesture": {"x": mv.x, "y": mv.y, "dx": mv.dx, "dy": mv.dy}});
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
+        }
+        // The search reads and waits on its own clock after each swipe: no second wait for a settled tree (#4465).
+        if self.port.dispatch.platform() == Some(PlanPlatform::Android) {
+            args["wait_settled"] = json!(false);
         }
         let sent = self.port.send(self.method, args).map(|_| ());
         if sent.is_err() {

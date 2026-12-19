@@ -792,6 +792,9 @@ fn plan_run_look_for_swipes_until_the_row_shows_and_the_next_step_taps_it_on_bot
         assert_eq!(swipes.len(), 2, "ios={ios}: {swipes:?}");
         assert!(swipes.iter().all(|(m, a)| m == "swipe" && a["duration_ms"] == 600 && a["x1"] == a["x2"]), "{swipes:?}");
         assert_eq!((swipes[0].1["y1"].as_i64(), swipes[0].1["y2"].as_i64()), (Some(1250), Some(350)), "from the list's center, 900 px up");
+        // Android's search swipes don't wait for a settled tree: the search waits on its own clock (#4465); iOS is asked nothing.
+        let waits: Vec<_> = swipes.iter().map(|(_, a)| a.get("wait_settled").cloned()).collect();
+        assert!(waits.iter().all(|w| *w == if ios { None } else { Some(json!(false)) }), "ios={ios}: {waits:?}");
         // One call on the record, with the swipes it took; the step after it taps the row where it is now.
         let calls = rec["steps"][0]["calls"].as_array().expect("calls");
         assert_eq!((calls.len(), calls[0]["method"].as_str(), calls[0]["args"]["swipes"].as_u64()), (1, Some("swipe"), Some(2)));
@@ -948,4 +951,80 @@ fn plan_run_look_for_keeps_a_secret_parameter_out_of_the_record() {
     assert_eq!(rec["status"], "passed", "{rec}");
     assert!(!rec.to_string().contains("Row 12"), "the secret is in the record: {rec}");
     assert_eq!(rec["steps"][0]["calls"][0]["args"]["lookFor"], json!({"text": "[redacted]"}));
+}
+
+// ---- What an Android step that acts asks around its gesture (#4465, #4471) -------------------------
+
+const ACTING: &str = "name: acting\nsteps:\n  - tool: tapOn\n    text: Settings\n  - tool: swipeOnScreen\n    direction: up\n  - tool: pressButton\n    button: home\n";
+
+fn calls_of(f: &Fake, method: &str) -> Vec<Value> {
+    f.calls.iter().filter(|(m, _)| m == method).map(|(_, a)| a.clone()).collect()
+}
+
+#[test]
+fn an_android_tap_and_swipe_wait_for_the_settled_tree_by_default() {
+    let d = dir("plan-settle-default");
+    let mut f = Fake::default();
+    let rec = go(&mut f, d.path(), "settle_default", ACTING);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(calls_of(&f, "tap")[0]["wait_settled"], true);
+    assert_eq!(calls_of(&f, "swipe")[0]["wait_settled"], true);
+    // A button is no gesture on the screen's tree, and nothing else is added.
+    assert!(calls_of(&f, "button")[0].get("wait_settled").is_none());
+    assert!(calls_of(&f, "tap")[0].get("retry_if_no_change").is_none() && calls_of(&f, "tap")[0].get("system_alerts").is_none());
+}
+
+#[test]
+fn the_calls_settings_reach_each_step_and_a_retry_is_a_taps_only() {
+    let d = dir("plan-settle-ask");
+    let mut f = Fake::default();
+    let req = parse_request(&json!({
+        "plan": ACTING, "run": "settle_ask", "wait_settled": {"timeout_ms": 900}, "retry_if_no_change": true, "system_alerts": "allow_once"
+    }))
+    .expect("request");
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let tap = &calls_of(&f, "tap")[0];
+    assert_eq!(
+        (tap["wait_settled"].clone(), tap["retry_if_no_change"].clone(), tap["system_alerts"].clone()),
+        (json!({"timeout_ms": 900}), json!(true), json!("allow_once"))
+    );
+    let swipe = &calls_of(&f, "swipe")[0];
+    assert!(swipe.get("retry_if_no_change").is_none(), "a swipe is never repeated: {swipe}");
+    assert_eq!(swipe["system_alerts"], "allow_once");
+}
+
+#[test]
+fn wait_settled_false_opts_every_step_out_of_the_wait() {
+    let d = dir("plan-settle-off");
+    let mut f = Fake::default();
+    let req = parse_request(&json!({"plan": ACTING, "run": "settle_off", "wait_settled": false})).expect("request");
+    execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(calls_of(&f, "tap")[0]["wait_settled"], false);
+}
+
+#[test]
+fn bad_around_settings_are_refused_before_the_run_starts() {
+    for bad in [json!({"wait_settled": "soon"}), json!({"wait_settled": {"timeout_ms": 0}}), json!({"system_alerts": "always"})] {
+        let mut p = json!({"plan": ACTING, "run": "bad_around"});
+        p.as_object_mut().expect("object").extend(bad.as_object().expect("object").clone());
+        assert!(parse_request(&p).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn an_ios_step_is_not_asked_to_wait() {
+    struct Ios(Fake);
+    impl Dispatch for Ios {
+        fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+            self.0.call(method, args)
+        }
+        fn platform(&mut self) -> Option<PlanPlatform> {
+            Some(PlanPlatform::Ios)
+        }
+    }
+    let d = dir("plan-settle-ios");
+    let mut f = Ios(Fake::default());
+    execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, request("settle_ios", ACTING)).expect("run");
+    assert!(calls_of(&f.0, "tap")[0].get("wait_settled").is_none());
 }

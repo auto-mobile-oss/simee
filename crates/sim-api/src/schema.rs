@@ -132,6 +132,12 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "spec" => Doc,
         "patch" => Objects,
         "base_revision" | "after_sequence" => Int,
+        // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
+        // `system_alert_policy`'s `match` the buttons to press by an alert's text.
+        "wait_settled" => Doc,
+        "system_alerts" => Str,
+        "retry_if_no_change" => Bool,
+        "match" if method == "system_alert_policy" => Objects,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
@@ -1006,6 +1012,8 @@ fn property(method: &str, param: &Param) -> Value {
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
         Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        // `wait_settled` (#4465): a switch, or the wait's settings.
+        Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
         Some(Ty::Doc) if param.name == "display" => json!({"type": ["integer", "string"], "examples": [0, "active", "all"]}),
         // An example a client can copy: a budget as a list of rule lines.
