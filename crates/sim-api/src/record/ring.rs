@@ -767,12 +767,10 @@ impl Recorders {
         let id = match self.newest_on(p, lookup)? {
             Some(Newest::Native(take)) => take.id.clone(),
             Some(Newest::Stock(take)) => take.id.clone(),
+            // Nothing to stop is a stop already done.
             None => {
-                let mut why = "record_stop takes a recording `id`, and no take is running on that device".to_owned();
-                if lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).is_some() {
-                    why.push_str("; its ring is disarmed with `record_ring {device, seconds: 0}`");
-                }
-                return Err(why);
+                let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).is_some();
+                return Ok(json!({"already": true, "device": str_param(p, "device"), "ring": ring}));
             }
         };
         let mut by_id = p.clone();

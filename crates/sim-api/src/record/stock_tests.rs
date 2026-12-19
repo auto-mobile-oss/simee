@@ -54,6 +54,8 @@ struct Adb {
     now_ms: AtomicU64,
     started: Mutex<HashMap<String, u64>>,
     interrupted: Mutex<HashSet<String>>,
+    /// A pull of a file whose name has this in it waits until it is cleared.
+    hold_pull: Mutex<Option<String>>,
 }
 
 impl Adb {
@@ -79,6 +81,9 @@ impl Screen for FakeScreen {
     }
 
     fn pull(&self, remote: &str, local: &Path) -> Result<(), String> {
+        while self.0.hold_pull.lock().unwrap().as_deref().is_some_and(|h| remote.contains(h)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.0.log.lock().unwrap().push(format!("pull {remote}"));
         fs::write(local, CLIP).map_err(|e| e.to_string())
     }
@@ -209,7 +214,7 @@ fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
 #[test]
 fn record_stock_interrupts_a_file_that_outlives_its_limit() {
     let rig = Rig::new();
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     // The device's clock stalls (a frozen guest): the file doesn't end by itself.
     *rig.clock.0.lock().unwrap() = from + Duration::from_secs(LIMIT_S) + GRACE;
@@ -220,7 +225,7 @@ fn record_stock_interrupts_a_file_that_outlives_its_limit() {
 #[test]
 fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     let Some(rig) = with_ffmpeg() else { return };
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(180, from);
     let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
@@ -275,7 +280,8 @@ fn record_stock_stops_on_the_path_that_started_it() {
     let e = rig.call("record_stop", json!({"id": id, "backend": "native"})).unwrap_err();
     assert!(e.contains("made by the stock path"), "{e}");
     assert_eq!(rig.call("record_stop", json!({"id": id, "backend": "stock"})).unwrap()["backend_used"], "stock");
-    assert!(rig.call("record_stop", json!({"device": "emulator-5554"})).is_err(), "by device it still stops nothing");
+    let again = rig.call("record_stop", json!({"device": "emulator-5554"})).unwrap();
+    assert_eq!(again["already"], true, "nothing left to stop by device: {again}");
 }
 
 #[test]
@@ -377,6 +383,15 @@ fn record_stock_stop_counts_its_events_and_markers() {
     assert!(matches!(fed, super::super::Fed::Local(0) | super::super::Fed::NoRecorder), "{fed:?}");
 }
 
+/// Waits for a lapsed take's stop, which runs on its own thread.
+fn wait_stopped(rig: &Rig, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.is_stock_take(id) || rig.rec.read(id).is_ok_and(|(_, m)| m.state.is_live()) {
+        assert!(Instant::now() < deadline, "the lapsed take was never stopped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn ids_of(status: &Value) -> Vec<String> {
     status["takes"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect()
 }
@@ -395,7 +410,7 @@ fn record_stock_take_ends_when_its_lease_lapses() {
     rig.at(29, from);
     assert!(rig.rec.is_stock_take(&id), "still inside its lease");
     rig.at(31, from);
-    assert!(!rig.rec.is_stock_take(&id), "its lease lapsed: the take ended");
+    wait_stopped(&rig, &id);
     assert!(rig.adb.log().contains(&format!("interrupt {}", remote(&id, 0))), "{:?}", rig.adb.log());
     let (_, m) = rig.rec.read(&id).unwrap();
     assert!(m.warnings.iter().any(|w| w.starts_with("lease_lapsed:")), "{:?}", m.warnings);
@@ -412,7 +427,7 @@ fn record_stock_status_with_its_token_renews_the_lease_and_without_it_does_not()
     // A poller without the token reads and renews nothing.
     rig.call("record_status", json!({"id": id})).unwrap();
     rig.at(31, from);
-    assert!(!rig.rec.is_stock_take(&id), "no renewal: lapsed at 30 s");
+    wait_stopped(&rig, &id);
     let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
     let (id, token2) = (started["id"].as_str().unwrap().to_owned(), started["lease_token"].as_str().unwrap().to_owned());
     assert_ne!(token, token2, "a token per take");
@@ -421,7 +436,7 @@ fn record_stock_status_with_its_token_renews_the_lease_and_without_it_does_not()
     rig.at(40, from);
     assert!(rig.rec.is_stock_take(&id), "renewed at 20 s: lives to 50 s");
     rig.at(51, from);
-    assert!(!rig.rec.is_stock_take(&id));
+    wait_stopped(&rig, &id);
 }
 
 /// Neighbors that don't change: the default lease is the native one's, and 0 is no lease.
@@ -487,4 +502,29 @@ fn record_stock_without_logs_has_no_logs_track() {
     let (take, _) = rig.start(json!({"backend": "stock", "logs": false}));
     assert_eq!(started.load(Ordering::SeqCst), 0);
     assert!(rig.rec.read(take["id"].as_str().unwrap()).unwrap().1.tracks.logs.is_empty());
+}
+
+/// A lapsed take's stop (its pull, its remux) runs on its own thread: the reaper returns, and
+/// another take still restarts at its file limit meanwhile.
+#[test]
+fn record_stock_lapsed_take_stops_without_holding_up_the_reaper_or_other_takes() {
+    let rig = Arc::new(Rig::new());
+    let (a, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (b, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (a_id, b_id) = (a["id"].as_str().unwrap().to_owned(), b["id"].as_str().unwrap().to_owned());
+    *rig.adb.hold_pull.lock().unwrap() = Some(a_id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = rig.clone();
+    std::thread::spawn(move || {
+        r.at(31, from);
+        r.at(180, from);
+        tx.send(()).unwrap();
+    });
+    let finished = rx.recv_timeout(Duration::from_secs(10));
+    let restarted = rig.adb.log().contains(&format!("spawn {}", argv(2_500_000, Some((576, 1280)), &remote(&b_id, 1)).join(" ")));
+    // Let the held pull go either way, so no thread outlives the test.
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    assert!(finished.is_ok(), "the reaper waited on the lapsed take's stop");
+    assert!(restarted, "the other take restarted at its limit: {:?}", rig.adb.log());
+    wait_stopped(&rig, &a_id);
 }

@@ -703,7 +703,7 @@ impl Recorders {
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
-            // `record_stop {device}` is answered (an error naming the takes) where they run.
+            // `record_stop {device}` is answered (the newest take stopped, or `already`) where they run.
             Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
             Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
             _ => None,

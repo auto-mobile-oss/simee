@@ -298,6 +298,8 @@ pub(super) struct StockTake {
     token: String,
     /// What the take says of itself beyond the manifest's: `lease_lapsed`, a log source that failed.
     warnings: Mutex<Vec<String>>,
+    /// Set when the lease reaper hands the take to a thread that stops it: once only.
+    lapsing: AtomicBool,
     /// The log tap's sources, each with its `logs/<source>.jsonl`.
     logs: Mutex<Vec<(Tap, DiskSink)>>,
     /// What maps the log lines' own stamps onto the recording clock.
@@ -311,7 +313,12 @@ pub(super) struct StockTake {
 impl StockTake {
     /// This take's chain, moved to what `now` says, and its logs written.
     fn tick(&self, now: Instant) {
-        self.chain.lock().unwrap_or_else(|p| p.into_inner()).tick(now.saturating_duration_since(self.epoch));
+        // A stop holds the chain while it finalizes and pulls: a tick doesn't wait behind it.
+        match self.chain.try_lock() {
+            Ok(mut chain) => chain.tick(now.saturating_duration_since(self.epoch)),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().tick(now.saturating_duration_since(self.epoch)),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
         self.drain_logs();
         let t = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
         for (_, sink) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
@@ -569,6 +576,7 @@ impl Recorders {
             lease_until: Mutex::new(options.lease.map(|l| epoch + l)),
             token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
             warnings: Mutex::default(),
+            lapsing: AtomicBool::new(false),
             logs: Mutex::default(),
             clock: Mutex::new(ClockMap { snapshots: recording.manifest.clock.snapshots.clone() }),
             guest: Mutex::default(),
@@ -621,17 +629,31 @@ impl Recorders {
     }
 
     /// Moves every stock take's chain to the clock's now: the reaper's second tick. A take whose
-    /// lease lapsed is ended, marked with why.
+    /// lease lapsed is ended, marked with why, on a thread of its own: its stop (the finalize, the
+    /// pull, the remux) can take minutes, and the other takes' restarts and the caller don't wait.
     pub(super) fn tick_stock(&self) {
         let now = self.clock.now();
         let takes: Vec<Arc<StockTake>> = self.stock().values().cloned().collect();
         for take in takes {
+            // A take handed to its stop is the stop's: ticking it could pull a file under it.
+            if take.lapsing.load(Ordering::SeqCst) {
+                continue;
+            }
             take.tick(now);
-            if take.lease_until().is_some_and(|at| at <= now) {
+            if take.lease_until().is_some_and(|at| at <= now) && !take.lapsing.swap(true, Ordering::SeqCst) {
                 if let Some(lease) = take.lease {
                     take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
                 }
-                let _ = self.stop_stock(&take.id);
+                let me = self.me.clone();
+                let id = take.id.clone();
+                let spawned = std::thread::Builder::new().name("simee-record-stock-lapse".into()).spawn(move || {
+                    if let Some(rec) = me.upgrade() {
+                        let _ = rec.stop_stock(&id);
+                    }
+                });
+                if spawned.is_err() {
+                    take.lapsing.store(false, Ordering::SeqCst);
+                }
             }
         }
     }
