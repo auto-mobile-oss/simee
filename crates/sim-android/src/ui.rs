@@ -42,8 +42,69 @@ const DEVICE_TMP: &str = "/data/local/tmp";
 const LOG: &str = "/data/local/tmp/simee-ui.log";
 /// Written by the server once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
-/// How long the server gets to start: a JVM on a loaded guest.
-const START_LIMIT: Duration = Duration::from_secs(20);
+/// What a start that never served says: its log's last lines (it holds the server's stdout and
+/// stderr), whether the server process still runs, and what to do (`limit` is the budget it had;
+/// `stop`: why the wait ended).
+fn start_timeout(limit: Duration, log: &str, running: bool, stop: Stop) -> String {
+    let tail: Vec<&str> = log.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
+    let log = if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") };
+    let state = if running { "its process was still starting" } else { "its process had exited" };
+    let more = if limit >= crate::apps::SOFTWARE_UI_START {
+        "the guest runs in software mode (no hardware acceleration), where a start can take minutes while it is busy: \
+         run `settle` and observe again, or check the device's CPU with `top`"
+    } else {
+        "a guest still starting up is slow to run it: wait for `settle` and observe again; in software mode (no KVM) \
+         allow two minutes or more after sys.boot_completed"
+    };
+    let head = match stop {
+        Stop::Budget => format!("the UI server didn't start within {limit:?}"),
+        Stop::Bound => "the UI server didn't start within the call's own timeout".to_owned(),
+        Stop::Exited => "the UI server didn't start".to_owned(),
+    };
+    format!("{head} ({state}); its log: {log}. {more}")
+}
+
+/// Why a start's wait ended without a server.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// The start's own budget ran out.
+    Budget,
+    /// The caller's [`StartBound`] deadline came first.
+    Bound,
+    /// The server process exited (or its launches ran out).
+    Exited,
+}
+
+/// What bounds a UI server start from outside: a caller's own deadline and cancel (`plan_run`'s
+/// `waitFor` step, whose `timeout_ms` and cancel must hold while the server starts).
+pub struct StartBound {
+    /// The start gives up at this instant, whatever its own budget says.
+    pub deadline: Instant,
+    /// Polled while the start waits: true ends it.
+    pub canceled: Box<dyn Fn() -> bool>,
+}
+
+thread_local! {
+    static START_BOUND: std::cell::RefCell<Option<std::rc::Rc<StartBound>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `bound` on every UI server start this thread makes meanwhile.
+pub fn with_start_bound<T>(bound: StartBound, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::rc::Rc<StartBound>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            START_BOUND.with(|b| *b.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(START_BOUND.with(|b| b.borrow_mut().replace(std::rc::Rc::new(bound))));
+    f()
+}
+
+/// The bound [`with_start_bound`] set for this thread, if any.
+pub fn start_bound() -> Option<std::rc::Rc<StartBound>> {
+    START_BOUND.with(|b| b.borrow().clone())
+}
+
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -352,7 +413,7 @@ fn start_log() -> String {
 }
 
 /// Start logs and pushed dexes older than a minute: what a start whose host was killed left
-/// behind (a start takes at most [`START_LIMIT`], a push seconds). Removed before each start.
+/// behind (a start takes at most `Deadlines::ui_start`, a push seconds). Removed before each start.
 ///
 /// Age is the change time (`-cmin`), not the modification time: `adb push` stamps the pushed file
 /// with the host file's mtime, so another start's dex that just finished pushing would look stale.
@@ -426,6 +487,13 @@ impl Adb {
         self.ui_start_with(&|| dex(sdk_root))
     }
 
+    /// How long a start gets: `Deadlines::ui_start`, or `SOFTWARE_UI_START` when this device's
+    /// guest runs without acceleration.
+    pub fn ui_start_budget(&self) -> Duration {
+        let base = self.deadlines.ui_start;
+        if self.software_guest() { base.max(crate::apps::SOFTWARE_UI_START) } else { base }
+    }
+
     /// [`Adb::ui_start`] with the host's dex from `local_dex`, called only when the device lacks it.
     fn ui_start_with(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>) -> Result<UiServer, String> {
         let query = self.deadlines.query;
@@ -450,7 +518,16 @@ impl Adb {
             }
             self.shell(&install_dex_script(&pushed), query)?;
         }
-        let deadline = Instant::now() + START_LIMIT;
+        let limit = self.ui_start_budget();
+        let bound = start_bound();
+        let fresh = |limit: Duration| {
+            let d = Instant::now() + limit;
+            bound.as_ref().map_or(d, |b| d.min(b.deadline))
+        };
+        let mut deadline = fresh(limit);
+        // How often a start with no word yet is checked for a process still running: soon enough
+        // that a server that died is noticed in seconds, not after the whole budget.
+        let check_every = (limit / 4).min(Duration::from_secs(2));
         let mut launches = 0;
         'launch: loop {
             launches += 1;
@@ -462,7 +539,10 @@ impl Adb {
                 cleanup_script(),
                 dex = dex_name()
             );
-            self.shell(&start, query)?;
+            // `$!` is the launched process: the server's own, to tell it from any other that runs.
+            let launched = self.shell(&format!("{start} echo $!"), query)?.trim().lines().last().and_then(|l| l.trim().parse::<u32>().ok());
+            let mut next_check = Instant::now() + check_every;
+            let mut gone_seen = false;
             loop {
                 let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
                 let outcome = match parse_start(&text) {
@@ -487,21 +567,71 @@ impl Adb {
                         let _ = self.shell(&format!("rm -f {log}"), query);
                         Err(self.start_refusal(&why))
                     }
-                    None if Instant::now() >= deadline => {
-                        let _ = self.shell(&format!("rm -f {log}"), query);
-                        let tail: Vec<&str> = text.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect();
-                        Err(format!(
-                            "the UI server didn't start within {START_LIMIT:?}; its log: {}",
-                            if tail.is_empty() { "(empty)".to_owned() } else { tail.join(" | ") }
-                        ))
-                    }
                     None => {
-                        std::thread::sleep(POLL);
-                        continue;
+                        let now = Instant::now();
+                        if bound.as_ref().is_some_and(|b| (b.canceled)()) {
+                            let _ = self.shell(&format!("rm -f {log}"), query);
+                            return Err("canceled while the UI server was starting".into());
+                        }
+                        if now < next_check && now < deadline {
+                            std::thread::sleep(POLL);
+                            continue;
+                        }
+                        next_check = now + check_every;
+                        // Whether the server this start launched runs: `None` when the device
+                        // can't say right now (an adb error): not a death, ask again.
+                        let alive = self.launched_alive(launched, query);
+                        let out_of_time = now >= deadline;
+                        if alive != Some(false) {
+                            gone_seen = false;
+                            if alive == Some(true) && !out_of_time {
+                                // Slow, not dead: the budget is for this.
+                                continue;
+                            }
+                            if alive.is_none() && !out_of_time {
+                                continue;
+                            }
+                        } else if !gone_seen && !out_of_time {
+                            // Confirmed by a second look: right after the launch the shell may not
+                            // have become the server yet.
+                            gone_seen = true;
+                            next_check = now + Duration::from_millis(200).min(check_every);
+                            continue;
+                        }
+                        let starting = alive != Some(false);
+                        let _ = self.shell(&format!("rm -f {log}"), query);
+                        let past_bound = bound.as_ref().is_some_and(|b| now >= b.deadline);
+                        if !starting && text.trim().is_empty() && launches < LAUNCHES && !past_bound {
+                            // Gone without a word (killed, or the guest restarted it away): it
+                            // costs seconds to find out, so launch it again with a fresh budget,
+                            // unless the caller's own time is up.
+                            deadline = fresh(limit);
+                            continue 'launch;
+                        }
+                        // Exited with its output (it says why), still starting at the limit, or
+                        // out of launches.
+                        let stop = match (starting, now >= deadline) {
+                            (false, _) => Stop::Exited,
+                            (true, _) if past_bound => Stop::Bound,
+                            _ => Stop::Budget,
+                        };
+                        Err(start_timeout(limit, &text, starting, stop))
                     }
                 };
                 return outcome;
             }
+        }
+    }
+
+    /// Whether the server process this start launched (`pid`, from the start line's `$!`) runs:
+    /// `None` when the device can't say now (an adb error, or no pid to ask about and a probe that
+    /// fails). Without a pid, any server process counts.
+    fn launched_alive(&self, pid: Option<u32>, query: Duration) -> Option<bool> {
+        match pid {
+            Some(pid) => {
+                self.shell(&format!("{} && echo alive; true", is_server_cmdline(pid)), query).ok().map(|out| out.contains("alive"))
+            }
+            None => self.shell(&probe_script(), query).ok().map(|out| parse_probe(&out).starting),
         }
     }
 

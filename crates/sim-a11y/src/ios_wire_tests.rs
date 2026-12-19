@@ -313,3 +313,14 @@ fn errors_and_a_turn_ride_on_a_diff_that_applies() {
     let d = c.diff(&turned(&clean, 1, 4));
     assert_eq!(d.errors, Some(vec![]));
 }
+
+#[test]
+fn a_windows_truncation_reasons_are_on_its_roots_native() {
+    let json = serde_json::json!({"t": "observe", "v": 1, "processes": [{
+        "pid": 7, "bundle": "a.b", "role": "app", "truncated": ["max_nodes"],
+        "tree": {"class": "App", "type": 1, "children": [{"class": "UIWindow", "type": 2, "frame": [0, 0, 402, 874]}]}}]});
+    let o = observe(&json.to_string());
+    let v = frame(&o, 1);
+    assert_eq!(v["windows"][0]["root"]["native"]["truncation"], serde_json::json!(["max_nodes"]));
+    assert_eq!(v["errors"], serde_json::json!([]));
+}

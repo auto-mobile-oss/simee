@@ -606,6 +606,8 @@ impl Reader for AndroidReader {
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let (serial, device) = (adb.serial.clone(), device.to_owned());
+        // A hand-off's wait covers the server's restart, which gets this device's start budget.
+        let start_budget = adb.ui_start_budget();
         let open = move || {
             after_start(
                 || adb.ui_start(sdk.as_deref()).map(drop),
@@ -618,7 +620,8 @@ impl Reader for AndroidReader {
         // in the device's slot and only while its feed hasn't ended, so the reopen never starts
         // the reader after `observe_stop` stopped it.
         let reopen = move |ended: &AtomicBool| crate::observe_handoff::reopen_unless_ended(&ANDROID_CONNS, &device, ended, &open);
-        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen))))
+        let wait = crate::observe_handoff::wait_limit(start_budget);
+        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen)).waiting(wait)))
     }
 
     fn running(&mut self, device: &str) -> Result<bool, String> {

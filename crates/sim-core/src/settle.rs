@@ -115,6 +115,20 @@ impl Default for Rule {
     }
 }
 
+/// The CPU threshold of an Android guest in software mode (TCG), percent of one core. The guest's
+/// own CPU time is what the rule reads, and a guest whose CPU the host emulates takes several
+/// times longer for the same work, so a booted, idle guest reads far above the 10 % that an
+/// accelerated one idles under (#4389: 44 % of a core with the guest idle for 600 s).
+pub const SOFTWARE_CPU_PCT: f64 = 60.0;
+
+impl Rule {
+    /// This rule for a guest in software mode: [`SOFTWARE_CPU_PCT`] replaces the threshold unless
+    /// the caller set one (`explicit_cpu`) or it is already higher.
+    pub fn for_software(self, explicit_cpu: bool) -> Rule {
+        if explicit_cpu { self } else { Rule { cpu_pct: self.cpu_pct.max(SOFTWARE_CPU_PCT), ..self } }
+    }
+}
+
 /// A tree's CPU over a window, percent of one core: all of it, and the background part.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Load {
@@ -358,6 +372,17 @@ mod tests {
             .with(300, 1, 1.0, "launchd_sim")
             .with(310, 300, 9.0, "SpringBoard")
             .with(200, 1, 9.0, "Unrelated")
+    }
+
+    #[test]
+    fn software_mode_raises_the_default_threshold_only() {
+        let r = Rule::default();
+        assert_eq!(r.for_software(false).cpu_pct, SOFTWARE_CPU_PCT);
+        assert_eq!(r.for_software(true), r, "an explicit threshold stands");
+        assert_eq!(Rule { cpu_pct: 90.0, ..r }.for_software(false).cpu_pct, 90.0);
+        // The 44 % an idle guest read in #4389 is busy by the default and quiet by the software one.
+        let load = Load { total_pct: 44.0, background_pct: 0.0 };
+        assert!(!load.quiet(&r) && load.quiet(&r.for_software(false)));
     }
 
     #[test]

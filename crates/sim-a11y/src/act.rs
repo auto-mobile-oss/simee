@@ -360,8 +360,9 @@ pub struct Acted {
 /// tree, then that tree's deepest node holding it, the later of overlapping siblings on top. On
 /// Android, a node it says isn't visible to the user (its `native.flags` lacks `visible_to_user`)
 /// is passed over with its subtree; an iOS node's `flags` aren't that reader's (a secure field
-/// carries `password` alone, #4494), so none is passed over for them (#4508). `None` when no
-/// window's tree holds the pixel.
+/// carries `password` alone, #4494), so none is passed over for them (#4508). An iOS element marked
+/// `native.duplicate_of`, a copy of another (#4453), is passed over too. `None` when no window's
+/// tree holds the pixel.
 pub fn hit_test(frame: &ObserveFrame, display: i64, x: i32, y: i32) -> Option<(&Window, &Node)> {
     let mut windows: Vec<&Window> =
         frame.windows.iter().filter(|w| w.display == display && w.root.is_some() && w.bounds.contains(x, y)).collect();
@@ -388,6 +389,10 @@ pub fn check_point_on_display(frame: &ObserveFrame, display: i64, x: i32, y: i32
 }
 
 fn visible(node: &Node, ios: bool) -> bool {
+    // A copy of another element (iOS lists some twice, #4453) doesn't answer: the original does.
+    if node.native.contains_key(super::ios_dupes::DUPLICATE_OF) {
+        return false;
+    }
     match node.native.get("flags").and_then(Value::as_array) {
         Some(flags) if !ios => flags.iter().any(|f| f == "visible_to_user"),
         _ => true,

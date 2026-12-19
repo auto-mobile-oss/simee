@@ -23,6 +23,7 @@ pub mod ax;
 pub mod ios_act;
 pub mod ios_automation;
 pub mod ios_ax;
+pub mod ios_dupes;
 pub mod ios_owner;
 pub mod ios_wire;
 pub mod keyboard;
@@ -386,7 +387,8 @@ fn descend<'a>(node: &'a A11yNode, x: i32, y: i32, path: &mut Vec<&'a A11yNode>,
     // A node without a box (a grouping container) neither claims the pixel nor hides its children,
     // nor does one scrolled out of sight ([`mark_clipped`]).
     let inside = !node.visible || node.bounds.is_none_or(|b| b.contains(x, y));
-    if !inside {
+    // A copy of another element (iOS lists some twice, #4453) doesn't answer: the original does.
+    if !inside || ios_dupes::is_duplicate(node) {
         return false;
     }
     path.push(node);
