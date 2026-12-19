@@ -49,6 +49,8 @@ await Promise.all([
   // lint-test (crates)'s tests on the owner's Mac, as a user of their own with no network: the crates of
   // .config/macos-tests.txt but simee-whep-tests (its own step there), on the `ci` profile. Every test
   // of them, as main's runs; the PR filter (ci-scope.py mac-filter) is a script mek doesn't run.
+  // Not here yet: lint-test's MediaMTX binary (scripts/mediamtx-fetch.sh, SIMEE_REQUIRE_MEDIAMTX), so
+  // simee-rtc's MediaMTX tests skip on the Mac's job.
   test({
     when: rust,
     on: "mac",
