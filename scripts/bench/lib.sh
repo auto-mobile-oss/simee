@@ -227,11 +227,12 @@ bench_load_start() {
   export BENCH_LOAD
   for ((i = 0; i < BENCH_LOAD_BURN; i++)); do
     # A non-interactive shell starts a background job with SIGINT ignored, and bench_stop_pid's
-    # SIGINT would then wait out its grace on each burner: put SIGINT back first.
-    (
-      trap - INT
-      exec yes >/dev/null
-    ) &
+    # SIGINT would then wait out its grace on each burner: put SIGINT back first. Not with bash's
+    # `trap - INT`, which can't undo a SIGINT ignored when this script started (run in the
+    # background, as script-tests.sh runs its tests): python resets it, then becomes `yes`.
+    python3 -I -c 'import os, signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp("yes", ["yes"])' >/dev/null &
     bench_track $! yes
   done
   # The burners reach the 1-minute load slowly; give them a while before the host is recorded.
