@@ -679,7 +679,10 @@ fn gesture(method: &'static str, p: &mut Params) -> Result<Vec<Call>, PlanError>
     // The limits of the search are written inside `lookFor` and are not part of the selector.
     let mut limit = |p: &Params, key: &str, max: u64| -> Result<Option<u64>, PlanError> {
         let Some(v) = look_for.as_mut().and_then(|m| m.remove(key)).filter(|v| !v.is_null()) else { return Ok(None) };
-        v.as_u64().filter(|n| (1..=max).contains(n)).map(Some).ok_or_else(|| p.bad(format!("`lookFor.{key}` is a whole number from 1 to {max}")))
+        v.as_u64()
+            .filter(|n| (1..=max).contains(n))
+            .map(Some)
+            .ok_or_else(|| p.bad(format!("`lookFor.{key}` is a whole number from 1 to {max}")))
     };
     let look_swipes = limit(p, "maxSwipes", u64::from(u32::MAX))?;
     let max_time_ms = limit(p, "maxTime", MAX_SEARCH_TIME_MS)?;

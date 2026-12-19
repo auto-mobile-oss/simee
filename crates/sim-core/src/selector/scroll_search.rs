@@ -241,7 +241,9 @@ impl Report {
         let (way, back) = (req.direction.as_str(), req.direction.opposite().as_str());
         let n = req.limits.max_unchanged;
         let ends = match miss {
-            Miss::BothEnds => Some(format!("Scroll reached end of container in both directions ({way} and {back}; no change after {n} consecutive swipes each way)")),
+            Miss::BothEnds => Some(format!(
+                "Scroll reached end of container in both directions ({way} and {back}; no change after {n} consecutive swipes each way)"
+            )),
             Miss::Covered => Some(format!(
                 "Scroll reached end of container going {way} (no change after {n} consecutive swipes); the {back} sweep then covered the searched range back past the start ({} swipes)",
                 self.reverse_swipes
@@ -297,7 +299,8 @@ impl Search<'_> {
         let elapsed = |s: &mut dyn Surface| s.now_ms().saturating_sub(start);
 
         let mut frame = self.observe()?;
-        let mut container = pick_container(&frame, req.direction, req.container.as_ref(), None).map_err(|e| self.fail(e.to_string()))?;
+        let mut container = pick_container(&frame, req.direction, req.container.as_ref(), None)
+            .map_err(|e| self.fail(format!("the scroll container: {e}")))?;
         let mut moved = 0u32;
         let mut moved_forward = 0u32;
         let mut unchanged = 0u32;
@@ -382,9 +385,8 @@ impl Search<'_> {
                 return Ok(report!(Ended::Found(hit)));
             }
 
-            if did_move {
-                unchanged = 0;
-            } else if failed {
+            // A swipe that moved the screen, or that the device refused, is no evidence of an end.
+            if did_move || failed {
                 unchanged = 0;
             } else {
                 unchanged += 1;

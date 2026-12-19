@@ -655,6 +655,28 @@ impl Port<'_> {
         self.send("observe", json!({})).map_err(PortError::Failed)
     }
 
+    /// An observe that gives way to this run's cancel while it starts the UI server (minutes in
+    /// software mode, #4389), and, with `within_ms`, to that much time (a `waitFor`'s timeout, a
+    /// search's `maxTime`). A cancel ends the run `canceled`: `doing` says what it interrupted.
+    fn observe_within(&mut self, within_ms: Option<u64>, doing: &str) -> Result<Value, PortError> {
+        // With no time given, the start keeps its own budget and only the cancel is added.
+        let limit = within_ms.map_or(Duration::from_secs(24 * 3600), |ms| Duration::from_millis(ms.max(1)));
+        let bound = sim_android::ui::StartBound {
+            deadline: Instant::now() + limit,
+            canceled: Box::new({
+                let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
+                move || watch.poll()
+            }),
+        };
+        match sim_android::ui::with_start_bound(bound, || self.observe()) {
+            Err(_) if self.watch.poll() => {
+                self.stopped_wait = true;
+                Err(PortError::Interrupted(format!("canceled while {doing}")))
+            }
+            frame => frame,
+        }
+    }
+
     /// The step's selector as a query, `exact` applied; a key it doesn't know, or one `exact` has no
     /// answer to, fails the step.
     fn query(&self, selector: &Map<String, Value>) -> Result<Query, PortError> {
@@ -687,7 +709,7 @@ impl StepPort for Port<'_> {
         match resolve {
             Resolve::Element { selector } => {
                 let query = self.query(selector)?;
-                let frame = self.observe()?;
+                let frame = self.observe_within(None, "looking for the element")?;
                 let (x, y) = tap_point(&frame, &query)
                     .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
                     .ok_or_else(|| not_found(selector))?;
@@ -706,20 +728,7 @@ impl StepPort for Port<'_> {
                     // The observe may start the UI server, which can take minutes in software mode:
                     // it gets only what's left of the step's timeout, and gives way to a cancel.
                     let left = timeout_ms.saturating_sub(self.clock.now_ms().saturating_sub(start));
-                    let bound = sim_android::ui::StartBound {
-                        deadline: std::time::Instant::now() + Duration::from_millis(left.max(1)),
-                        canceled: Box::new({
-                            let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
-                            move || watch.poll()
-                        }),
-                    };
-                    let frame = match sim_android::ui::with_start_bound(bound, || self.observe()) {
-                        Err(_) if self.watch.poll() => {
-                            self.stopped_wait = true;
-                            return Err(PortError::Interrupted("canceled while waiting".into()));
-                        }
-                        frame => frame?,
-                    };
+                    let frame = self.observe_within(Some(left), "waiting")?;
                     match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
                         Ok(_) => return Ok(()),
                         // A selector that can't be used, or one that names several nodes, won't
@@ -735,7 +744,7 @@ impl StepPort for Port<'_> {
             }
             Resolve::ShapeBounds { selector } => {
                 let query = self.query(selector)?;
-                let frame = frame_of(&self.observe()?)?;
+                let frame = frame_of(&self.observe_within(None, "looking for the element")?)?;
                 let b = lookup::resolve(&frame, &query, Intent::Inspect).map_err(|e| lookup_error(selector, &e))?.bounds;
                 let shape = args.get_mut("shapes").and_then(|s| s.get_mut(0)).and_then(Value::as_object_mut);
                 shape
@@ -745,7 +754,7 @@ impl StepPort for Port<'_> {
             }
             Resolve::Gesture { direction, container, .. } => {
                 let container = container.as_ref().map(|sel| self.query(sel).map(|q| (sel, q))).transpose()?;
-                let frame = self.observe()?;
+                let frame = self.observe_within(None, "looking for the container")?;
                 let rect = match container {
                     Some((sel, query)) => {
                         let b = lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect).map_err(|e| lookup_error(sel, &e))?.bounds;
@@ -775,10 +784,16 @@ impl StepPort for Port<'_> {
             max_unchanged: max_unchanged.unwrap_or(default.max_unchanged),
         };
         let req = scroll_search::Request { target, direction: way, container, limits };
-        let mut probe = Probe { port: self, method, canceled: false };
+        let mut probe = Probe { port: self, method, canceled: false, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
         let done = scroll_search::search(&mut probe, &req);
+        let canceled = probe.canceled;
         let what = format!("element {}", Value::Object(look_for.clone()));
         match done {
+            // An observe a cancel cut short fails the search; the cancel is the reason.
+            Err(f) if canceled => Err(PortError::Interrupted(format!(
+                "canceled while looking for {what} after {} swipes: the screen has scrolled, observe before retrying",
+                f.swipes
+            ))),
             Err(f) => {
                 let moved = if f.swipes > 0 { format!(" ({} swipes were sent: the screen has scrolled)", f.swipes) } else { String::new() };
                 Err(PortError::Failed(format!("lookFor {}: {}{moved}", Value::Object(look_for.clone()), f.message)))
@@ -808,6 +823,8 @@ struct Probe<'a, 'p> {
     method: &'a str,
     /// The run's cancel was seen during the search.
     canceled: bool,
+    /// The search's `maxTime` as an instant: an observe that starts the UI server gives up there.
+    ends_at: Instant,
 }
 
 impl Surface for Probe<'_, '_> {
@@ -815,7 +832,11 @@ impl Surface for Probe<'_, '_> {
         let message = |e: PortError| match e {
             PortError::Failed(m) | PortError::Interrupted(m) => m,
         };
-        let frame = self.port.observe().map_err(message)?;
+        let left = self.ends_at.saturating_duration_since(Instant::now()).as_millis() as u64;
+        let frame = self.port.observe_within(Some(left), "searching").map_err(|e| {
+            self.canceled = self.canceled || matches!(e, PortError::Interrupted(_));
+            message(e)
+        })?;
         frame_of(&frame).map_err(message)
     }
 

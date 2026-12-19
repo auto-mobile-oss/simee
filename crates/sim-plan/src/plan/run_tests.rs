@@ -67,6 +67,12 @@ impl StepPort for FakePort {
         Ok(())
     }
 
+    /// A search is one swipe of the method that finds the element at once.
+    fn search(&mut self, method: &str, _resolve: &Resolve) -> Result<Searched, PortError> {
+        let result = self.call(method, json!({"lookFor": true}))?;
+        Ok(Searched { result, swipes: 1 })
+    }
+
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
         self.clock.0.set(self.clock.0.get() + 10);
         self.log.borrow_mut().push((method.to_string(), args));
@@ -808,11 +814,16 @@ fn a_look_for_step_runs_through_the_ports_search_and_records_one_call() {
             Ok(Searched { result: json!({"found": true, "swipes": 3}), swipes: 3 })
         }
     }
-    let s = steps("  - tool: swipeOn\n    direction: ${way}\n    expect:\n      contains: '\"found\":true'\n    lookFor:\n      text: ${row}\n      maxTime: 5000\n");
+    let s = steps(
+        "  - tool: swipeOn\n    direction: ${way}\n    expect:\n      contains: '\"found\":true'\n    lookFor:\n      text: ${row}\n      maxTime: 5000\n",
+    );
     let seen = Rc::default();
     let mut port = Searching(Rc::clone(&seen));
     let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
-    let opts = RunOptions { params: [("way", "up"), ("row", "Row 9")].map(|(k, v)| (k.to_string(), v.to_string())).into(), ..RunOptions::default() };
+    let opts = RunOptions {
+        params: [("way", "up"), ("row", "Row 9")].map(|(k, v)| (k.to_string(), v.to_string())).into(),
+        ..RunOptions::default()
+    };
     let rec = run(&s, &opts, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
     assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
     // The port got the search with its placeholders filled; the record has the one call.

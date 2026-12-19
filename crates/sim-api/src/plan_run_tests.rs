@@ -638,6 +638,11 @@ struct Scroller {
     calls: Vec<(String, Value)>,
     /// Cancel this run when the Nth swipe or scroll arrives.
     cancel_at: Option<(String, usize)>,
+    /// Cancel this run during the Nth `observe`, which then fails as a UI server start that gave way does.
+    cancel_in_observe: Option<(String, usize)>,
+    observes: usize,
+    /// What each `observe` saw of the start bound: its remaining time.
+    bounds: Vec<Option<Duration>>,
 }
 
 const LIST: (i64, i64, i64, i64) = (0, 200, 1000, 1200);
@@ -645,7 +650,7 @@ const ROW_H: i64 = 100;
 
 impl Scroller {
     fn new(ios: bool, rows: usize) -> Scroller {
-        Scroller { ios, rows, offset: 0, calls: vec![], cancel_at: None }
+        Scroller { ios, rows, offset: 0, calls: vec![], cancel_at: None, cancel_in_observe: None, observes: 0, bounds: vec![] }
     }
 
     fn frame(&self) -> Value {
@@ -691,7 +696,20 @@ impl Dispatch for Scroller {
         self.calls.push((method.to_owned(), args.clone()));
         let n = |k: &str| args[k].as_i64().unwrap_or(0);
         match method {
-            "observe" => Ok(self.frame()),
+            "observe" => {
+                self.observes += 1;
+                let bound = sim_android::ui::start_bound();
+                self.bounds.push(bound.as_ref().map(|b| b.deadline.saturating_duration_since(std::time::Instant::now())));
+                if let Some((run, at)) = &self.cancel_in_observe
+                    && self.observes == *at
+                {
+                    cancel(&None, &json!({"run": run})).expect("cancel while running");
+                    if bound.is_some_and(|b| (b.canceled)()) {
+                        return Err("canceled while the UI server was starting".into());
+                    }
+                }
+                Ok(self.frame())
+            }
             "swipe" | "scroll" => {
                 // `swipe` moves the finger from (x1, y1) to (x2, y2); `scroll` moves the content by dy.
                 let content = if method == "swipe" { n("y1") - n("y2") } else { n("dy") };
@@ -724,7 +742,8 @@ fn sent(f: &Scroller) -> Vec<&(String, Value)> {
     f.calls.iter().filter(|(m, _)| m == "swipe" || m == "scroll").collect()
 }
 
-const LOOK_UP: &str = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 25\n  - tool: tapOn\n    text: Row 25\n";
+const LOOK_UP: &str =
+    "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 25\n  - tool: tapOn\n    text: Row 25\n";
 
 #[test]
 fn plan_run_look_for_swipes_until_the_row_shows_and_the_next_step_taps_it_on_both_platforms() {
@@ -784,7 +803,7 @@ fn plan_run_look_for_obeys_its_limits_and_placeholders() {
     let rec = scrolled(&mut f, "look_time", yaml);
     assert_eq!(rec["status"], "failed");
     assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("maxTime=1000ms")), "{rec}");
-    assert!((1..=4).contains(&sent(&f).len()), "{}", sent(&f).len());
+    assert!((1..=6).contains(&sent(&f).len()), "the time ends it: {}", sent(&f).len());
     // A `${param}` names the row.
     let mut f = Scroller::new(false, 40);
     let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: ${row}\n";
@@ -809,14 +828,14 @@ fn plan_run_look_for_stops_at_a_cancel_and_ends_the_run_canceled() {
 
 #[test]
 fn plan_run_look_for_uses_its_own_container_and_exact_still_scrolls() {
-    // A `container` the plan names is the node the swipes go across; here a list the size of the
-    // screen's lower half. `exact` brings back the old comparison, and the row must still scroll in.
+    // A `container` the plan names must be on screen before the first swipe. `exact` brings back the
+    // old comparison, and the row must still scroll into the container.
     let mut f = Scroller::new(false, 40);
     let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    container:\n      elementId: nothing\n    lookFor:\n      text: Row 25\n";
     let rec = scrolled(&mut f, "look_container", yaml);
     assert_eq!(rec["status"], "failed", "{rec}");
     assert!(sent(&f).is_empty(), "a container that isn't there fails before any swipe");
-    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("nothing")), "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("scroll container")), "{rec}");
 
     let d = dir("look-exact");
     let mut f = Scroller::new(false, 40);
@@ -824,4 +843,38 @@ fn plan_run_look_for_uses_its_own_container_and_exact_still_scrolls() {
     let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
     assert_eq!(rec["status"], "passed", "{rec}");
     assert_eq!(sent(&f).len(), 2, "the old lookup sees Row 25 off screen from the start, but not within reach");
+}
+
+/// #4511: the observes behind a tap, a highlight or a gesture's container give way to a cancel while
+/// they start the UI server, as a `waitFor`'s do.
+#[test]
+fn plan_run_a_tap_lookup_gives_way_to_a_cancel_while_the_ui_server_starts() {
+    let d = dir("plan-tap-bound");
+    let mut f = Fake {
+        file_cancel_on_observe: Some(("tap_bound".into(), d.path().to_owned(), 1)),
+        fail_observe_when_canceled: true,
+        ..Fake::default()
+    };
+    let rec = go(&mut f, d.path(), "tap_bound", "name: t\nsteps:\n  - tool: tapOn\n    text: Settings\n");
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert!(!f.calls.iter().any(|(m, _)| m == "tap"), "no tap after the cancel");
+    assert!(f.bounds.first().is_some_and(Option::is_some), "the observe ran under a start bound");
+}
+
+#[test]
+fn plan_run_look_for_observes_under_its_max_time_and_a_cancel() {
+    let mut f = Scroller::new(false, 400);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n      maxTime: 8000\n      maxSwipes: 1\n";
+    let rec = scrolled(&mut f, "look_bound", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let left = f.bounds.first().copied().flatten().expect("the first observe ran under a start bound");
+    assert!(left > Duration::from_secs(5) && left <= Duration::from_secs(8), "{left:?}");
+
+    let mut f = Scroller::new(false, 400);
+    f.cancel_in_observe = Some(("look_cancel_observe".into(), 4));
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n  - tool: pressButton\n    button: home\n";
+    let rec = scrolled(&mut f, "look_cancel_observe", yaml);
+    assert_eq!(rec["status"], "canceled", "a cancel during the start is a cancel, not a failure: {rec}");
+    assert!(!f.calls.iter().any(|(m, _)| m == "button"));
+    assert!(sent(&f).len() <= 3, "{}", sent(&f).len());
 }
