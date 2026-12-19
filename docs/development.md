@@ -1721,7 +1721,14 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   (`scripts/ci/mek-check.sh`). When mek posts no finished check within a minute, `ci-ok` runs
   lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
 
-Jobs that compile wait for mek's machines (tinkworks/mek#49).
+The pipeline also runs the rest of `ci.yml`'s pull request jobs as shadows on mek's machines, so
+each job's `MEK_JOBS` switch can hand it over. What mek can't run yet, so a job keeps it in `ci.yml`:
+
+- `checks`: `scripts/ci-scope.py check`, `test-repo-rules.sh`, the script tests, typos and lychee.
+- `linux`: the `simee-emu-kvm` tests that need `/dev/kvm` (Fly Machines have none).
+- `kvm-arm64-smoke`, `windows-cross-lint`, `windows` and `windows-openh264`.
+- `mac-cross-lint`: the desktop workspace's clippy.
+- `lint-test` and `ondevice-android`, which other pipelines' trials cover.
 
 ## Fly runners
 
