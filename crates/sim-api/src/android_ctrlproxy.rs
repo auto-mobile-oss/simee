@@ -377,12 +377,12 @@ mod tests {
     }
 
     /// The guest behind a fake adbd: every shell line runs the fake adb script's `shell` branch
-    /// (`pm install -r` its `install`), so one device state answers both paths.
+    /// (a streamed `cmd package install` its `install`), so one device state answers both paths.
     fn guest_adbd(f: &Fixture) -> sim_android::testing::FakeAdbd {
         let script = f.tools().join("adb");
         f.emulator.adbd(move |cmd, _| {
-            let args: Vec<&str> = match cmd.strip_prefix("pm install -r ") {
-                Some(_) => vec!["install", "-r", "pushed.apk"],
+            let args: Vec<&str> = match cmd.strip_prefix("cmd package install -r ") {
+                Some(_) => vec!["install", "-r", "streamed.apk"],
                 None if cmd.starts_with("rm -f ") => return (Vec::new(), Vec::new(), 0),
                 None => vec!["shell", cmd],
             };
@@ -412,17 +412,18 @@ mod tests {
             }
         }
         // The adb binary never ran: the log holds only the fake adbd's guest lines (`calls` drops
-        // the two words the real log's `-s <serial>` takes, so the install reads as `pushed.apk`),
+        // the two words the real log's `-s <serial>` takes, so the install reads as `streamed.apk`),
         // with no `forward tcp:` and no install of the host's APK path.
         let calls = f.adb.calls();
-        assert_eq!(calls.first().map(String::as_str), Some("pushed.apk"), "{calls:?}");
+        assert_eq!(calls.first().map(String::as_str), Some("streamed.apk"), "{calls:?}");
         assert!(calls.iter().all(|c| !c.contains("tcp:") && !c.contains(&apk)), "{calls:?}");
         let shells = adbd.shells.lock().expect("shells").clone();
         assert!(shells.contains(&"settings get secure enabled_accessibility_services".to_owned()), "{shells:?}");
-        assert!(shells.iter().any(|c| c.starts_with("pm install -r ")), "the install ran through the adbd: {shells:?}");
+        assert!(shells.iter().any(|c| c.starts_with("cmd package install -r -S ")), "the install ran through the adbd: {shells:?}");
         assert!(shells.contains(&"pm uninstall dev.jasonpearson.automobile.ctrlproxy".to_owned()), "{shells:?}");
-        // The pushed APK is the one the caller gave.
-        assert!(adbd.files.lock().expect("files").values().any(|b| b == b"PK"));
+        // The streamed APK is the one the caller gave, and nothing was pushed for it.
+        assert_eq!(*adbd.streamed.lock().expect("streamed"), [b"PK".to_vec()]);
+        assert!(adbd.files.lock().expect("files").is_empty());
     }
 
     #[test]

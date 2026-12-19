@@ -432,6 +432,23 @@ pub fn shell_service(command: &str, v2: bool) -> String {
     if v2 { format!("shell,v2,raw:{command}") } else { format!("shell:{command}") }
 }
 
+/// The service that runs `cmd package <args>` with raw input and output, as `adb install` streams
+/// an APK: `abb_exec:` (the arguments `\0`-separated, no process started for `cmd`) where the
+/// device has `abb_exec`, `exec:cmd package ...` where it has `cmd`, `None` on a device with
+/// neither (Android 6 and older), which takes a pushed file instead. The arguments are passed as
+/// they are: `exec:` runs them through the device's shell, so they must need no quoting.
+pub fn package_service(device: &Device, args: &[String]) -> Option<String> {
+    if device.has("abb_exec") {
+        let mut parts = vec!["package"];
+        parts.extend(args.iter().map(String::as_str));
+        Some(format!("abb_exec:{}", parts.join("\0")))
+    } else if device.has("cmd") {
+        Some(format!("exec:cmd package {}", args.join(" ")))
+    } else {
+        None
+    }
+}
+
 /// The `sync:` service: file transfer requests and their answers, each an id, a 32-bit
 /// little-endian word and (for some) data.
 pub mod sync {

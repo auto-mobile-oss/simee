@@ -223,6 +223,18 @@ fn the_shell_service_is_raw_v2_where_spoken() {
 }
 
 #[test]
+fn the_package_service_is_abb_exec_then_exec_cmd_then_none() {
+    let device = |features: &str| Device { version: VERSION, max_payload: MAX_PAYLOAD, banner: format!("device::features={features}") };
+    let args: Vec<String> = ["install", "-r", "-S", "42"].map(String::from).to_vec();
+    assert_eq!(
+        package_service(&device("shell_v2,cmd,abb_exec"), &args).as_deref(),
+        Some(["abb_exec:package", "install", "-r", "-S", "42"].join("\0").as_str())
+    );
+    assert_eq!(package_service(&device("shell_v2,cmd"), &args).as_deref(), Some("exec:cmd package install -r -S 42"));
+    assert_eq!(package_service(&device("shell_v2"), &args), None, "Android 6 and older push the file instead");
+}
+
+#[test]
 fn sync_requests_are_id_length_and_data() {
     assert_eq!(sync::stat("/sdcard").expect("stat"), b"STAT\x07\0\0\0/sdcard");
     assert_eq!(sync::send("/data/local/tmp/a", 0o100_644).expect("send"), b"SEND\x17\0\0\0/data/local/tmp/a,33188");
