@@ -92,7 +92,9 @@ hart_setup() {
         hart_exec "${jars[@]}" -- "${base[@]}" -Dcore_native_classes="$1" -Dgraphics_native_classes="$2" -- \
           "$out/probe.jar" FrameworkProbe "$out" --load "$native" --calls rect >/dev/null 2>&1
       }
-      for c in $(strings "$native" | grep -E '^android\.[a-z]+(\.[a-z]+)*\.[A-Z][A-Za-z$]*$' | sort -u); do
+      # Candidates: the lib's dotted class names, and its JNI names (android/util/Log), since some
+      # registered classes (Log, SystemClock, Parcel) appear only in that form.
+      for c in $(strings "$native" | grep -E '^android([./][a-z]+)+[./][A-Z][A-Za-z$]*$' | tr / . | sort -u); do
         [[ $c == android.graphics.Graphics ]] && continue
         if accepts "$c" ""; then
           core+=("$c")
@@ -140,6 +142,10 @@ hart_setup() {
   load=()
   # With a native runtime, SystemProperties works: give it the image's build.prop.
   if [[ -n $native ]]; then load=(--load "$native" --props "$fw/system/build.prop"); fi
+  # And layoutlib's fonts as the system fonts, so text measures and draws (#4519).
+  local fonts
+  [[ -n $native ]] && fonts=$(cd "$(dirname "$native")/../.." && pwd)/fonts
+  if [[ -n $native && -f $fonts/font_fallback.xml ]]; then load+=(--fonts "$fonts"); fi
 }
 
 # hart_exec <jar>... -- <runtime flag>... -- <classpath> <main> [arg...]: one host ART process,
