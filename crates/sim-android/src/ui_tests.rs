@@ -626,8 +626,9 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "tag null",
             "chain 101 max_depth",
             "fan 257 max_children",
-            "bushy 10000 max_nodes",
+            "bushy 10000 max_depth,max_nodes",
             "guard ok slow-skipped stuck-skipped other-ok",
+            "pool reused quarantined-after-done read-after-quarantine",
             "text null 3 8226 plain",
         ],
         "{text}"
@@ -681,9 +682,9 @@ public final class SimeeUiBudgetHarness {
         System.out.println("tag " + SimeeUi.testTag(extras("a", "b")));
 
         // The walk over a fake tree (a node is an Integer): AutoMobile's limits, and no time limit.
-        System.out.println("chain " + walk(new Chain(), 100) + " max_depth");
-        System.out.println("fan " + walk(new Fan(), 100) + " max_children");
-        System.out.println("bushy " + walk(new Bushy(), 100) + " max_nodes");
+        System.out.println("chain " + walk(new Chain(), 100));
+        System.out.println("fan " + walk(new Fan(), 100));
+        System.out.println("bushy " + walk(new Bushy(), 100));
 
         // The guard: a read in time, one past its time (skipped), the same key again while its worker is stuck, another key.
         String guard = "";
@@ -699,6 +700,24 @@ public final class SimeeUiBudgetHarness {
             guard = "error " + e;
         }
         System.out.println("guard " + guard);
+        String pool;
+        try {
+            // One worker serves calls one after another; a miss is quarantined from the miss, not from the call.
+            String t1 = SimeeUi.guarded(20, 2000, 5000, () -> Thread.currentThread().getName() + System.identityHashCode(Thread.currentThread())).value;
+            String t2 = SimeeUi.guarded(21, 2000, 5000, () -> Thread.currentThread().getName() + System.identityHashCode(Thread.currentThread())).value;
+            pool = t1.equals(t2) ? "reused" : "new-thread";
+            pool += SimeeUi.guarded(22, 50, 600, () -> {
+                Thread.sleep(150);
+                return "late";
+            }).skipped ? "" : " not-skipped";
+            Thread.sleep(300);
+            pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " quarantined-after-done" : " read-too-soon";
+            Thread.sleep(500);
+            pool += SimeeUi.guarded(22, 2000, 600, () -> "x").skipped ? " still-skipped" : " read-after-quarantine";
+        } catch (Exception e) {
+            pool = "error " + e;
+        }
+        System.out.println("pool " + pool);
         System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
     }
 

@@ -94,7 +94,11 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -821,36 +825,80 @@ public final class SimeeUi {
         }
     }
 
-    /** Workers that missed their time, by key: binder waits ignore interrupts, so one is never queued behind or retried while it is stuck. */
-    static final Map<Integer, Thread> STUCK = new HashMap<>();
+    /**
+     * Reads run on a small cached pool of daemon threads, not one thread each: Android keeps an
+     * `AccessibilityInteractionClient` per calling thread for good, so a thread per call would
+     * grow memory for as long as a watch runs. An idle worker is reused (and ends after 30 s); a
+     * worker stuck in a binder call is never waited for, the next read gets another.
+     */
+    static final ThreadPoolExecutor POOL = new ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(), r -> {
+        Thread t = new Thread(r, "simee-ui-read");
+        t.setDaemon(true);
+        return t;
+    });
+    /** The reads that missed their time, by key: one is neither retried nor queued behind while it is stuck. */
+    static final Map<Integer, Future<?>> STUCK = new HashMap<>();
     static final Map<Integer, Long> RETRY_AT = new HashMap<>();
+
+    /** A read's outcome handed from its worker to the caller; whichever comes second disposes of a node the other gave up on. */
+    static final class Slot<T> {
+        T value;
+        boolean done;
+        boolean abandoned;
+    }
+
+    static void discard(Object late) {
+        if (late instanceof AccessibilityNodeInfo) {
+            recycle((AccessibilityNodeInfo) late);
+        }
+    }
 
     /**
      * `QuarantiningWindowReadGuard.read`: `body` on a worker, given `WINDOW_READ_MS` (`timeoutMs`).
-     * A read that misses it is `skipped`, its worker left to finish alone, and its key (a window
-     * id) isn't read again until that worker is done and `WINDOW_QUARANTINE_MS` have passed.
+     * A read that misses it is `skipped`, its worker left to finish alone (a node it returns late
+     * is recycled), and its key (a window id) isn't read again until that worker is done and
+     * `quarantineMs` have passed since the miss.
      */
     static <T> Read<T> guarded(int key, long timeoutMs, long quarantineMs, Callable<T> body) {
-        long now = System.nanoTime() / 1_000_000;
         synchronized (STUCK) {
-            Thread stuck = STUCK.get(key);
+            Future<?> stuck = STUCK.get(key);
             Long retry = RETRY_AT.get(key);
-            if (stuck != null && stuck.isAlive() || retry != null && now < retry) {
+            if (stuck != null && !stuck.isDone() || retry != null && System.nanoTime() / 1_000_000 < retry) {
                 return new Read<>(null, true);
             }
             STUCK.remove(key);
             RETRY_AT.remove(key);
         }
-        FutureTask<T> task = new FutureTask<>(body);
-        Thread worker = new Thread(task, "simee-ui-read-" + key);
-        worker.setDaemon(true);
-        worker.start();
+        Slot<T> slot = new Slot<>();
+        FutureTask<T> task = new FutureTask<>(() -> {
+            T v = body.call();
+            synchronized (slot) {
+                slot.value = v;
+                slot.done = true;
+                if (slot.abandoned) {
+                    discard(v);
+                }
+            }
+            return v;
+        });
+        try {
+            POOL.execute(task);
+        } catch (RejectedExecutionException e) {
+            // Every worker is stuck: this read can't be started either.
+            return new Read<>(null, true);
+        }
         try {
             return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
         } catch (TimeoutException e) {
+            synchronized (slot) {
+                slot.abandoned = true;
+                if (slot.done) {
+                    discard(slot.value);
+                }
+            }
             synchronized (STUCK) {
-                STUCK.put(key, worker);
-                RETRY_AT.put(key, now + quarantineMs);
+                STUCK.put(key, task);
+                RETRY_AT.put(key, System.nanoTime() / 1_000_000 + quarantineMs);
             }
             return new Read<>(null, true);
         } catch (InterruptedException e) {
