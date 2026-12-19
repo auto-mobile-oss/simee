@@ -922,3 +922,42 @@ fn the_other_quarter_turn_turns_the_other_way() {
 fn a_panel_reports_its_stored_screen() {
     assert_eq!(DUO_INNER.screen(), Screen { scale: 3.0, width_px: 2007, height_px: 2853 });
 }
+
+fn raw(v: Value) -> A11yNode {
+    let raw: RawNode = serde_json::from_value(v).expect("a raw node");
+    node(&raw, 1, 3.0, "k".into(), false)
+}
+
+#[test]
+fn an_empty_text_input_sends_an_empty_string_and_an_unreadable_one_null() {
+    for ty in [kind::TEXT_FIELD, kind::SEARCH_FIELD, kind::TEXT_VIEW] {
+        assert_eq!(raw(json!({"type": ty, "value": ""})).value.as_deref(), Some(""), "type {ty}");
+        assert_eq!(raw(json!({"type": ty, "value": "  "})).value.as_deref(), Some(""), "type {ty}");
+        assert_eq!(raw(json!({"type": ty})).value, None, "type {ty}");
+    }
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "hi"})).value.as_deref(), Some("hi"));
+    // Neighbors: other elements keep treating an empty value as none.
+    assert_eq!(raw(json!({"type": kind::STATIC_TEXT, "value": ""})).value, None);
+    assert_eq!(raw(json!({"type": kind::BUTTON, "value": "x"})).value.as_deref(), Some("x"));
+}
+
+#[test]
+fn a_secure_value_is_masked_and_empty_is_null() {
+    let n = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "hunter2"}));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": ""})).value, None);
+    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD})).value, None);
+    // Characters, not bytes.
+    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "pä€"})).value.as_deref(), Some("\u{2022}\u{2022}\u{2022}"));
+}
+
+#[test]
+fn the_placeholder_is_the_hint_and_a_secure_field_carries_a_password_flag() {
+    let n = raw(json!({"type": kind::TEXT_FIELD, "value": "", "placeholder": "Email"}));
+    assert_eq!(n.hint.as_deref(), Some("Email"));
+    assert_eq!(n.native["placeholder"], "Email", "the native field stays");
+    assert!(!n.native.contains_key("flags"));
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD})).hint, None);
+    let s = raw(json!({"type": kind::SECURE_TEXT_FIELD, "placeholder": "Password"}));
+    assert_eq!((s.hint.as_deref(), &s.native["flags"]), (Some("Password"), &json!(["password"])));
+}

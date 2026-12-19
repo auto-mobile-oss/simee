@@ -804,6 +804,21 @@ pub fn role_for(kind: Option<i64>, traits: u64) -> Role {
     if traits & t::HEADER != 0 && matches!(role, Role::Text | Role::Group) { Role::Heading } else { role }
 }
 
+/// A node's value. A text input the helper read as empty carries `""` (an unreadable one stays
+/// null); a secure field's value is one `•` per character and null when empty.
+fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
+    let text = raw.value.as_deref();
+    if secure {
+        return text.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.chars().count()));
+    }
+    let input = role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
+    match text {
+        Some(v) if input => Some(clean(v).unwrap_or_default()),
+        Some(v) => clean(v),
+        None => None,
+    }
+}
+
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
     if !f.iter().all(|v| v.is_finite()) {
         return None;
@@ -844,7 +859,9 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
     n.label = raw.label.as_deref().and_then(clean);
-    n.value = raw.value.as_deref().and_then(clean);
+    let secure = raw.kind == Some(kind::SECURE_TEXT_FIELD);
+    n.value = field_value(raw, role, secure);
+    n.hint = raw.placeholder.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);
     n.bounds = raw.frame.and_then(|f| bounds(f, scale));
     // Input focus is the element being edited (the editing trait), nothing else. Native focus isn't
@@ -887,6 +904,10 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     }
     if let Some(k) = raw.kind {
         native.insert("automation_type".into(), json!(k));
+    }
+    if secure {
+        // The same marker Android's readers use (`native.flags` holds `password`).
+        native.insert("flags".into(), json!(["password"]));
     }
     if let Some(c) = raw.window_context.filter(|&c| c != 0) {
         native.insert("window_context".into(), json!(c));
