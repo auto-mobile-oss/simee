@@ -57,14 +57,39 @@ pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> R
     let req = parse(p)?;
     let api = d.avd.as_ref().and_then(|a| a.api_level());
     let adb = d.adb(android)?;
-    let out = apply(&adb, api, &req, &HostClock)?;
-    if out["restarted"] == json!(true) {
-        // The restart ended the framework the UI server's UiAutomation connection was to (#4524):
-        // stopped now, the next `observe` starts one on the new system_server. A server that
-        // already ended itself, or can't be asked, is as good: the read that finds it gone starts one.
+    // The restart ends the framework the UI server's UiAutomation connection is to (#4524): the
+    // server is stopped whenever the restart ran, whatever came of the call, so the next `observe`
+    // starts one on the new system_server. A server that already ended itself, or can't be asked,
+    // is as good: the read that finds it gone starts one.
+    apply_invalidating(&adb, api, &req, &HostClock, &|| {
         let _ = adb.ui_stop();
+    })
+}
+
+/// [`apply`], then `invalidate` once when the framework restart ran (its command was sent), the call
+/// having succeeded or not: a restart that came back with the wrong locales ended the framework too.
+fn apply_invalidating(sh: &impl Shell, api: Option<u32>, req: &Request, clock: &dyn Clock, invalidate: &dyn Fn()) -> Result<Value, String> {
+    struct Watching<'a, S> {
+        sh: &'a S,
+        restarted: std::cell::Cell<bool>,
     }
-    Ok(out)
+    impl<S: Shell> Shell for Watching<'_, S> {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            if argv == cmd::restart().as_slice() || argv.ends_with(&cmd::restart_as_root()) {
+                self.restarted.set(true);
+            }
+            self.sh.run(argv)
+        }
+        fn root_prefix(&self) -> Result<Vec<String>, String> {
+            self.sh.root_prefix()
+        }
+    }
+    let watching = Watching { sh, restarted: std::cell::Cell::new(false) };
+    let out = apply(&watching, api, req, clock);
+    if watching.restarted.get() {
+        invalidate();
+    }
+    out
 }
 
 /// Runs one command that changes something; output that exited non-zero or reads as a refusal is
@@ -716,6 +741,58 @@ mod tests {
         assert!(took >= limit && took < limit + Duration::from_secs(3), "{took:?}");
         // One read before the restart, then one per 1.5 s (a 0.5 s wait and a 1 s read).
         assert_eq!(g.reads.get(), 1 + 60);
+    }
+
+    /// A shell behind a reference, for a test that picks its guest at run time.
+    struct Dyn<'a>(&'a dyn Shell);
+    impl Shell for Dyn<'_> {
+        fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+            self.0.run(argv)
+        }
+        fn root_prefix(&self) -> Result<Vec<String>, String> {
+            self.0.root_prefix()
+        }
+    }
+
+    /// #4524: the UI server is invalidated whenever the framework restart ran, whether the call
+    /// then succeeded or not, and never when nothing was restarted.
+    #[test]
+    fn the_ui_server_is_invalidated_whenever_the_framework_restart_ran() {
+        let invalidated = Cell::new(0);
+        let go_with = |g: &dyn Shell, p: Value, clock: &Fake| {
+            invalidated.set(0);
+            let out = apply_invalidating(&Dyn(g), Some(34), &parse(&p).expect("req"), clock, &|| invalidated.set(invalidated.get() + 1));
+            (out, invalidated.get())
+        };
+        let go = |g: &Guest, p: Value, clock: &Fake| go_with(g, p, clock);
+        let (out, n) = go(&Guest::default(), json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert_eq!((out.expect("set")["restarted"].clone(), n), (json!(true), 1));
+        // Already in force: no restart, nothing to invalidate.
+        let g = Guest::default();
+        assert!(go(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default()).0.is_ok());
+        let (out, n) = go(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert_eq!((out.expect("again")["restarted"].clone(), n), (json!(false), 0));
+        let (out, n) = go(&Guest::default(), json!({"setting": "language"}), &Fake::default());
+        assert_eq!((out.is_ok(), n), (true, 0));
+        // A restart whose framework never comes back with the locales: the call fails, the server goes.
+        struct Stuck(Guest);
+        impl Shell for Stuck {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                let out = self.0.run(argv);
+                if argv.join(" ") == "am restart" {
+                    self.0.down.set(u32::MAX);
+                }
+                out
+            }
+        }
+        let g = Stuck(Guest::default());
+        let (out, n) = go_with(&g, json!({"setting": "language", "value": "ja-JP"}), &Fake::default());
+        assert!(out.is_err(), "{out:?}");
+        assert_eq!(n, 1, "the restart ran");
+        // A restart `am` refused and root ran instead.
+        let g = Guest { root: true, refuse_restart: true, ..Guest::default() };
+        let (out, n) = go(&g, json!({"setting": "language", "value": "de-DE"}), &Fake::default());
+        assert_eq!((out.is_ok(), n), (true, 1));
     }
 
     #[test]

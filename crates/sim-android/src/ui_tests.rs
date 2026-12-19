@@ -565,13 +565,18 @@ fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
 }
 
 /// The framework watch (#4524): a system_server binder that stops answering ends reads that find
-/// no window; with none held nothing is checked; any other failure keeps its `extract` code.
+/// no window; with none held nothing is checked; any other failure keeps its `extract` code. A
+/// server that stops serving gives up its pid file (only its own) and says why.
 const FRAMEWORK_HARNESS: &str = r#"
 import android.os.IBinder;
 import java.lang.reflect.Proxy;
 
 public final class SimeeUiFrameworkHarness {
-    public static void main(String[] args) {
+    static String state(java.io.File f) throws Exception {
+        return f.exists() ? new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8").trim() : "gone";
+    }
+
+    public static void main(String[] args) throws Exception {
         System.out.println("none " + SimeeUi.frameworkGone());
         final boolean[] answers = {true};
         SimeeUi.framework = (IBinder) Proxy.newProxyInstance(IBinder.class.getClassLoader(), new Class<?>[] {IBinder.class},
@@ -581,6 +586,27 @@ public final class SimeeUiFrameworkHarness {
         System.out.println("dead " + SimeeUi.frameworkGone());
         System.out.println(SimeeUi.readError(new IllegalStateException("no display")));
         System.out.println(SimeeUi.FRAMEWORK_EXIT + " " + SimeeUi.FRAMEWORK_SERVICE);
+
+        // What a server whose binder never said it died leaves before it answers `restarted`: no
+        // pid file of its own (so the host starts another server, not reuses this one) and a note why.
+        java.io.File dir = java.nio.file.Files.createTempDirectory("simee-ui-framework").toFile();
+        java.io.File pid = new java.io.File(dir, "pid");
+        java.io.File exit = new java.io.File(dir, "exit");
+        SimeeUi.pidFile = pid.getPath();
+        SimeeUi.exitFile = exit.getPath();
+        SimeeUi.ownPid = "4242";
+        java.nio.file.Files.write(pid.toPath(), "4242 v1\n".getBytes("UTF-8"));
+        System.out.println("before " + state(pid) + " | " + state(exit));
+        SimeeUi.stopServing();
+        System.out.println("stopped " + state(pid) + " | " + state(exit) + " | leaving " + SimeeUi.LEAVING.get());
+        // A pid file another server wrote meanwhile is left alone.
+        SimeeUi.LEAVING.set(false);
+        java.nio.file.Files.write(pid.toPath(), "9999 v1\n".getBytes("UTF-8"));
+        SimeeUi.stopServing();
+        System.out.println("other " + state(pid));
+        pid.delete();
+        exit.delete();
+        dir.delete();
     }
 }
 "#;
@@ -600,7 +626,10 @@ fn the_java_server_tells_a_dead_framework_binder_from_a_live_one() {
             "alive false",
             "dead true",
             r#"{"t":"error","code":"extract","msg":"IllegalStateException: no display"}"#,
-            "6 accessibility"
+            "6 accessibility",
+            "before 4242 v1 | gone",
+            "stopped gone | framework 4242 | leaving true",
+            "other 9999 v1"
         ]
     );
 }
@@ -1790,4 +1819,16 @@ fn a_connect_timeout_respects_the_callers_bound_and_leaves_the_silent_death_laun
     let err = d.adb.ui_start_with(&no_build).expect_err("died");
     assert_eq!(d.start_logs().len(), 1 + LAUNCHES as usize, "{:?}", d.calls());
     assert!(err.contains("its process had exited"), "{err}");
+}
+
+/// #4524: a server that stopped serving after a `restarted` answer (no pid file, its process still
+/// exiting) is not reused: the start launches a new one, which is what the second ask reaches.
+#[cfg(unix)]
+#[test]
+fn a_server_that_stopped_serving_is_replaced_not_reused() {
+    let d = FakeDevice::new("retired");
+    d.set("probe", "api 36\npushed\nstarting\n");
+    d.set("log", READY);
+    assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 900, api: 36, reused: false }));
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
 }

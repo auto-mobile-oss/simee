@@ -46,7 +46,8 @@
 // binder death notification on a system_server service ends the process the moment the old one dies
 // (no cost on a healthy read), and a read that finds no window checks the same binder once more, in
 // case the notification never came: it answers `restarted` and exits. Either way the pid file goes
-// first, so the host's next call starts a server on the new system_server (`ui::read_restarting`).
+// and the socket closes first (and a file says why), so the host's next call starts a server on the
+// new system_server (`ui::read_restarting`) rather than reaching this one again.
 //
 // Lines on stdout (the log the host polls): "simee-ui ready pid=<pid> api=<sdk> version=<v>", or
 // "simee-ui error <code>: <why>" before exiting; "simee-ui exit framework: <why>" when it exits
@@ -118,6 +119,12 @@ import org.json.JSONObject;
 public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
+    /**
+     * Written when the server leaves because the framework restarted (and removed by the next
+     * server that starts): the host tells a watch whose server went with the framework from one
+     * another client stopped.
+     */
+    static final String EXIT_FILE = "/data/local/tmp/simee-ui.exit";
     /** The peers served: shell (adbd) and, on userdebug images, root. */
     static final int SHELL_UID = 2000;
     static final int ROOT_UID = 0;
@@ -184,6 +191,13 @@ public final class SimeeUi {
     static UiAutomation ua;
     /** A system_server binder (`FRAMEWORK_SERVICE`) the connection depends on, or null when it couldn't be got. */
     static volatile IBinder framework;
+    /** This process's pid, as the pid file names it; set once the server serves. */
+    static String ownPid = "0";
+    static String pidFile = PID_FILE;
+    static String exitFile = EXIT_FILE;
+    static volatile LocalServerSocket serverSocket;
+    /** The server no longer serves new clients or claims the pid file: set by `stopServing`. */
+    static final AtomicBoolean LEAVING = new AtomicBoolean();
     static final AtomicBoolean RETIRING = new AtomicBoolean();
     static final Object EXTRACT = new Object();
     /** This reader instance: a `seq` means something only within it. */
@@ -229,6 +243,9 @@ public final class SimeeUi {
             fail("socket", "the abstract socket @" + SOCKET + " is taken: another simee-ui server is running (" + e.getMessage() + ")", 4);
             return;
         }
+        serverSocket = server;
+        ownPid = String.valueOf(android.os.Process.myPid());
+        new File(exitFile).delete();
         HandlerThread a11y = new HandlerThread("simee-ui-a11y");
         a11y.start();
         try {
@@ -311,6 +328,9 @@ public final class SimeeUi {
                 t.setDaemon(true);
                 t.start();
             } catch (IOException e) {
+                if (LEAVING.get()) {
+                    return;
+                }
                 // Backs off (10 ms doubling to 1 s) and logs the 1st, 2nd, 4th... failure in a row,
                 // so an accept that keeps failing neither spins nor floods the log.
                 failures++;
@@ -362,7 +382,7 @@ public final class SimeeUi {
         } catch (Throwable ignored) {
             // The process exits next; the system drops the connection when it does.
         }
-        new File(PID_FILE).delete();
+        new File(pidFile).delete();
         System.out.flush();
         System.exit(0);
     }
@@ -396,14 +416,45 @@ public final class SimeeUi {
     }
 
     /**
-     * Ends the process because the framework restarted: the pid file first, so a host that probes
-     * meanwhile starts a server instead of waiting for this one, then the log line the host reads.
+     * Stops serving because the framework restarted, before anything is answered or the process
+     * ends: the pid file goes (if it still names this process) and the abstract socket is closed, so
+     * a host that probes or connects next starts a server on the new system_server instead of
+     * reusing this one, which would answer `restarted` again. The exit file says why.
      */
+    static void stopServing() {
+        if (!LEAVING.compareAndSet(false, true)) {
+            return;
+        }
+        File pid = new File(pidFile);
+        try {
+            String text = new String(java.nio.file.Files.readAllBytes(pid.toPath()), StandardCharsets.UTF_8);
+            if (text.startsWith(ownPid + " ")) {
+                pid.delete();
+            }
+        } catch (IOException ignored) {
+            // No pid file, or none that is readable: there is nothing of this server's to remove.
+        }
+        try (FileOutputStream out = new FileOutputStream(exitFile)) {
+            out.write(("framework " + ownPid + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            // The host then can't tell this exit from a stop; a `restarted` answer still says it.
+        }
+        LocalServerSocket socket = serverSocket;
+        if (socket != null) {
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+                // Closed with the process.
+            }
+        }
+    }
+
+    /** Ends the process because the framework restarted, with the log line the host reads. */
     static void retire(String why) {
+        stopServing();
         if (!RETIRING.compareAndSet(false, true)) {
             return;
         }
-        new File(PID_FILE).delete();
         System.out.println("simee-ui exit framework: " + why);
         System.out.flush();
         System.exit(FRAMEWORK_EXIT);
@@ -416,11 +467,15 @@ public final class SimeeUi {
         }
     }
 
-    /** The error frame for a failed read; one that found the framework gone also ends the server, after the frame is out. */
+    /**
+     * The error frame for a failed read. One that found the framework gone stops serving first (so
+     * the host's next ask reaches a new server) and ends the process once the frame is out.
+     */
     static String readError(RuntimeException e) {
         if (!(e instanceof FrameworkRestarted)) {
             return error("extract", describe(e));
         }
+        stopServing();
         Thread t = new Thread(() -> {
             SystemClock.sleep(DRAIN_MS);
             retire(e.getMessage());
@@ -431,10 +486,10 @@ public final class SimeeUi {
     }
 
     static void writePidFile(String version) {
-        try (FileOutputStream out = new FileOutputStream(PID_FILE)) {
-            out.write((android.os.Process.myPid() + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream out = new FileOutputStream(pidFile)) {
+            out.write((ownPid + " " + version + "\n").getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
-            System.out.println("simee-ui couldn't write " + PID_FILE + ": " + e.getMessage());
+            System.out.println("simee-ui couldn't write " + pidFile + ": " + e.getMessage());
         }
     }
 

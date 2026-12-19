@@ -622,6 +622,7 @@ impl Reader for AndroidReader {
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
         let (serial, device) = (adb.serial.clone(), device.to_owned());
+        let exited = adb.clone();
         // A hand-off's wait covers the server's restart, which gets this device's start budget.
         let start_budget = adb.ui_start_budget();
         let open = move || {
@@ -637,7 +638,13 @@ impl Reader for AndroidReader {
         // the reader after `observe_stop` stopped it.
         let reopen = move |ended: &AtomicBool| crate::observe_handoff::reopen_unless_ended(&ANDROID_CONNS, &device, ended, &open);
         let wait = crate::observe_handoff::wait_limit(start_budget);
-        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen)).waiting(wait)))
+        // A framework restart ends the server too (#4524): the watch follows it to its replacement
+        // when the server said so, or its connection closed and the device says it left with the
+        // framework (a close at another client's `observe_stop` ends the watch).
+        let stream = crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen))
+            .waiting(wait)
+            .after_restart(Box::new(move || exited.ui_exited_with_framework()));
+        Ok(Box::new(stream))
     }
 
     fn running(&mut self, device: &str) -> Result<bool, String> {

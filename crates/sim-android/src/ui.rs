@@ -41,6 +41,9 @@ const DEVICE_TMP: &str = "/data/local/tmp";
 /// The running server's log: each start writes its own ([`start_log`]) and the one that serves
 /// is moved here.
 const LOG: &str = "/data/local/tmp/simee-ui.log";
+/// Written by a server that ended because system_server restarted (`framework <pid>`), removed by
+/// the next server that starts ([`Adb::ui_exited_with_framework`]).
+const EXIT_FILE: &str = "/data/local/tmp/simee-ui.exit";
 /// Written by the server once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
 /// What a start that never served says: its log's last lines (it holds the server's stdout and
@@ -748,6 +751,13 @@ impl Adb {
     /// shows neither or couldn't be asked.
     pub fn uiautomation_holder(&self) -> Option<String> {
         holder(&self.shell(&holder_script(), self.deadlines.query).ok()?)
+    }
+
+    /// Whether the last UI server on the device ended because system_server restarted under it
+    /// (#4524), and no server has started since: a watch whose connection closed then follows the
+    /// server to its replacement, where one that closed at another client's `observe_stop` ends.
+    pub fn ui_exited_with_framework(&self) -> bool {
+        self.shell(&format!("[ -f {EXIT_FILE} ] && echo exited; true"), self.deadlines.query).is_ok_and(|out| out.contains("exited"))
     }
 
     /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.
