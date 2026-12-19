@@ -347,7 +347,7 @@ simee's own rules, past AutoMobile's:
   lookups prefer the active window first, and leave keyboard keys out of a text match).
 - A UI server another simee build started (another source version) isn't read: an older one sends
   no `extras` flag, so nodes kept only for their extras would go without a word. The read is
-  refused and names `observe_stop` and `ui_stop`.
+  refused and names `observe_stop`; the next `observe` starts the current server.
 
 What simee's reader can't give AutoMobile's rules: a node's `containerTitle` (API 34) isn't read, a
 node's extras are one flag (so below API 30 an all-false androidx bitmask doesn't keep a node as it

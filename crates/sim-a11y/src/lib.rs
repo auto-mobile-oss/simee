@@ -465,16 +465,13 @@ pub fn is_keyboard_window(window: &A11yNode) -> bool {
     window.native.get("window_kind").and_then(Value::as_str) == Some(KEYBOARD_WINDOW)
 }
 
-/// Drops the software keyboard's windows ([`is_keyboard_window`]) and renumbers when any went.
+/// Drops the software keyboard's windows ([`is_keyboard_window`]). The other windows keep their
+/// ids (paths) and `order`, so a node's id still means what `a11y_tree`'s says; `order` has a gap.
 /// How many went.
 pub fn drop_keyboard_windows(root: &mut A11yNode) -> usize {
     let before = root.children.len();
     root.children.retain(|w| !is_keyboard_window(w));
-    let dropped = before - root.children.len();
-    if dropped > 0 {
-        finish(root, false);
-    }
-    dropped
+    before - root.children.len()
 }
 
 /// The element with `id`, wherever it is.

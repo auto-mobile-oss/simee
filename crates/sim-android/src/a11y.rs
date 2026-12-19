@@ -84,7 +84,7 @@ fn shared_tree(
         if running != version {
             return Err(format!(
                 "simee's UI server on the device is another simee build's (version {running}, this one's is {version}), \
-                 whose read lacks fields this tree needs: stop it (`observe_stop` or `ui_stop`) and read again"
+                 whose read lacks fields this tree needs: run `observe_stop`; the next `observe` starts this build's server"
             ));
         }
         if let Ok(frame) = observe() {

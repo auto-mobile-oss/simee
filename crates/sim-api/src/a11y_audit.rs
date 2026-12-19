@@ -214,9 +214,10 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         _ => None,
     };
     let Reading { mut tree, source, scale } = t.read(str_param(p, "app"))?;
-    // A tree read through simee's UI reader holds every window (#2114); the keyboard's keys aren't
-    // the app's, so they're left out unless asked for. A dump marks no window's kind.
-    if !o.include_keyboard {
+    // A tree read through Android's UI server holds every window (#2114); the keyboard's keys aren't
+    // the app's, so they're left out unless asked for. A dump marks no window's kind, and iOS's
+    // trees mark theirs the same way but are audited whole.
+    if !o.include_keyboard && source == sim_android::a11y::SOURCE_SERVER {
         sim_a11y::drop_keyboard_windows(&mut tree);
     }
     let scale = scale.or_else(|| t.scale()).filter(|s| s.is_finite() && *s > 0.0);

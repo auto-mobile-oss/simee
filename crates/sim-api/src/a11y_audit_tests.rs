@@ -423,6 +423,69 @@ fn a_baseline_recorded_at_aaa_is_not_compared_for_contrast_at_aa() {
     assert_eq!(r["baseline_diff"]["unchanged"], 1, "{r}");
 }
 
+const SERVER: &str = sim_android::a11y::SOURCE_SERVER;
+
+/// A [`Fake`] that says which reader it is.
+struct Sourced(Fake, &'static str);
+
+impl Target for Sourced {
+    fn read(&mut self, app: Option<&str>) -> Result<Reading, String> {
+        self.0.read(app).map(|r| Reading { source: self.1, ..r })
+    }
+
+    fn capture(&mut self) -> Result<Frame, String> {
+        self.0.capture()
+    }
+
+    fn scale(&mut self) -> Option<f64> {
+        self.0.scale()
+    }
+}
+
+/// The recorded editing frame with a window above the keyboard (as the status bar is).
+fn tree_with_a_window_above_the_keyboard() -> (A11yNode, usize) {
+    let line = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl").lines().nth(2).expect("the editing frame");
+    let frame = sim_a11y::wire::ObserveFrame::from_value(&serde_json::from_str(line).expect("json")).expect("frame");
+    let mut tree = frame.a11y_tree(0, Some(36));
+    let keyboard = tree.children.iter().position(sim_a11y::is_keyboard_window).expect("Gboard's window");
+    let mut above = tree.children[0].clone();
+    above.native.remove("window_kind");
+    tree.children.push(above);
+    sim_a11y::finish(&mut tree, false);
+    (tree, keyboard)
+}
+
+/// #2114 review: dropping the keyboard leaves the other windows' ids as `a11y_tree` gives them.
+#[test]
+fn a_finding_after_the_keyboard_is_dropped_has_its_a11y_tree_id() {
+    let (tree, keyboard) = tree_with_a_window_above_the_keyboard();
+    let top = format!("0.{}", tree.children.len() - 1);
+    let mut d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, SERVER);
+    let r = run(&mut d, &json!({"rules": ["touch-target-too-small"], "fail_on": "never"}), &dir("kb-ids")).expect("audit");
+    let ids = nodes(&r, "findings");
+    assert!(ids.iter().any(|n| n.starts_with(&format!("{top}."))), "a finding in the window above the keyboard: {ids:?}");
+    for id in &ids {
+        assert!(!id.starts_with(&format!("0.{keyboard}.")), "{id}");
+        let found = sim_a11y::find(&tree, id).unwrap_or_else(|| panic!("{id} resolves in a11y_tree"));
+        assert_eq!(found.id, *id);
+    }
+}
+
+/// #2114 review: only Android's UI server marks a window as the keyboard's and is audited without
+/// it; iOS's tree marks it the same way and keeps its keys.
+#[test]
+fn an_ios_keyboard_is_audited_and_an_android_one_is_not() {
+    let (tree, keyboard) = tree_with_a_window_above_the_keyboard();
+    let in_keyboard = |r: &Value| nodes(r, "findings").iter().filter(|n| n.starts_with(&format!("0.{keyboard}."))).count();
+    let p = json!({"rules": ["touch-target-too-small"], "fail_on": "never"});
+    let audit = |source| {
+        let mut d = Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, source);
+        run(&mut d, &p, &dir("kb-ios")).expect("audit")
+    };
+    assert!(in_keyboard(&audit("axserver")) > 20, "iOS keeps the keyboard's findings");
+    assert_eq!(in_keyboard(&audit(SERVER)), 0, "Android drops them");
+}
+
 /// #2114 review: a read through simee's UI server holds every window. Chrome's address bar with
 /// Gboard up (recorded on API 36): the keyboard's keys are left out, as AutoMobile's audit leaves
 /// out input-method nodes, unless `include_keyboard` asks for them.
@@ -433,7 +496,7 @@ fn the_keyboard_is_left_out_of_an_audit_unless_asked_for() {
     let tree = frame.a11y_tree(0, Some(36));
     let keyboard = tree.children.iter().position(sim_a11y::is_keyboard_window).expect("Gboard's window");
     let in_keyboard = |r: &Value| nodes(r, "findings").iter().filter(|n| n.starts_with(&format!("0.{keyboard}"))).count();
-    let fake = || Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 };
+    let fake = || Sourced(Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 }, SERVER);
     let p = json!({"rules": ["touch-target-too-small"], "fail_on": "never"});
     let left_out = run(&mut fake(), &p, &dir("kb")).expect("audit");
     assert_eq!(in_keyboard(&left_out), 0, "{left_out}");
