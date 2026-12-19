@@ -830,7 +830,7 @@ public final class SimeeUi {
      * A read that misses it is `skipped`, its worker left to finish alone, and its key (a window
      * id) isn't read again until that worker is done and `WINDOW_QUARANTINE_MS` have passed.
      */
-    static <T> Read<T> guarded(int key, long timeoutMs, long quarantineMs, Callable<T> body) throws Exception {
+    static <T> Read<T> guarded(int key, long timeoutMs, long quarantineMs, Callable<T> body) {
         long now = System.nanoTime() / 1_000_000;
         synchronized (STUCK) {
             Thread stuck = STUCK.get(key);
@@ -858,7 +858,7 @@ public final class SimeeUi {
             return new Read<>(null, true);
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
-            throw cause instanceof Exception ? (Exception) cause : e;
+            throw cause instanceof RuntimeException ? (RuntimeException) cause : new IllegalStateException(cause);
         }
     }
 
@@ -962,8 +962,6 @@ public final class SimeeUi {
                     }
                 } catch (RuntimeException e) {
                     root = null;
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
                 }
                 String pkg = root == null ? null : nz(root.getPackageName());
                 Rect b = new Rect();
