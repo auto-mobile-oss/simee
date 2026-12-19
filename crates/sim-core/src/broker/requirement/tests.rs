@@ -646,3 +646,13 @@ fn parsing_test_device_profile_is_refused_not_dropped() {
 }
 
 mod ported;
+
+#[test]
+fn a_request_without_a_platform_says_what_to_add() {
+    let e = Requirement::from_json(&json!({})).unwrap_err();
+    assert_eq!(e.code, Code::InvalidRequirement);
+    assert!(e.message.starts_with("requirements needs a `platform` (android or ios)") && !e.message.contains("missing field"), "{e:?}");
+    // A neighbor: another malformed field keeps the parser's text.
+    let e = Requirement::from_json(&json!({"platform": "ios", "bogus": 1})).unwrap_err();
+    assert!(e.message.starts_with("requirement: unknown field `bogus`"), "{e:?}");
+}

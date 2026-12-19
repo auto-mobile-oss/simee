@@ -133,7 +133,7 @@ fn devices_are_created_listed_driven_and_deleted() {
     assert_eq!(display[..2], ["touch 10 20 down", "touch 10 20 up"]);
     assert!(display.iter().any(|l| l.starts_with("touch 300 300")), "the swipe ends where asked: {display:?}");
 
-    assert!(e.err(&["rotary", "fold", "2"]).contains("needs a device with Rotary"));
+    assert!(e.err(&["rotary", "fold", "2"]).contains("needs a Wear OS watch (Rotary"));
     assert!(e.err(&["delete", "fold"]).contains("is running"));
     e.ok(&["delete", "watch"]);
     assert!(!e.root.join("avd/watch.avd").exists());

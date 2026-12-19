@@ -743,10 +743,15 @@ impl Hid {
     fn require(&self, form_factor: FormFactor, what: &str) -> Result<()> {
         match self.form_factor {
             Some(f) if f == form_factor => Ok(()),
-            Some(f) => {
-                Err(Error::Invalid(format!("{what} needs an Apple {}; this device is an Apple {}", form_factor.as_str(), f.as_str())))
-            }
-            None => Err(Error::Invalid(format!("{what} needs an Apple {}; this device's form factor is unknown", form_factor.as_str()))),
+            Some(f) => Err(Error::Invalid(format!(
+                "{what} needs {}; this device is {}",
+                form_factor.needed_device(sim_core::platform::Platform::Ios),
+                f.needed_device(sim_core::platform::Platform::Ios)
+            ))),
+            None => Err(Error::Invalid(format!(
+                "{what} needs {}; this device's form factor is unknown",
+                form_factor.needed_device(sim_core::platform::Platform::Ios)
+            ))),
         }
     }
 }

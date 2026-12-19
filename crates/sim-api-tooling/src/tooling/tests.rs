@@ -835,6 +835,8 @@ mod check_tests {
             Options { channel: "beta", refresh: true, offline: false, platform: None }
         );
         assert!(options(&json!({"channel": "nightly"})).is_err());
+        let e = options(&json!({"channel": "banana"})).expect_err("unknown channel");
+        assert_eq!(e, "invalid argument: `channel` is one of stable, beta, dev, canary, not 'banana'");
         assert!(options(&json!({"refresh": true, "offline": true})).is_err());
         assert_eq!(options(&json!({"platform": "ios"})).expect("ios").platform, Some("ios"));
         assert_eq!(options(&json!({"platform": "android"})).expect("android").platform, Some("android"));

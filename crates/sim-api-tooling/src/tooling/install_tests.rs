@@ -78,6 +78,14 @@ fn a_bad_call_is_refused_before_it_touches_anything() {
     assert_eq!(opts(json!({"api": "android-Baklava"})).api.as_deref(), Some("Baklava"));
     assert_eq!(opts(json!({"api": "Baklava"})).api.as_deref(), Some("Baklava"));
     assert!(options(&json!({"api": "bak lava"})).expect_err("refused").contains("API level"));
+    // A word that is no API level and no codename is refused before the manifest is asked (#4209).
+    for bad in ["banana", "baklava", "android-banana", "36 ", "-ext17", "B4klava"] {
+        let e = options(&json!({"api": bad, "dry_run": true})).expect_err(bad);
+        assert!(e.starts_with("invalid argument: `api` is an API level") && e.contains("Baklava"), "{bad}: {e}");
+    }
+    for good in ["36", "36.1", "36-ext17", "Baklava", "VanillaIceCream", "android-36"] {
+        assert!(options(&json!({"api": good})).is_ok(), "{good}");
+    }
     assert_eq!(opts(json!({"api": "android-36.1"})).api.as_deref(), Some("36.1"));
     assert!(options(&json!({"api": "36/../x"})).expect_err("refused").contains("API level"));
     assert!(options(&json!({"channel": "nightly"})).is_err());

@@ -81,6 +81,9 @@ pub enum Error {
     Io(PathBuf, std::io::Error),
     #[error("bad manifest: {0}")]
     Manifest(String),
+    /// A caller's argument that no manifest could satisfy (an unknown channel name).
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
     #[error("no package '{0}' in {1}")]
     UnknownPackage(String, String),
     #[error("no stable archive of '{0}' for {1}")]
