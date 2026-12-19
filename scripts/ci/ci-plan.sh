@@ -8,7 +8,8 @@
 # `runner-scope`'s step outputs, and this only restates each job's own `if:` in ci.yml, so a typo in
 # one of them reads as red. scripts/ci/test-ci-plan.sh checks the two against each other.
 #
-# Env: EVENT (github.event_name), DISPATCH_JOBS (inputs.jobs or the payload's, empty for all),
+# Env: EVENT (github.event_name), DISPATCH_JOBS (inputs.jobs or the payload's, empty for all), MEK_JOBS (the jobs
+#      mek owns on a pull request, or `all`),
 #      STEP_OUTPUTS (JSON objects, one or more: the `scope` and `windows` steps' outputs),
 #      GITHUB_OUTPUT (default: stdout only).
 set -uo pipefail
@@ -27,8 +28,18 @@ out() { jq -r --arg k "$1" '.[$k] // "" | tostring' <<<"$outs"; }
 is() { [[ $(out "$1") == true ]]; }
 dispatched() { [[ $event == workflow_dispatch || $event == repository_dispatch ]]; }
 
+# The jobs that don't start on a pull request when mek owns them (MEK_JOBS, a name or `all`; their own `if:`).
+# The scoped jobs mek owns still start and skip their steps (scripts/ci/job-scope.sh), so they stay planned.
+mek_jobs=",${MEK_JOBS:-},"
+unscoped=" checks lint-test windows windows-openh264 "
 rows=()
-add() { rows+=("$(jq -cn --arg j "$1" --argjson r "$2" --arg w "$3" '{($j): {run: $r, why: $w}}')"); }
+add() {
+  local r=$2 w=$3
+  if [[ $event == pull_request && $unscoped == *" $1 "* && ($mek_jobs == *",$1,"* || $mek_jobs == *",all,"*) ]]; then
+    r=false w="mek owns it on pull requests (MEK_JOBS)"
+  fi
+  rows+=("$(jq -cn --arg j "$1" --argjson r "$r" --arg w "$w" '{($j): {run: $r, why: $w}}')")
+}
 # run JOB WHY-WHEN-RUNNING [WHY-WHEN-NOT]: a job whose `if:` is only the dispatch filter.
 filtered() {
   if asked "$1"; then add "$1" true "$2"; else add "$1" false "a dispatch that names other jobs"; fi

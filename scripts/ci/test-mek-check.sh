@@ -8,9 +8,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/test-mek-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fails=0
-check() { # description, expected exit, expected text, check runs (JSON array)
+check() { # description, expected exit, expected text, check runs (JSON array)[, function]
   printf '{"check_runs":%s}' "$4" >"$work/c.json"
-  out=$(MEK_APP_ID=6201009 bash "$here/mek-check.sh" lockRules "$work/c.json" 2>&1)
+  out=$(MEK_APP_ID=6201009 bash "$here/mek-check.sh" "${5:-lockRules}" "$work/c.json" 2>&1)
   rc=$?
   if [ "$rc" = "$2" ] && [[ $out == *"$3"* ]]; then echo "ok   $1"; else
     echo "FAIL $1 (exit $rc): $out"
@@ -32,6 +32,9 @@ check "no check is no answer" 3 "" "[]"
 check "another App's check of the same name doesn't count" 3 "" "[$(run "$args" 15368 completed '"success"' 2026-12-18T21:00:00Z)]"
 check "another function's check doesn't count" 3 "" "[$(run "mek / lockRulesX" $mek completed '"success"' 2026-12-18T21:00:00Z),$(run "mek / repoRules" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
 check "mek's verdict isn't the job's check" 3 "" "[$(run "mek" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+check "the verdict passes on mek's check named mek" 0 "mek: success" "[$(run "mek" $mek completed '"success"' 2026-12-18T21:00:00Z)]" mek
+check "a failed verdict fails" 1 "::error::mek: failure" "[$(run "mek" $mek completed '"failure"' 2026-12-18T21:00:00Z)]" mek
+check "a job's check isn't the verdict" 3 "" "[$(run "mek / lint" $mek completed '"success"' 2026-12-18T21:00:00Z)]" mek
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1
