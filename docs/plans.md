@@ -83,8 +83,50 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
 - **A hint** (a placeholder) names an input field when no text matches: an Android `editable` node or
   text field, an iOS text field. No other node's hint counts.
-- Not done: scrolling until an element shows (`lookFor`, #4461); `resolve_all` in
-  `sim_core::selector` is where it starts.
+- Scrolling until an element shows is `lookFor`, below.
+
+## Scrolling until an element shows: `lookFor` (#4461, #4456)
+
+A `swipeOn` or `scroll` step with `lookFor` swipes until the element it names shows, as AutoMobile's
+scroll search does, on Android and on iOS through the same step (`sim_core::selector::scroll_search`).
+
+```yaml
+- tool: swipeOn
+  direction: up                  # the way the finger goes; `scroll` takes the way the content goes
+  lookFor:
+    text: Privacy                # any selector: AutoMobile's matching, `exact: true` for the old one
+    maxTime: 20000               # ms, default 15000
+    maxSwipes: 30                # default: none (a step's own `maxSwipes` is the fallback)
+    maxUnchangedSwipes: 2        # swipes in a row that move nothing before an end, default 2
+- tool: tapOn
+  text: Privacy
+```
+
+- **Already there.** If the element shows at the start, no swipe goes out. It shows when its center is
+  inside the scroll container: a title under a toolbar, or a row half behind a tab bar, doesn't count.
+- **The container** is the node `container` selects, else the innermost scrollable holding the
+  screen's center that scrolls along `direction` (an Android `scrollable` node or `scroll` action, an
+  iOS list or scroll view; a horizontal class is passed over for a vertical swipe; one the size of the
+  screen is the last choice), else the screen. It is chosen again on every settled frame.
+- **A swipe** covers 75% of the container from its center, 600 ms for a `swipe` (a `scroll` has no
+  fling), then the search waits for the screen to settle (two reads 150 ms apart that agree, at most
+  1.5 s) and looks again.
+- **The end of the list** is a swipe that moved nothing: the screen reads as before, or the items
+  inside the container sit where they sat, however the chrome outside it changed (a clock). After
+  `maxUnchangedSwipes` of them in a row the search sweeps the other way with half-container swipes, at
+  most twice the swipes that moved plus `maxUnchangedSwipes`, and while the time left covers one
+  more. A swipe the device refuses is tried again once; two in a row fail the step.
+- **The answer** of a found element is `{found, element: {x, y, width, height, text?, id?}, swipes,
+  moved_swipes, reached_end, elapsed_ms}`, and the record shows one call with `swipes`. A miss fails
+  the step, saying `reached end of container in both directions` when both ways ended, or `not found
+  after scrolling for ...ms` with the limit that stopped it; `retries` and `optional` apply.
+- **Cancel.** `plan_cancel` is read between swipes. The run ends `canceled`, and the step says how
+  many swipes went out, because the screen has scrolled.
+- A `${param}` works in `lookFor`, `container` and `direction`. `exact: true` brings the old
+  comparison to `lookFor` too; its nodes off screen still have to scroll into the container.
+
+Not done: `sibling`; AutoMobile's web-view scroll into view, overlay and system-inset handling, and
+its accessibility focus on the target; `lookFor` on a plan's other devices.
 
 ## A folder of plans, for CI (#4118)
 
@@ -200,4 +242,4 @@ a requirement or condition that names a fact the list lacks is not met. `critica
 group can't hold one.
 
 Not yet: a step naming a plan `device` label (a plan runs on the one device the call names),
-`lookFor` in a swipe or scroll, and `{session}` (#2465).
+and `{session}` (#2465).

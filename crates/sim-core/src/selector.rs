@@ -19,6 +19,7 @@ use sim_a11y::{Bounds, ClipScope, ios_owner};
 
 mod resolve;
 pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, resolve, resolve_all};
+pub mod scroll_search;
 
 #[cfg(test)]
 mod resolve_tests;
