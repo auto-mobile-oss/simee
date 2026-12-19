@@ -21,7 +21,10 @@ hart_setup() {
   out=$(realpath -m "$4")
   native=${5:+$(realpath "$5")}
   here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-  [[ $art == */host/* ]] || {
+  # A host ART scripts/host-art/build made: its own boot jar, no boot image, no /host/ rule.
+  own=0
+  [[ -x $art/bin/dalvikvm && -f $art/framework/core-all.jar ]] && own=1
+  [[ $own == 1 || $art == */host/* ]] || {
     echo "$art: host ART refuses to run unless its path contains /host/" >&2
     return 2
   }
@@ -55,6 +58,16 @@ hart_setup() {
   done
   image=(-Ximage:"$art/apex/art_boot_images/javalib/boot.art")
   [[ $image_libcore == image ]] && image=(-Xnoimage-dex2oat)
+  if [[ $own == 1 ]]; then
+    # core-all.jar holds core-oj, core-libart, okhttp and ICU4J; the image's other ART module
+    # jars and conscrypt are plain Java and run on it.
+    host_bcp=$art/framework/core-all.jar
+    for m in com.android.art/javalib/bouncycastle com.android.art/javalib/apache-xml com.android.conscrypt/javalib/conscrypt; do
+      host_bcp+=":$fw/apex/$m.jar"
+    done
+    host_loc=$host_bcp
+    image=(-Xnoimage-dex2oat)
+  fi
 
   # The image's boot jars, less those the host ART brings: device paths and host files.
   paths=() jars=()
@@ -79,7 +92,9 @@ hart_setup() {
         hart_exec "${jars[@]}" -- "${base[@]}" -Dcore_native_classes="$1" -Dgraphics_native_classes="$2" -- \
           "$out/probe.jar" FrameworkProbe "$out" --load "$native" --calls rect >/dev/null 2>&1
       }
-      for c in $(strings "$native" | grep -E '^android\.[a-z]+(\.[a-z]+)*\.[A-Z][A-Za-z$]*$' | sort -u); do
+      # Candidates: the lib's dotted class names, and its JNI names (android/util/Log), since some
+      # registered classes (Log, SystemClock, Parcel) appear only in that form.
+      for c in $(strings "$native" | grep -E '^android([./][a-z]+)+[./][A-Z][A-Za-z$]*$' | tr / . | sort -u); do
         [[ $c == android.graphics.Graphics ]] && continue
         if accepts "$c" ""; then
           core+=("$c")
@@ -127,6 +142,10 @@ hart_setup() {
   load=()
   # With a native runtime, SystemProperties works: give it the image's build.prop.
   if [[ -n $native ]]; then load=(--load "$native" --props "$fw/system/build.prop"); fi
+  # And layoutlib's fonts as the system fonts, so text measures and draws (#4519).
+  local fonts
+  [[ -n $native ]] && fonts=$(cd "$(dirname "$native")/../.." && pwd)/fonts
+  if [[ -n $native && -f $fonts/font_fallback.xml ]]; then load+=(--fonts "$fonts"); fi
 }
 
 # hart_exec <jar>... -- <runtime flag>... -- <classpath> <main> [arg...]: one host ART process,
@@ -143,6 +162,14 @@ hart_exec() {
     shift
   done
   shift
+  if [[ $own == 1 ]]; then
+    ANDROID_DATA=$out/data ANDROID_ROOT=$art/root/system ANDROID_ART_ROOT=$art/root/art \
+      ANDROID_I18N_ROOT=$art/root/i18n ANDROID_TZDATA_ROOT=$art/root/tzdata \
+      ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} timeout 300 "$art/bin/dalvikvm" "${image[@]}" \
+      -Xbootclasspath:"$bcp" -Xbootclasspath-locations:"$loc" -XjdwpProvider:none \
+      "${rt[@]}" -cp "$@"
+    return
+  fi
   ANDROID_DATA=$out/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art \
     ANDROID_I18N_ROOT=$art/com.android.i18n ANDROID_TZDATA_ROOT=$art/com.android.tzdata \
     ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} LD_LIBRARY_PATH=$art/lib64 \
