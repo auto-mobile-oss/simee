@@ -14,7 +14,7 @@ fn root(children: Vec<A11yNode>) -> A11yNode {
     n(Role::Group, "", 0, &[], children)
 }
 
-/// The label and role of the node a press on the node labelled `label` goes to.
+/// The label and role of the node a press on the node labeled `label` goes to.
 fn goes_to(tree: &A11yNode, label: &str) -> Option<(Option<String>, Role, Why)> {
     let named = tree.walk_all().into_iter().find(|x| x.label.as_deref() == Some(label)).expect("a node with that label");
     owner_of(tree, named).map(|(o, why)| (o.label.clone(), o.role, why))
@@ -58,7 +58,7 @@ fn a_label_nothing_holds_goes_nowhere() {
 }
 
 #[test]
-fn the_text_drawn_right_before_an_unlabelled_switch_labels_it() {
+fn the_text_drawn_right_before_an_unlabeled_switch_labels_it() {
     // `Row { Text("Airplane Mode"); Toggle() }`: the helper gives the switch no label of its own.
     let mut switch = n(Role::Switch, "", 40, &[], vec![]);
     switch.checked = Some(false);
@@ -67,18 +67,18 @@ fn the_text_drawn_right_before_an_unlabelled_switch_labels_it() {
     assert_eq!((owner.role, why), (Role::Switch, Why::Label));
     // The same press by number.
     assert_eq!(press_owner(&tree, 2), Some((3, Why::Label)));
-    assert_eq!(labelled_controls(&tree), vec![None, None, Some(3), None]);
+    assert_eq!(labeled_controls(&tree), vec![None, None, Some(3), None]);
 }
 
 #[test]
-fn a_slider_is_labelled_the_same_way() {
+fn a_slider_is_labeled_the_same_way() {
     let tree = root(vec![n(Role::Text, "Brightness", 0, &[], vec![]), n(Role::Slider, "", 40, &["increment", "decrement"], vec![])]);
     assert_eq!(goes_to(&tree, "Brightness"), Some((None, Role::Slider, Why::Label)));
 }
 
 #[test]
 fn the_outermost_text_that_ends_right_before_the_control_is_its_label() {
-    // `Text` inside a labelled group that ends right before the switch: the group is outermost.
+    // `Text` inside a labeled group that ends right before the switch: the group is outermost.
     let mut switch = n(Role::Switch, "", 80, &[], vec![]);
     switch.checked = Some(true);
     let tree = root(vec![n(Role::Group, "Wi-Fi row", 0, &[], vec![n(Role::Text, "Wi-Fi", 0, &[], vec![])]), switch]);
@@ -96,7 +96,7 @@ fn a_control_with_a_label_of_its_own_takes_none() {
 }
 
 #[test]
-fn a_control_inside_a_labelled_node_takes_none() {
+fn a_control_inside_a_labeled_node_takes_none() {
     let mut switch = n(Role::Switch, "", 40, &[], vec![]);
     switch.checked = Some(true);
     let tree = root(vec![n(Role::Text, "Intro", 0, &[], vec![]), n(Role::Group, "Wi-Fi", 40, &[], vec![switch])]);
@@ -112,7 +112,7 @@ fn a_label_after_a_switch_is_its_trailing_label_and_labels_no_later_switch() {
     b.checked = Some(false);
     let tree = root(vec![a, n(Role::Text, "A", 40, &[], vec![]), b]);
     assert_eq!(goes_to(&tree, "A"), None);
-    assert_eq!(labelled_controls(&tree), vec![None; 4]);
+    assert_eq!(labeled_controls(&tree), vec![None; 4]);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn a_label_in_the_plain_wrapper_after_a_switch_is_a_trailing_label_too() {
 }
 
 #[test]
-fn a_label_inside_a_control_row_is_that_rows_not_the_switchs() {
+fn a_label_inside_a_control_row_is_that_rows_not_the_switches() {
     let mut switch = n(Role::Switch, "", 40, &[], vec![]);
     switch.checked = Some(true);
     let tree = root(vec![n(Role::ListItem, "", 0, &["click"], vec![n(Role::Text, "Wi-Fi", 0, &[], vec![]), switch])]);

@@ -93,7 +93,7 @@ fn flatten(frame: &ObserveFrame) -> Vec<Flat<'_>> {
         walk(root, None, screen, ClipScope::default(), rank, ios, &mut out);
         if ios {
             // Pre-order, as the walk is: a node's number in the tree is its flat index less `base`.
-            for (text, control) in ios_owner::labelled_controls(root).into_iter().enumerate() {
+            for (text, control) in ios_owner::labeled_controls(root).into_iter().enumerate() {
                 out[base + text].labels = control.map(|c| base + c);
             }
         }

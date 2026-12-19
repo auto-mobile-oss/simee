@@ -73,7 +73,7 @@ fn a_click_and_a_press_held_go_to_the_control_unless_exact() {
         assert!(parse(action, json!({"exact": false})).expect(action).promotes(), "{action}");
         assert!(parse(action, json!({"exact": "yes"})).expect_err(action).contains("`args.exact` must be true or false"), "{action}");
     }
-    // Neighbouring behaviour: every other action acts on the node it names, and takes no `exact`.
+    // Neighboring behavior: every other action acts on the node it names, and takes no `exact`.
     for action in ["focus", "increment", "show_on_screen", "scroll_forward", "dismiss", "custom:Edit", "activate_link"] {
         assert!(!parse(action, Value::Null).expect(action).promotes(), "{action}");
     }

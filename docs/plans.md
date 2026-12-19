@@ -66,7 +66,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
   and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
   On iOS, a label with no clickable owner that AutoMobile gives to a switch, checkbox, radio or slider
-  (the text drawn right before one that has no label of its own, or sits in no labelled node; a text
+  (the text drawn right before one that has no label of its own, or sits in no labeled node; a text
   right after it is that control's trailing label and labels no later one) is tapped at that control
   (#4452). A label with no owner at all is tapped where it is. `waitFor` and `highlight` use the node
   itself, not its owner. On iOS only the nodes a person can see count: a row scrolled out of the list

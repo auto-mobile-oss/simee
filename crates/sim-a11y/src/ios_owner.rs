@@ -4,13 +4,13 @@
 //!
 //! A node that does something when pressed is its own owner. Otherwise the owner is the nearest
 //! ancestor that does, and failing that, the switch, checkbox, radio or slider a plain label
-//! belongs to: AutoMobile gives an unlabelled toggle or slider the text drawn right before it
+//! belongs to: AutoMobile gives an unlabeled toggle or slider the text drawn right before it
 //! (`Row { Text("Wi-Fi"); Toggle() }`) and, from the other side, a press on that text reaches the
 //! control. The rule, from `precedingSiblingLabelSources`:
 //!
 //! - Over the nodes with a box, in reading order, a text *precedes* a control when its subtree
 //!   ends right before the control's starts, and the outermost such text is the one.
-//! - A control that has a label of its own, or sits inside a labelled node, takes none.
+//! - A control that has a label of its own, or sits inside a labeled node, takes none.
 //! - A control with no label and no preceding text is a label-after row (`Row { Switch(); Text }`):
 //!   the text right after it, or inside the plain wrapper that is its next sibling, is its trailing
 //!   label and never labels a later control.
@@ -186,8 +186,8 @@ fn labels<E: Elem>(items: &[Item<'_, E>]) -> Vec<Option<usize>> {
     for &control in &controls {
         let Some((enter, exit)) = place[control] else { continue };
         let preceding = texts.iter().copied().find(|&t| !trailing.contains(&t) && place[t].is_some_and(|(_, texit)| texit == enter - 1));
-        let labelled = named(items[control].node) || ancestors(control).any(|a| boxed(items[a].node) && named(items[a].node));
-        if labelled {
+        let labeled = named(items[control].node) || ancestors(control).any(|a| boxed(items[a].node) && named(items[a].node));
+        if labeled {
             continue;
         }
         if let Some(text) = preceding {
@@ -226,7 +226,7 @@ fn follows_in_wrapper<E: Elem>(items: &[Item<'_, E>], control: usize, text: usiz
 
 /// For each node of the tree at `root`, in pre-order, the switch, checkbox, radio or slider it
 /// labels (its number), if it is a plain label of one.
-pub fn labelled_controls<E: Elem>(root: &E) -> Vec<Option<usize>> {
+pub fn labeled_controls<E: Elem>(root: &E) -> Vec<Option<usize>> {
     labels(&flatten(root))
 }
 

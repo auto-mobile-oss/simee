@@ -186,7 +186,7 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 A `click` or a press held on a node that does nothing when pressed goes to the control that owns it
 (#4452, `sim_a11y::ios_owner`, AutoMobile's `tapOn` promotion): the nearest ancestor that lists `click`
 or is a button, link, switch, checkbox, radio or tab, else the switch, checkbox, radio or slider the node
-labels (AutoMobile gives an unlabelled one the text drawn right before it, so a press on `Airplane Mode`
+labels (AutoMobile gives an unlabeled one the text drawn right before it, so a press on `Airplane Mode`
 reaches its switch). The answer's `promoted_to` says where it went (`{key, role, label, why}`, `why` being
 `ancestor` or `label`) and is absent when the named node was pressed. `expect` is still checked on the
 node named. `args: {exact: true}` on `click`, `long_click` or `press_and_hold` acts on the named node itself,

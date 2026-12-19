@@ -663,7 +663,7 @@ fn an_ios_tap_on_a_label_goes_to_the_switch_it_labels() {
 }
 
 #[test]
-fn an_ios_label_beside_a_labelled_switch_or_a_plain_label_stays_where_it_is() {
+fn an_ios_label_beside_a_labeled_switch_or_a_plain_label_stays_where_it_is() {
     // The switch names itself: the text is only text.
     let mut own = ios_node("switch", "Wi-Fi", [300, 100, 60, 40], &[], vec![]);
     own["checked"] = json!(true);
@@ -675,7 +675,7 @@ fn an_ios_label_beside_a_labelled_switch_or_a_plain_label_stays_where_it_is() {
         vec![ios_node("text", "Wi-Fi", [20, 100, 200, 40], &[], vec![]), own],
     )]);
     let tap = find(&f, json!({"text": "wi-fi"}), Intent::Tap).expect("found");
-    assert_eq!(tap.node.role, sim_a11y::Role::Switch, "it is the smaller... clickable one that ranks first");
+    assert_eq!(tap.node.role, sim_a11y::Role::Switch, "the switch names itself, and is what a tap reaches");
     // A label with no control after it is tapped where it is.
     let f = ios_frame(vec![ios_node("text", "Version 1.0", [20, 100, 200, 40], &[], vec![])]);
     let tap = find(&f, json!({"text": "version"}), Intent::Tap).expect("found");
@@ -706,9 +706,7 @@ fn rows_in_a_list() -> ObserveFrame {
 #[test]
 fn an_ios_row_scrolled_out_of_its_list_is_not_on_screen() {
     let f = rows_in_a_list();
-    for gone in ["Above"] {
-        assert_eq!(find(&f, json!({"text": gone}), Intent::Tap).expect_err("scrolled out"), Error::NotFound, "{gone}");
-    }
+    assert_eq!(find(&f, json!({"text": "Above"}), Intent::Tap).expect_err("scrolled out"), Error::NotFound);
     // Part of the row inside the list is on screen; so is a row of the same name below the list, outside it.
     assert!(find(&f, json!({"text": "Edge"}), Intent::Tap).is_ok());
     assert!(find(&f, json!({"text": "Visible"}), Intent::Tap).is_ok());

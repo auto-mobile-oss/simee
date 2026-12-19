@@ -194,7 +194,7 @@ fn hit_test_finds_an_ios_secure_field_whose_only_flag_is_password() {
     let ios = frame_on("ios", vec![secure(&["password"])]);
     assert_eq!(hit_test(&ios, 0, 20, 20).map(|(_, n)| n.key.clone()), Some("pw".into()), "the field, not what is under it");
     assert_eq!(hit_test(&ios, 0, 20, 100).map(|(_, n)| n.key.clone()), Some("root".into()));
-    // Neighbouring behaviour: Android's reader lists `visible_to_user`, and a node without it is passed over.
+    // Neighboring behavior: Android's reader lists `visible_to_user`, and a node without it is passed over.
     let android = frame_on(
         "android",
         vec![window(

@@ -23,7 +23,7 @@
 //!   order, `selectionStrategy: unique` demands exactly one, `first` (the default) takes the best.
 //! - **A tap goes to its clickable owner** (`promoteClickableAncestor`): the nearest ancestor (or
 //!   the node) that is clickable. On iOS, a label nothing clickable holds that AutoMobile attributes
-//!   to a switch, checkbox, radio or slider (the text drawn right before an unlabelled one,
+//!   to a switch, checkbox, radio or slider (the text drawn right before an unlabeled one,
 //!   `sim_a11y::ios_owner`, #4452) goes to that control. Any other label is tapped where it is.
 //! - `container` confines the search to what is under the node it selects.
 //!
