@@ -483,7 +483,12 @@ public final class SimeeUi {
         } catch (IOException ignored) {
             return;
         }
-        temp.renameTo(file);
+        try {
+            // Replacing, as `rename` does on Android; `File.renameTo` refuses an existing target on Windows.
+            java.nio.file.Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            temp.delete();
+        }
     }
 
     /** Ends the process because the framework restarted, with the log line the host reads. */
