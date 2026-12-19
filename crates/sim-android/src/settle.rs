@@ -59,12 +59,14 @@ impl Adb {
     }
 }
 
-/// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): QEMU's
-/// TCG names itself ("QEMU TCG CPU version ..."), while a KVM guest runs the host's model. `None`
-/// when the line says nothing (an arm64 guest has none).
+/// Whether the guest's CPU is emulated, from its first `model name` line (`/proc/cpuinfo`): only
+/// QEMU's TCG names itself "QEMU TCG CPU ..." (emu runs it with `-cpu max`). A KVM guest runs the
+/// host's model (`-cpu host`), or on a generic CPU says "QEMU Virtual CPU", which is not TCG. Nothing
+/// else in cpuinfo tells TCG from KVM (`hypervisor` is set in both), so this stays narrow: a guest
+/// whose line says something else counts as accelerated. `None` when there is no line (an arm64 guest).
 pub fn cpu_emulated(cpuinfo: &str) -> Option<bool> {
     let model = cpuinfo.lines().find_map(|l| l.strip_prefix("model name").and_then(|r| r.split_once(':')).map(|(_, m)| m.trim()))?;
-    Some(model.starts_with("QEMU"))
+    Some(model.starts_with("QEMU TCG CPU"))
 }
 
 impl Adb {
@@ -216,6 +218,7 @@ mod tests {
     #[test]
     fn the_cpu_model_says_whether_the_guest_is_emulated() {
         assert_eq!(cpu_emulated("model name\t: QEMU TCG CPU version 2.5+\n"), Some(true));
+        assert_eq!(cpu_emulated("model name\t: QEMU Virtual CPU version 2.5+\n"), Some(false), "a KVM guest on a generic CPU");
         assert_eq!(cpu_emulated("processor\t: 0\nmodel name\t: Intel(R) Xeon(R) CPU\n"), Some(false));
         assert_eq!(cpu_emulated(""), None);
         assert_eq!(cpu_emulated("Hardware\t: arm\n"), None);

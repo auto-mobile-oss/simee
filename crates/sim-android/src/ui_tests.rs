@@ -854,6 +854,11 @@ case "$1" in
       "echo api "*)
         n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
+      *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
+      "tr "*)
+        n=$(( $(cat "$D/alives" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/alives"
+        if [ "$(cat "$D/alive.$n" 2>/dev/null)" = ERR ]; then exit 1; fi
+        cat "$D/alive" 2>/dev/null ;;
       "grep -m1 'model name'"*) cat "$D/cpuinfo" 2>/dev/null ;;
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
@@ -1273,4 +1278,50 @@ fn a_callers_deadline_and_cancel_end_a_start_that_is_still_running() {
     let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
     assert!(err.starts_with("canceled"), "{err}");
     assert!(start_bound().is_none(), "the bound is gone with its scope");
+}
+
+/// #4389 review: the liveness check follows the process this start launched, not any server
+/// process: another server running on the device (a start of another caller) doesn't hide a death.
+#[cfg(unix)]
+#[test]
+fn a_death_is_seen_though_another_server_process_runs() {
+    let mut d = FakeDevice::new("other");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\nstarting\n");
+    d.set("launched", "4242\n");
+    d.set("log", "java.lang.IllegalStateException: no display\n");
+    let started = Instant::now();
+    let err = d.adb.ui_start_with(&no_build).expect_err("died");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("IllegalStateException") && err.contains("its process had exited"), "{err}");
+}
+
+/// An adb error from the liveness check is not a death: the start goes on, and its own limit ends it.
+#[cfg(unix)]
+#[test]
+fn a_failing_liveness_check_is_asked_again_not_taken_as_an_abort() {
+    let mut d = FakeDevice::new("flaky");
+    d.adb.deadlines.ui_start = Duration::from_millis(400);
+    d.set("probe", "api 36\npushed\n");
+    d.set("launched", "4242\n");
+    d.set("alive.1", "ERR");
+    d.set("alive", "alive\n");
+    let err = d.adb.ui_start_with(&no_build).expect_err("never serves");
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("still starting") && err.contains("within 400ms"), "{err}");
+}
+
+/// A server that vanished is not launched again once the caller's own time is up.
+#[cfg(unix)]
+#[test]
+fn no_new_launch_after_the_callers_deadline() {
+    let mut d = FakeDevice::new("late");
+    d.adb.deadlines.ui_start = crate::apps::SOFTWARE_UI_START;
+    d.set("probe", "api 36\npushed\n");
+    d.set("launched", "4242\n");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_millis(50), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("out of time");
+    assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+    assert!(err.contains("its process had exited"), "{err}");
 }

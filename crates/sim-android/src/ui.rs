@@ -539,8 +539,10 @@ impl Adb {
                 cleanup_script(),
                 dex = dex_name()
             );
-            self.shell(&start, query)?;
+            // `$!` is the launched process: the server's own, to tell it from any other that runs.
+            let launched = self.shell(&format!("{start} echo $!"), query)?.trim().lines().last().and_then(|l| l.trim().parse::<u32>().ok());
             let mut next_check = Instant::now() + check_every;
+            let mut gone_seen = false;
             loop {
                 let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
                 let outcome = match parse_start(&text) {
@@ -576,15 +578,33 @@ impl Adb {
                             continue;
                         }
                         next_check = now + check_every;
-                        let starting = parse_probe(&self.shell(&probe_script(), query)?).starting;
-                        if starting && now < deadline {
-                            // Slow, not dead: the budget is for this.
+                        // Whether the server this start launched runs: `None` when the device
+                        // can't say right now (an adb error): not a death, ask again.
+                        let alive = self.launched_alive(launched, query);
+                        let out_of_time = now >= deadline;
+                        if alive != Some(false) {
+                            gone_seen = false;
+                            if alive == Some(true) && !out_of_time {
+                                // Slow, not dead: the budget is for this.
+                                continue;
+                            }
+                            if alive.is_none() && !out_of_time {
+                                continue;
+                            }
+                        } else if !gone_seen && !out_of_time {
+                            // Confirmed by a second look: right after the launch the shell may not
+                            // have become the server yet.
+                            gone_seen = true;
+                            next_check = now + Duration::from_millis(200).min(check_every);
                             continue;
                         }
+                        let starting = alive != Some(false);
                         let _ = self.shell(&format!("rm -f {log}"), query);
-                        if !starting && text.trim().is_empty() && launches < LAUNCHES {
+                        let past_bound = bound.as_ref().is_some_and(|b| now >= b.deadline);
+                        if !starting && text.trim().is_empty() && launches < LAUNCHES && !past_bound {
                             // Gone without a word (killed, or the guest restarted it away): it
-                            // costs seconds to find out, so launch it again with a fresh budget.
+                            // costs seconds to find out, so launch it again with a fresh budget,
+                            // unless the caller's own time is up.
                             deadline = fresh(limit);
                             continue 'launch;
                         }
@@ -592,7 +612,7 @@ impl Adb {
                         // out of launches.
                         let stop = match (starting, now >= deadline) {
                             (false, _) => Stop::Exited,
-                            (true, _) if bound.as_ref().is_some_and(|b| now >= b.deadline) => Stop::Bound,
+                            (true, _) if past_bound => Stop::Bound,
                             _ => Stop::Budget,
                         };
                         Err(start_timeout(limit, &text, starting, stop))
@@ -600,6 +620,18 @@ impl Adb {
                 };
                 return outcome;
             }
+        }
+    }
+
+    /// Whether the server process this start launched (`pid`, from the start line's `$!`) runs:
+    /// `None` when the device can't say now (an adb error, or no pid to ask about and a probe that
+    /// fails). Without a pid, any server process counts.
+    fn launched_alive(&self, pid: Option<u32>, query: Duration) -> Option<bool> {
+        match pid {
+            Some(pid) => {
+                self.shell(&format!("{} && echo alive; true", is_server_cmdline(pid)), query).ok().map(|out| out.contains("alive"))
+            }
+            None => self.shell(&probe_script(), query).ok().map(|out| parse_probe(&out).starting),
         }
     }
 
