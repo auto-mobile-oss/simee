@@ -30,7 +30,7 @@ pub fn predicate(pid: u32) -> String {
 
 /// The arguments of the in-device `log` that streams them.
 pub fn log_args(pid: u32) -> Vec<String> {
-    crate::signpost::stream_args(&predicate(pid))
+    crate::signpost::stream_args(Some(&predicate(pid)))
 }
 
 /// An event longer than this isn't read as an interval: its message's leading number is
