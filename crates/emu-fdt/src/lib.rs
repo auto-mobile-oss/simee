@@ -1,4 +1,4 @@
-//! Minimal flattened device tree (DTB, version 17) writer.
+//! A minimal flattened device tree (DTB, version 17) writer.
 //!
 //! Nodes are written in order: `begin_node`, properties, child nodes, `end_node`.
 //! `finish` checks nesting and returns the blob.
