@@ -1039,6 +1039,24 @@ pub(crate) fn holds_across_calls() -> bool {
     serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// `touch`: refuses an `up` with no `down` before it, where a `down` can have been remembered: a
+/// server, or a long-lived in-process caller. A one-shot process (each CLI command without a
+/// server) can't know, so it lets the `up` through (#4207).
+pub(crate) fn touch_check(device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    touch_check_if(holds_across_calls(), device, phase)
+}
+
+fn touch_check_if(holds: bool, device: &str, phase: sim_core::gesture::Phase) -> Result<(), String> {
+    if holds { params::touch_check(device, phase) } else { Ok(()) }
+}
+
+/// `touch`: notes a sample that reached `device`, where a later call can see it.
+pub(crate) fn touch_sent(device: &str, phase: sim_core::gesture::Phase) {
+    if holds_across_calls() {
+        params::touch_sent(device, phase);
+    }
+}
+
 fn bind(path: &Path) -> std::io::Result<Listener> {
     // A path no socket can have is refused before anything starts, saying why (#725).
     transport::check_socket_path(path)?;
@@ -1142,6 +1160,16 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_up_with_no_down_is_refused_only_where_a_down_is_remembered() {
+        use sim_core::gesture::Phase;
+        let e = super::touch_check_if(true, "touch-gate-dev", Phase::Up).expect_err("a server remembers no down");
+        assert!(e.contains("send `down` first"), "{e}");
+        super::touch_check_if(false, "touch-gate-dev", Phase::Up)
+            .expect("a one-shot CLI process can't know: `simee touch --phase down` ran in another");
+        super::touch_check_if(true, "touch-gate-dev", Phase::Move).expect("neighboring phases are unchanged");
+    }
+
     use serde_json::json;
 
     use super::*;

@@ -3097,10 +3097,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
             let (at, phase) = touch_sample(p)?;
-            crate::params::touch_check(udid, phase)?;
+            crate::touch_check(udid, phase)?;
             let sent = play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?);
             if sent.is_ok() {
-                crate::params::touch_sent(udid, phase);
+                crate::touch_sent(udid, phase);
             }
             sent
         }

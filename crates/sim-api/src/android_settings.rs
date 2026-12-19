@@ -137,7 +137,8 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
         Plan::AppearanceRead => {
             let out = read(sh, &settings::night_get())?;
             let mode = settings::parse_night(&out).ok_or_else(|| format!("the night mode wasn't readable from `{}`", out.trim()))?;
-            Ok(json!({"mode": mode, "backend_used": "native"}))
+            // Read with `adb shell cmd uimode`: the stock tool's path.
+            Ok(json!({"mode": mode, "backend_used": "stock"}))
         }
         Plan::ContentSize(size) => {
             run(sh, &size.set(), &mut ran)?;
@@ -440,7 +441,7 @@ mod tests {
         let g = guest();
         assert_eq!(go(&g, "appearance", json!({"mode": "dark"})), Ok(Value::Null));
         g.log.borrow_mut().clear();
-        assert_eq!(go(&g, "appearance", json!({})), Ok(json!({"mode": "dark", "backend_used": "native"})));
+        assert_eq!(go(&g, "appearance", json!({})), Ok(json!({"mode": "dark", "backend_used": "stock"})));
         assert_eq!(*g.log.borrow(), ["cmd uimode night"], "a read runs no set");
         let inert = Guest { inert: true, ..guest() };
         assert_eq!(go(&inert, "appearance", json!({"mode": "dark"})), Err("the night mode reads light after setting dark".into()));

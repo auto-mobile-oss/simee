@@ -1615,6 +1615,13 @@
       "name": "appearance",
       "outputSchema": {
         "properties": {
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "following": {
             "type": "boolean"
           },

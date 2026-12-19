@@ -1625,10 +1625,10 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
-            crate::params::touch_check(udid, phase)?;
+            crate::touch_check(udid, phase)?;
             let sent = d.touch(at.x, at.y, phase);
             if sent.is_ok() {
-                crate::params::touch_sent(udid, phase);
+                crate::touch_sent(udid, phase);
             }
             null(sent)
         }
@@ -4858,13 +4858,13 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// `touch` (#4207): an `up` with no `down` before it is refused, an unknown phase lists the valid
-    /// ones, and `select` refuses a count of 0; a `down` then `up` and a count of 1 still go through.
+    /// `touch` (#4207): an unknown phase lists the valid ones and `select` refuses a count of 0; a
+    /// one-shot process takes an `up` whose `down` ran in another (the CLI's sequence); a `down`
+    /// then `up` still goes through. The refusal of an `up` with no `down` is `touch_check_if`'s.
     #[test]
     fn touch_up_needs_a_down_and_select_needs_a_count() {
         let (mut s, root, _adb, _emulator) = session("touch-checks");
-        let e = run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect_err("up first");
-        assert!(e.contains("send `down` first"), "{e}");
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up alone: its down ran in another CLI process");
         let e = run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "wiggle"})).expect_err("phase");
         assert!(e.contains("`wiggle`") && e.contains("down, move, up"), "{e}");
         run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "down"})).expect("down");

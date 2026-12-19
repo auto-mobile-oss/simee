@@ -176,12 +176,14 @@ fn read_appearance(s: &mut Session, platform: Platform, id: &str, p: &Value) -> 
             q["device"] = json!(id);
             crate::ios::appearance_now(&mut s.ios, &q)?.to_owned()
         }
+        // The settings module's own read, which says the path it ran (adb, so `stock`).
         Platform::Android => {
-            use crate::android_fault::Shell;
-            let android = s.android.backend().clone();
-            let adb = android.device(id)?.adb(&android)?;
-            let (out, _) = adb.run(&sim_core::android_settings::night_get())?;
-            sim_core::android_settings::parse_night(&out).ok_or_else(|| format!("the night mode wasn't readable from `{}`", out.trim()))?
+            let mut q = p.clone();
+            if let Some(o) = q.as_object_mut() {
+                o.remove("mode");
+                o.remove("follow_host");
+            }
+            return crate::android::call(&mut s.android, "appearance", &q, id);
         }
     };
     Ok(json!({"mode": mode, "backend_used": "native"}))
