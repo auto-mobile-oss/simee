@@ -69,7 +69,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -253,6 +253,11 @@ pub trait Stream: Send {
     fn frame(&self) -> &Frame;
     /// The next change within `timeout`; `None` when nothing changed. An error ends the watch.
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String>;
+    /// A flag the stream's feed sets when it ends (`observe_stop`, `watch {stop}`, idle), for a
+    /// stream that must not start anything after that (`observe_handoff::Resuming`).
+    fn end_flag(&self) -> Option<Arc<AtomicBool>> {
+        None
+    }
 }
 
 /// The reader of a platform that has none on this host: every call says so.
@@ -419,6 +424,15 @@ impl<C> Conns<C> {
         (had, then())
     }
 
+    /// Runs `then` holding `device`'s slot, its kept connection left as it is: what `then` does
+    /// waits for, and is waited for by, the device's other calls (a watch's reopen against
+    /// `observe_stop`'s [`Conns::close_with`]).
+    pub fn holding<T>(&self, device: &str, then: impl FnOnce() -> T) -> T {
+        let slot = self.slot(device);
+        let _held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        then()
+    }
+
     /// Closes `device`'s kept connection; `true` when there was one.
     #[cfg(test)]
     pub fn close(&self, device: &str) -> bool {
@@ -559,7 +573,7 @@ impl Reader for AndroidReader {
 
     fn watch(&mut self, device: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         let (adb, sdk) = self.ready(device)?;
-        let serial = adb.serial.clone();
+        let (serial, device) = (adb.serial.clone(), device.to_owned());
         let open = move || {
             after_start(
                 || adb.ui_start(sdk.as_deref()).map(drop),
@@ -568,8 +582,11 @@ impl Reader for AndroidReader {
             )
         };
         let watch = open()?;
-        // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114).
-        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(open))))
+        // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114),
+        // in the device's slot and only while its feed hasn't ended, so the reopen never starts
+        // the reader after `observe_stop` stopped it.
+        let reopen = move |ended: &AtomicBool| crate::observe_handoff::reopen_unless_ended(&ANDROID_CONNS, &device, ended, &open);
+        Ok(Box::new(crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen))))
     }
 
     fn running(&mut self, device: &str) -> Result<bool, String> {
@@ -1147,6 +1164,8 @@ struct Feed {
     changed: Condvar,
     /// Disconnected once the feed's thread has ended and dropped its stream.
     finished: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The stream's [`Stream::end_flag`], set when the feed ends.
+    end_flag: Option<Arc<AtomicBool>>,
 }
 
 struct FeedState {
@@ -1252,8 +1271,13 @@ impl Feed {
             dedupe: Dedupe::default(),
         };
         let (done, finished) = mpsc::channel::<()>();
-        let feed =
-            Arc::new(Feed { id: next_feed_id(), state: Mutex::new(state), changed: Condvar::new(), finished: Mutex::new(Some(finished)) });
+        let feed = Arc::new(Feed {
+            id: next_feed_id(),
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+            finished: Mutex::new(Some(finished)),
+            end_flag: stream.end_flag(),
+        });
         let reading = feed.clone();
         std::thread::Builder::new()
             .name("simee-watch-feed".into())
@@ -1279,6 +1303,9 @@ impl Feed {
 
     /// Ends the feed: kept diffs go, waiting callers get `ended` (with `error` when given).
     fn end(&self, error: Option<String>) {
+        if let Some(flag) = &self.end_flag {
+            flag.store(true, Ordering::SeqCst);
+        }
         let mut state = self.state();
         state.ended = true;
         state.error = state.error.take().or(error);

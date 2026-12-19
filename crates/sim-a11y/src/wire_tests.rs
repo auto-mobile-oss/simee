@@ -1093,27 +1093,70 @@ fn an_observe_frame_is_the_tree_a_dump_would_give() {
     assert!(frame.a11y_tree(1).children.is_empty(), "another display's windows aren't the main one's");
 }
 
-#[test]
-fn windows_stack_bottom_first_and_a_root_without_a_package_takes_its_windows_app() {
-    let node = |key: &str, package: Option<&str>| {
-        let mut native = serde_json::Map::new();
-        if let Some(p) = package {
-            native.insert("package".into(), json!(p));
-        }
-        json!({"key": key, "role": "group", "bounds": {"x": 0, "y": 0, "width": 10, "height": 10}, "native": native, "children": []})
-    };
-    let window = |id: i64, app: &str, root: Value| {
-        json!({"id": id, "kind": "app", "app": app, "bounds": {"x": 0, "y": 0, "width": 10, "height": 10}, "display": 0,
-               "layer": id, "active": false, "focused": false, "pip": false, "hash": "h", "root": root})
-    };
+/// A frame as the server sends it: windows topmost first, each `(id, kind, app, active, focused)`
+/// with a one-node root whose package is `package` when given.
+type W<'a> = (i64, &'a str, &'a str, bool, bool, Option<&'a str>);
+
+fn frame_of(windows: &[W<'_>]) -> ObserveFrame {
+    let windows: Vec<Value> = windows
+        .iter()
+        .map(|&(id, kind, app, active, focused, package)| {
+            let mut native = serde_json::Map::new();
+            if let Some(p) = package {
+                native.insert("package".into(), json!(p));
+            }
+            let root = json!({"key": format!("k{id}"), "role": "group", "bounds": {"x": 0, "y": id, "width": 10, "height": 10},
+                              "native": native, "children": []});
+            json!({"id": id, "kind": kind, "app": app, "bounds": {"x": 0, "y": id, "width": 10, "height": 10}, "display": 0,
+                   "layer": id, "active": active, "focused": focused, "pip": false, "hash": "h", "root": root})
+        })
+        .collect();
     let frame = json!({
         "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation",
-        "read_ms": 1, "displays": [], "focus": null,
-        "windows": [window(2, "com.top", node("t", None)), window(1, "com.bottom", node("b", Some("com.bottom")))]
+        "read_ms": 1, "displays": [], "focus": null, "windows": windows
     });
-    let tree = ObserveFrame::from_value(&frame).expect("frame").a11y_tree(0);
-    let packages: Vec<_> = tree.children.iter().map(|c| c.native["package"].as_str().expect("package")).collect();
-    assert_eq!(packages, ["com.bottom", "com.top"], "the top window is last, as in a dump");
-    assert_eq!(tree.native["package"], "com.top");
+    ObserveFrame::from_value(&frame).expect("frame")
+}
+
+fn packages(tree: &A11yNode) -> Vec<&str> {
+    tree.children.iter().map(|c| c.native["package"].as_str().expect("package")).collect()
+}
+
+/// #2114 review: a dump on API 36 gives the active window only, so the server's read keeps that one
+/// window and leaves the status bar, navigation bar, keyboard and overlays out, as the dump does.
+#[test]
+fn the_tree_from_a_frame_with_many_windows_is_the_active_window_a_dump_gives() {
+    let frame = frame_of(&[
+        (6, "overlay", "com.bubbles", false, false, None),
+        (5, "status_bar", "com.android.systemui", false, false, None),
+        (4, "system", "com.android.systemui", false, false, Some("com.android.systemui")),
+        (3, "keyboard", "com.google.android.inputmethod.latin", false, false, None),
+        (2, "app", "com.example", true, true, None),
+        (1, "app", "com.launcher", false, false, None),
+    ]);
+    let tree = frame.a11y_tree(0);
+    assert_eq!(packages(&tree), ["com.example"], "the active app window, no system bars, keyboard or overlay");
+    assert_eq!(tree.native["package"], "com.example", "a root without a package takes its window's app");
+    assert_eq!(tree.bounds, tree.children[0].bounds);
     assert!(!tree.native.contains_key("rotation"), "no display listed");
+    // A dialog in its own window, active over the app: the dump gives the dialog, not the app.
+    let frame = frame_of(&[
+        (5, "status_bar", "com.android.systemui", false, false, None),
+        (3, "alert", "com.google.android.permissioncontroller", true, true, None),
+        (2, "app", "com.example", false, false, None),
+    ]);
+    assert_eq!(packages(&frame.a11y_tree(0)), ["com.google.android.permissioncontroller"]);
+    // No window marked active (one changing under the read): the focused one, else the topmost app.
+    let frame = frame_of(&[(5, "status_bar", "com.android.systemui", false, false, None), (2, "app", "com.example", false, true, None)]);
+    assert_eq!(packages(&frame.a11y_tree(0)), ["com.example"]);
+    let frame = frame_of(&[
+        (5, "status_bar", "com.android.systemui", false, false, None),
+        (3, "keyboard", "com.ime", false, false, None),
+        (2, "app", "com.top", false, false, None),
+        (1, "app", "com.bottom", false, false, None),
+    ]);
+    assert_eq!(packages(&frame.a11y_tree(0)), ["com.top"]);
+    // Nothing a dump would read: an empty root, as a dump's `null root node` is no tree.
+    let frame = frame_of(&[(5, "status_bar", "com.android.systemui", false, false, None)]);
+    assert!(frame.a11y_tree(0).children.is_empty());
 }

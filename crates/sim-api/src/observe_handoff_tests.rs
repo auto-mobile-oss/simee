@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -168,7 +168,7 @@ impl Device {
 
     fn resuming(&self, serial: &str) -> Resuming<FakeWatch> {
         let device = self.clone();
-        Resuming::new(self.open().expect("watch"), serial, Box::new(move || device.open()))
+        Resuming::new(self.open().expect("watch"), serial, Box::new(move |_: &AtomicBool| device.open()))
     }
 }
 
@@ -232,7 +232,7 @@ fn a_watch_waits_out_a_hand_off_and_resets_to_the_restarted_server() {
 fn a_server_that_doesnt_come_back_ends_the_watch_saying_so() {
     let s = serial("gone");
     let device = Device::default();
-    let mut stream = Resuming::new(device.open().expect("watch"), &s, Box::new(|| Err("busy: uiautomator holds it".into())));
+    let mut stream = Resuming::new(device.open().expect("watch"), &s, Box::new(|_: &AtomicBool| Err("busy: uiautomator holds it".into())));
     let server = FakeServer { running: true, ..FakeServer::default() };
     released(&s, &server, || Ok(())).expect("handed off");
     device.send(Step::Fail("extract: the UI server closed the connection".into()));
@@ -357,4 +357,79 @@ fn a_watch_feed_keeps_streaming_across_stock_calls() {
 fn reader_frame(reader: &Handing) -> Frame {
     let label = reader.device.label.lock().expect("lock").clone();
     Frame::new(&frame(reader.device.opened() as u64, &label)).expect("frame")
+}
+
+// ---- observe_stop against a hand-off (#2114 review) -------------------------------------------
+
+/// A watch whose feed `observe_stop` ended while a hand-off held the device doesn't reopen when the
+/// hand-off ends: it ends, and nothing starts the server after the stop.
+#[test]
+fn a_watch_ended_during_a_hand_off_doesnt_start_the_server_again() {
+    let s = serial("ended");
+    let device = Device::default();
+    let mut stream = device.resuming(&s);
+    let flag = stream.end_flag().expect("a resuming watch has an end flag");
+    let (stock_go, stock_wait) = channel::<()>();
+    let handing = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            let server = FakeServer { running: true, ..FakeServer::default() };
+            released(&s, &server, || stock_wait.recv().map_err(|e| e.to_string())).map(|()| server.log())
+        })
+    };
+    while after(&s, 0, Duration::ZERO).is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    device.send(Step::Fail("extract: the UI server closed the connection".into()));
+    let feed = std::thread::spawn(move || {
+        let out = stream.next(Duration::from_secs(5));
+        (out, stream)
+    });
+    // observe_stop: the feed ends (its flag set) while the hand-off still runs; then it ends.
+    std::thread::sleep(Duration::from_millis(50));
+    flag.store(true, Ordering::SeqCst);
+    stock_go.send(()).expect("stock");
+    assert_eq!(handing.join().expect("thread"), Ok(vec!["running?", "stop", "start"]));
+    let (out, _) = feed.join().expect("feed");
+    assert_eq!(out, Err("extract: the UI server closed the connection".into()), "ended, not reset");
+    assert_eq!(device.opened(), 1, "not watched (or started) again");
+}
+
+/// The reopen and `observe_stop`'s stop take turns in the device's slot: a reopen that began
+/// before the feed ended finishes its start before the stop runs; one after it starts nothing.
+#[test]
+fn a_reopen_and_observe_stop_take_turns_in_the_devices_slot() {
+    static CONNS: crate::observe::Conns<()> = crate::observe::Conns::new(|| false);
+    let dev = serial("slot");
+    let ended = Arc::new(AtomicBool::new(false));
+    let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+    let (in_open, opening) = channel::<()>();
+    let (finish, finish_wait) = channel::<()>();
+    let reopen = {
+        let (dev, ended, log) = (dev.clone(), ended.clone(), log.clone());
+        std::thread::spawn(move || {
+            reopen_unless_ended(&CONNS, &dev, &ended, || {
+                in_open.send(()).expect("in");
+                finish_wait.recv().expect("finish");
+                log.lock().expect("lock").push("start");
+                Ok(())
+            })
+        })
+    };
+    opening.recv().expect("the reopen holds the slot");
+    // observe_stop: the feed ends, then the server stops in the slot, after the reopen's start.
+    ended.store(true, Ordering::SeqCst);
+    let stop = {
+        let (dev, log) = (dev.clone(), log.clone());
+        std::thread::spawn(move || CONNS.close_with(&dev, || log.lock().expect("lock").push("stop")))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(log.lock().expect("lock").is_empty(), "the stop waits for the reopen's slot");
+    finish.send(()).expect("finish");
+    assert_eq!(reopen.join().expect("reopen"), Ok(()));
+    stop.join().expect("stop");
+    assert_eq!(*log.lock().expect("lock"), ["start", "stop"], "the stop comes last");
+    // A reopen after the feed ended starts nothing.
+    let err = reopen_unless_ended(&CONNS, &dev, &ended, || -> Result<(), String> { panic!("started after the stop") }).expect_err("ended");
+    assert!(err.contains("watch ended"), "{err}");
 }

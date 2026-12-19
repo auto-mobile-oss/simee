@@ -340,6 +340,21 @@ fn settings_refusing_a_touched_finger_is_that_finger_already_enrolled() {
     assert!(err.contains("before the sensor was touched"), "{err}");
 }
 
+/// #4426 review: on a device with no fingerprint, Settings' failure dialog after touches is a real
+/// failure (a timeout, a sensor error), never `already`.
+#[test]
+fn a_failure_after_touches_with_nothing_enrolled_is_an_error() {
+    for finger in [plan("4821"), plan_any_finger("4821")] {
+        let mut f = Fake::new("4821");
+        f.needed = u32::MAX;
+        f.pages.push(cant_complete());
+        f.refuse_after = Some(3);
+        let err = run(&mut f, &finger).expect_err("nothing enrolled");
+        assert!(err.contains("Can\u{2019}t complete fingerprint setup") && err.contains("nothing is enrolled"), "{err}");
+        assert_eq!(f.log.last().map(String::as_str), Some("home"), "Settings is left");
+    }
+}
+
 /// #4426: the unknown-screen error names the app in front, and asks for English only on a device
 /// whose language isn't English.
 #[test]

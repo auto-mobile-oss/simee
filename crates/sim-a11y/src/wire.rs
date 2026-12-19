@@ -364,23 +364,35 @@ impl ObserveFrame {
         ObserveFrame::deserialize(value).map_err(|e| format!("an observe frame this client can't read: {e}"))
     }
 
-    /// The windows of `display` as one accessibility tree, the shape `uiautomator::parse` gives
-    /// (#2114): a synthetic `application` root over each window's root, bottom window first, so
-    /// `a11y_tree` and the readers above it can read through the resident reader while it holds
-    /// the device's one UiAutomation connection. The root's bounds are the windows' union and its
-    /// `native` holds the display's `rotation` and the top window's `package`; a window root
-    /// without a `package` takes its window's app. Ids and reading order are numbered anew
+    /// The window a `uiautomator dump` of `display` gives as one accessibility tree, the shape
+    /// `uiautomator::parse` gives (#2114), so `a11y_tree` and the readers above it can read through
+    /// the resident reader while it holds the device's one UiAutomation connection.
+    ///
+    /// A dump reads `getRootInActiveWindow`: the active window only, never the status bar,
+    /// navigation bar, keyboard or an overlay (`docs/observe.md` "Stock"). A dialog in its own
+    /// window (a permission prompt, a system alert) is that window when it is active, and the app
+    /// under it is left out, as in a dump. So this keeps the frame's `active` window on `display`;
+    /// with none marked active (a window changing under the read), the `focused` one, else the
+    /// topmost `app` or `alert` window, where a dump would find the same window or fail.
+    ///
+    /// A synthetic `application` root sits over that window's root. Its bounds are the window
+    /// root's and its `native` holds the display's `rotation` and the window's `package`; a window
+    /// root without a `package` takes its window's app. Ids and reading order are numbered anew
     /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64) -> A11yNode {
         let mut root = A11yNode::new(Role::Application);
         if let Some(d) = self.displays.iter().find(|d| d.id == display) {
             root.native.insert("rotation".into(), json!(d.rotation.to_string()));
         }
-        root.children = self
-            .windows
+        // Topmost first, as the frame lists them.
+        let on: Vec<&Window> = self.windows.iter().filter(|w| w.display == display && w.root.is_some()).collect();
+        let dumped = on
             .iter()
-            .rev()
-            .filter(|w| w.display == display)
+            .find(|w| w.active)
+            .or_else(|| on.iter().find(|w| w.focused))
+            .or_else(|| on.iter().find(|w| w.kind == "app" || w.kind == "alert"));
+        root.children = dumped
+            .into_iter()
             .filter_map(|w| {
                 let mut tree = w.root.as_ref()?.to_a11y();
                 if let Some(app) = &w.app {

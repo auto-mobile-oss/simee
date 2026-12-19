@@ -13,7 +13,8 @@
 //! server go away and ends, as it does at that process's `observe_stop`.
 
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sim_a11y::wire::Frame;
@@ -130,8 +131,25 @@ pub trait UiWatch: Send {
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String>;
 }
 
-/// How a [`Resuming`] stream watches its device again after a hand-off.
-pub type Reopen<W> = Box<dyn FnMut() -> Result<W, String> + Send>;
+/// How a [`Resuming`] stream watches its device again after a hand-off, given the flag its feed
+/// sets when it ends: a reopen checks it where `observe_stop` can't run meanwhile
+/// ([`reopen_unless_ended`]), so it never starts the server after the feed's stop.
+pub type Reopen<W> = Box<dyn FnMut(&AtomicBool) -> Result<W, String> + Send>;
+
+/// `open` (which starts the UI server when it doesn't run) in `device`'s slot of `conns`, unless
+/// the feed has ended (`ended`). `observe_stop` ends the feed before it stops the server in the same
+/// slot, so either this start finishes before that stop, or this sees the feed ended and starts
+/// nothing: no server is left running after `observe_stop` answered.
+pub fn reopen_unless_ended<C, W>(
+    conns: &crate::observe::Conns<C>,
+    device: &str,
+    ended: &AtomicBool,
+    open: impl FnOnce() -> Result<W, String>,
+) -> Result<W, String> {
+    conns.holding(device, || {
+        if ended.load(Ordering::SeqCst) { Err("the watch ended while the stock path had the UI server".into()) } else { open() }
+    })
+}
 
 /// A watch that outlives hand-offs of its device ([`released`]): when its stream fails because a
 /// hand-off stopped the server, it waits for the hand-off to end, watches the server again
@@ -142,11 +160,13 @@ pub struct Resuming<W> {
     serial: String,
     seen: u64,
     reopen: Reopen<W>,
+    /// Set by the feed when it ends ([`Stream::end_flag`]): no reopen after that.
+    ended: Arc<AtomicBool>,
 }
 
 impl<W: UiWatch> Resuming<W> {
     pub fn new(watch: W, serial: &str, reopen: Reopen<W>) -> Resuming<W> {
-        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen }
+        Resuming { watch, seen: generation(serial), serial: serial.to_owned(), reopen, ended: Arc::default() }
     }
 }
 
@@ -155,13 +175,20 @@ impl<W: UiWatch> Stream for Resuming<W> {
         self.watch.frame()
     }
 
+    fn end_flag(&self) -> Option<Arc<AtomicBool>> {
+        Some(self.ended.clone())
+    }
+
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
         match self.watch.next(timeout) {
             Ok(change) => Ok(change),
             Err(e) => {
                 let Some(now) = after(&self.serial, self.seen, WAIT_LIMIT) else { return Err(e) };
-                self.watch =
-                    (self.reopen)().map_err(|why| format!("{e}; the UI server didn't come back after the stock path used it: {why}"))?;
+                if self.ended.load(Ordering::SeqCst) {
+                    return Err(e);
+                }
+                self.watch = (self.reopen)(&self.ended)
+                    .map_err(|why| format!("{e}; the UI server didn't come back after the stock path used it: {why}"))?;
                 self.seen = now;
                 Ok(Some(Change::Reset))
             }

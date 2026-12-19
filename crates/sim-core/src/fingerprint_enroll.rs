@@ -362,7 +362,10 @@ fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, S
                 e.tap(x, y)?;
                 out.taps.push(label);
             }
-            Screen::Failed { title } if out.touches > 0 => {
+            // Only a device that already has a fingerprint (and still has the same count) can be
+            // refusing a duplicate; on a device with none, the dialog is a real failure (a timeout,
+            // a sensor error, a touch that didn't register).
+            Screen::Failed { title } if out.touches > 0 && before > 0 && out.after == before => {
                 out.already = true;
                 out.note = Some(format!(
                     "Settings stopped the enrollment after {} touches of finger {} (\"{title}\"), which the emulator's sensor \
@@ -370,6 +373,13 @@ fn walk(e: &mut impl Enroll, plan: &Plan, mut out: Outcome) -> Result<Outcome, S
                     out.touches, plan.finger
                 ));
                 return Ok(out);
+            }
+            Screen::Failed { title } if out.touches > 0 => {
+                return Err(format!(
+                    "Settings stopped the enrollment after {} touches of finger {} (\"{title}\") with no fingerprint \
+                     enrolled, so nothing is enrolled",
+                    out.touches, plan.finger
+                ));
             }
             Screen::Failed { title } => {
                 return Err(format!("Settings gave up on the enrollment before the sensor was touched (\"{title}\")"));
