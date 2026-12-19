@@ -42,7 +42,7 @@
       "-D__STDC_CONSTANT_MACROS",
       "-funwind-tables",
       "-fno-omit-frame-pointer",
-      "-DART_TARGET_HOST_BUILD=0"
+      "-DART_TARGET_HOST_BUILD=0", "-ftrivial-auto-var-init=zero"
     ],
     "cppflags": [
       "-std=gnu++20",
@@ -69,7 +69,7 @@
       ]
     },
     "darwin": {
-      "cflags": [],
+      "cflags": ["-DART_HEAP_WINDOW=1"],
       "ldflags": [
         "-Wl,-rpath,@loader_path",
         "-Wl,-rpath,@loader_path/../lib",

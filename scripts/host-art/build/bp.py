@@ -284,8 +284,11 @@ class Bp:
                 rel = os.path.relpath(base, self.root)
                 variables: dict = {}
                 mods = self._parse(os.path.join(base, "Android.bp"), variables)
-                for extra in variables.get("build") or []:
-                    mods += self._parse(os.path.join(base, extra), variables)
+                done: set[str] = set()
+                while todo := [e for e in variables.get("build") or [] if e not in done]:
+                    for extra in todo:  # an included file may name more includes
+                        done.add(extra)
+                        mods += self._parse(os.path.join(base, extra), variables)
                 for m in mods:
                     m.dir = rel
                     name = m.props.get("name")
@@ -386,9 +389,8 @@ def expand_srcs(bp: Bp, mdir: str, srcs, excludes=(), host: Host | None = None) 
                 out.append(s)  # generated: the caller handles it
                 continue
             fp = bp._resolve(fg, host or Host(), ())
-            base = os.path.join(fg.dir, fp.get("path", "")) if fg.type == "filegroup" else fg.dir
-            if fg.type == "filegroup":
-                out += expand_srcs(bp, base, fp.get("srcs"), fp.get("exclude_srcs") or (), host)
+            if fg.type == "filegroup":  # srcs are relative to the module's dir; `path` only names outputs
+                out += expand_srcs(bp, fg.dir, fp.get("srcs"), fp.get("exclude_srcs") or (), host)
             else:
                 out.append(s)
             continue
