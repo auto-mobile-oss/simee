@@ -12,6 +12,19 @@ index b5978c5..c0069bd 100644
  
  static inline size_t strlcpy(char* dst, const char* src, size_t size) {
    // Extra-lazy implementation: this is only a host shim, and we don't have to call this often.
+diff --git a/runtime/interpreter/mterp/arm64ng/main.S b/runtime/interpreter/mterp/arm64ng/main.S
+index a92ce43..c8ca7e3 100644
+--- a/runtime/interpreter/mterp/arm64ng/main.S
++++ b/runtime/interpreter/mterp/arm64ng/main.S
+@@ -1331,7 +1331,7 @@ END \name
+    LOOP_RANGE_OVER_SHORTY_LOADING_GPRS x1, w1, x9, w10, w11, .Lgpr_setup_finished_range_\suffix
+    .elseif \is_static
+    mov x11, xzr      // index in stack
+-   LOOP_RANGE_OVER_SHORTY_LOADING_GPRS x1, w1, x9, w10, w11 .Lgpr_setup_finished_range_\suffix
++   LOOP_RANGE_OVER_SHORTY_LOADING_GPRS x1, w1, x9, w10, w11, .Lgpr_setup_finished_range_\suffix
+    .else
+    add x10, x10, #1  // arg start index
+    mov x11, #1       // index in stack
 diff --git a/runtime/thread_linux.cc b/runtime/thread_linux.cc
 index 860d0e5..a2a9865 100644
 --- a/runtime/thread_linux.cc
