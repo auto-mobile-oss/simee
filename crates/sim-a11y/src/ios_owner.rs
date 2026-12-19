@@ -20,7 +20,7 @@
 //! The text fields of an iOS app have no such rule in AutoMobile's tap: a label inside a field
 //! reaches the field as any label reaches the control around it, which the ancestor step covers
 //! (iOS gives a field the `click` action). Pure, no I/O; it reads a tree through [`Elem`], so the
-//! reader's [`A11yNode`](super::A11yNode) and the wire frame's [`Node`](super::wire::Node) share one
+//! reader's [`A11yNode`] and the wire frame's [`Node`](super::wire::Node) share one
 //! implementation. Nodes are numbered in pre-order from the root, the order of `walk`.
 //!
 //! Left out: AutoMobile compares the coordinate space of a text and a control (a window's against an
