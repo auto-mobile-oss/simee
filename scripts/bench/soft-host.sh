@@ -37,8 +37,10 @@
 #
 # Everything it downloads or builds lands in --cache (default ~/.cache/simee-bench: qemu/, sdk/);
 # nothing else on the host is touched, and the AVDs it creates are deleted by their own name.
-# Phases that can't run say why and the run goes on: no QEMU (build one with --build-qemu), no
-# network for the image, less than the free disk a phase needs. The note under the table lists them.
+# Phases that can't run say why and the run goes on: no network for the image, less than the free
+# disk a phase needs. The note under the table lists them. QEMU is not one of them: unless
+# --skip-boot, a missing, too old or unbuildable QEMU (--qemu, EMU_QEMU, --build-qemu) is exit 2.
+# It is checked before any build round, with scripts/qemu-deps.sh --for bench for --build-qemu.
 #
 # On a host with a usable /dev/kvm this still boots with `-accel off`: software mode, what a host
 # without KVM does. --quick: one round, short idle windows, 5 calls (a smoke test, not a number).
@@ -174,6 +176,24 @@ cpu_window() {
 stamp=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BENCH_OUT" "$cache"
 bench_refuse_protected_port "$port"
+# The boot phase needs QEMU: find out before the build rounds (about 25 minutes) whether it can be
+# had, not after (#4388). SIMEE_QEMU_DEPS names the checker (the tests of this script replace it).
+qemu_new_enough() { # BIN: its version is 11.1 or newer
+  case $("$1" -version 2>/dev/null | sed -n 's/^QEMU emulator version \([0-9]*\.[0-9]*\).*/\1/p') in
+    11.[1-9] | 11.[1-9][0-9] | 1[2-9].* | [2-9][0-9].*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+if [ "$skip_boot" = 0 ] && [ -n "$qemu" ] && ! { [ -x "$qemu" ] && qemu_new_enough "$qemu"; }; then
+  bench_die "$qemu (--qemu or EMU_QEMU) is missing or not QEMU 11.1 or newer; nothing was run. Fix it, or --skip-boot measures the build alone"
+fi
+if [ "$skip_boot" = 0 ] && [ -z "$qemu" ]; then
+  if [ "$build_qemu" = 1 ]; then
+    "${SIMEE_QEMU_DEPS:-$BENCH_DIR/../qemu-deps.sh}" --for bench || bench_die "cannot build QEMU here (the line above installs what is missing); nothing was run. --skip-boot measures the build alone"
+  else
+    bench_die "no QEMU 11.1 or newer: give --qemu or EMU_QEMU, or --build-qemu (scripts/qemu-build.sh builds one); --skip-boot measures the build alone"
+  fi
+fi
 bench_start soft-host
 "$BENCH_DIR/host-profile.sh" >"$BENCH_OUT/soft-host-$stamp.profile.json" || bench_log "host-profile.sh failed"
 mkdir -p "$BENCH_WORK/bin"
@@ -249,13 +269,17 @@ build_qemu_now() {
 }
 
 boot_ok=1
+qemu_bad=0 # QEMU was needed and could not be had: the run exits 2 after writing what it measured
 if [ "$skip_boot" = 1 ]; then
   boot_ok=0
 else
   if [ -z "$qemu" ] || [ ! -x "$qemu" ]; then
     if [ "$build_qemu" = 1 ]; then
       soft_gate
-      build_qemu_now || boot_ok=0
+      build_qemu_now || {
+        boot_ok=0
+        qemu_bad=1
+      }
     else
       note "no QEMU 11.1 or newer (--qemu, EMU_QEMU, or --build-qemu): the boot phase did not run"
       boot_ok=0
@@ -268,6 +292,7 @@ else
       *)
         note "$qemu is QEMU ${qver:-of unknown version}; software mode needs 11.1 or newer: the boot phase did not run"
         boot_ok=0
+        qemu_bad=1
         ;;
     esac
   fi
@@ -406,3 +431,7 @@ bench_sample emu "steal over the whole run, % of CPU time" "$(steal_pct "$run_st
 summary="Image $image, $memory MB guest, 4 vCPUs, QEMU ${qver:-none}, -accel off. Host profile: soft-host-$stamp.profile.json."
 [ ${#NOTES[@]} -gt 0 ] && summary="$summary Not measured or changed: $(printf '%s; ' "${NOTES[@]}")"
 bench_finish emu "$summary"
+if [ "$qemu_bad" = 1 ]; then
+  bench_log "FAILED: QEMU was not available, so no boot was measured (exit 2; --skip-boot asks for the build alone)"
+  exit 2
+fi

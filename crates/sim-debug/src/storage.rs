@@ -239,6 +239,11 @@ mod walk {
 /// An I/O failure at `rel` (the path as the caller gave it, below the device's data) as a message:
 /// what happened and where inside the device, never the host's path or the `(os error N)` suffix.
 fn io_text(rel: &str, error: &std::io::Error) -> String {
+    // The path is the device's, so a missing one reads as a Unix device says it, on every host
+    // (Windows says "The system cannot find the file specified").
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return format!("No such file or directory: {rel}");
+    }
     let text = error.to_string();
     let reason = text.split(" (os error").next().unwrap_or(&text);
     format!("{reason}: {rel}")

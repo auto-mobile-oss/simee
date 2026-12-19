@@ -676,11 +676,11 @@ enum Cmd {
     Erase { device: String },
     /// Return a booted device to its baseline in place (#2464): `capture` records it, `apply`
     /// uninstalls apps installed since, clears the baseline apps' data and puts settings back.
+    /// With no action it reads `status` and changes nothing; name `apply` to reset.
     Reset {
         device: String,
-        /// capture, apply, status or forget.
-        #[arg(default_value = "apply")]
-        action: String,
+        /// capture, apply, status or forget; with none, prints the status and the `apply` command.
+        action: Option<String>,
         /// An app left alone (never uninstalled or cleared); repeat for more.
         #[arg(long)]
         keep: Vec<String>,
@@ -1009,6 +1009,10 @@ enum Cmd {
         /// Clear the app's data after the install or skip (Android: `pm clear`); prints the result as JSON.
         #[arg(long)]
         reset_data: bool,
+        /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
+        /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Uninstall an app.
     Uninstall { device: String, bundle_id: String },
@@ -1087,6 +1091,10 @@ enum Cmd {
         /// Capture nothing when a step fails.
         #[arg(long)]
         no_screenshots: bool,
+        /// Look every selector up as plans did before AutoMobile's rules became the default: the first
+        /// node whose own text or id equals it, case-sensitively, with no ranking or clickable-owner tap.
+        #[arg(long)]
+        exact: bool,
         /// Name the run, so `plan-cancel` can stop it from another terminal.
         #[arg(long)]
         run: Option<String>,
@@ -3874,6 +3882,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let keep_driver = no_keep_driver.then_some(false);
             let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            // No action named: nothing changed; say how to reset (#4207).
+            if action.is_none() {
+                writeln!(out, "nothing changed; to reset the device to its baseline: simee reset {device} apply")?;
+            }
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
@@ -3960,7 +3972,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
             match r["via"].as_str() {
                 Some("wheel") => writeln!(out, "scrolled as a trackpad")?,
-                _ => writeln!(out, "{} strokes", r["strokes"])?,
+                _ => writeln!(out, "{}", strokes_text(&r["strokes"]))?,
             }
             input = true;
         }
@@ -4066,15 +4078,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
-        Cmd::Install { device, path, if_changed: false, reset_data: false } => {
+        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None } => {
             let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
             match r["bundle_id"].as_str() {
                 Some(id) => writeln!(out, "installed {id} on {device}")?,
                 None => writeln!(out, "installed {path} on {device}")?,
             }
         }
-        Cmd::Install { device, path, if_changed, reset_data } => {
-            let p = json!({"device": device, "path": absolute(&path), "if_changed": if_changed, "reset_data": reset_data});
+        Cmd::Install { device, path, if_changed, reset_data, backend } => {
+            let p = install_params(&device, &absolute(&path), if_changed, reset_data, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
         Cmd::Uninstall { device, bundle_id } => {
@@ -4138,7 +4150,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"dir": dir, "recursive": recursive, "filter": filter});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_list", p)?)?)?
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, run, recursive, filter, fail_fast, report, suite }
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, recursive, filter, fail_fast, report, suite }
             if plan != "-" && std::path::Path::new(&plan).is_dir() =>
         {
             if run.is_some() {
@@ -4154,6 +4166,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if no_screenshots {
                 p["screenshots"] = json!("never");
             }
+            if exact {
+                p["exact"] = json!(true);
+            }
             for (key, v) in [("filter", filter), ("suite", suite)] {
                 if let Some(v) = v {
                     p[key] = json!(v);
@@ -4167,7 +4182,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             plan_suite_exit(&r)?;
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, run, .. } => {
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, .. } => {
             let mut values = serde_json::Map::new();
             for kv in &params {
                 let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
@@ -4184,6 +4199,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut p = json!({"device": device, "plan": plan, "params": values});
             if no_screenshots {
                 p["screenshots"] = json!("never");
+            }
+            if exact {
+                p["exact"] = json!(true);
             }
             if let Some(run) = run {
                 p["run"] = json!(run);
@@ -4549,13 +4567,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
-                writeln!(
-                    out,
-                    "{} {} ({})",
-                    r["epoch_s"],
-                    r["utc_offset"].as_str().unwrap_or("?"),
-                    r["time_zone"].as_str().unwrap_or("zone unknown")
-                )?;
+                writeln!(out, "{} ({})", clock_local(&r), r["time_zone"].as_str().unwrap_or("zone unknown"))?;
             }
         }
         Cmd::AppCompat { device, action, bundle_id, change, backend } => {
@@ -5566,7 +5578,9 @@ fn list_text(listed: &Value) -> serde_json::Result<String> {
         let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
         // An AVD this host can't boot (#2366) says why, with the fix.
         let blocked = v["boot_blocker"].as_str().map_or(String::new(), |why| format!(" (can't boot here: {why})"));
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.state.as_str(), d.label()));
+        // A parked device is frozen, not usable as booted: say so (#4207).
+        let state = if v["parked"] == true && d.state == sim_core::device::DeviceState::Booted { "Parked" } else { d.state.as_str() };
+        out.push_str(&format!("    {} ({}) ({state}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.label()));
     }
     Ok(out)
 }
@@ -5601,7 +5615,10 @@ fn no_thumbnail(r: &Value) -> String {
 fn safe_area_lines(r: &Value) -> Vec<String> {
     let side = |v: &Value| ["top", "left", "bottom", "right"].map(|k| format!("{k} {}", v[k])).join(", ");
     let rect = |v: &Value| format!("{}x{} at ({}, {})", v["width"], v["height"], v["left"], v["top"]);
-    let scale = r["scale"].as_f64().map_or_else(|| "scale unknown".to_owned(), |k| format!("{k:?} px/pt"));
+    let scale = r["scale"].as_f64().map_or_else(
+        || "scale unknown".to_owned(),
+        |k| format!("{k:?} px/{}", if r["platform"].as_str() == Some("android") { "dp" } else { "pt" }),
+    );
     let mut lines = vec![format!(
         "{} ({}), {}x{} turned {}°, {scale}",
         r["source"].as_str().unwrap_or("?"),
@@ -5611,8 +5628,10 @@ fn safe_area_lines(r: &Value) -> Vec<String> {
         r["rotation"],
     )];
     lines.push(format!("insets px: {}", side(&r["insets"])));
-    if r["insets_pt"].is_object() {
-        lines.push(format!("insets pt: {}", side(&r["insets_pt"])));
+    for (key, unit) in [("insets_pt", "pt"), ("insets_dp", "dp")] {
+        if r[key].is_object() {
+            lines.push(format!("insets {unit}: {}", side(&r[key])));
+        }
     }
     for c in r["cutouts"].as_array().into_iter().flatten() {
         lines.push(format!("cutout px: {}", rect(c)));
@@ -5748,6 +5767,35 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 
 /// `simee scroll`'s parameters: only the axes given, so the API's defaults and its refusal of a
 /// scroll that moves neither apply (#1794).
+/// The device's clock as RFC 3339 local time (`2026-12-18T14:48:15-06:00`), or the epoch number
+/// when the answer has no offset to apply (#4208).
+fn clock_local(r: &Value) -> String {
+    let offset = r["utc_offset_s"].as_i64().or_else(|| {
+        let text = r["utc_offset"].as_str()?;
+        let (sign, rest) = match text.as_bytes().first()? {
+            b'-' => (-1, &text[1..]),
+            b'+' => (1, &text[1..]),
+            _ => return None,
+        };
+        let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+        let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..4).unwrap_or("00").parse::<i64>().ok()?);
+        Some(sign * (h * 3600 + m * 60))
+    });
+    match (r["epoch_s"].as_i64(), offset) {
+        (Some(epoch), Some(offset)) => sim_core::log_query::rfc3339_at(epoch, offset),
+        _ => r["epoch_s"].to_string(),
+    }
+}
+
+/// "1 stroke", "3 strokes": the scroll's count in words (#4207).
+fn strokes_text(strokes: &Value) -> String {
+    match strokes.as_u64() {
+        Some(1) => "1 stroke".to_owned(),
+        Some(n) => format!("{n} strokes"),
+        None => format!("{strokes} strokes"),
+    }
+}
+
 fn scroll_params(device: &str, x: f64, y: f64, dx: Option<f64>, dy: Option<f64>, display: &str) -> Value {
     let mut params = json!({"device": device, "x": x, "y": y, "display": display});
     for (key, value) in [("dx", dx), ("dy", dy)] {
@@ -5959,6 +6007,15 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
     params
 }
 
+/// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
+fn install_params(device: &str, path: &str, if_changed: bool, reset_data: bool, backend: Option<&str>) -> Value {
+    let mut p = json!({"device": device, "path": path, "if_changed": if_changed, "reset_data": reset_data});
+    if let Some(b) = backend {
+        p["backend"] = json!(b);
+    }
+    p
+}
+
 /// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
 fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -6156,6 +6213,21 @@ fn runtime_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #[test]
+    fn strokes_text_is_singular_for_one() {
+        assert_eq!(super::strokes_text(&serde_json::json!(1)), "1 stroke");
+        assert_eq!(super::strokes_text(&serde_json::json!(3)), "3 strokes");
+    }
+
+    #[test]
+    fn clock_prints_local_time_with_the_zone() {
+        let r = serde_json::json!({"epoch_s": 1_797_653_295i64, "utc_offset": "-06:00", "utc_offset_s": -21_600});
+        assert_eq!(super::clock_local(&r), "2026-12-18T22:08:15-06:00");
+        let r = serde_json::json!({"epoch_s": 1_797_653_295i64, "utc_offset": "+0530"});
+        assert_eq!(super::clock_local(&r), "2026-12-19T09:38:15+05:30");
+        assert_eq!(super::clock_local(&serde_json::json!({"epoch_s": 5})), "5", "no offset: the epoch");
+    }
+
     #[test]
     fn boot_waits_120_s_unless_given_or_in_software_mode() {
         assert_eq!(super::boot_timeout(None, false), Some(120));
@@ -6400,19 +6472,23 @@ mod tests {
     fn safe_area_prints_the_source_insets_and_cutouts() {
         let r = json!({"platform": "android", "source": "os", "width": 720, "height": 1280, "rotation": 0, "scale": 2.0,
             "insets": {"top": 136.0, "left": 0.0, "bottom": 48.0, "right": 0.0},
-            "insets_pt": {"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0},
+            "insets_dp": {"top": 68.0, "left": 0.0, "bottom": 24.0, "right": 0.0},
             "cutouts": [{"left": 0.0, "top": 0.0, "width": 136.0, "height": 136.0}],
             "cutout_path": {"spec": "M 0,0 Z", "bounds": {"left": 40.0, "top": 39.0, "width": 88.0, "height": 88.0}}});
         assert_eq!(
             safe_area_lines(&r),
             [
-                "os (android), 720x1280 turned 0°, 2.0 px/pt",
+                "os (android), 720x1280 turned 0°, 2.0 px/dp",
                 "insets px: top 136.0, left 0.0, bottom 48.0, right 0.0",
-                "insets pt: top 68.0, left 0.0, bottom 24.0, right 0.0",
+                "insets dp: top 68.0, left 0.0, bottom 24.0, right 0.0",
                 "cutout px: 136.0x136.0 at (0.0, 0.0)",
                 "cutout path px: 88.0x88.0 at (40.0, 39.0)",
             ]
         );
+        let ios = json!({"platform": "ios", "source": "measured", "width": 2, "height": 4, "rotation": 0, "scale": 3.0,
+            "insets": {"top": 6, "left": 0, "bottom": 0, "right": 0}, "insets_pt": {"top": 2, "left": 0, "bottom": 0, "right": 0}, "cutouts": []});
+        assert_eq!(safe_area_lines(&ios)[0], "measured (ios), 2x4 turned 0°, 3.0 px/pt");
+        assert_eq!(safe_area_lines(&ios)[2], "insets pt: top 2, left 0, bottom 0, right 0");
         let unscaled = json!({"platform": "android", "source": "os", "width": 1, "height": 2, "rotation": 90, "scale": null,
             "insets": {"top": 0, "left": 0, "bottom": 0, "right": 0}, "cutouts": []});
         assert_eq!(safe_area_lines(&unscaled)[0], "os (android), 1x2 turned 90°, scale unknown");
@@ -6560,6 +6636,19 @@ mod tests {
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
+    }
+
+    #[test]
+    fn list_shows_a_parked_device_as_parked() {
+        let devices = json!([
+            {"udid": "A", "name": "Spare", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "ios", "form_factor": "phone", "sub_platform": "ios", "parked": true},
+            {"udid": "B", "name": "Live", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "ios", "form_factor": "phone", "sub_platform": "ios", "parked": false},
+        ]);
+        let out = list_text(&devices).expect("devices");
+        assert!(out.contains("Spare (A) (Parked) [iOS · Phone]\n"), "{out}");
+        assert!(out.contains("Live (B) (Booted) [iOS · Phone]\n"), "{out}");
     }
 
     #[test]
@@ -6720,6 +6809,26 @@ mod tests {
             json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
         );
         assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
+    }
+
+    /// #4387: `simee install --backend` picks the path and prints the answer, which names it.
+    #[test]
+    fn install_sends_the_backend_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Install { device, path, if_changed, reset_data, backend }) => {
+                install_params(&device, &path, if_changed, reset_data, backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(
+            params(&["install", "Pixel", "/a.apk", "--backend", "stock"]),
+            json!({"device": "Pixel", "path": "/a.apk", "if_changed": false, "reset_data": false, "backend": "stock"})
+        );
+        assert_eq!(
+            params(&["install", "Pixel", "/a.apk", "--if-changed"]),
+            json!({"device": "Pixel", "path": "/a.apk", "if_changed": true, "reset_data": false})
+        );
     }
 
     /// #2445: `simee connectivity` sends only the toggles given.
@@ -8074,8 +8183,9 @@ mod tests {
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
-        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action == "apply" && keep.is_empty()));
-        assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action == "capture"));
+        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action.is_none() && keep.is_empty()));
+        assert!(matches!(parse(&["reset", "a", "apply"]), Ok(Cmd::Reset { ref action, .. }) if action.as_deref() == Some("apply")));
+        assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action.as_deref() == Some("capture")));
         assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));

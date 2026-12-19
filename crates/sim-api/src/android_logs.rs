@@ -158,11 +158,28 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     if routed(p)? {
         return device_read(android, d, p, re.as_ref());
     }
+    let (lines, backend) = unrouted(android, d, p, re.as_ref())?;
+    Ok(unrouted_result(lines, backend))
+}
+
+/// The routed read's shape for a call that named no backend: the lines, the default buffers it
+/// reads, nothing cleared, and the path that answered (`stock` when adb's `logcat -d` filtered
+/// them, else `native`: the console, the kept stream or emu's own file).
+fn unrouted_result(lines: Vec<String>, backend: &str) -> Value {
+    json!({"lines": lines, "buffers": log_query::names(&Buffer::DEFAULT), "cleared": false, "backend_used": backend})
+}
+
+fn unrouted(
+    android: &Android,
+    d: &sim_android::Device,
+    p: &Value,
+    re: Option<&LinePattern>,
+) -> Result<(Vec<String>, &'static str), String> {
     let Options { last, lines, stream, filters } = options(p)?;
     if filters.any() {
         // The regex is part of the filter: the newest `lines` of the matches, not the matches among
         // the newest `lines`.
-        return filtered(android, d, &filters, re.as_ref(), last, lines).map(|l| l.into_iter().map(Value::String).collect());
+        return filtered(android, d, &filters, re, last, lines).map(|l| (l, "stock"));
     }
     let dir = d.avd.as_ref().map(|a| a.dir.clone());
     // With a regex the cap comes after it: read the whole window, keep the newest matches.
@@ -184,8 +201,8 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
         Some(live) => out.extend(live),
         None => out.extend(dir.map_or_else(Vec::new, |dir| sim_android::logcat_tail(&dir, rest))),
     }
-    let matched = log_query::matching(out, re.as_ref());
-    Ok(matched[matched.len().saturating_sub(lines)..].iter().cloned().map(Value::String).collect())
+    let matched = log_query::matching(out, re);
+    Ok((matched[matched.len().saturating_sub(lines)..].to_vec(), "native"))
 }
 
 /// Whether a `logs` call reads the running device's log through one of its two paths (#2477):

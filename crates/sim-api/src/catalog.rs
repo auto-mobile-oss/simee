@@ -493,8 +493,15 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "settings" && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("get" | "list")) {
         return Some(Effect::Read);
     }
-    // `reset` changes nothing with `status` (#2464).
-    if method == "reset" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
+    // `reset` changes nothing with `status`, which is also what it does with no `action` (#2464, #4207).
+    if method == "reset" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
+        return Some(Effect::Read);
+    }
+    // `appearance` with neither a `mode` nor `follow_host` reads the mode in force (#4207).
+    if method == "appearance"
+        && params.get("mode").is_none_or(serde_json::Value::is_null)
+        && params.get("follow_host").and_then(serde_json::Value::as_bool) != Some(true)
+    {
         return Some(Effect::Read);
     }
     // `content` query only reads (#2476).

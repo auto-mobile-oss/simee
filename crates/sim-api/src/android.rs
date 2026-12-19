@@ -232,8 +232,9 @@ impl InstallPlan {
     }
 }
 
-/// `install`'s paths (#2441, backends #2428): native pushes the files over simee's own adb client
-/// and commits one `pm` session; stock is `adb install`, `install-multiple` and `pm install-existing`.
+/// `install`'s paths (#2441, backends #2428): native streams the files into `cmd package` over
+/// simee's own adb client, as `adb install` does (#4387); stock is `adb install`, `install-multiple`
+/// and `pm install-existing`.
 /// An `.aab` is bundletool's, which is stock's.
 fn install_native_check(plan: &InstallPlan, d: &sim_android::Device, android: &Android) -> Result<sim_android::apps::Adb, String> {
     let adb = d.adb(android)?;
@@ -989,7 +990,9 @@ impl crate::contrast::Target for ContrastTarget<'_> {
     }
 }
 
-/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671).
+/// `a11y_tree` and `a11y_element` on an AVD: `uiautomator dump` over adb (#671), or, while
+/// `observe` or `watch` holds the device's one UiAutomation connection, one read through simee's
+/// UI server (#2114), so neither reader is stopped for the other.
 struct A11yTarget<'a> {
     android: &'a sim_android::Android,
     d: &'a sim_android::Device,
@@ -997,9 +1000,9 @@ struct A11yTarget<'a> {
 
 impl crate::a11y::Target for A11yTarget<'_> {
     fn read(&mut self, app: Option<&str>) -> Result<crate::a11y::Reading, String> {
-        let mut tree = self.d.adb(self.android)?.a11y_tree()?;
+        let (mut tree, source) = self.d.adb(self.android)?.screen_tree()?;
         crate::a11y::select_app(&mut tree, app)?;
-        Ok(crate::a11y::Reading { tree, source: "uiautomator", scale: None })
+        Ok(crate::a11y::Reading { tree, source, scale: None })
     }
 }
 
@@ -1037,17 +1040,36 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
-    let (rule, timeout) = crate::settle::options(p)?;
+    crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
-    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
+    // Asked of this guest, not the host: the default CPU threshold is higher where the guest's CPU
+    // is emulated (an emulated CPU runs the same idle work for a larger share of a core), and a
+    // wait that times out names the busiest process it saw (#4389).
+    let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
-    let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
+    // The samples of the last window, for naming the busiest process if the wait runs out.
+    let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();
+    let sample = || {
+        let s = adb.cpu_sample().ok()?;
+        let tree = settle_tree(&s);
+        let t = s.uptime_s;
+        recent.push_back(s);
+        while recent.len() > 2 && recent.front().is_some_and(|f| t - f.uptime_s > rule.window.as_secs_f64()) {
+            recent.pop_front();
+        }
+        Some((t, tree))
+    };
     let settler = crate::settle::settler(rule, false, traced);
     let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let settle_s = crate::settle::round(at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?);
+    let Some(at) = at else {
+        let busiest = recent.front().zip(recent.back()).and_then(|(a, b)| sim_android::settle::busiest(a, b));
+        return Err(crate::settle::not_settled_busiest(&settler, rule, timeout, busiest));
+    };
+    let settle_s = crate::settle::round(at);
     // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
     // that can't be read doesn't hold the answer up.
     if let Ok(Some(process)) = adb.not_responding() {
@@ -1336,7 +1358,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     (model, Some(why))
                 }
             };
-            let mut v = area.to_json();
+            let mut v = area.to_json_dp();
             v["platform"] = json!("android");
             if let Some(why) = note {
                 v["note"] = json!(format!("simee's screen model: {why}"));
@@ -1625,7 +1647,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
-            null(d.touch(at.x, at.y, phase))
+            crate::touch_check(udid, phase)?;
+            let sent = d.touch(at.x, at.y, phase);
+            if sent.is_ok() {
+                crate::touch_sent(udid, phase);
+            }
+            null(sent)
         }
         "button" => crate::backend::run(
             "button",
@@ -2003,7 +2030,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "select" => {
             crate::backend::refuse_on_bypass("select", p, "on Android")?;
             let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
-            let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(textedit::MAX_SELECT_COUNT)) as u32;
+            let count = textedit::select_count(opt_u64(p, "count"))?;
             null(d.select_text(&android, extent, count))
         }
         "touchpad" => {
@@ -2399,7 +2426,8 @@ mod tests {
         let id = format!("system-images;android-36;google_apis;{abi}");
         let p = json!({"platform": "android", "name": "big", "system_image": id, "lcd": "1080x2400@420", "ram_mb": 4096,
             "heap_mb": 512, "cores": 6, "disk_mb": 8192});
-        call(&mut s, "create", &p).expect("create");
+        let big = call(&mut s, "create", &p).expect("create");
+        assert!(big.get("device_picked").is_none(), "an lcd was given: {big}");
         let config = std::fs::read_to_string(root.join("avd/big.avd/config.ini")).expect("config.ini");
         for line in [
             "hw.lcd.width=1080",
@@ -2418,7 +2446,10 @@ mod tests {
             call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
         assert!(err.contains("ram_mb") && !root.join("avd/bad.avd").exists(), "{err}");
         // Without options the defaults stand.
-        call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        let made = call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        // No `device` and no `lcd`: the answer names the hardware it picked (#4207).
+        let picked = made["device_picked"].as_str().unwrap_or_default();
+        assert!(picked.contains(made["device_type_id"].as_str().unwrap_or("?")) && picked.contains("`device` was omitted"), "{made}");
         let plain = std::fs::read_to_string(root.join("avd/plain.avd/config.ini")).expect("config.ini");
         assert!(
             plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"),
@@ -3533,8 +3564,9 @@ mod tests {
     /// `install`'s options (#2441) on the stock path: each becomes its `adb install` flag, several
     /// files `install-multiple`, `existing` `pm install-existing`; a refused downgrade says how to
     /// allow it; what can't combine is refused before anything runs. `native` needs simee's own
-    /// adb client, which this session lacks: it is refused, and `auto` falls back to stock saying why.
-    /// The native session itself is tested in `sim_android::install` against a fake device.
+    /// adb client, which this session lacks (`SIMEE_ADB=binary`, as the fake pins): it is refused.
+    /// Both paths against one guest are [`install_agrees_on_both_backends`]; the native session
+    /// itself is tested in `sim_android::install` against a fake device.
     #[test]
     fn install_runs_by_either_backend() {
         let (mut s, root, adb, _emulator) = session("install-options");
@@ -3574,6 +3606,55 @@ mod tests {
             assert!(e.contains(why), "{p}: {e}");
         }
         assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `install` both ways against one guest (#4387): native streams the APK into `cmd package
+    /// install` over simee's adb client (the fake adbd hands the line to the fake adb script's
+    /// `install`, by the streamed bytes' name), stock runs `adb install -r`. They give the same
+    /// answer, say which path ran, and refuse a downgrade with the same explanation.
+    #[test]
+    fn install_agrees_on_both_backends() {
+        let (mut s, root, adb, emulator) = session("install-both");
+        // The fake emulator pins the binary because it serves no adbd; this one does. Pinned for
+        // this thread only: other tests in the process pin the binary meanwhile.
+        sim_android::adb::Mode::pin_thread(sim_android::adb::Mode::Auto);
+        let script = root.join("sdk/platform-tools/adb");
+        let adbd = emulator.adbd(move |cmd, adbd| {
+            let Some(flags) = cmd.strip_prefix("cmd package install ") else { return (Vec::new(), b"unexpected".to_vec(), 1) };
+            // The streamed APK names itself: its bytes are its file name.
+            let name = adbd.streamed.lock().expect("streamed").last().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            let mut args: Vec<String> = vec!["install".into()];
+            args.extend(flags.split(' ').take_while(|f| *f != "-S").map(String::from));
+            args.push(name);
+            let out = std::process::Command::new("/bin/sh").arg(&script).args(&args).output().expect("sh");
+            (out.stdout, out.stderr, out.status.code().map_or(255, |c| c as u8))
+        });
+        let (a, down) = (root.join("a.apk"), root.join("downgrade.apk"));
+        std::fs::write(&a, b"a.apk").expect("apk");
+        std::fs::write(&down, b"downgrade.apk").expect("apk");
+        let options = json!({"downgrade": true, "grant_all": true, "user": 10});
+        let mut answers = Vec::new();
+        for backend in ["native", "stock"] {
+            let mut p = json!({"path": a, "backend": backend});
+            p.as_object_mut().expect("object").extend(options.as_object().expect("object").clone());
+            let mut out = run(&mut s, "install", p).unwrap_or_else(|e| panic!("{backend}: {e}"));
+            assert_eq!(out["backend_used"], backend, "{out}");
+            out.as_object_mut().expect("object").remove("backend_used");
+            answers.push(out);
+            let e = run(&mut s, "install", json!({"path": down, "backend": backend})).expect_err("downgrade refused");
+            assert!(e.contains("downgrade refused: ") && e.ends_with("(INSTALL_FAILED_VERSION_DOWNGRADE)"), "{backend}: {e}");
+        }
+        assert_eq!(answers[0], answers[1]);
+        assert_eq!(answers[0], json!({"installed": [a]}));
+        // Each ran once by its own path, with the same flags: two streams, two `adb install`s.
+        assert_eq!(*adbd.shells.lock().expect("shells"), ["cmd package install -r -d -g --user 10 -S 5", "cmd package install -r -S 13"]);
+        let calls = adb.calls();
+        assert!(calls.contains(&format!("install -r -d -g --user 10 {}", a.display())), "{calls:?}");
+        assert!(adbd.files.lock().expect("files").is_empty(), "native pushed nothing");
+        // `auto` prefers native.
+        let out = run(&mut s, "install", json!({"path": a})).expect("auto");
+        assert_eq!(out["backend_used"], "native", "{out}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4569,6 +4650,23 @@ mod tests {
         guard
     }
 
+    /// The `lines` of an unrouted `logs` answer, which is the routed shape too.
+    fn lines_of(answer: Result<Value, String>) -> Result<Value, String> {
+        answer.map(|a| a["lines"].clone())
+    }
+
+    #[test]
+    fn logs_without_a_backend_answer_the_routed_shape() {
+        let (mut s, root, _adb, _emulator) = session("logsshape");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "l1\nl2\n").expect("logcat");
+        let out = run(&mut s, "logs", json!({"lines": 5})).expect("logs");
+        assert_eq!(out["lines"], json!(["l1", "l2"]), "{out}");
+        assert_eq!((&out["cleared"], &out["backend_used"]), (&json!(false), &json!("native")));
+        assert_eq!(out["buffers"], json!(["main", "system", "crash"]));
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn logs_without_a_stream_read_what_emu_wrote_and_ask_adb_for_nothing() {
         let (mut s, root, adb, _emulator) = session("logsfile");
@@ -4576,11 +4674,11 @@ mod tests {
         std::fs::write(dir.join("console.log"), "Kernel panic - not syncing\n").expect("console");
         std::fs::write(dir.join("logcat.txt"), (1..=9).map(|i| format!("l{i}\n")).collect::<String>()).expect("logcat");
         assert_eq!(
-            run(&mut s, "logs", json!({"lines": 8})),
+            lines_of(run(&mut s, "logs", json!({"lines": 8}))),
             Ok(json!(["Kernel panic - not syncing", "l3", "l4", "l5", "l6", "l7", "l8", "l9"]))
         );
         // `last` is read (and checked) but a file has no times to cut at.
-        assert_eq!(run(&mut s, "logs", json!({"lines": 2, "last": "1s"})), Ok(json!(["l8", "l9"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"lines": 2, "last": "1s"}))), Ok(json!(["l8", "l9"])));
         assert!(run(&mut s, "logs", json!({"last": "soon"})).is_err());
         assert!(run(&mut s, "logs", json!({"predicate": "x"})).expect_err("predicate").contains("iOS"));
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());
@@ -4595,7 +4693,7 @@ mod tests {
         std::fs::write(dir.join("console.log"), "init: FATAL\n").expect("console");
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: from the file\n").expect("logcat");
         adb.logcat(&serial, &["11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]);
-        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs");
+        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs")["lines"].clone();
         // The stream fills on its own thread, and its first call waits only for adb's first line:
         // on a loaded host a call can answer before the rest of the backlog (#762). Poll until
         // `word` has arrived, then return that answer.
@@ -4620,7 +4718,7 @@ mod tests {
         let started = adb.calls().iter().filter(|c| c.starts_with("logcat ")).count();
         assert_eq!(started, 1, "later calls answer from the one stream: {:?}", adb.calls());
         // `lines` caps what is answered, the console's share included.
-        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
+        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two")["lines"].clone();
         assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
@@ -4670,7 +4768,7 @@ mod tests {
         // An adb that fails at once, as for a device it doesn't list (the host's own adb, when it
         // has one, isn't reached: the SDK's comes first).
         sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "echo 'error: device offline' >&2\nexit 1\n");
-        assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"stream": true}))), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
     }
@@ -4688,7 +4786,7 @@ mod tests {
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n11-29 09:00:01.000 1 1 W other: not\n")
             .expect("logcat");
         std::fs::remove_file(root.join("sdk/platform-tools/adb")).expect("no adb");
-        assert_eq!(run(&mut s, "logs", json!({"tag": "file"})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"tag": "file"}))), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
         let e = run(&mut s, "logs", json!({"min_level": "debug"})).expect_err("below info");
         assert!(e.starts_with("adb can't reach phone (adb not found"), "{e}");
         assert!(e.contains("info and up only"), "{e}");
@@ -4708,7 +4806,11 @@ mod tests {
         // Every read, not only the one that started the stream: a window that polls would
         // otherwise be handed an empty log by its second read.
         for call in 1..=3 {
-            assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])), "call {call}");
+            assert_eq!(
+                lines_of(run(&mut s, "logs", json!({"stream": true}))),
+                Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])),
+                "call {call}"
+            );
         }
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
@@ -4846,6 +4948,23 @@ mod tests {
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
         assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `touch` (#4207): an unknown phase lists the valid ones and `select` refuses a count of 0; a
+    /// one-shot process takes an `up` whose `down` ran in another (the CLI's sequence); a `down`
+    /// then `up` still goes through. The refusal of an `up` with no `down` is `touch_check_if`'s.
+    #[test]
+    fn touch_up_needs_a_down_and_select_needs_a_count() {
+        let (mut s, root, _adb, _emulator) = session("touch-checks");
+        crate::pin_holds_on_thread(false);
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up alone: its down ran in another CLI process");
+        let e = run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "wiggle"})).expect_err("phase");
+        assert!(e.contains("`wiggle`") && e.contains("down, move, up"), "{e}");
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "down"})).expect("down");
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up after down");
+        let e = run(&mut s, "select", json!({"extent": "left", "count": 0})).expect_err("count 0");
+        assert!(e.contains("at least 1"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -5307,6 +5426,16 @@ mod tests {
         let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
         assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
         assert_eq!(r.as_object().expect("object").len(), 7, "no new keys: {r}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4389: a wait that runs out of time names the busiest process it saw, not just a percentage.
+    #[test]
+    fn a_settle_that_times_out_names_the_busiest_process() {
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settlebusy");
+        let e = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 0, "timeout_s": 1})).expect_err("never quiet under 0 %");
+        assert!(e.starts_with("device did not settle within 1s"), "{e}");
+        assert!(e.contains("; the busiest process was system_server (pid "), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 

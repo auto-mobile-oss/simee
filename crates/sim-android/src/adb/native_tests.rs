@@ -41,6 +41,10 @@ struct Opts {
     host_shell: bool,
     /// Ends a `shell,v2` stream with no `EXIT` packet, as an adbd that died mid-command.
     no_exit: bool,
+    /// Lists no `cmd` (Android 6 and older): an install pushes the APK instead of streaming it.
+    no_cmd: bool,
+    /// Lists `abb_exec` (Android 11 and later): `cmd package` without starting `cmd`.
+    abb_exec: bool,
 }
 
 #[derive(Default)]
@@ -49,6 +53,8 @@ struct State {
     connections: usize,
     services: Vec<String>,
     offered_key: bool,
+    /// The APKs streamed into `cmd package install` and accepted.
+    installed: Vec<Vec<u8>>,
 }
 
 struct FakeAdbd {
@@ -144,7 +150,10 @@ impl Dev {
                 other => panic!("AUTH {other}"),
             }
         }
-        let features = if self.opts.no_shell_v2 { "cmd" } else { "shell_v2,cmd,stat_v2" };
+        let mut features = vec![if self.opts.no_shell_v2 { "" } else { "shell_v2" }, "stat_v2"];
+        features.extend(self.opts.abb_exec.then_some("abb_exec"));
+        features.extend((!self.opts.no_cmd).then_some("cmd"));
+        let features = features.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",");
         let banner = format!("device::ro.product.name=fake;features={features}");
         let max = self.max() as u32;
         self.send(Message::new(wire::A_CNXN, wire::VERSION, max, banner))?;
@@ -171,6 +180,10 @@ impl Dev {
             } else if let Some(cmd) = service.strip_prefix("shell:") {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
+            } else if let Some(args) = service.strip_prefix("exec:cmd package ") {
+                s.package(args.split(' ').collect())?;
+            } else if let Some(args) = service.strip_prefix("abb_exec:package\0") {
+                s.package(args.split('\0').collect())?;
             } else if let Some(cmd) = service.strip_prefix("exec:") {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
@@ -267,6 +280,21 @@ impl Svc<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// `cmd package install ... -S <n>`: `n` bytes of APK from the host, then pm's answer.
+    fn package(&mut self, args: Vec<&str>) -> Io<()> {
+        assert_eq!(args.first(), Some(&"install"), "{args:?}");
+        let size: usize = args.iter().skip_while(|a| **a != "-S").nth(1).expect("-S").parse().expect("size");
+        assert!(self.need(size)?, "the whole APK");
+        let apk: Vec<u8> = self.inbox.drain(..size).collect();
+        let answer: &[u8] = if apk.starts_with(b"PK") {
+            self.dev.st.lock().expect("state").installed.push(apk);
+            b"Success\n"
+        } else {
+            b"Failure [INSTALL_FAILED_INVALID_APK: Failed to parse]\n"
+        };
+        self.write(answer)
     }
 
     fn shell_v2(&mut self, cmd: &str) -> Io<()> {
@@ -474,7 +502,7 @@ fn a_directory_push_or_pull_is_left_to_the_binary() {
 
 #[test]
 fn install_pushes_runs_pm_and_removes_the_copy() {
-    let adbd = FakeAdbd::start(Opts::default());
+    let adbd = FakeAdbd::start(Opts { no_cmd: true, ..Opts::default() });
     let adb = adbd.client();
     let dir = scratch("install");
     std::fs::write(dir.join("app.apk"), b"PK\x03\x04 an apk").expect("write");
@@ -512,17 +540,17 @@ fn removed(adbd: &FakeAdbd) -> bool {
 #[test]
 fn install_removes_the_copy_after_a_failed_push_a_dropped_one_and_a_failed_pm() {
     let dir = scratch("install-cleanup");
-    let adbd = FakeAdbd::start(Opts { fail_send: true, ..Opts::default() });
+    let adbd = FakeAdbd::start(Opts { fail_send: true, no_cmd: true, ..Opts::default() });
     let ran = adbd.client().install(&apk(&dir, "a.apk", b"PK\x03\x04"), LIMIT).expect("ran");
     assert!(!ran.ok && ran.text.contains("failed to copy"), "{ran:?}");
     assert!(removed(&adbd), "rm after a refused push");
 
-    let adbd = FakeAdbd::start(Opts { drop_send: true, ..Opts::default() });
+    let adbd = FakeAdbd::start(Opts { drop_send: true, no_cmd: true, ..Opts::default() });
     let err = adbd.client().install(&dir.join("a.apk"), LIMIT).expect_err("dropped");
     assert!(matches!(err, OpError::Failed(_)), "{err:?}");
     assert!(removed(&adbd), "rm after a push that died halfway");
 
-    let adbd = FakeAdbd::start(Opts::default());
+    let adbd = FakeAdbd::start(Opts { no_cmd: true, ..Opts::default() });
     let bad = adbd.client().install(&apk(&dir, "bad.apk", b"nope"), LIMIT).expect("ran");
     assert!(!bad.ok);
     assert!(removed(&adbd), "rm after a failed pm install");
@@ -532,6 +560,42 @@ fn install_removes_the_copy_after_a_failed_push_a_dropped_one_and_a_failed_pm() 
     let adbd = FakeAdbd::start(Opts::default());
     assert!(matches!(adbd.client().install(&dir.join("missing.apk"), LIMIT), Err(OpError::NotRun(_))));
     assert!(!removed(&adbd));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn install_streams_into_cmd_package_with_no_copy_on_the_device() {
+    let dir = scratch("install-stream");
+    // An APK past one payload, so the stream takes several writes in the device's size.
+    let mut bytes = b"PK\x03\x04".to_vec();
+    bytes.resize(3 * 4096 + 17, 7);
+    for (opts, service) in [
+        (Opts { max_payload: 4096, ..Opts::default() }, format!("exec:cmd package install -r -S {}", bytes.len())),
+        (Opts { max_payload: 4096, abb_exec: true, ..Opts::default() }, format!("abb_exec:package\0install\0-r\0-S\0{}", bytes.len())),
+    ] {
+        let adbd = FakeAdbd::start(opts);
+        let ran = adbd.client().install(&apk(&dir, "big.apk", &bytes), LIMIT).expect("install");
+        assert_eq!(ran, Ran { ok: true, text: "Success\n".into() });
+        assert_eq!(adbd.state().installed, [bytes.clone()], "every byte, once");
+        assert_eq!(adbd.state().services.last(), Some(&service));
+        assert!(adbd.state().files.is_empty() && !removed(&adbd), "nothing pushed, nothing to remove");
+
+        let bad = adbd.client().install(&apk(&dir, "bad.apk", b"nope"), LIMIT).expect("ran");
+        assert!(!bad.ok && bad.text.contains("INSTALL_FAILED_INVALID_APK"), "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_session_streams_through_the_client() {
+    let dir = scratch("session-stream");
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    let file = apk(&dir, "a.apk", b"PK\x03\x04 an apk").to_string_lossy().into_owned();
+    let options = sim_core::android_install::Options { downgrade: true, ..Default::default() };
+    assert_eq!(crate::install::install_session(&adb, &[file], &options, LIMIT), Ok(()));
+    assert_eq!(adbd.state().services, ["exec:cmd package install -r -d -S 11"]);
+    assert_eq!(adbd.state().installed.len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

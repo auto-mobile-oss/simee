@@ -531,3 +531,19 @@ fn a_device_or_fifo_is_refused_without_reading_it() {
         assert!(e.contains("not a regular file"), "{method}: {e}");
     }
 }
+
+#[test]
+fn screen_compare_given_an_image_says_it_wants_an_observe_frame() {
+    let dir = Scratch::new("compare-image-as-frame");
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, encode_png(&Frame { width: 2, height: 2, rgba: vec![255; 16] }).unwrap()).unwrap();
+    let base = saved(&dir, "base.json", &serde_json::from_str::<Value>(API36).unwrap());
+    let e = call("screen_compare", json!({"a": png.display().to_string(), "b": base})).unwrap_err();
+    assert!(e.contains("`a`") && e.contains("is an image") && e.contains("screenshot_compare"), "{e}");
+    assert!(!e.contains("expected value at line"), "{e}");
+    // Neighbor: text that isn't JSON keeps the parser's reason, with the hint.
+    let txt = dir.path().join("x.txt");
+    std::fs::write(&txt, "not json").unwrap();
+    let e = call("screen_compare", json!({"a": txt.display().to_string(), "b": base})).unwrap_err();
+    assert!(e.contains("x.txt") && e.contains("expected") && e.contains("observe"), "{e}");
+}

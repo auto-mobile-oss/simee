@@ -34,8 +34,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use unicode_segmentation::UnicodeSegmentation;
 
-use super::{A11yNode, Bounds, Role, finish, mark_clipped};
+use super::{A11yNode, Bounds, Role, finish, ios_dupes, mark_clipped};
 
 /// The largest frame either side accepts, 64 MiB (a long web page's tree is a few megabytes).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -213,6 +214,9 @@ struct RawProcess {
     error: Option<String>,
     #[serde(default)]
     tree: Option<RawNode>,
+    /// The caps the read hit (#4449): `max_nodes`, `max_depth`, `max_remote_reads`.
+    #[serde(default)]
+    truncated: Vec<String>,
 }
 
 /// One element as the helper wrote it (field names in the module doc).
@@ -445,13 +449,18 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         };
         let springboard = p.role == "springboard" || bundle_id.as_deref().is_some_and(springboard_hosted);
         let prefix = bundle_id.clone().unwrap_or_else(|| format!("pid{}", p.pid));
+        let cut = truncation(&p.truncated);
         let mut per_class: HashMap<String, usize> = HashMap::new();
         for w in tree.children {
             let class = w.class.as_deref().and_then(clean);
             let n = per_class.entry(class.clone().unwrap_or_default()).or_insert(0);
             let key = format!("{}/{}[{n}]", escape(&prefix), escape(class.as_deref().unwrap_or("window")));
             *n += 1;
-            windows.push(window(w, p.pid, bundle_id.clone(), springboard, key, screen));
+            let mut win = window(w, p.pid, bundle_id.clone(), springboard, key, screen);
+            if !cut.is_empty() {
+                win.root.native.insert("truncation".into(), json!(cut));
+            }
+            windows.push(win);
         }
     }
     for w in &mut windows {
@@ -466,6 +475,18 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         automation: answer.automation,
         helper_ms: answer.ms,
     }
+}
+
+/// The reasons a process's read stopped short (#4449), as the helper named them, each once and in
+/// its order: its windows' roots carry them as `native.truncation`, as Android's reader's frames do.
+fn truncation(reasons: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in reasons.iter().filter_map(|r| clean(r)) {
+        if !out.contains(&r) {
+            out.push(r);
+        }
+    }
+    out
 }
 
 /// The class of a web view's page in WebContent, the root of its accessibility tree.
@@ -628,6 +649,7 @@ fn window(raw: RawNode, pid: i32, bundle_id: Option<String>, springboard: bool, 
     let scale = window_scale(&raw, screen);
     let class = raw.class.as_deref().and_then(clean);
     let mut root = node(&raw, pid, scale, key, false);
+    ios_dupes::apply(&mut root);
     finish(&mut root, false);
     mark_clipped(&mut root);
     Window { pid, bundle_id, kind, class, bounds: root.bounds, focused: false, root }
@@ -804,6 +826,34 @@ pub fn role_for(kind: Option<i64>, traits: u64) -> Role {
     if traits & t::HEADER != 0 && matches!(role, Role::Text | Role::Group) { Role::Heading } else { role }
 }
 
+/// The private `UIAccessibilityTraits` bit a secure field carries: seen on iOS 27.2 on a web page's
+/// `<input type=password>`, whose automation type is 0 (a text input beside it lacks the bit).
+pub const SECURE_TRAIT: u64 = 1 << 24;
+
+/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), or the
+/// secure trait a web password input carries.
+pub fn is_secure(automation_type: Option<i64>, traits: u64) -> bool {
+    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0
+}
+
+/// A node's value. A text input the helper read as empty carries `""` (an unreadable one stays
+/// null), and so does one whose value is its placeholder: iOS 27.2 reads an empty field's
+/// placeholder out as its value. Text is kept as read, whitespace included. A secure field's value
+/// is one `•` per grapheme and null when empty; empty is decided before masking, so a secure
+/// field showing its placeholder is empty too.
+fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
+    let text = raw.value.as_deref();
+    let input = secure || role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
+    if !input {
+        return text.and_then(clean);
+    }
+    let shown = text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v });
+    if secure {
+        return shown.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.graphemes(true).count()));
+    }
+    shown.map(str::to_owned)
+}
+
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
     if !f.iter().all(|v| v.is_finite()) {
         return None;
@@ -844,7 +894,9 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
     n.label = raw.label.as_deref().and_then(clean);
-    n.value = raw.value.as_deref().and_then(clean);
+    let secure = is_secure(raw.kind, traits);
+    n.value = field_value(raw, role, secure);
+    n.hint = raw.placeholder.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);
     n.bounds = raw.frame.and_then(|f| bounds(f, scale));
     // Input focus is the element being edited (the editing trait), nothing else. Native focus isn't
@@ -887,6 +939,10 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     }
     if let Some(k) = raw.kind {
         native.insert("automation_type".into(), json!(k));
+    }
+    if secure {
+        // The same marker Android's readers use (`native.flags` holds `password`).
+        native.insert("flags".into(), json!(["password"]));
     }
     if let Some(c) = raw.window_context.filter(|&c| c != 0) {
         native.insert("window_context".into(), json!(c));

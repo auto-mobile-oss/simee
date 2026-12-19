@@ -75,8 +75,10 @@ fn the_keyboard_is_its_own_window_in_the_app_and_the_edited_field_has_the_focus(
     assert_eq!(o.windows.iter().filter(|w| w.focused).count(), 1);
     assert_eq!(window.bundle_id.as_deref(), Some("com.apple.Preferences"));
     let field = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
-    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("Search")));
+    assert_eq!((field.role, field.focused, field.value.as_deref()), (Role::TextField, Some(true), Some("")));
+    // iOS 27.2 reads an empty field's placeholder out as its value: the recorded value is "Search".
     assert_eq!(field.native["placeholder"], "Search");
+    assert_eq!(field.hint.as_deref(), Some("Search"));
     // [8, 500, 326, 28] points at 3x.
     assert_eq!(field.bounds, Some(Bounds { x: 24, y: 1500, width: 978, height: 84 }));
     assert!(o.errors.is_empty());
@@ -921,4 +923,111 @@ fn the_other_quarter_turn_turns_the_other_way() {
 #[test]
 fn a_panel_reports_its_stored_screen() {
     assert_eq!(DUO_INNER.screen(), Screen { scale: 3.0, width_px: 2007, height_px: 2853 });
+}
+
+fn raw(v: Value) -> A11yNode {
+    let raw: RawNode = serde_json::from_value(v).expect("a raw node");
+    node(&raw, 1, 3.0, "k".into(), false)
+}
+
+#[test]
+fn an_empty_text_input_sends_an_empty_string_and_an_unreadable_one_null() {
+    for ty in [kind::TEXT_FIELD, kind::SEARCH_FIELD, kind::TEXT_VIEW] {
+        assert_eq!(raw(json!({"type": ty, "value": ""})).value.as_deref(), Some(""), "type {ty}");
+        assert_eq!(raw(json!({"type": ty, "value": "  "})).value.as_deref(), Some("  "), "whitespace is kept, type {ty}");
+        assert_eq!(raw(json!({"type": ty})).value, None, "type {ty}");
+    }
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "hi"})).value.as_deref(), Some("hi"));
+    // Neighbors: other elements keep treating an empty value as none.
+    assert_eq!(raw(json!({"type": kind::STATIC_TEXT, "value": ""})).value, None);
+    assert_eq!(raw(json!({"type": kind::BUTTON, "value": "x"})).value.as_deref(), Some("x"));
+}
+
+#[test]
+fn a_secure_value_is_masked_and_empty_is_null() {
+    let n = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "hunter2"}));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": ""})).value, None);
+    assert_eq!(raw(json!({"type": kind::SECURE_TEXT_FIELD})).value, None);
+    // Graphemes, not bytes or scalars: an accented letter and a flag are one each.
+    assert_eq!(
+        raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "pe\u{301}\u{1f1fa}\u{1f1f8}"})).value.as_deref(),
+        Some("\u{2022}\u{2022}\u{2022}")
+    );
+}
+
+#[test]
+fn a_secure_field_showing_its_placeholder_is_empty_not_masked() {
+    // Compared before masking: the placeholder's bullets would never equal it.
+    let n = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "Password", "placeholder": "Password"}));
+    assert_eq!(n.value, None);
+    let typed = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "abc", "placeholder": "Password"}));
+    assert_eq!(typed.value.as_deref(), Some("\u{2022}\u{2022}\u{2022}"));
+}
+
+#[test]
+fn a_value_equal_to_the_placeholder_on_a_text_input_is_empty() {
+    let n = raw(json!({"type": kind::TEXT_FIELD, "value": "Email", "placeholder": "Email"}));
+    assert_eq!(n.value.as_deref(), Some(""));
+    // A non-input keeps it, and a field holding other text keeps that.
+    assert_eq!(raw(json!({"type": kind::STATIC_TEXT, "value": "Email", "placeholder": "Email"})).value.as_deref(), Some("Email"));
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "me@x.dev", "placeholder": "Email"})).value.as_deref(), Some("me@x.dev"));
+}
+
+#[test]
+fn a_web_password_input_is_secure_by_its_trait() {
+    // Automation type 0 and the private trait bit 24, as iOS 27.2 reads `<input type=password>`.
+    let n = raw(json!({"type": 0, "traits": (1u64 << 24) | trait_bit::TEXT_ENTRY, "value": "hunter2", "placeholder": "Password"}));
+    assert_eq!(n.native["flags"], json!(["password"]));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    // The recorded web field beside it, without the bit, is a plain text field.
+    let o = observe(WEB_AUTH);
+    let field = all(&o.windows[0].root)
+        .into_iter()
+        .chain(o.windows.iter().flat_map(|w| all(&w.root)))
+        .find(|n| n.label.as_deref() == Some("Username") && n.role == Role::TextField)
+        .expect("username");
+    assert!(!field.native.contains_key("flags"));
+    assert_eq!(field.value.as_deref(), Some(""), "its recorded value is the placeholder");
+    assert!(super::is_secure(Some(50), 0) && super::is_secure(Some(0), 1 << 24) && !super::is_secure(Some(49), 0));
+}
+
+#[test]
+fn the_placeholder_is_the_hint_and_a_secure_field_carries_a_password_flag() {
+    let n = raw(json!({"type": kind::TEXT_FIELD, "value": "", "placeholder": "Email"}));
+    assert_eq!(n.hint.as_deref(), Some("Email"));
+    assert_eq!(n.native["placeholder"], "Email", "the native field stays");
+    assert!(!n.native.contains_key("flags"));
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD})).hint, None);
+    let s = raw(json!({"type": kind::SECURE_TEXT_FIELD, "placeholder": "Password"}));
+    assert_eq!((s.hint.as_deref(), &s.native["flags"]), (Some("Password"), &json!(["password"])));
+}
+
+// ---- Truncated reads (#4449) ----------------------------------------------------------------
+
+#[test]
+fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
+    let truncated = |reasons: Value| {
+        let windows = r#"{"class":"UIWindow","type":2,"frame":[0,0,402,874]}"#;
+        let tree = format!(r#"{{"class":"App","type":1,"children":[{windows},{windows}]}}"#);
+        let mut app: Value = serde_json::from_str(&format!(r#"{{"pid":7,"bundle":"a.b","role":"app","tree":{tree}}}"#)).expect("json");
+        if !reasons.is_null() {
+            app["truncated"] = reasons;
+        }
+        let other = process(8, "c.d", "app", &["UIWindow"]);
+        read(&[app.to_string(), other])
+    };
+    let o = truncated(json!(["max_nodes", "max_depth", "max_nodes", "", "max_remote_reads"]));
+    let reasons = |w: &Window| w.root.native.get("truncation").cloned();
+    let (cut, whole): (Vec<&Window>, Vec<&Window>) = o.windows.iter().partition(|w| w.pid == 7);
+    assert_eq!(cut.len(), 2);
+    for w in cut {
+        assert_eq!(reasons(w), Some(json!(["max_nodes", "max_depth", "max_remote_reads"])), "each once, in the helper's order");
+    }
+    assert!(whole.iter().all(|w| reasons(w).is_none()), "another process's windows are whole");
+    assert!(o.errors.is_empty(), "a cut tree is not a failed read");
+    // Neighbors: a helper that names none (or an older one that doesn't say) leaves the field out.
+    for none in [json!([]), Value::Null] {
+        assert!(truncated(none).windows.iter().all(|w| reasons(w).is_none()));
+    }
 }
