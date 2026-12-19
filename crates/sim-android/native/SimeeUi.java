@@ -85,7 +85,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -116,12 +118,17 @@ public final class SimeeUi {
     /** The largest request accepted (`sim_core::a11y::act::MAX_REQUEST`): room for a long `set_text`. */
     static final int MAX_REQUEST = 1 << 20;
     /**
-     * How deep a tree is read (the root is 0): a deeper subtree is left out. The Rust receiver
-     * parses with serde_json's nesting limit of 128, which a node 56 levels down still fits with
-     * room to spare (each level is a node object and its `children` array; the envelope, a diff's
-     * lists and `native.range` add 7 more). docs/observe.md gap 4.
+     * AutoMobile's read budget (`HierarchySnapshotOptions`, `ViewHierarchyExtractor.MAX_CHILDREN`;
+     * `sim_a11y::automobile`'s `MAX_DEPTH`, `MAX_NODES`, `MAX_CHILDREN`): how deep a tree is read
+     * (the root is 0), how many nodes one read visits across its windows, and how many children
+     * of a node. What a limit leaves out is named in its window's `truncation`. The Rust receiver
+     * parses frames this deep (`wire::parse_json`).
      */
-    static final int MAX_DEPTH = 56;
+    static final int MAX_DEPTH = 100;
+    static final int MAX_NODES = 10_000;
+    static final int MAX_CHILDREN = 256;
+    /** How long one window's tree may take to read (`WindowReadGuard`'s `WINDOW_READ_BUDGET_MS`). */
+    static final long WINDOW_READ_MS = 1_500;
     /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
     static final int MAX_QUEUED = 16;
     /** How many replies a client may leave unread before it is dropped. */
@@ -704,6 +711,93 @@ public final class SimeeUi {
         /** Pre-order. */
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
         final HashSet<String> keys = new HashSet<>();
+        /** Why part of this window's tree was left out, sorted: `max_depth`, `max_nodes`, `max_children`, `cancelled`. */
+        final TreeSet<String> truncation = new TreeSet<>();
+        /** When this window's read runs out of time (`SystemClock.uptimeMillis`). */
+        long deadline;
+    }
+
+    /**
+     * `HierarchySnapshotBudget` (`sim_a11y::automobile::Budget`, the same arithmetic): one read's
+     * node and depth limits, shared by its windows in turn (`openScope` per window). Each window
+     * not yet read keeps a reservation of `maxNodes / (2 x slots)` nodes, so a large window early
+     * in the list can't starve the later ones.
+     */
+    static final class Budget {
+        final int maxDepth;
+        final int maxNodes;
+        final int reservation;
+        int remainingSlots;
+        int nodes;
+        /** The node count the open scope may reach. */
+        int limit;
+
+        Budget(int maxDepth, int maxNodes, int slots) {
+            this.maxDepth = maxDepth;
+            this.maxNodes = Math.max(maxNodes, 1);
+            slots = Math.max(slots, 1);
+            this.reservation = Math.max(this.maxNodes / (2 * slots), 1);
+            this.remainingSlots = slots;
+            this.limit = this.maxNodes;
+        }
+
+        /** `openScope`: the next window's share; `reserved`: it takes one of the slots. */
+        void openScope(boolean reserved) {
+            if (reserved) {
+                remainingSlots = Math.max(remainingSlots - 1, 0);
+            }
+            long held = Math.min((long) maxNodes, (long) remainingSlots * reservation);
+            limit = (int) (maxNodes - held);
+        }
+
+        /** `enter`: whether a node at `depth` may be read, counting it if so; else the reason goes to `reasons`. */
+        boolean enter(int depth, Set<String> reasons) {
+            if (depth > maxDepth) {
+                reasons.add("max_depth");
+                return false;
+            }
+            if (nodes >= limit) {
+                reasons.add("max_nodes");
+                return false;
+            }
+            nodes++;
+            return true;
+        }
+    }
+
+    /** One `\u2022` per UTF-16 unit of a password field's text, as CtrlProxy masks it: the length shows, the text never does. */
+    static String mask(String text) {
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            b.append('\u2022');
+        }
+        return b.toString();
+    }
+
+    static final String[] TEST_TAG_KEYS = {"androidx.compose.ui.semantics.testTag", "androidx.compose.ui.semantics.TestTag",
+            "androidx.compose.ui.testTag", "testTag", "test-tag"};
+
+    /**
+     * A Compose test tag from a node's extras (`ViewHierarchyExtractor.testTagFromExtras`): the
+     * first of the keys Compose and its wrappers use that has a non-blank value, else the first
+     * extra, in the Bundle's order, whose key contains "testtag" in any case. Null when none.
+     */
+    static String testTag(Map<String, ?> extras) {
+        if (extras == null || extras.isEmpty()) {
+            return null;
+        }
+        for (String key : TEST_TAG_KEYS) {
+            Object v = extras.get(key);
+            if (v != null && !v.toString().trim().isEmpty()) {
+                return v.toString();
+            }
+        }
+        for (Map.Entry<String, ?> e : extras.entrySet()) {
+            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).contains("testtag")) {
+                return e.getValue() == null ? null : nz(e.getValue().toString());
+            }
+        }
+        return null;
     }
 
     static final class Obs {
@@ -745,6 +839,17 @@ public final class SimeeUi {
                 throw new IllegalStateException("no display the windows are on could be read: " + displayOf);
             }
             H structural = new H(true);
+            // A slot a window, and one more for the active window's fallback read when there are
+            // several windows (`reserveFallback`), which holds nodes back from the windows before it.
+            boolean active = false;
+            int readable = 0;
+            for (int i = 0; i < windows.size(); i++) {
+                if (described.containsKey(displayOf.get(i))) {
+                    readable++;
+                    active |= windows.get(i).isActive();
+                }
+            }
+            Budget budget = new Budget(MAX_DEPTH, MAX_NODES, readable + (active && readable > 1 ? 1 : 0));
             for (int i = 0; i < windows.size(); i++) {
                 if (!described.containsKey(displayOf.get(i))) {
                     continue;
@@ -752,6 +857,8 @@ public final class SimeeUi {
                 AccessibilityWindowInfo w = windows.get(i);
                 Win win = new Win();
                 win.id = w.getId();
+                win.deadline = SystemClock.uptimeMillis() + WINDOW_READ_MS;
+                budget.openScope(true);
                 AccessibilityNodeInfo root;
                 try {
                     root = w.getRoot();
@@ -772,8 +879,13 @@ public final class SimeeUi {
                 f.put("title", nz(w.getTitle()));
                 f.put("pip", w.isInPictureInPictureMode());
                 if (root != null) {
-                    win.root = visit(root, win, obs, "0", 0, pkg);
+                    if (budget.enter(0, win.truncation)) {
+                        win.root = visit(root, win, obs, "0", 0, pkg, budget);
+                    }
                     f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
+                }
+                if (!win.truncation.isEmpty()) {
+                    f.put("truncation", new ArrayList<Object>(win.truncation));
                 }
                 win.fields = f;
                 win.json = members(f);
@@ -904,7 +1016,8 @@ public final class SimeeUi {
         return unique;
     }
 
-    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg) {
+    /** Reads `n` (already entered into `budget`) and its subtree, to the limits `truncation` names. */
+    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg, Budget budget) {
         String key = keyOf(n, path, win);
         Node node = new Node(key);
         win.nodes.put(key, node);
@@ -913,20 +1026,33 @@ public final class SimeeUi {
             J.quote(f, key);
             obs.focus = f.append('}').toString();
         }
-        if (depth < MAX_DEPTH) {
-            int count = n.getChildCount();
-            for (int i = 0; i < count; i++) {
-                AccessibilityNodeInfo child;
-                try {
-                    child = n.getChild(i);
-                } catch (RuntimeException e) {
-                    child = null;
-                }
-                if (child == null) {
-                    continue;
-                }
-                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg));
-                recycle(child);
+        int count = n.getChildCount();
+        if (count > MAX_CHILDREN) {
+            win.truncation.add("max_children");
+        }
+        for (int i = 0; i < Math.min(count, MAX_CHILDREN); i++) {
+            if (SystemClock.uptimeMillis() > win.deadline) {
+                // Between nodes: a binder call already waiting isn't interrupted.
+                win.truncation.add("cancelled");
+                break;
+            }
+            AccessibilityNodeInfo child;
+            try {
+                child = n.getChild(i);
+            } catch (RuntimeException e) {
+                child = null;
+            }
+            if (child == null) {
+                continue;
+            }
+            // The node and depth limits end the siblings too: each would be refused the same way.
+            boolean read = budget.enter(depth + 1, win.truncation);
+            if (read) {
+                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg, budget));
+            }
+            recycle(child);
+            if (!read) {
+                break;
             }
         }
         node.fields = fields(n, !node.kids.isEmpty(), windowPkg);
@@ -937,7 +1063,13 @@ public final class SimeeUi {
     /** docs/observe.md "Nodes": `A11yNode`'s fields, with Android's own under `native`. */
     static TreeMap<String, Object> fields(AccessibilityNodeInfo n, boolean hasChildren, String windowPkg) {
         String cls = nz(n.getClassName());
+        int f = flags(n);
+        boolean password = (f & PASSWORD) != 0;
         String text = nz(n.getText());
+        if (password && text != null) {
+            // Masked at the source (CtrlProxy does): whatever the framework hands back for the field, no frame holds it.
+            text = mask(text);
+        }
         String desc = nz(n.getContentDescription());
         String rid = nz(n.getViewIdResourceName());
         String sd = Build.VERSION.SDK_INT >= 30 ? nz(n.getStateDescription()) : null;
@@ -945,7 +1077,6 @@ public final class SimeeUi {
         if (pkg == null) {
             pkg = windowPkg;
         }
-        int f = flags(n);
         String webRole = extra(n, CHROME_ROLE);
         String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren, webRole);
         TreeMap<String, Object> m = obj();
@@ -995,7 +1126,7 @@ public final class SimeeUi {
         }
         nat.put("flags", names);
         nat.put("text", text);
-        nat.put("links", links(n.getText()));
+        nat.put("links", password ? null : links(n.getText()));
         nat.put("web_role", webRole);
         nat.put("url", extra(n, TARGET_URL));
         nat.put("desc", desc);
@@ -1011,6 +1142,10 @@ public final class SimeeUi {
         if (Build.VERSION.SDK_INT >= 33) {
             nat.put("unique_id", nz(n.getUniqueId()));
         }
+        if (Build.VERSION.SDK_INT >= 34) {
+            nat.put("container-title", nz(n.getContainerTitle()));
+        }
+        nat.put("test-tag", testTag(extras(n)));
         AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
         if (range != null) {
             TreeMap<String, Object> r = obj();
@@ -1068,6 +1203,27 @@ public final class SimeeUi {
         try {
             Bundle b = n.getExtras();
             return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The node's extras as text by key, in the Bundle's order; null when there are none or they can't be read. */
+    @SuppressWarnings("deprecation")
+    static Map<String, String> extras(AccessibilityNodeInfo n) {
+        try {
+            Bundle b = n.getExtras();
+            if (b == null || b.isEmpty()) {
+                return null;
+            }
+            Map<String, String> out = new LinkedHashMap<>();
+            for (String key : b.keySet()) {
+                Object v = key == null ? null : b.get(key);
+                if (v != null) {
+                    out.put(key, v.toString());
+                }
+            }
+            return out;
         } catch (RuntimeException e) {
             return null;
         }
@@ -1677,6 +1833,9 @@ public final class SimeeUi {
                 AccessibilityNodeInfo node = queue.poll();
                 seen++;
                 String t = nz(node.getText());
+                if (t != null && node.isPassword()) {
+                    t = mask(t);
+                }
                 if (t == null) {
                     t = nz(node.getContentDescription());
                 }
@@ -1950,7 +2109,7 @@ public final class SimeeUi {
             if (depth >= MAX_DEPTH) {
                 return null;
             }
-            int count = n.getChildCount();
+            int count = Math.min(n.getChildCount(), MAX_CHILDREN);
             for (int i = 0; i < count; i++) {
                 AccessibilityNodeInfo child;
                 try {

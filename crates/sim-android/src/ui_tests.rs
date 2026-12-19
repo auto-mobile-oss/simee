@@ -413,8 +413,12 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 3] =
-    [("SimeeUiHarness", HARNESS), ("SimeeUiAlertHarness", ALERT_HARNESS), ("SimeeUiLinkHarness", LINK_HARNESS)];
+const HARNESSES: [(&str, &str); 4] = [
+    ("SimeeUiHarness", HARNESS),
+    ("SimeeUiAlertHarness", ALERT_HARNESS),
+    ("SimeeUiLinkHarness", LINK_HARNESS),
+    ("SimeeUiBudgetHarness", BUDGET_HARNESS),
+];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
 /// a directory named for a hash of them under the temp directory, so every test process (nextest
@@ -590,6 +594,86 @@ public final class SimeeUiLinkHarness {
         check("android.view.View", true, "paragraph");
         check("android.widget.TextView", false, null);
         check("android.webkit.WebView", true, null);
+    }
+}
+"#;
+
+/// The reader's AutoMobile limits (#4463), its password mask (#4467) and its Compose test tag
+/// (#4466), as the Java server computes them: the same node budget as `sim_a11y::automobile::Budget`
+/// (its tests pin the same numbers), the same `•` per UTF-16 unit, `testTagFromExtras`' order of
+/// keys. Says SKIP when this host has no JDK or SDK.
+#[test]
+fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiBudgetHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            "limits 100 10000 256 1500",
+            "depth 100 ok; 101 max_depth",
+            "scopes 6668 8334 10000",
+            "nodes 6668 then max_nodes",
+            "reasons max_depth,max_nodes",
+            "mask 4 8226 1",
+            "tag login_button",
+            "tag exact",
+            "tag blank skipped",
+            "tag Fallback",
+            "tag null",
+        ],
+        "{text}"
+    );
+}
+
+const BUDGET_HARNESS: &str = r#"
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.TreeSet;
+
+public final class SimeeUiBudgetHarness {
+    static Map<String, String> extras(String... kv) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (int i = 0; i < kv.length; i += 2) {
+            m.put(kv[i], kv[i + 1]);
+        }
+        return m;
+    }
+
+    public static void main(String[] args) {
+        System.out.println("limits " + SimeeUi.MAX_DEPTH + " " + SimeeUi.MAX_NODES + " " + SimeeUi.MAX_CHILDREN + " " + SimeeUi.WINDOW_READ_MS);
+        TreeSet<String> why = new TreeSet<>();
+        SimeeUi.Budget one = new SimeeUi.Budget(100, 10_000, 1);
+        one.openScope(true);
+        System.out.println("depth 100 " + (one.enter(100, why) ? "ok" : "refused") + "; 101 " + (one.enter(101, why) ? "ok" : String.join(",", why)));
+        // Three windows: each one not yet read keeps 10000 / (2 x 3) = 1666 nodes back.
+        SimeeUi.Budget b = new SimeeUi.Budget(100, 10_000, 3);
+        b.openScope(true);
+        int first = b.limit;
+        b.openScope(true);
+        int second = b.limit;
+        b.openScope(true);
+        System.out.println("scopes " + first + " " + second + " " + b.limit);
+        SimeeUi.Budget c = new SimeeUi.Budget(100, 10_000, 3);
+        c.openScope(true);
+        TreeSet<String> r = new TreeSet<>();
+        int n = 0;
+        while (c.enter(0, r)) {
+            n++;
+        }
+        System.out.println("nodes " + n + " then " + String.join(",", r));
+        c.enter(101, r);
+        System.out.println("reasons " + String.join(",", r));
+        String m = SimeeUi.mask("ab\uD83D\uDE00");
+        System.out.println("mask " + m.length() + " " + (int) m.charAt(0) + " " + m.chars().distinct().count());
+        System.out.println("tag " + SimeeUi.testTag(extras("androidx.compose.ui.semantics.testTag", "login_button", "testTag", "other")));
+        System.out.println("tag " + (SimeeUi.testTag(extras("testTag", "exact", "x.TestTag", "later")).equals("exact") ? "exact" : "wrong"));
+        System.out.println("tag " + (SimeeUi.testTag(extras("androidx.compose.ui.semantics.testTag", "  ", "testTag", "t")).equals("t") ? "blank skipped" : "wrong"));
+        System.out.println("tag " + SimeeUi.testTag(extras("a", "b", "my.TESTTAG.key", "Fallback")));
+        System.out.println("tag " + SimeeUi.testTag(extras("a", "b")));
     }
 }
 "#;

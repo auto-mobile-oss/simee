@@ -186,10 +186,53 @@ enum Reply {
     Acted { accepted: bool, offered: Option<bool> },
 }
 
+/// The deepest JSON nesting a frame body or an API answer carrying a tree may have: a tree [`MAX_TREE_DEPTH`] levels down is a node
+/// object and its `children` array per level, with the envelope, a window and a node's `native`
+/// around it. A body nested deeper than this is refused before it is parsed.
+const MAX_JSON_DEPTH: usize = 2 * MAX_TREE_DEPTH + 32;
+
+/// `automobile::MAX_DEPTH`, the deepest level the reader sends a node at.
+const MAX_TREE_DEPTH: usize = super::automobile::MAX_DEPTH;
+
+/// `body` as JSON, past serde_json's nesting limit of 128 (a tree 100 levels down is about 210
+/// deep) but within [`MAX_JSON_DEPTH`], which a scan of the bytes checks first so the parser's
+/// recursion stays bounded for a peer that sends more.
+pub fn parse_json(body: &[u8]) -> Result<Value, String> {
+    let (mut depth, mut deepest, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+    for &b in body {
+        if in_string {
+            match (escaped, b) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if deepest > MAX_JSON_DEPTH {
+        return Err(format!("JSON nested {deepest} levels deep; the limit is {MAX_JSON_DEPTH}"));
+    }
+    let mut de = serde_json::Deserializer::from_slice(body);
+    de.disable_recursion_limit();
+    let value = Value::deserialize(&mut de).map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
 impl Message {
     pub fn parse(body: &[u8]) -> Result<Message, String> {
         let bad = |e: &dyn std::fmt::Display| format!("the simee-ui server sent a frame this client can't read: {e}");
-        let value: Value = serde_json::from_slice(body).map_err(|e| bad(&e))?;
+        let value = parse_json(body).map_err(|e| bad(&e))?;
         if let Some(kind) = value.get("frame").and_then(Value::as_str) {
             let wire = value.get("wire").and_then(Value::as_u64);
             if wire != Some(u64::from(WIRE)) {
@@ -322,6 +365,10 @@ pub struct Window {
     #[serde(default)]
     pub title: Option<String>,
     pub pip: bool,
+    /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
+    /// `max_children`, `cancelled`); empty when it read all of it. Sent, not hashed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub truncation: Vec<String>,
     pub hash: String,
     #[serde(default)]
     pub root: Option<Node>,
@@ -454,7 +501,10 @@ impl ObserveFrame {
         if let Some(package) = package {
             root.native.insert("package".into(), package);
         }
-        let reasons = budget.reasons();
+        // The host's own budget over the reader's tree, and what the reader itself cut.
+        let mut reasons: std::collections::BTreeSet<&str> = budget.reasons().into_iter().collect();
+        reasons.extend(on.iter().flat_map(|w| w.truncation.iter().map(String::as_str)));
+        let reasons: Vec<&str> = reasons.into_iter().collect();
         if !reasons.is_empty() {
             root.native.insert("truncation".into(), json!(reasons));
         }

@@ -1148,7 +1148,8 @@ impl Client {
         self.stream.get_mut().write_all(&request).map_err(|e| e.to_string())?;
         self.line.clear();
         self.stream.read_until(b'\n', &mut self.line).map_err(|e| e.to_string())?;
-        let mut value: Value = serde_json::from_slice(&self.line).map_err(|e| format!("bad response: {e}"))?;
+        // Past serde_json's own nesting limit: an `observe` tree is read to depth 100.
+        let mut value: Value = sim_a11y::wire::parse_json(&self.line).map_err(|e| format!("bad response: {e}"))?;
         if self.line.capacity() > IO_BUFFER {
             self.line = Vec::new();
         }

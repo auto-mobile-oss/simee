@@ -178,7 +178,7 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 
 | AutoMobile field | Android, from the observe node | iOS, from the observe node |
 | --- | --- | --- |
-| `text` | `native.text`; masked as one `•` per character when `native.flags` holds `password` (CtrlProxy masks, `ViewHierarchyExtractor.kt:1656-1658`) | `label` (the runner puts the label in `text` for every element, text fields included: `ElementLocator+Snapshot.swift:508`, 520-521) |
+| `text` | `native.text`, which the reader and the stock path (#4467) already mask as one `•` per UTF-16 unit when `native.flags` holds `password` (CtrlProxy masks, `ViewHierarchyExtractor.kt:1656-1658`) | `label` (the runner puts the label in `text` for every element, text fields included: `ElementLocator+Snapshot.swift:508`, 520-521) |
 | `value` | not set by CtrlProxy | `value` for a text field, kept as read (whitespace too); `""` for an empty one, including one whose value is its placeholder (iOS 27.2 reads an empty field's placeholder out as its value; an unreadable one is null); a secure field's is one `•` per grapheme, null when empty |
 | `content-desc` | `native.desc` | not set (the runner never sets it) |
 | `resource-id` | `native.resource-id` (or `identifier`) | `identifier` |
@@ -198,6 +198,7 @@ To tap a node from an observe frame, use its pixels directly: simee's `tap` take
 | `selected` | `"true"` when true | `"true"` when true |
 | `long-clickable` | `"true"` when `native.flags` holds `long_clickable` | left out |
 | `heading` | `"true"` when `heading` is true | through `role` |
+| `test-tag`, `container-title` | `native.test-tag`, `native.container-title` (#4466) | left out |
 | `pane-title`, `state-description`, `error-message`, `tooltip-text` | `native.pane_title`, `native.state_description`, `native.error`, `native.tooltip` | left out |
 | `unique-id`, `visible-to-user` | `native.unique_id`; `true` when `native.flags` holds `visible_to_user` | left out |
 | `collection-row-index`, `collection-column-index` | `native.collection_item.row`, `.column` | left out |

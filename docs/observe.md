@@ -322,7 +322,15 @@ children of a node (`HierarchySnapshotOptions`' defaults and `MAX_CHILDREN`). Th
 shared across the windows in the order the framework lists them, each window not yet read keeping
 `10000 / (2 x slots)` nodes for itself (`HierarchySnapshotBudget`, with AutoMobile's extra slot for
 the active window's fallback read). A read that stopped short says why in the root's
-`native.truncation` (`max_children`, `max_depth`, `max_nodes`).
+`native.truncation` (`max_children`, `max_depth`, `max_nodes`, and `cancelled` from the reader).
+
+The reader (`SimeeUi.java`) enforces the same limits while it reads (#4463), so what it sends is
+already within them: it stops at depth 100, 10 000 nodes shared by the windows with the same
+reservations (`SimeeUi.Budget` is `sim_a11y::automobile::Budget`'s arithmetic) and 256 children, and
+gives each window 1 500 ms (`WindowReadGuard`'s budget). It checks the clock between nodes, so a
+single binder call that hangs isn't cut short and AutoMobile's quarantine of a timed-out window
+isn't ported. Each window's own `truncation` says which limits cut it, and the tree's
+`native.truncation` is their union with the host's budget's.
 
 Each window root's `native` says its window's `window_kind` (`app`, `keyboard`, `system`, `alert`,
 `status_bar`, `overlay`) and, when the root has none, carries its window's app as `package`, also
@@ -445,6 +453,7 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 | `focused` | boolean | The window has input focus. |
 | `title` | string or null | The window's title, when the platform gives one. |
 | `pip` | boolean | The window is in picture-in-picture. |
+| `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children` or `cancelled` (the window's 1 500 ms read ran out). Sent, not hashed. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
 | `root` | node or null | The window's tree; null when the window has no content to read (one being torn down). |
 
@@ -533,7 +542,9 @@ both. Android's `backend: stock` (`uiautomator dump`) carries no node extras, so
 | `native` field | From |
 | --- | --- |
 | `flags` | the set flag names: `clickable`, `long_clickable`, `focusable`, `focused`, `accessibility_focused`, `scrollable`, `checkable`, `checked`, `selected`, `enabled`, `password`, `editable`, `visible_to_user`, `heading`, `important`, `multi_line`, `content_invalid`, `dismissable`, `context_clickable`, `screen_reader_focusable`, `showing_hint`, `text_entry_key`, `extras` (the node has extras AutoMobile counts: not androidx's `SPANS_` keys, not its compat boolean bitmask at `0`) |
-| `text` | `getText()` |
+| `text` | `getText()`, masked as one `•` per UTF-16 unit when `flags` holds `password` (#4467): the reader never sends the text of a password field, and `links` is left out for it |
+| `test-tag` | a Compose `testTag` (#4466): the extra `androidx.compose.ui.semantics.testTag` (or `TestTag`, `androidx.compose.ui.testTag`, `testTag`, `test-tag`) with a non-blank value, else the first extra whose key contains `testtag` in any case, as AutoMobile reads it (`testTagFromExtras`) |
+| `container-title` | `getContainerTitle()` (API 34+, #4466) |
 | `links` | the links in the text (#2431): one `{start, end, text, url}` per `ClickableSpan` of `getText()`, `start` and `end` in UTF-16 units of `text`, `url` a `URLSpan`'s (left out for another span) |
 | `web_role` | web content's role as Chromium (Chrome and the WebView) names it in the node's extras (`AccessibilityNodeInfo.chromeRole`: `rootWebArea`, `paragraph`, `link`, `staticText`...), #2431 |
 | `url` | a web link's target (`AccessibilityNodeInfo.targetUrl` in the extras), #2431 |
@@ -550,6 +561,16 @@ both. Android's `backend: stock` (`uiautomator dump`) carries no node extras, so
 | `collection` | `{rows, columns, hierarchical, selection_mode}` |
 | `collection_item` | `{row, row_span, column, column_span, heading, selected}` |
 | `input_type`, `live_region`, `max_text_length`, `drawing-order` | the numbers Android gives, when not 0 |
+
+**Password fields (#4467).** `TextView` sets `isPassword` and gives accessibility its *transformed*
+text (AOSP `TextView.onInitializeAccessibilityNodeInfoInternal`, `getTextForAccessibility()` is
+`mTransformed`): bullets, with the last character typed shown for a moment when the user's "show
+passwords" setting is on, so the framework's own text can leak a character and the reader doesn't
+rely on it. The reader and the stock path (`uiautomator dump`'s `password="true"`) replace the text
+of a node with `isPassword()` by one `•` per UTF-16 unit, as AutoMobile's `CtrlProxy` does at the
+source (`ViewHierarchyExtractor.kt:1656-1658`), so no frame, log or recording holds it. This comes
+from the framework's source; what UiAutomation returns for a password field on API 30 to 36
+hasn't been recorded on a device yet (the masking doesn't depend on it).
 
 ### iOS native fields
 
@@ -1325,10 +1346,12 @@ dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app
 2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
 3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
    `accessibility_focused` in `native.flags`. Where it goes is undecided.
-4. The reader stops 56 levels below a window's root and leaves deeper nodes out (a node there is
-   sent without its children): the Rust receiver parses with serde_json's nesting limit of 128,
-   which a tree about 60 levels deep reaches. A deeper WebView or Compose tree is truncated, not
-   refused, until a parser without that limit lands.
+4. The reader reads to AutoMobile's depth of 100 below a window's root (#4463; it stopped at 56
+   while the receiver parsed with serde_json's nesting limit of 128), and the receiver parses
+   frames that deep: `wire::parse_json` lifts the limit after a scan caps nesting at 232 levels, and
+   the API client reads answers with it. A client that parses an `observe` or `a11y_tree` answer
+   with serde_json's default limit, or a JSON parser with a similar one, can't read a tree more than
+   about 60 levels deep.
 5. The reader pushes on a socket and the API layer (`crates/sim-api/src/observe.rs`, #2121) turns
    that into the cursor feed and the [error codes](#errors). A `busy` is told apart by the reader's
    message text, not a code it sends: the client reports the server's start failure as text.

@@ -1267,3 +1267,51 @@ fn a_read_past_automobiles_budget_stops_and_says_why() {
     let whole = frame_of(&[(2, "app", "com.example", true, true, None)]).a11y_tree(0, Some(36));
     assert!(!whole.native.contains_key("truncation"), "a read within the budget says nothing");
 }
+
+/// A chain of `depth` nodes, each the only child of the one above, as a window's root.
+fn chain(depth: usize) -> Value {
+    (0..depth).rev().fold(None::<Value>, |child, i| {
+        Some(json!({"key": format!("d{i}"), "id": "0", "role": "group", "order": i, "bounds": {"x": 0, "y": 0, "width": 10, "height": 10},
+                    "native": {"text": format!("d{i}")}, "children": child.into_iter().collect::<Vec<_>>()}))
+    })
+    .expect("a chain")
+}
+
+/// #4463: the reader sends nodes down to depth 100; the parser behind `Message::parse` takes that
+/// (serde_json's own limit is 128 levels, about 60 nodes), and a body nested past the receiver's
+/// bound is refused whole, not parsed.
+#[test]
+fn a_frame_one_hundred_levels_deep_parses_and_one_far_deeper_is_refused() {
+    let hundred = frame_value(1, vec![window(2, "app", 0, Some(chain(101)))], json!(null));
+    let body = serde_json::to_vec(&hundred).expect("json");
+    let Message::Observe(v) = Message::parse(&body).expect("101 nodes (depth 0 to 100) parse") else { panic!("not an observe frame") };
+    let typed = ObserveFrame::from_value(&v).expect("typed");
+    assert_eq!(typed.a11y_tree(0, Some(36)).count(), 1 + 101, "the application root and every node");
+    let far = frame_value(1, vec![window(2, "app", 0, Some(chain(400)))], json!(null));
+    let err = Message::parse(&serde_json::to_vec(&far).expect("json")).expect_err("past the bound");
+    assert!(err.contains("nested"), "{err}");
+    // A string holding brackets and quotes doesn't count as nesting.
+    let tricky = frame_value(
+        1,
+        vec![window(2, "app", 0, Some(json!({"key": "k", "role": "text", "native": {"text": "[[[[{{{{\\\"]]]]"}, "children": []})))],
+        json!(null),
+    );
+    assert!(Message::parse(&serde_json::to_vec(&tricky).expect("json")).is_ok());
+}
+
+/// #4463: each window says why the reader left part of it out, and the tree's root says it for the
+/// whole read (the reader's reasons with the host's own budget's).
+#[test]
+fn a_windows_truncation_reasons_reach_the_trees_root() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None), (3, "keyboard", "ime", false, false, None)]);
+    assert!(frame.windows.iter().all(|w| w.truncation.is_empty()));
+    assert!(!frame.a11y_tree(0, Some(36)).native.contains_key("truncation"), "a whole read says nothing");
+    frame.windows[0].truncation = vec!["max_children".into(), "cancelled".into()];
+    frame.windows[1].truncation = vec!["cancelled".into()];
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["truncation"], json!(["cancelled", "max_children"]));
+    let value = serde_json::to_value(&frame).expect("json");
+    assert_eq!(value["windows"][0]["truncation"], json!(["max_children", "cancelled"]), "sent with the window");
+    assert!(value["windows"][1].get("truncation").is_some());
+    let clean = serde_json::to_value(frame_of(&[(2, "app", "com.example", true, true, None)])).expect("json");
+    assert!(clean["windows"][0].get("truncation").is_none(), "an untruncated window sends none");
+}
