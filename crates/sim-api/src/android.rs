@@ -1040,17 +1040,36 @@ fn settle_tree(sample: &sim_android::settle::CpuSample) -> crate::settle::Tree {
 /// front fails, naming the process (`sim_android::settle::not_ready`).
 fn settle(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
     reject_ios_ready("settle", p)?;
-    let (rule, timeout) = crate::settle::options(p)?;
+    crate::settle::options(p)?;
     if d.running.is_none() {
         return Err(format!("{} isn't booted", d.info.name));
     }
-    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let adb = d.adb(android)?;
+    // Asked of this guest, not the host: the default CPU threshold is higher where the guest's CPU
+    // is emulated (an emulated CPU runs the same idle work for a larger share of a core), and a
+    // wait that times out names the busiest process it saw (#4389).
+    let (rule, timeout) = crate::settle::options_for(p, adb.software_guest())?;
+    let traced = crate::params::opt_bool(p, "settle_trace")?.unwrap_or(false);
     let mut clock = crate::settle::Host { start: std::time::Instant::now(), every: android.settle_every.unwrap_or(Duration::from_secs(1)) };
-    let sample = || adb.cpu_sample().ok().map(|s| (s.uptime_s, settle_tree(&s)));
+    // The samples of the last window, for naming the busiest process if the wait runs out.
+    let mut recent: std::collections::VecDeque<sim_android::settle::CpuSample> = Default::default();
+    let sample = || {
+        let s = adb.cpu_sample().ok()?;
+        let tree = settle_tree(&s);
+        let t = s.uptime_s;
+        recent.push_back(s);
+        while recent.len() > 2 && recent.front().is_some_and(|f| t - f.uptime_s > rule.window.as_secs_f64()) {
+            recent.pop_front();
+        }
+        Some((t, tree))
+    };
     let settler = crate::settle::settler(rule, false, traced);
     let crate::settle::Settled { at, settler } = crate::settle::wait(settler, timeout, sample, &mut clock, || crate::settle::Gate::Open);
-    let settle_s = crate::settle::round(at.ok_or_else(|| crate::settle::not_settled(&settler, rule, timeout))?);
+    let Some(at) = at else {
+        let busiest = recent.front().zip(recent.back()).and_then(|(a, b)| sim_android::settle::busiest(a, b));
+        return Err(crate::settle::not_settled_busiest(&settler, rule, timeout, busiest));
+    };
+    let settle_s = crate::settle::round(at);
     // Quiet isn't ready while an ANR dialog has the focus: it takes the input (#2323). A focus
     // that can't be read doesn't hold the answer up.
     if let Ok(Some(process)) = adb.not_responding() {
@@ -5407,6 +5426,16 @@ mod tests {
         let r = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 10, "timeout_s": 30})).expect("settled");
         assert!(r["settle_s"].as_f64().is_some_and(|t| t < 30.0), "{r}");
         assert_eq!(r.as_object().expect("object").len(), 7, "no new keys: {r}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4389: a wait that runs out of time names the busiest process it saw, not just a percentage.
+    #[test]
+    fn a_settle_that_times_out_names_the_busiest_process() {
+        let (mut s, root, _adb, _emulator) = quick_settle_session("settlebusy");
+        let e = run(&mut s, "settle", json!({"window_s": 1, "cpu_pct": 0, "timeout_s": 1})).expect_err("never quiet under 0 %");
+        assert!(e.starts_with("device did not settle within 1s"), "{e}");
+        assert!(e.contains("; the busiest process was system_server (pid "), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -433,3 +433,13 @@ fn a_reopen_and_observe_stop_take_turns_in_the_devices_slot() {
     let err = reopen_unless_ended(&CONNS, &dev, &ended, || -> Result<(), String> { panic!("started after the stop") }).expect_err("ended");
     assert!(err.contains("watch ended"), "{err}");
 }
+
+/// #4389: the wait for a hand-off covers the server's restart, so it grows with the device's start
+/// budget; with the default 20 s limit it is the 60 s it was.
+#[test]
+fn the_hand_off_wait_follows_the_start_budget() {
+    assert_eq!(wait_limit(Duration::from_secs(20)), WAIT_LIMIT);
+    assert_eq!(WAIT_LIMIT, Duration::from_secs(60));
+    let software = wait_limit(sim_android::apps::SOFTWARE_UI_START);
+    assert!(software >= sim_android::apps::SOFTWARE_UI_START + Duration::from_secs(40), "{software:?}");
+}
