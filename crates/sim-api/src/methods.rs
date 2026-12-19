@@ -787,11 +787,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A booted device back at its baseline between sessions, in place (#2464).
     (
         "reset",
-        "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
+        "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
          provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
-         `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
+         `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
          adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
@@ -1565,7 +1565,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
-    ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
+    ("apps", "device; iOS: set?; all?", "Installed bundle ids (third-party apps; all adds the system's)"),
     (
         "app_info",
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
@@ -1584,9 +1584,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "appearance",
-        "device, mode(light|dark|auto) | follow_host; iOS: set?",
+        "device, mode?(light|dark|auto) | follow_host?; iOS: set?",
         "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced",
+         puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: \
+         {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -1970,7 +1971,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
-         case, as /sdcard is; HEIC from API 28, AVIF 31",
+         case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: `simctl addmedia` can't pick or create one",
     ),
     (
         "add_files",
@@ -3206,7 +3207,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. \
          iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no \
          duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through \
-         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
+         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it. Both answer {backend_used}",
     ),
     (
         "siri",
@@ -3261,7 +3262,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead",
+        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; \
+         iOS refuses them",
     ),
     (
         "fold",
@@ -6000,6 +6002,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         made["system_image_picked"] =
                             json!(format!("{image} (`system_image` was omitted: the newest installed image that fits)"));
                     }
+                    if device.is_none() && matches!(p.get("lcd"), None | Some(Value::Null)) {
+                        made["device_picked"] = json!(device_picked_note(
+                            made["device_type_id"].as_str().unwrap_or_default(),
+                            made["screen_width"].as_f64(),
+                            made["screen_height"].as_f64(),
+                        ));
+                    }
                     if let Some(tag) = created_by {
                         made["created_by"] = json!(tag);
                     }
@@ -6215,6 +6224,13 @@ fn put_parked(entry: &mut Value, state: Option<(bool, Option<u64>)>) {
     let (parked, since) = state.unwrap_or((false, None));
     entry["parked"] = Value::Bool(parked);
     entry["parked_since"] = since.map_or(Value::Null, |s| Value::String(crate::prefs::Date::from_unix(s as i64, 0).to_iso8601()));
+}
+
+/// What an Android `create` with neither `device` nor `lcd` made, so the default isn't silent
+/// (#4207).
+fn device_picked_note(device_type_id: &str, width: Option<f64>, height: Option<f64>) -> String {
+    let size = width.zip(height).map_or(String::new(), |(w, h)| format!(" {w:.0}x{h:.0}"));
+    format!("{device_type_id}{size} (`device` was omitted: pass `device` for a named hardware profile, or `lcd` for the screen)")
 }
 
 /// `boot_many` past admission: its backend's boot window, with `hook` asked before each device

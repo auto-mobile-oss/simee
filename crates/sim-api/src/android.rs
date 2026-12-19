@@ -1647,7 +1647,12 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "touch" => {
             let (at, phase) = touch_sample(p)?;
-            null(d.touch(at.x, at.y, phase))
+            crate::touch_check(udid, phase)?;
+            let sent = d.touch(at.x, at.y, phase);
+            if sent.is_ok() {
+                crate::touch_sent(udid, phase);
+            }
+            null(sent)
         }
         "button" => crate::backend::run(
             "button",
@@ -2025,7 +2030,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         "select" => {
             crate::backend::refuse_on_bypass("select", p, "on Android")?;
             let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
-            let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(textedit::MAX_SELECT_COUNT)) as u32;
+            let count = textedit::select_count(opt_u64(p, "count"))?;
             null(d.select_text(&android, extent, count))
         }
         "touchpad" => {
@@ -2421,7 +2426,8 @@ mod tests {
         let id = format!("system-images;android-36;google_apis;{abi}");
         let p = json!({"platform": "android", "name": "big", "system_image": id, "lcd": "1080x2400@420", "ram_mb": 4096,
             "heap_mb": 512, "cores": 6, "disk_mb": 8192});
-        call(&mut s, "create", &p).expect("create");
+        let big = call(&mut s, "create", &p).expect("create");
+        assert!(big.get("device_picked").is_none(), "an lcd was given: {big}");
         let config = std::fs::read_to_string(root.join("avd/big.avd/config.ini")).expect("config.ini");
         for line in [
             "hw.lcd.width=1080",
@@ -2440,7 +2446,10 @@ mod tests {
             call(&mut s, "create", &json!({"platform": "android", "name": "bad", "system_image": id, "ram_mb": 1})).expect_err("range");
         assert!(err.contains("ram_mb") && !root.join("avd/bad.avd").exists(), "{err}");
         // Without options the defaults stand.
-        call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        let made = call(&mut s, "create", &json!({"platform": "android", "name": "plain", "system_image": id})).expect("plain");
+        // No `device` and no `lcd`: the answer names the hardware it picked (#4207).
+        let picked = made["device_picked"].as_str().unwrap_or_default();
+        assert!(picked.contains(made["device_type_id"].as_str().unwrap_or("?")) && picked.contains("`device` was omitted"), "{made}");
         let plain = std::fs::read_to_string(root.join("avd/plain.avd/config.ini")).expect("config.ini");
         assert!(
             plain.contains("hw.ramSize=2048") && plain.contains("disk.dataPartition.size=4G") && !plain.contains("vm.heapSize"),
@@ -4939,6 +4948,23 @@ mod tests {
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
         assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `touch` (#4207): an unknown phase lists the valid ones and `select` refuses a count of 0; a
+    /// one-shot process takes an `up` whose `down` ran in another (the CLI's sequence); a `down`
+    /// then `up` still goes through. The refusal of an `up` with no `down` is `touch_check_if`'s.
+    #[test]
+    fn touch_up_needs_a_down_and_select_needs_a_count() {
+        let (mut s, root, _adb, _emulator) = session("touch-checks");
+        crate::pin_holds_on_thread(false);
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up alone: its down ran in another CLI process");
+        let e = run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "wiggle"})).expect_err("phase");
+        assert!(e.contains("`wiggle`") && e.contains("down, move, up"), "{e}");
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "down"})).expect("down");
+        run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up after down");
+        let e = run(&mut s, "select", json!({"extent": "left", "count": 0})).expect_err("count 0");
+        assert!(e.contains("at least 1"), "{e}");
         std::fs::remove_dir_all(root).ok();
     }
 

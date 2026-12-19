@@ -1,0 +1,26 @@
+# The prebuilt, patched QEMU that software mode runs the guest's CPU in (#4397): what
+# `scripts/qemu-build.sh` builds, published as one archive per host and pinned by size and SHA-256.
+# crates/emu-sdk/src/qemu.rs reads this file; a new release edits it and nothing else.
+#
+# The archives are the releases of https://github.com/auto-mobile-oss/qemu (built by its CI from
+# scripts/qemu-build.sh's patches; SIMEE_QEMU_BASE_URL points at a mirror). Cross-checked
+# against the release's SHA256SUMS and each asset's size (`gh release download simee-2026.12.19 -R
+# auto-mobile-oss/qemu`). Without an asset for a host a fetch says so; build with
+# scripts/qemu-build.sh (scripts/qemu-deps.sh checks the host first).
+#
+# Software mode compiles only on x86_64 Linux (apps/emu/build.rs), so only the linux-x86_64 archive
+# is used today; linux-arm64 is pinned for the day arm64 Linux hosts run it, and nothing fetches it
+# now (emu-sdk's `Host` says linux/aarch64, but `emu -provision` fetches QEMU only in a `soft` build).
+# The binaries need glibc 2.35 or newer (checked before use).
+#
+# release: the repository's tag (simee-YYYY.MM.DD); the archives are its release assets.
+# qemu: the upstream QEMU version inside (the one scripts/qemu-build.sh pins).
+# commit: the qemu repository's commit the tag builds.
+# asset: `<host> <file> <size> <sha256>`, one per host (linux-x86_64, linux-arm64), from the
+#   release's SHA256SUMS and each asset's size. File: qemu-<qemu>-<release>-<host>.tar.gz, holding
+#   `bin/qemu-system-x86_64`, `lib/` (RUNPATH $ORIGIN/../lib), `share/qemu/`, COPYING, BUILD-INFO.json.
+release=simee-2026.12.19
+qemu=11.1.3
+commit=da6f57125df6911141088516570121794f45283a
+asset=linux-x86_64 qemu-11.1.3-simee-2026.12.19-linux-x86_64.tar.gz 51944829 79b86f61962f2e25fd4f85dc6386e32d24ed8c3f2ef73fb88f9f1dcf51f8a65e
+asset=linux-arm64 qemu-11.1.3-simee-2026.12.19-linux-arm64.tar.gz 49326779 f33995f1776c31928dba841e5d7d2f014f5fc7b51b879ba43d7d124c74fe17f4

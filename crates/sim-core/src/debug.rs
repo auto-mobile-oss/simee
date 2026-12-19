@@ -42,6 +42,11 @@ pub fn content_size(name: &str) -> Option<i64> {
         .or_else(|| name.parse().ok().filter(|&i: &i64| (0..CONTENT_SIZES.len() as i64).contains(&i)))
 }
 
+/// The refusal for a Dynamic Type size that isn't one: every name, and the indexes (#4208).
+pub fn unknown_content_size(size: &str) -> String {
+    format!("unknown size `{size}` ({}, or 0-{})", CONTENT_SIZES.join(", "), CONTENT_SIZES.len() - 1)
+}
+
 /// Status bar data network names in service order.
 pub const DATA_NETWORKS: &[&str] = &["hide", "wifi", "3g", "4g", "lte", "lte-a", "lte+", "5g", "5g+", "5g-uwb", "5g-uc"];
 /// Wi-Fi / cellular mode names in service order.
@@ -66,6 +71,19 @@ pub fn biometric_notification(face: bool, matched: bool) -> &'static str {
 
 /// The Darwin notification whose state is the biometric enrollment flag.
 pub const BIOMETRIC_ENROLLMENT: &str = "com.apple.BiometricKit.enrollmentChanged";
+
+/// Refuses a biometric `match` or `nomatch` on an iOS device whose enrollment flag (the state of
+/// [`BIOMETRIC_ENROLLMENT`], read as `enrolled`) is clear: the notification reaches nothing
+/// (#4207). An unreadable flag (`None`) is let through.
+pub fn biometric_match_check(enrolled: Option<u64>, face: bool) -> Result<(), String> {
+    if enrolled == Some(0) {
+        let kind = if face { "Face ID" } else { "Touch ID" };
+        return Err(format!(
+            "no {kind} is enrolled on this device, so a match or no-match has nothing to answer: run `biometric {{action: enroll}}` first"
+        ));
+    }
+    Ok(())
+}
 
 /// The Darwin notification UIKit in a simulator turns into a shake motion event (`motionBegan`
 /// and `motionEnded` with `.motionShake` on the first responder, so SwiftUI's shake handlers too),
@@ -171,6 +189,22 @@ fn stderr_tail(stderr: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unknown_content_size_lists_the_valid_ones() {
+        let e = super::unknown_content_size("gigantic");
+        assert!(e.contains("`gigantic`") && e.contains("accessibility-extra-extra-extra-large") && e.contains("0-11"), "{e}");
+        assert_eq!(super::content_size("large").map(|i| super::CONTENT_SIZES[i as usize]), Some("large"));
+    }
+
+    #[test]
+    fn a_biometric_match_needs_an_enrollment() {
+        let e = super::biometric_match_check(Some(0), true).expect_err("nothing enrolled");
+        assert!(e.contains("Face ID") && e.contains("enroll"), "{e}");
+        assert!(super::biometric_match_check(Some(0), false).expect_err("touch").contains("Touch ID"));
+        assert_eq!(super::biometric_match_check(Some(1), true), Ok(()));
+        assert_eq!(super::biometric_match_check(None, true), Ok(()), "an unreadable flag doesn't block");
+    }
+
     use super::*;
 
     #[test]
