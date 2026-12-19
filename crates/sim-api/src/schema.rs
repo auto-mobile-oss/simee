@@ -246,6 +246,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "plan" if method == "plan_run" => Str,
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
+        // plan_run and plan_suite (#4459): the element lookup from before AutoMobile's rules became the default.
+        "exact" if matches!(method, "plan_run" | "plan_suite") => Bool,
         "run" if matches!(method, "plan_run" | "plan_status" | "plan_cancel") => Str,
         // plan_suite and plan_list (#4118): a directory of plans, which to run, and where the report goes.
         "dir" | "filter" | "suite" | "report" if matches!(method, "plan_suite" | "plan_list") => Str,

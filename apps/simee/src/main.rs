@@ -1091,6 +1091,10 @@ enum Cmd {
         /// Capture nothing when a step fails.
         #[arg(long)]
         no_screenshots: bool,
+        /// Look every selector up as plans did before AutoMobile's rules became the default: the first
+        /// node whose own text or id equals it, case-sensitively, with no ranking or clickable-owner tap.
+        #[arg(long)]
+        exact: bool,
         /// Name the run, so `plan-cancel` can stop it from another terminal.
         #[arg(long)]
         run: Option<String>,
@@ -4146,7 +4150,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let p = json!({"dir": dir, "recursive": recursive, "filter": filter});
             writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_list", p)?)?)?
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, run, recursive, filter, fail_fast, report, suite }
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, recursive, filter, fail_fast, report, suite }
             if plan != "-" && std::path::Path::new(&plan).is_dir() =>
         {
             if run.is_some() {
@@ -4162,6 +4166,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if no_screenshots {
                 p["screenshots"] = json!("never");
             }
+            if exact {
+                p["exact"] = json!(true);
+            }
             for (key, v) in [("filter", filter), ("suite", suite)] {
                 if let Some(v) = v {
                     p[key] = json!(v);
@@ -4175,7 +4182,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             plan_suite_exit(&r)?;
         }
-        Cmd::PlanRun { device, plan, params, no_screenshots, run, .. } => {
+        Cmd::PlanRun { device, plan, params, no_screenshots, exact, run, .. } => {
             let mut values = serde_json::Map::new();
             for kv in &params {
                 let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("--param is NAME=VALUE, not `{kv}`"))?;
@@ -4192,6 +4199,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let mut p = json!({"device": device, "plan": plan, "params": values});
             if no_screenshots {
                 p["screenshots"] = json!("never");
+            }
+            if exact {
+                p["exact"] = json!(true);
             }
             if let Some(run) = run {
                 p["run"] = json!(run);

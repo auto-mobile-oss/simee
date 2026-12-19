@@ -1223,12 +1223,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), run?, owner?",
+        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
-         container) is resolved against a fresh `observe`: exact `text`, `textAny`, `id` or `contentDescription`, then the center of the node found, \
-         else the step fails naming the selector. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, \
+         else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step, `caseSensitive: true` \
+         keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; \
+         the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, \
+         `selectionStrategy: unique` fails on more than one, and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
+         else the step fails naming the selector. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
+         selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
+         promotion to a clickable owner; a selector with `container`, `index`, `selectionStrategy` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
@@ -1237,10 +1243,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_suite",
-        "device, dir, params?, screenshots?(on_failure|never), filter?, recursive?, fail_fast?, suite?, report?, owner?",
+        "device, dir, params?, screenshots?(on_failure|never), exact?, filter?, recursive?, fail_fast?, suite?, report?, owner?",
         "Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record \
          and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with \
-         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params` and `screenshots` \
+         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params`, `screenshots` and `exact` \
          go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
          with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, \
          failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, \

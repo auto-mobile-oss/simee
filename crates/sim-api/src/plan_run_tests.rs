@@ -2,8 +2,10 @@
 
 use super::*;
 
-const FRAME: &str = r#"{"displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}], "windows": [
-    {"id": 1, "kind": "app", "root": {"key": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "children": [
+const FRAME: &str = r#"{"wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation", "read_ms": 1,
+    "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}], "windows": [
+    {"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h",
+     "root": {"key": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "children": [
         {"key": "a", "role": "button", "label": "Settings", "bounds": {"x": 100, "y": 200, "width": 200, "height": 100}, "children": []},
         {"key": "b", "role": "list", "identifier": "list", "bounds": {"x": 0, "y": 1000, "width": 600, "height": 900}, "children": []}]}}]}"#;
 
@@ -13,6 +15,8 @@ struct Fake {
     /// Cancel this run when `tap` is called.
     cancel_on_tap: Option<String>,
     fail_tap: bool,
+    /// What `observe` answers, when a test needs another screen than [`FRAME`].
+    frame: Option<String>,
     /// Cancel this run through another process's file on the Nth `observe`.
     file_cancel_on_observe: Option<(String, PathBuf, usize)>,
     observes: usize,
@@ -37,7 +41,7 @@ impl Dispatch for Fake {
                     let me = std::process::id() + 1;
                     cancel_as(&Some(state.clone()), &json!({"run": run}), me).expect("cancel from another process");
                 }
-                Ok(serde_json::from_str(FRAME).expect("frame"))
+                Ok(serde_json::from_str(self.frame.as_deref().unwrap_or(FRAME)).expect("frame"))
             }
             "unused_observe" => Ok(serde_json::from_str(FRAME).expect("frame")),
             "button" | "swipe" | "scroll" | "highlight" | "vehicle" => Ok(json!({})),
@@ -385,6 +389,160 @@ fn plan_run_includes_come_from_the_plans_directory_and_inline_yaml_has_none() {
     assert!(e.contains("give an absolute path"), "{e}");
 }
 
+// ---- Element lookup follows AutoMobile's resolver (#4459, #4456) ------------------------------
+
+/// A settings list: a clickable row holding a title and a summary, a "Save" button scrolled
+/// off the screen above the visible one, and a label that nothing clickable holds.
+const SCREEN: &str = r#"{"wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation", "read_ms": 1,
+    "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}], "windows": [
+    {"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h",
+     "root": {"key": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "native": {"flags": ["visible_to_user"]}, "children": [
+        {"key": "row", "role": "group", "bounds": {"x": 0, "y": 100, "width": 1000, "height": 200}, "native": {"flags": ["clickable", "visible_to_user"]}, "children": [
+            {"key": "title", "role": "text", "label": "Network & internet", "bounds": {"x": 100, "y": 120, "width": 400, "height": 60}, "native": {"text": "Network & internet", "flags": ["visible_to_user"]}, "children": []}]},
+        {"key": "save-away", "role": "button", "label": "Save", "bounds": {"x": 0, "y": 3000, "width": 200, "height": 100}, "native": {"text": "Save", "flags": ["clickable"]}, "children": []},
+        {"key": "save", "role": "button", "label": "Save", "bounds": {"x": 0, "y": 1000, "width": 200, "height": 100}, "native": {"text": "Save", "flags": ["clickable", "visible_to_user"]}, "children": []},
+        {"key": "item12", "role": "text", "label": "Item 12", "bounds": {"x": 0, "y": 1200, "width": 200, "height": 40}, "native": {"text": "Item 12", "flags": ["visible_to_user"]}, "children": []}]}}]}"#;
+
+fn tap_of(yaml: &str, exact: bool) -> (Value, Vec<(String, Value)>) {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let d = dir("plan-lookup");
+    let mut f = Fake { frame: Some(SCREEN.into()), ..Fake::default() };
+    let run = format!("lookup_{}", N.fetch_add(1, Ordering::Relaxed));
+    let req = parse_request(&json!({"plan": yaml, "run": run, "exact": exact})).expect("request");
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    (rec, f.calls)
+}
+
+fn tapped(calls: &[(String, Value)]) -> Option<(i64, i64)> {
+    let t = &calls.iter().find(|(m, _)| m == "tap")?.1;
+    Some((t["x"].as_i64()?, t["y"].as_i64()?))
+}
+
+#[test]
+fn plan_run_a_text_matches_ignoring_case_and_by_contains_and_a_tap_goes_to_the_clickable_row() {
+    // Before #4459 this needed the exact string "Network & internet", and tapped the title's own center.
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: network\n", false);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((500, 200)), "the center of the row, not of the title (300, 150)");
+}
+
+#[test]
+fn plan_run_exact_brings_back_the_exact_case_sensitive_lookup() {
+    let yaml = "name: t\nsteps:\n  - tool: tapOn\n    text: network\n";
+    let (rec, calls) = tap_of(yaml, true);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("no element matches")));
+    assert_eq!(tapped(&calls), None);
+    // And the exact string still finds it.
+    let (rec, _) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", true);
+    assert_eq!(rec["status"], "passed", "{rec}");
+}
+
+#[test]
+fn plan_run_a_steps_exact_text_and_case_sensitive_keys_are_obeyed() {
+    let (rec, _) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: network\n    exactText: true\n", false);
+    assert_eq!(rec["status"], "failed", "no substring fallback: {rec}");
+    let (rec, _) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: NETWORK & INTERNET\n    exactText: true\n", false);
+    assert_eq!(rec["status"], "passed", "exactText still ignores case: {rec}");
+    let (rec, _) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: NETWORK\n    caseSensitive: true\n", false);
+    assert_eq!(rec["status"], "failed", "{rec}");
+}
+
+#[test]
+fn plan_run_match_regex_and_a_selector_mapping_work() {
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    selector:\n      text: '^item \\d+$'\n      match: regex\n", false);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((100, 1220)), "a label nothing clickable holds is tapped where it is");
+}
+
+#[test]
+fn plan_run_skips_a_node_scrolled_off_screen() {
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", false);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((100, 1050)), "the visible Save, not the first in the tree (y 3000)");
+}
+
+#[test]
+fn plan_run_an_unknown_selector_key_fails_the_step_naming_it() {
+    let (rec, _) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    selector:\n      text: Save\n      shade: red\n", false);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("shade")), "{rec}");
+}
+
+#[test]
+fn plan_run_wait_for_and_highlight_use_the_same_lookup() {
+    let d = dir("plan-lookup-wait");
+    let mut f = Fake { frame: Some(SCREEN.into()), ..Fake::default() };
+    let yaml = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: NETWORK\n      timeout: 500\n  - tool: highlight\n    text: network\n";
+    let rec = go(&mut f, d.path(), "wait_lookup", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let h = f.calls.iter().find(|(m, _)| m == "highlight").expect("highlight").1.clone();
+    assert_eq!(
+        h["shapes"][0]["bounds"],
+        json!({"x": 100, "y": 120, "width": 400, "height": 60}),
+        "a highlight circles the title it matched"
+    );
+}
+
+#[test]
+fn plan_run_exact_is_a_bool() {
+    assert!(parse_request(&json!({"plan": TWO, "exact": "yes"})).is_err());
+    assert!(parse_request(&json!({"plan": TWO, "exact": true})).is_ok());
+}
+
+#[test]
+fn plan_run_exact_is_the_old_lookup_not_only_the_old_comparison() {
+    // Where the default taps the visible Save and the row that holds a title, `exact` takes the
+    // first equal node and taps its own center, as before #4459.
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", true);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(
+        rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("no box on the screen")),
+        "the first Save is the one below the screen, and the Android press (#4460) refuses it: {rec}"
+    );
+    assert_eq!(tapped(&calls), None);
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", true);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((300, 150)), "the title's own center, not its clickable row (500, 200)");
+    // The same plans without `exact`.
+    let (_, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", false);
+    assert_eq!(tapped(&calls), Some((100, 1050)));
+    let (_, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", false);
+    assert_eq!(tapped(&calls), Some((500, 200)));
+}
+
+#[test]
+fn plan_run_exact_refuses_what_the_old_lookup_could_not_do() {
+    for (selector, named) in [
+        ("text: Save\n      match: regex", "match: regex"),
+        ("text: Save\n      match: contains", "match: contains"),
+        ("text: Save\n      index: 1", "index"),
+        ("text: Save\n      selectionStrategy: unique", "selectionStrategy"),
+    ] {
+        let yaml = format!("name: t\nsteps:\n  - tool: tapOn\n    selector:\n      {selector}\n");
+        let (rec, calls) = tap_of(&yaml, true);
+        assert_eq!(rec["status"], "failed", "{selector}: {rec}");
+        assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains(named) && e.contains("`exact`")), "{rec}");
+        assert_eq!(tapped(&calls), None);
+        // Without `exact` the same selector is a fine one (a regex of `Save`, the first of two, ...).
+        let (rec, _) = tap_of(&yaml, false);
+        assert!(rec["status"] == "passed" || selector.contains("index"), "{selector}: {rec}");
+    }
+}
+
+#[test]
+fn plan_run_wait_for_answers_an_ambiguous_selector_at_once() {
+    let d = dir("plan-lookup-ambiguous");
+    let mut f = Fake { frame: Some(SCREEN.into()), ..Fake::default() };
+    // Two nodes' text contains `e`; the selector says there must be one.
+    let yaml = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: e\n      match: contains\n      selectionStrategy: unique\n      timeout: 5000\n";
+    let rec = go(&mut f, d.path(), "wait_ambiguous", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let e = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(e.contains("elements match") && !e.contains("5000 ms"), "{e}");
+    assert_eq!(f.calls.iter().filter(|(m, _)| m == "observe").count(), 2, "one look for the wait, one capture of the failure");
+}
+
 /// Gboard over Settings, recorded on an API 36 emulator (720x1280).
 const GBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 
@@ -407,20 +565,20 @@ fn gboard_frame(bounds: Value) -> Value {
     frame
 }
 
-fn field() -> Map<String, Value> {
-    json!({"testTag": "field"}).as_object().cloned().expect("object")
+fn field() -> Query {
+    Query::from_json(json!({"testTag": "field"}).as_object().expect("object")).expect("query")
 }
 
 #[test]
 fn tap_point_on_android_stays_off_the_keyboard() {
     // 600..800 on a keyboard from 674: the center (700) is a key, so the tap is the part above it.
     let frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
-    assert_eq!(find(&frame, &field()), Some((360, 700)), "the old center");
     assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 637))));
     // A node clear of it keeps its center.
     let clear = gboard_frame(json!({"x": 0, "y": 100, "width": 720, "height": 200}));
     assert_eq!(tap_point(&clear, &field()), Ok(Some((360, 200))));
-    assert_eq!(tap_point(&clear, &json!({"testTag": "nothing"}).as_object().cloned().expect("object")), Ok(None));
+    let nothing = Query::from_json(json!({"testTag": "nothing"}).as_object().expect("object")).expect("query");
+    assert_eq!(tap_point(&clear, &nothing), Ok(None));
 }
 
 #[test]
