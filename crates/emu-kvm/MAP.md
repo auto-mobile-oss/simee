@@ -8,3 +8,5 @@ Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get access)
 - `kick.rs` (`Kicks`: signals that force vCPU threads out of `KVM_RUN`, repeated until every thread has stopped)
 - `vcpu.rs` (`Vcpu` and its decoded exits (`Exit`): MMIO and power events remain after the kernel handles WFI, the timer, PSCI and the GIC)
 - `vm.rs` (`Vm`: guest memory slots, IRQ lines, ioeventfds and irqfds, and the in-kernel GIC (v3, or v2 on a GICv2-only host))
+
+<!-- mek trial: main pipeline, do not merge -->

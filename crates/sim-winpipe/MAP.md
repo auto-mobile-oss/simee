@@ -7,3 +7,5 @@ Windows only, the `unsafe` behind the pipe transport: `current_user_sid`, `serve
 - `pipe.rs` (the safe `Stream` and `Listener` over interprocess's named pipes, owner-only, with `Stream::shutdown` on `cancel_io`; `sim-api`'s `transport.rs` and `emu_avd::display_link` use it).
 
 
+
+<!-- mek trial: main pipeline, do not merge -->
