@@ -51,7 +51,8 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
         _ => {
             // iOS's shake has two paths; Android's is the console's alone (#2486).
             crate::backend::refuse_on_bypass("shake", p, "on Android")?;
-            d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| Value::Null)
+            // The same answer as iOS's: the console is Android's one path (#4207).
+            d.shake(&shake_options(p)?, &crate::call_canceled).map(|()| json!({"backend_used": "native"}))
         }
     }
 }
@@ -771,7 +772,7 @@ mod tests {
         let mut f = fixture("shake");
         run(&mut f, "sensor", json!({"name": "acceleration", "values": [0, 9.5, 1]})).expect("rest");
         console(&f);
-        assert_eq!(run(&mut f, "shake", json!({"duration_ms": 200, "intensity": 20})), Ok(Value::Null));
+        assert_eq!(run(&mut f, "shake", json!({"duration_ms": 200, "intensity": 20})), Ok(json!({"backend_used": "native"})));
         assert_eq!(
             console(&f),
             [

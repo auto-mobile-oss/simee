@@ -79,7 +79,7 @@ fn input_and_app_commands_succeed() {
     let pid: i32 = ok(&["launch", &udid, "com.apple.Preferences"]).trim().parse().expect("pid");
     assert!(pid > 0);
     ok(&["terminate", &udid, "com.apple.Preferences"]);
-    assert!(ok(&["apps", &udid]).lines().any(|l| l == "com.apple.Preferences"));
+    assert!(ok(&["apps", &udid, "--all"]).lines().any(|l| l == "com.apple.Preferences"));
     ok(&["location", &udid, "37.33", "-122.03"]);
     ok(&["button", &udid, "home"]);
 }

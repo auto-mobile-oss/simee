@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device; iOS: set?; Android: all?`
+- **Parameters:** `device; iOS: set?; all?`
 
-Installed bundle ids (Android: third-party packages; all adds the system's)
+Installed bundle ids (third-party apps; all adds the system's)

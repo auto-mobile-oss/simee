@@ -12,6 +12,40 @@ pub enum Phase {
     Up,
 }
 
+/// Which devices have a touch held down by a `touch` call (#4207): an `up` with no `down` before
+/// it is refused rather than sent to a device with nothing to lift.
+#[derive(Debug, Default)]
+pub struct TouchTracker(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+impl TouchTracker {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(std::collections::BTreeSet::new()))
+    }
+
+    /// Refuses an `up` on `device` with no `down` before it.
+    pub fn check(&self, device: &str, phase: Phase) -> Result<(), String> {
+        let down = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if phase == Phase::Up && !down.contains(device) {
+            return Err(format!("`up` with no touch down on {device}: send `down` first (phases: down, move, up)"));
+        }
+        Ok(())
+    }
+
+    /// Records a sent sample: `down` holds the touch, `up` releases it.
+    pub fn record(&self, device: &str, phase: Phase) {
+        let mut down = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match phase {
+            Phase::Down => {
+                down.insert(device.to_owned());
+            }
+            Phase::Up => {
+                down.remove(device);
+            }
+            Phase::Move => {}
+        }
+    }
+}
+
 /// The screen edge a touch comes in from: what a system edge gesture needs (iOS: home or the app
 /// switcher from the bottom, Notification Center from the top, Control Center from the top right,
 /// the menu bar from the top of an iPad). A touch that merely starts at the edge pixel is an
@@ -133,6 +167,19 @@ pub fn pace_samples<E>(
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn an_up_needs_a_down_first_on_the_same_device() {
+        let t = TouchTracker::new();
+        let e = t.check("a", Phase::Up).expect_err("no down");
+        assert!(e.contains("send `down` first"), "{e}");
+        t.record("a", Phase::Down);
+        assert!(t.check("b", Phase::Up).is_err(), "another device's down doesn't count");
+        assert!(t.check("a", Phase::Move).is_ok() && t.check("a", Phase::Down).is_ok(), "neighboring phases are unchanged");
+        assert!(t.check("a", Phase::Up).is_ok());
+        t.record("a", Phase::Up);
+        assert!(t.check("a", Phase::Up).is_err(), "the up released it");
+    }
 
     #[test]
     fn tap_is_down_then_up() {

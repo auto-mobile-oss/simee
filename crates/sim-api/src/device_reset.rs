@@ -1,7 +1,7 @@
 //! `reset` (#2464): a device returned to its baseline between sessions, in place, on Android and
 //! iOS. `action: capture` records what the device holds (its apps; on Android also the settings
 //! provider's system, secure and global tables) in `<simee state>/baselines/<platform>/<id>.json`;
-//! `action: apply` (the default) reads it again and carries out `sim_core::device_baseline`'s plan:
+//! `action: apply` (never the default: no `action` reads `status`, #4207) reads it again and carries out `sim_core::device_baseline`'s plan:
 //! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
 //! put back and added ones deleted. The AutoMobile driver and the apps `keep` names are left alone
 //! with their settings rows (#3097; `keep_driver: false` resets the driver too). `status` shows the
@@ -178,7 +178,8 @@ fn plan_json(plan: &Plan) -> Value {
 
 /// Runs `reset`'s `action` on the device `t` reaches, recorded under `dir` as `device`.
 pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &Value) -> Result<Value, String> {
-    let action = str_param(p, "action").unwrap_or("apply");
+    let named = str_param(p, "action");
+    let action = named.unwrap_or("status");
     let keep = keep_param(p)?;
     if (!keep.apps.is_empty() || p.get("keep_driver").is_some_and(|v| !v.is_null())) && action != "apply" && action != "status" {
         return Err("keep and keep_driver apply to `apply` and `status`".into());
@@ -205,10 +206,15 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
         "status" => {
             let b = load(dir, device)?;
             let plan = baseline::plan(&b, &read_state(t)?, &keep);
-            Ok(json!({
+            let mut out = json!({
                 "action": "status", "device": device, "captured_unix": b.captured_unix,
                 "at_baseline": plan.settings_and_apps_match(), "plan": plan_json(&plan), "read_ms": ms(start),
-            }))
+            });
+            if named.is_none() {
+                out["default_action"] = json!(true);
+                out["apply_with"] = json!(format!("simee reset {device} apply"));
+            }
+            Ok(out)
         }
         "forget" => {
             let path = record_path(dir, device)?;
@@ -220,7 +226,7 @@ pub(crate) fn run(t: &dyn Target, platform: &str, device: &str, dir: &Path, p: &
             Ok(json!({"action": "forget", "device": device, "forgot": forgot}))
         }
         "apply" => apply(t, device, &load(dir, device)?, &keep, start),
-        other => Err(format!("unknown action `{other}` (capture, apply, status or forget)")),
+        other => Err(format!("unknown action `{other}` (capture, apply, status or forget; no action reads status)")),
     }
 }
 
@@ -343,6 +349,13 @@ pub(crate) fn ios_user_apps(data: &Path) -> BTreeSet<String> {
     dirs.flatten().filter_map(|e| crate::db::container_id(&e.path())).collect()
 }
 
+/// `apps` without `all` on iOS (#4207): only the user's apps (those `ios_user_apps` found), the
+/// runtime's system apps left out.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn user_apps_only(apps: Vec<String>, user: &BTreeSet<String>) -> Vec<String> {
+    apps.into_iter().filter(|a| user.contains(a)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -412,11 +425,32 @@ mod tests {
         let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(status["at_baseline"], false, "{status}");
         assert!(f.calls.borrow().is_empty(), "status changes nothing");
-        let out = run(&f, "android", "phone", &dir, &json!({"keep": ["com.driver"]})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply", "keep": ["com.driver"]})).expect("apply");
         assert_eq!(out["clean"], true, "{out}");
         assert_eq!(*f.calls.borrow(), ["uninstall com.session", "clear com.base", "put system/font_scale=1.0", "delete global/added"]);
         let again = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(again["at_baseline"], true, "{again}");
+    }
+
+    #[test]
+    fn user_apps_only_drops_system_apps_and_keeps_order() {
+        let user: BTreeSet<String> = ["com.b.app", "com.a.app"].map(String::from).into();
+        let all = ["com.a.app", "com.apple.Maps", "com.b.app"].map(String::from).to_vec();
+        assert_eq!(user_apps_only(all, &user), ["com.a.app", "com.b.app"]);
+        assert!(user_apps_only(vec!["com.apple.Maps".into()], &BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn no_action_reads_status_and_changes_nothing() {
+        let dir = sim_core::scratch::Scratch::short("reset-default");
+        let f = device();
+        run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
+        f.apps.borrow_mut().insert("com.session".into());
+        let out = run(&f, "android", "phone", &dir, &json!({})).expect("default");
+        assert_eq!((&out["action"], &out["at_baseline"]), (&json!("status"), &json!(false)), "{out}");
+        assert_eq!(out["apply_with"], "simee reset phone apply", "{out}");
+        assert!(f.calls.borrow().is_empty(), "the default changes nothing: {:?}", f.calls.borrow());
+        assert!(f.apps.borrow().contains("com.session"));
     }
 
     #[test]
@@ -425,7 +459,7 @@ mod tests {
         let f = device();
         run(&f, "android", "phone", &dir, &json!({"action": "capture"})).expect("capture");
         f.settings.borrow_mut().entry("system".into()).or_default().insert("system_locales".into(), Some("en-US".into()));
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!((&out["clean"], &out["ignored"]), (&json!(true), &json!(["system/system_locales"])), "{out}");
         assert!(f.calls.borrow().iter().all(|c| !c.contains("system_locales")), "{:?}", f.calls.borrow());
     }
@@ -438,7 +472,7 @@ mod tests {
         f.refuse_put = Some("font_scale");
         f.settings.borrow_mut().get_mut("system").expect("system").insert("font_scale".into(), Some("2".into()));
         f.apps.borrow_mut().remove("com.base");
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!(out["clean"], false, "{out}");
         assert_eq!(out["missing"], json!(["com.base"]));
         assert_eq!(out["failed"][0]["target"], "system/font_scale", "{out}");
@@ -506,7 +540,7 @@ mod tests {
         f.apps.borrow_mut().insert(driver.into());
         let service = format!("{driver}/{driver}.CtrlProxy");
         f.settings.borrow_mut().entry("secure".into()).or_default().insert("enabled_accessibility_services".into(), Some(service.clone()));
-        let out = run(&f, "android", "phone", &dir, &json!({})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply"})).expect("apply");
         assert_eq!((&out["clean"], &out["kept"]), (&json!(true), &json!([driver])), "{out}");
         assert_eq!(out["kept_rows"], json!(["secure/enabled_accessibility_services"]), "{out}");
         assert_eq!(*f.calls.borrow(), ["clear com.base", "clear com.driver"]);
@@ -514,7 +548,7 @@ mod tests {
         let status = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(status["at_baseline"], true, "{status}");
         // keep_driver: false resets it like any other app.
-        let out = run(&f, "android", "phone", &dir, &json!({"keep_driver": false})).expect("apply");
+        let out = run(&f, "android", "phone", &dir, &json!({"action": "apply", "keep_driver": false})).expect("apply");
         assert_eq!(out["uninstalled"], json!([driver]), "{out}");
         assert!(f.calls.borrow().iter().any(|c| c == "delete secure/enabled_accessibility_services"), "{:?}", f.calls.borrow());
         let e = run(&f, "android", "phone", &dir, &json!({"keep_driver": "no"})).expect_err("bool");
