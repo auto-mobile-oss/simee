@@ -1721,7 +1721,23 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   (`scripts/ci/mek-check.sh`). When mek posts no finished check within a minute, `ci-ok` runs
   lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
 
-Jobs that compile wait for mek's machines (tinkworks/mek#49).
+The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
+hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
+`actions()` at the merge, and takes the run's conclusion (owner's choice, 2026-12-19): `windows` and
+`windows-openh264` through `ci-dispatch.yml` when a Windows file changes or the `ci:windows` label is on,
+`kvm-arm64-smoke` the same way when `simee-emu-vmm` is reached, and `simee-emu-kvm`'s KVM tests through
+`mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
+Mac) and `ondevice-android` are their own pipelines' trials.
+
+Which mek checks stand for which `ci.yml` job, for its `MEK_JOBS` switch:
+
+- `checks`: `features`, `check` (desktop, website, tear), `pythonTest`, `shellLint`, `textLint`, `shellTest`, `repoRules`.
+- `linux-lint`: `lint` and `docs` with profile `ci`, and `lint` with the codec features.
+- `linux`: the two `test` partitions. `linux-tls-off`: `test` on its five packages.
+- `mac-cross-lint`: `lint` and `docs` for `aarch64-apple-darwin`, and the desktop's `lint`.
+- `windows-cross-lint`: `lint` for `x86_64-pc-windows-msvc`. `wasm`: `check` for `wasm32-unknown-unknown`.
+- `kvm-arm64-smoke`: `lint` for `aarch64-unknown-linux-gnu` and its `actions` check.
+- `windows`, `windows-openh264` and the KVM tests: the `actions` checks.
 
 ## Fly runners
 
