@@ -117,7 +117,8 @@ wfs=$root/.github/workflows
 ci=$(cat "$wfs/ci.yml")
 dispatch=$(cat "$wfs/ci-dispatch.yml")
 # The known list is the ci.yml jobs that test `inputs.jobs` (mac-route and runner-scope always run).
-wf=$(grep -o "',[a-z0-9-]*,'))" "$wfs/ci.yml" | tr -d "',)" | sort -u | tr '\n' ' ')
+# Only the dispatch filter's (`client_payload.jobs), ',<job>,')`), not MEK_JOBS's.
+wf=$(grep -o "client_payload.jobs), ',[a-z0-9-]*,'))" "$wfs/ci.yml" | sed "s/^client_payload.jobs), //" | tr -d "',)" | sort -u | tr '\n' ' ')
 list=$(sed -n 's/^known="\(.*\)"$/\1/p' "$here/dispatch-verdict.sh" | tr ' ' '\n' | sort | tr '\n' ' ')
 check "the known job ids are the jobs ci.yml filters on" "$([ "$wf" = "$list" ] && echo ok || echo "$wf != $list")"
 # A run triggered on ci.yml itself writes the required `ci-ok` on its head: a dispatch calls it from
