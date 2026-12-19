@@ -48,6 +48,11 @@ env:
   # and a longer slow-timeout, so a test that fails once on a loaded runner shows as FLAKY
   # instead of failing the job. `--cargo-profile ci` is the cargo build profile, not this one.
   NEXTEST_PROFILE: ci
+  # The jobs mek (tinkworks/mek) owns on a pull request, comma-separated, or `all`: a scoped job skips its
+  # steps (scripts/ci/job-scope.sh), the others (checks, lint-test, windows, windows-openh264) don't start
+  # (their `if:`, and scripts/ci/ci-plan.sh plans them out), and `ci-ok` takes mek's verdict instead
+  # (tinkworks/mek#161). Empty: none. A push, a merge group and a dispatch still run every job.
+  MEK_JOBS: ${{ vars.MEK_JOBS }}
 
 jobs:
   # `runner-scope` decides for the jobs on a scarce or slow runner (`lint-test` on a Mac, `windows`
@@ -144,7 +149,7 @@ jobs:
   # Markdown's links, offline). Not part of scoping: they take about 2 minutes, so a job every test waited for would have delayed every test by that much (docs/build.md
   # "Folding the small jobs"). `ci-ok` waits for them.
   checks:
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,'))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',checks,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -915,7 +920,7 @@ jobs:
     # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
     # scope: on a pull request only Windows-only files or the `ci:windows` label (#4219).
-    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
     runs-on: windows-latest
     # 60: the desktop's tests alone now take about 29 min here (1747-1752 s on 2026-12-05), and
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
@@ -967,7 +972,7 @@ jobs:
     # After the core (`checks`, `linux-lint`, `linux`) passes, never before: a skipped one counts (a dispatched run
     # names the jobs it wants), a failed or canceled one keeps this from starting. `runner-scope`'s `windows`
     # scope: on a pull request only Windows-only files or the `ci:windows` label (#4219).
-    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) }}
+    if: ${{ !cancelled() && needs.runner-scope.outputs.windows == 'true' && contains(fromJSON('["success","skipped"]'), needs.checks.result) && contains(fromJSON('["success","skipped"]'), needs.linux-lint.result) && contains(fromJSON('["success","skipped"]'), needs.linux.result) && (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',windows-openh264,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',windows-openh264,') || contains(format(',{0},', vars.MEK_JOBS), ',all,'))) }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1234,7 +1239,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true')
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',lint-test,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     # Two halves on two Macs at once (each step took its turn on one before, about 4.5 minutes):
     # `crates` is the macOS crates' tests, the WHEP browser tests and the native lints; `apps` is
@@ -1661,6 +1666,26 @@ jobs:
           printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request, so mek's verdict, the `mek`
+      # check (every job of mek/pull-request.js), stands for them. mek answers in about 4 minutes; this waits
+      # up to 15. No verdict in that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.
+      - id: mek-verdict
+        if: github.event_name == 'pull_request' && env.MEK_JOBS != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MEK_WAIT: 900
+        run: |
+          rc=0
+          bash scripts/ci/mek-check.sh mek || rc=$?
+          case $rc in 0) result=pass ;; 3) result=none ;; *) result=fail ;; esac
+          echo "result=$result" >>"$GITHUB_OUTPUT"
+      - if: always() && (steps.mek-verdict.outputs.result == 'fail' || steps.mek-verdict.outputs.result == 'none')
+        env:
+          RESULT: ${{ steps.mek-verdict.outputs.result }}
+        run: |
+          echo "::error::mek owns $MEK_JOBS on pull requests, and its verdict is $RESULT: see the mek check, or empty the MEK_JOBS variable to run them here"
+          exit 1
       # mek's lockRules check failed: red, after the verdict has written its summary.
       - if: always() && steps.mek-lock-rules.outputs.result == 'fail'
         run: |

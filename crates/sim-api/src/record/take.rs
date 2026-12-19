@@ -231,6 +231,11 @@ impl Take {
         *self.lease_until.lock().unwrap_or_else(|p| p.into_inner()) = at;
     }
 
+    /// When the take began, on the host's monotonic clock: what orders takes of one device.
+    pub fn started_ns(&self) -> u64 {
+        self.origin_mono_ns
+    }
+
     /// The token `record_start` answers with, once.
     pub fn lease_token(&self) -> &str {
         &self.token

@@ -1009,6 +1009,10 @@ enum Cmd {
         /// Clear the app's data after the install or skip (Android: `pm clear`); prints the result as JSON.
         #[arg(long)]
         reset_data: bool,
+        /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
+        /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
+        #[arg(long)]
+        backend: Option<String>,
     },
     /// Uninstall an app.
     Uninstall { device: String, bundle_id: String },
@@ -4070,15 +4074,15 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
-        Cmd::Install { device, path, if_changed: false, reset_data: false } => {
+        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None } => {
             let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
             match r["bundle_id"].as_str() {
                 Some(id) => writeln!(out, "installed {id} on {device}")?,
                 None => writeln!(out, "installed {path} on {device}")?,
             }
         }
-        Cmd::Install { device, path, if_changed, reset_data } => {
-            let p = json!({"device": device, "path": absolute(&path), "if_changed": if_changed, "reset_data": reset_data});
+        Cmd::Install { device, path, if_changed, reset_data, backend } => {
+            let p = install_params(&device, &absolute(&path), if_changed, reset_data, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
         Cmd::Uninstall { device, bundle_id } => {
@@ -5988,6 +5992,15 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
     params
 }
 
+/// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
+fn install_params(device: &str, path: &str, if_changed: bool, reset_data: bool, backend: Option<&str>) -> Value {
+    let mut p = json!({"device": device, "path": path, "if_changed": if_changed, "reset_data": reset_data});
+    if let Some(b) = backend {
+        p["backend"] = json!(b);
+    }
+    p
+}
+
 /// `connectivity`'s parameters: each toggle given, in `sim_core::connectivity::ALL`'s order, and the backend.
 fn connectivity_params(device: &str, toggles: [Option<bool>; 6], backend: Option<&str>) -> Value {
     let mut params = json!({"device": device});
@@ -6777,6 +6790,26 @@ mod tests {
             json!({"device": "Pixel", "android_keycode": "C", "modifiers": ["CTRL"], "hold_ms": 200, "backend": "stock"})
         );
         assert_eq!(params(&["key", "Pixel", "META+A"]), json!({"device": "Pixel", "android_keycode": "META+A"}));
+    }
+
+    /// #4387: `simee install --backend` picks the path and prints the answer, which names it.
+    #[test]
+    fn install_sends_the_backend_given() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let params = |args: &[&str]| match parse(args) {
+            Ok(Cmd::Install { device, path, if_changed, reset_data, backend }) => {
+                install_params(&device, &path, if_changed, reset_data, backend.as_deref())
+            }
+            _ => panic!("{args:?} didn't parse"),
+        };
+        assert_eq!(
+            params(&["install", "Pixel", "/a.apk", "--backend", "stock"]),
+            json!({"device": "Pixel", "path": "/a.apk", "if_changed": false, "reset_data": false, "backend": "stock"})
+        );
+        assert_eq!(
+            params(&["install", "Pixel", "/a.apk", "--if-changed"]),
+            json!({"device": "Pixel", "path": "/a.apk", "if_changed": true, "reset_data": false})
+        );
     }
 
     /// #2445: `simee connectivity` sends only the toggles given.

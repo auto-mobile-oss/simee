@@ -88,6 +88,16 @@ needs=$(sed -n '/^  ci-ok:/,$p' "$ci" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' 
 rows=$(jq -r '.checks | keys[]' <<<"$(plan pull_request "" "$none")" | sort | tr '\n' ' ')
 check "the plan names the jobs ci-ok needs" "$([[ $needs == "$rows" ]] && echo ok || echo "$needs != $rows")"
 
+# mek's jobs (MEK_JOBS): on a pull request the unscoped ones are planned out; a scoped one stays planned (it
+# starts and skips its steps); a push plans them as before.
+p=$(MEK_JOBS=checks,linux-lint plan pull_request "" "$mac")
+expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
+expect "a scoped job mek owns stays planned" "$p" linux-lint true
+expect "a job MEK_JOBS doesn't name stays" "$(MEK_JOBS=checks plan pull_request "" "$mac")" lint-test true
+expect "MEK_JOBS=all plans out lint-test" "$(MEK_JOBS=all plan pull_request "" "$mac")" lint-test false
+expect "MEK_JOBS=all plans out windows" "$(MEK_JOBS=all plan pull_request "" "$mac")" windows false
+expect "a push ignores MEK_JOBS" "$(MEK_JOBS=all plan push "" "$mac")" checks true
+
 # 3. ci.yml's own conditions.
 block() { sed -n "/^  $1:\$/,/^  [a-z0-9-]*:\$/p" "$ci"; }
 # has JOB FIXED-STRING: a job's block holds it (a variable, so `grep -q` closing early can't fail the pipe).
@@ -101,6 +111,9 @@ has() {
   b=$(block "$1")
   grep -qF -- "$2" <<<"$b"
 }
+for j in checks lint-test windows windows-openh264; do
+  check "$j's if: lets mek own it on a pull request" "$(has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',$j,')" && has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',all,')" && echo ok || echo missing)"
+done
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
 for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
   # shellcheck disable=SC2059

@@ -11,7 +11,9 @@
 //! the host's ffmpeg to fragmented MP4 (`-c copy`, no re-encode), whose samples are cut into
 //! segments by the same [`Segmenter`] the native path uses. What differs from the native path:
 //! frame times are the encoder's own (`screenrecord` stamps each frame as the device composed it),
-//! and there is no lease, no shared encoder and no logs, network, perf or audio track. Like a
+//! and there is no shared encoder and no network, perf or audio track. A stock take has the lease a native one has
+//! (`lease_s`, renewed by `record_status {id, lease_token}`, the server's exit ending it) and the logs
+//! track (`logs/<source>.jsonl`, read as a native take's). Like a
 //! native take it is the device's (#4189): `record_mark` and `record_status` find it by id or by
 //! device, and the events track keeps the calls on the device and the markers.
 
@@ -23,12 +25,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sim_core::clock::{ClockMap, GuestClock, Snapshot};
 use sim_encode::stream::AccessUnit;
 use sim_recording::fmp4_read;
 use sim_recording::recording::events::Event;
 use sim_recording::recording::track::{DiskSink, TrackSink, append_row};
 use sim_recording::recording::{Clock as RecordingClock, Device, EventsTrack, Origin, OriginKind, State, Transcode, Video, VideoState};
 
+use super::logs::{self, LogSource, Tap};
 use super::segments::Segmenter;
 use super::{CLOCK_SOURCE, Options, Recorders, take};
 use crate::stream::Target;
@@ -268,6 +272,39 @@ impl Chain {
     }
 }
 
+/// How long a `record_stop` on a take another stop is finishing waits for it: a pull, then a remux.
+const STOP_WAIT: Duration = Duration::from_secs(600);
+/// How long the server's exit waits for stops that are running.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+
+/// A stop in progress, which a second `record_stop` of the same take waits on.
+#[derive(Default)]
+pub(super) struct Stopping {
+    done: Mutex<Option<Result<Value, String>>>,
+    ended: std::sync::Condvar,
+}
+
+impl Stopping {
+    fn finish(&self, result: Result<Value, String>) {
+        *self.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
+        self.ended.notify_all();
+    }
+
+    fn wait(&self, bound: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + bound;
+        let mut done = self.done.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(result) = done.as_ref() {
+                return result.clone();
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err("the recording is still being stopped: ask again with `record_status`".into());
+            };
+            done = self.ended.wait_timeout(done, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+}
+
 /// A recording of this process made by the stock path.
 pub(super) struct StockTake {
     pub id: String,
@@ -277,6 +314,7 @@ pub(super) struct StockTake {
     /// The recording clock's zero on the host's monotonic clock, and that clock.
     origin_mono_ns: u64,
     mono: fn() -> u64,
+    wall: fn() -> u64,
     /// `events.jsonl`: the calls on the device and the markers (#4189).
     events: Mutex<DiskSink>,
     /// Set under the events lock when the take is finished: a line fed after it is dropped.
@@ -287,15 +325,123 @@ pub(super) struct StockTake {
     /// The live lock of the recording's directory, held until it is finished.
     live: Mutex<Option<fs::File>>,
     keep: bool,
+    /// How long it lives without a `record_status` carrying its token (`None`: no lease).
+    lease: Option<Duration>,
+    lease_until: Mutex<Option<Instant>>,
+    token: String,
+    /// What the take says of itself beyond the manifest's: `lease_lapsed`, a log source that failed.
+    warnings: Mutex<Vec<String>>,
+    /// Set when the lease reaper hands the take to a thread that stops it: once only.
+    lapsing: AtomicBool,
+    /// The log tap's sources, each with its `logs/<source>.jsonl`.
+    logs: Mutex<Vec<(Tap, DiskSink)>>,
+    /// What maps the log lines' own stamps onto the recording clock.
+    clock: Mutex<ClockMap>,
+    guest: Mutex<GuestClock>,
     preset: Preset,
     max_size_requested: u32,
     fps: u32,
 }
 
 impl StockTake {
-    /// This take's chain, moved to what `now` says.
+    /// This take's chain, moved to what `now` says, and its logs written.
     fn tick(&self, now: Instant) {
-        self.chain.lock().unwrap_or_else(|p| p.into_inner()).tick(now.saturating_duration_since(self.epoch));
+        // A stop holds the chain while it finalizes and pulls: a tick doesn't wait behind it.
+        match self.chain.try_lock() {
+            Ok(mut chain) => chain.tick(now.saturating_duration_since(self.epoch)),
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().tick(now.saturating_duration_since(self.epoch)),
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        self.drain_logs();
+        let t = i64::try_from(self.now_ns()).unwrap_or(i64::MAX);
+        for (_, sink) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            sink.tick(t);
+        }
+    }
+
+    fn warn(&self, w: String) {
+        let mut warnings = self.warnings.lock().unwrap_or_else(|p| p.into_inner());
+        if !warnings.contains(&w) {
+            warnings.push(w);
+        }
+    }
+
+    pub fn lease_until(&self) -> Option<Instant> {
+        *self.lease_until.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Renews the lease from `now`; a take with none is unchanged.
+    fn renew(&self, now: Instant) {
+        if let Some(lease) = self.lease {
+            *self.lease_until.lock().unwrap_or_else(|p| p.into_inner()) = Some(now + lease);
+        }
+    }
+
+    /// When the take began, on the host's monotonic clock: what orders takes of one device.
+    pub fn started_ns(&self) -> u64 {
+        self.origin_mono_ns
+    }
+
+    /// Whether the lease reaper has handed it to its stop.
+    pub fn is_lapsing(&self) -> bool {
+        self.lapsing.load(Ordering::SeqCst)
+    }
+
+    pub fn token_matches(&self, token: &str) -> bool {
+        self.token == token
+    }
+
+    /// Starts reading the device's log sources; what can't be read is a warning.
+    fn start_logs(&self, sources: Vec<LogSource>) -> Vec<sim_recording::recording::LogTrack> {
+        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        let mut tracks = Vec::new();
+        for source in sources {
+            let file = logs::file(&source.name);
+            let opened = DiskSink::open(&self.dir.join(&file)).map_err(|e| format!("{file}: {e}"));
+            match opened.and_then(|sink| Tap::start(source, self.mono).map(|tap| (tap, sink))) {
+                Ok((tap, sink)) => {
+                    tracks.push(tap.track(0));
+                    taps.push((tap, sink));
+                }
+                Err(e) => self.warn(format!("error: logs: {e}")),
+            }
+        }
+        tracks
+    }
+
+    /// Writes the log lines staged since the last drain, and the warnings they raised.
+    fn drain_logs(&self) {
+        let map = self.clock.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let guest = *self.guest.lock().unwrap_or_else(|p| p.into_inner());
+        let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+        for (tap, sink) in taps.iter_mut() {
+            for w in tap.drain(sink, self.origin_mono_ns, &map, &guest).warnings {
+                self.warn(w);
+            }
+            if let Some(e) = sink.error() {
+                self.warn(format!("error: {}: {e}", logs::file(&tap.name)));
+            }
+        }
+    }
+
+    /// Ends the log sources and writes their last lines: the tracks with their counts, and the clock's snapshots.
+    fn close_logs(&self) -> (Vec<sim_recording::recording::LogTrack>, Vec<Snapshot>) {
+        for (tap, _) in self.logs.lock().unwrap_or_else(|p| p.into_inner()).iter_mut() {
+            tap.stop(logs::STOP_WAIT);
+        }
+        self.drain_logs();
+        let tracks = {
+            let mut taps = self.logs.lock().unwrap_or_else(|p| p.into_inner());
+            taps.iter_mut()
+                .map(|(tap, sink)| {
+                    sink.flush();
+                    tap.track(sink.lines())
+                })
+                .collect()
+        };
+        let mut map = self.clock.lock().unwrap_or_else(|p| p.into_inner());
+        map.add_snapshot(Snapshot { mono_ns: (self.mono)(), unix_ns: (self.wall)() });
+        (tracks, map.snapshots.clone())
     }
 
     fn events(&self) -> std::sync::MutexGuard<'_, DiskSink> {
@@ -377,8 +523,8 @@ impl StockTake {
             "video": {"state": "stock", "width": size.map(|s| s.0), "height": size.map(|s| s.1), "fps_max": self.fps},
             "span": {"t0_ns": 0, "t1_ns": self.now_ns()},
             "markers": markers,
-            "lease_s": null,
-            "warnings": [],
+            "lease_s": self.lease.map(|l| l.as_secs()),
+            "warnings": self.warnings.lock().unwrap_or_else(|p| p.into_inner()).clone(),
         });
         if let Some(e) = failed {
             v["error"] = json!(e);
@@ -457,24 +603,56 @@ impl Recorders {
             dir: dir.clone(),
             origin_mono_ns: origin_mono,
             mono: self.mono,
+            wall: self.wall,
             events: Mutex::new(events),
             finished: AtomicBool::new(false),
             epoch,
             chain: Mutex::new(chain),
             live: Mutex::new(Some(live)),
             keep,
+            lease: options.lease,
+            lease_until: Mutex::new(options.lease.map(|l| epoch + l)),
+            token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
+            warnings: Mutex::default(),
+            lapsing: AtomicBool::new(false),
+            logs: Mutex::default(),
+            clock: Mutex::new(ClockMap { snapshots: recording.manifest.clock.snapshots.clone() }),
+            guest: Mutex::default(),
             preset: options.preset,
             max_size_requested: options.max_size.unwrap_or(0),
             fps: options.fps,
         });
+        if options.logs {
+            // The pair comes first, so the first lines drained map through it.
+            match self.guest_pair_for(&target.udid, target.platform) {
+                Ok(Some(pair)) => {
+                    let guest = {
+                        let mut g = take.guest.lock().unwrap_or_else(|p| p.into_inner());
+                        g.monotonic_pair = Some(pair);
+                        *g
+                    };
+                    let _ = self.store.update(&target.udid, &id, |m| m.clock.guest = Some(guest));
+                }
+                Ok(None) => {}
+                Err(e) => take.warn(format!("error: guest clock: {e}")),
+            }
+            match self.log_sources_for(&target.udid, target.platform) {
+                Ok(sources) => {
+                    let tracks = take.start_logs(sources);
+                    let _ = self.store.update(&target.udid, &id, |m| m.tracks.logs.extend(tracks));
+                }
+                Err(e) => take.warn(format!("error: logs: {e}")),
+            }
+        }
+        let token = take.token.clone();
         self.stock().insert(id.clone(), take);
         let mut started = json!({
             "id": id,
-            "lease_token": null,
+            "lease_token": token,
             "state": "recording",
             "shared_encoder": false,
             "device": target.udid,
-            "lease_s": null,
+            "lease_s": options.lease.map(|l| l.as_secs()),
             "max_size": size.map(|(w, h)| w.max(h)),
             "segment_s": LIMIT_S,
             "dir": dir,
@@ -488,18 +666,49 @@ impl Recorders {
         Ok(started)
     }
 
-    /// Moves every stock take's chain to the clock's now: the reaper's second tick.
+    /// Moves every stock take's chain to the clock's now: the reaper's second tick. A take whose
+    /// lease lapsed is ended, marked with why, on a thread of its own: its stop (the finalize, the
+    /// pull, the remux) can take minutes, and the other takes' restarts and the caller don't wait.
     pub(super) fn tick_stock(&self) {
         let now = self.clock.now();
         let takes: Vec<Arc<StockTake>> = self.stock().values().cloned().collect();
         for take in takes {
+            // A take handed to its stop is the stop's: ticking it could pull a file under it.
+            if take.lapsing.load(Ordering::SeqCst) {
+                continue;
+            }
             take.tick(now);
+            if take.lease_until().is_some_and(|at| at <= now) && !take.lapsing.swap(true, Ordering::SeqCst) {
+                if let Some(lease) = take.lease {
+                    take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
+                }
+                let me = self.me.clone();
+                let id = take.id.clone();
+                let spawned = std::thread::Builder::new().name("simee-record-stock-lapse".into()).spawn(move || {
+                    if let Some(rec) = me.upgrade() {
+                        let _ = rec.stop_stock(&id);
+                    }
+                });
+                if spawned.is_err() {
+                    take.lapsing.store(false, Ordering::SeqCst);
+                }
+            }
         }
+    }
+
+    /// `record_status {id, lease_token}` of a stock take: a matching token renews its lease.
+    pub(super) fn renew_stock(&self, take: &StockTake, token: &str) -> Result<(), String> {
+        if !take.token_matches(token) {
+            return Err(format!("the lease_token doesn't match recording `{}`: only the one that started it renews its lease", take.id));
+        }
+        take.renew(self.clock.now());
+        Ok(())
     }
 
     /// Whether `id` is a stock take of this process still running.
     pub(super) fn is_stock_take(&self, id: &str) -> bool {
-        self.stock().contains_key(id)
+        // In this order: a take moves from the map to `stopping` under `stopping`'s lock.
+        self.stock().contains_key(id) || self.stopping().contains_key(id)
     }
 
     /// The stock take `id` of this process.
@@ -534,9 +743,30 @@ impl Recorders {
 
     /// `record_stop`'s stock path: SIGINT, the pull, and the files made into the recording.
     pub(super) fn stop_stock(&self, id: &str) -> Result<Value, String> {
-        let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
+        let (take, ending) = {
+            let mut stopping = self.stopping();
+            // Another stop (the lease's, or a call's) is finishing it: its answer is this one's.
+            if let Some(other) = stopping.get(id).cloned() {
+                drop(stopping);
+                return other.wait(STOP_WAIT);
+            }
+            let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
+            let ending = Arc::new(Stopping::default());
+            stopping.insert(id.to_owned(), ending.clone());
+            (take, ending)
+        };
+        let result = self.stop_taken(&take);
+        // The manifest is written: a reader that finds the id gone finds the recording finished.
+        ending.finish(result.clone());
+        self.stopping().remove(id);
+        result
+    }
+
+    /// The stop of a take already out of the map.
+    fn stop_taken(&self, take: &StockTake) -> Result<Value, String> {
+        let id = take.id.as_str();
         let (files, failed) = take.chain.lock().unwrap_or_else(|p| p.into_inner()).finish();
-        let finished = self.finish_stock(&take, &files, failed);
+        let finished = self.finish_stock(take, &files, failed);
         // Dropped last: a reader that finds the manifest finished never finds it held.
         drop(take.live.lock().unwrap_or_else(|p| p.into_inner()).take());
         self.release_if_idle(&take.device);
@@ -556,11 +786,29 @@ impl Recorders {
     fn finish_stock(&self, take: &StockTake, files: &[PathBuf], failed: Option<String>) -> Result<(), String> {
         let (id, device) = (&take.id, &take.device);
         let count = take.close_events();
+        let (log_tracks, snapshots) = take.close_logs();
+        let notes = take.warnings.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // What the take itself found, beside the events and logs: in the manifest however it ended.
+        let common = |m: &mut sim_recording::recording::Manifest| {
+            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            for track in &log_tracks {
+                m.tracks.logs.retain(|l| l.source != track.source);
+                m.tracks.logs.push(track.clone());
+            }
+            if !log_tracks.is_empty() {
+                m.clock.snapshots = snapshots.clone();
+            }
+            for w in &notes {
+                if !m.warnings.contains(w) {
+                    m.warnings.push(w.clone());
+                }
+            }
+        };
         let warn = |why: &str| {
             let _ = self.store.update(device, id, |m| {
                 m.state = State::Partial;
                 m.warnings.push(format!("error: {why}"));
-                m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+                common(m);
             });
         };
         let written = self.find_stock_ffmpeg().and_then(|ffmpeg| write_video(&ffmpeg, files, &take.dir));
@@ -595,7 +843,7 @@ impl Recorders {
             };
             video.extra.insert(MARK.into(), json!("stock"));
             m.video = Some(video);
-            m.tracks.events = Some(EventsTrack { file: "events.jsonl".into(), count });
+            common(m);
             m.keep = take.keep;
             if let Some(why) = &failed {
                 m.warnings.push(format!("error: the chain ended early: {why}"));
@@ -610,17 +858,16 @@ impl Recorders {
         self.read(id).ok().and_then(|(_, m)| m.video).is_some_and(|v| v.extra.get(MARK).and_then(Value::as_str) == Some("stock"))
     }
 
-    pub(super) fn stock_ids_on(&self, device: &str) -> Vec<String> {
-        let mut ids: Vec<String> = self.stock().values().filter(|t| t.device == device).map(|t| t.id.clone()).collect();
-        ids.sort();
-        ids
-    }
-
     /// Ends every stock take of this process, finishing its files: for the server's exit.
     pub(super) fn stop_all_stock(&self) {
         let ids: Vec<String> = self.stock().keys().cloned().collect();
         for id in ids {
             let _ = self.stop_stock(&id);
+        }
+        // A lapse stop already running finishes its recording; leaving now would leave it crashed.
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        while !self.stopping().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }

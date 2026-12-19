@@ -284,7 +284,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
 | `launch` (Android, with `activity`, `extras`, `flags`, `user`, `wait_foreground` or `backend`) | simee's guest agent: `startActivityAndWait` (API 30+); the stop and the pid over adb; an agent that never starts makes auto run stock | `adb shell am start -W` | n/a | n/a |
 | `app_links` | simee's guest agent: `DomainVerificationManager` for get and set to verified (API 31+); the rest falls back to stock | `adb shell pm get-app-links\|set-app-links\|set-app-links-user-selection\|verify-app-links\|reset-app-links` | n/a | n/a |
-| `install` (Android) | files pushed over simee's own adb client, `pm install -r` with the flags (one file) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
+| `install` (Android) | the APK streamed over simee's own adb client into `cmd package install -S` with the flags, as `adb install` does (one file; Android 6 and older: pushed, then `pm install -r`) or one `pm install-create`/`install-write`/`install-commit` session (splits) (simee's emu) | `adb install -r`, `install-multiple`, `shell pm install-existing` (the adb binary) | n/a | n/a |
 
 On Android, `tap`, `swipe` and `button` answer `{"backend_used": ...}` (an object, with `fallback_reason` after a fallback) where they answered `null` before; iOS still answers `null`. The paths differ in two small ways: native holds a tap (10 ms) and a button (10 ms by default) down for that long, while stock `input tap` and `input keyevent` press at once unless `hold_ms` is given; stock `swipe` refuses `settle`. A TV (`hw.screen=no-touch`) refuses `tap` and `swipe` on both paths.
 
@@ -2648,8 +2648,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
   transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
-  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` is
-  an error that names the device's takes.
+  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` and
+  `record_mark {device}` act on the device's newest running take (older ones by `id`).
 - **Transcode (#1048).** When a take ends, a worker thread of that process turns `video/` into
   `video.webm` (VP9) with the host's ffmpeg (`SIMEE_FFMPEG`, else `PATH`), at low priority (`nice -n
   19`, plus `taskpolicy -b` on macOS and `ionice -c3` on Linux when present), one job at a time per
