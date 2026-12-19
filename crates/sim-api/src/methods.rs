@@ -7305,6 +7305,12 @@ pub(crate) mod tests {
         use base64::Engine;
         use sim_android::testing::{fake_emulator, wait_for};
         use sim_core::form_factor::FormFactor;
+        // This test's own AVD name. The park records are the process's, keyed by AVD name, and the
+        // schema sweep parks every device it probes, one of them named `fold`: while its record
+        // stood, a call here that reached `ensure_unparked` found `fold` parked (the fake advertises
+        // this process's pid) and sent `clock status` to the emulator, even when it was refused
+        // (#4405). Tests that run side by side name their devices apart (as the journal's do).
+        const FOLD: &str = "fold-live";
         // Under /tmp, not $TMPDIR: the fake display socket's path must fit a unix socket address
         // (104 bytes on macOS).
         let root = sim_core::scratch::Scratch::short("sa-live");
@@ -7315,29 +7321,29 @@ pub(crate) mod tests {
         let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
-        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
-        let fake = fake_emulator(&android, "fold");
+        android.create(FOLD, "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
+        let fake = fake_emulator(&android, FOLD);
         let mut s = Session::with_android(android);
         let ok = |s: &mut Session, method: &str, params: Value| call(s, method, &params).unwrap_or_else(|e| panic!("{method}: {e}"));
 
-        ok(&mut s, "tap", json!({"device": "fold", "x": 10, "y": 20}));
-        ok(&mut s, "touch", json!({"device": "fold", "x": 5, "y": 6, "phase": "down"}));
-        ok(&mut s, "button", json!({"device": "fold", "button": "home"}));
-        ok(&mut s, "key", json!({"device": "fold", "usage": 0x28}));
-        ok(&mut s, "location", json!({"device": "fold", "latitude": 37.5, "longitude": -122.25}));
-        assert_eq!(ok(&mut s, "rotate", json!({"device": "fold"})), json!({"rotation": null}), "no adb: the guest's turn is unknown");
-        assert_eq!(ok(&mut s, "fold", json!({"device": "fold", "posture": "half-opened"}))["posture"], "half-opened");
-        assert_eq!(ok(&mut s, "fold", json!({"device": "fold", "angle": 170}))["angle"], 170.0);
-        assert_eq!(ok(&mut s, "console", json!({"device": "fold", "command": "ping"})), json!(["I am alive!"]));
-        assert_eq!(ok(&mut s, "console", json!({"device": "fold", "commands": ["frames", "ping"]})), json!(["3", "I am alive!"]));
-        assert_eq!(call(&mut s, "console", &json!({"device": "fold"})).expect_err("no command"), "give `command` or `commands`");
+        ok(&mut s, "tap", json!({"device": FOLD, "x": 10, "y": 20}));
+        ok(&mut s, "touch", json!({"device": FOLD, "x": 5, "y": 6, "phase": "down"}));
+        ok(&mut s, "button", json!({"device": FOLD, "button": "home"}));
+        ok(&mut s, "key", json!({"device": FOLD, "usage": 0x28}));
+        ok(&mut s, "location", json!({"device": FOLD, "latitude": 37.5, "longitude": -122.25}));
+        assert_eq!(ok(&mut s, "rotate", json!({"device": FOLD})), json!({"rotation": null}), "no adb: the guest's turn is unknown");
+        assert_eq!(ok(&mut s, "fold", json!({"device": FOLD, "posture": "half-opened"}))["posture"], "half-opened");
+        assert_eq!(ok(&mut s, "fold", json!({"device": FOLD, "angle": 170}))["angle"], 170.0);
+        assert_eq!(ok(&mut s, "console", json!({"device": FOLD, "command": "ping"})), json!(["I am alive!"]));
+        assert_eq!(ok(&mut s, "console", json!({"device": FOLD, "commands": ["frames", "ping"]})), json!(["3", "I am alive!"]));
+        assert_eq!(call(&mut s, "console", &json!({"device": FOLD})).expect_err("no command"), "give `command` or `commands`");
 
-        let shot = ok(&mut s, "screenshot", json!({"device": "fold"}));
+        let shot = ok(&mut s, "screenshot", json!({"device": FOLD}));
         assert_eq!((shot["width"].as_u64(), shot["height"].as_u64()), (Some(2), Some(1)));
         let png = base64::engine::general_purpose::STANDARD.decode(shot["png"].as_str().expect("png")).expect("base64");
         assert_eq!(sim_core::frame::png_size(&png), Some((2, 1)), "the emulator's PNG, passed through");
         let path = root.join("shot.png");
-        let saved = ok(&mut s, "screenshot", json!({"device": "fold", "path": path.to_str()}));
+        let saved = ok(&mut s, "screenshot", json!({"device": FOLD, "path": path.to_str()}));
         assert_eq!(saved["width"], 2);
         assert!(std::fs::read(&path).expect("written by the emulator").starts_with(b"\x89PNG"));
 
@@ -7357,31 +7363,31 @@ pub(crate) mod tests {
         // Form-factor checks happen before anything reaches the emulator.
         let err = |s: &mut Session, method: &str, params: Value| call(s, method, &params).expect_err(method);
         // `type` with `mode: keys` on text with no US key fails before `clear` empties the field (#1120).
-        let before = fake.console.lock().expect("console").len();
-        let refused = err(&mut s, "type", json!({"device": "fold", "text": "a\u{e9}", "mode": "keys", "clear": true}));
+        let before = fake.console.lock().expect("console").clone();
+        let refused = err(&mut s, "type", json!({"device": FOLD, "text": "a\u{e9}", "mode": "keys", "clear": true}));
         assert!(refused.contains("no key for"), "{refused}");
-        assert!(err(&mut s, "type", json!({"device": "fold", "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
+        assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
-        for (method, params) in [
-            ("type", json!({"device": "fold", "text": "a", "backend": "stock"})),
-            ("select", json!({"device": "fold", "backend": "native"})),
-        ] {
+        for (method, params) in
+            [("type", json!({"device": FOLD, "text": "a", "backend": "stock"})), ("select", json!({"device": FOLD, "backend": "native"}))]
+        {
             let refused = err(&mut s, method, params);
             assert!(refused.contains("on Android has one path and takes no `backend`"), "{method}: {refused}");
         }
-        assert_eq!(fake.console.lock().expect("console").len(), before, "nothing reached the emulator");
-        assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a Wear OS watch (Rotary"));
-        assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
-        assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
-        assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
+        let after = fake.console.lock().expect("console").clone();
+        assert_eq!(after, before, "nothing reached the emulator; extra: {:?}", after.get(before.len()..));
+        assert!(err(&mut s, "rotary", json!({"device": FOLD, "ticks": 1})).starts_with("rotary input needs a Wear OS watch (Rotary"));
+        assert!(err(&mut s, "vehicle", json!({"device": FOLD})).contains("vehicle HAL"));
+        assert!(err(&mut s, "touchpad", json!({"device": FOLD, "x": 1, "y": 1})).contains("no touchpad"));
+        assert_eq!(err(&mut s, "rotary", json!({"device": FOLD})), "missing number parameter `ticks`");
         assert_eq!(
-            err(&mut s, "key", json!({"device": "fold"})),
+            err(&mut s, "key", json!({"device": FOLD})),
             "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)"
         );
-        assert!(err(&mut s, "fold", json!({"device": "fold"})).starts_with("give `folded`"));
-        assert!(err(&mut s, "fold", json!({"device": "fold", "folded": null})).starts_with("give `folded`"), "null is absent");
-        assert_eq!(err(&mut s, "fold", json!({"device": "fold", "folded": "yes"})), "`folded` must be true or false, not \"yes\"");
-        assert!(err(&mut s, "rotate", json!({"device": "fold", "orientation": "portrait"})).contains("iOS-only"));
+        assert!(err(&mut s, "fold", json!({"device": FOLD})).starts_with("give `folded`"));
+        assert!(err(&mut s, "fold", json!({"device": FOLD, "folded": null})).starts_with("give `folded`"), "null is absent");
+        assert_eq!(err(&mut s, "fold", json!({"device": FOLD, "folded": "yes"})), "`folded` must be true or false, not \"yes\"");
+        assert!(err(&mut s, "rotate", json!({"device": FOLD, "orientation": "portrait"})).contains("iOS-only"));
     }
 
     /// One running Pixel Fold AVD named `fold` on a fake emulator (stock's or simee's), under /tmp
