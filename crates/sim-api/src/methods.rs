@@ -1053,16 +1053,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above \
          (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, \
          and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so \
-         every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has no lease, \
-         shared encoder, logs or audio (lease_token and lease_s are null; `video.fps`, `lease_s`, `logs` and `audio` are ignored), takes `video.max_size` and \
+         every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, \
+         `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and \
          `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
     ),
     (
         "record_stop",
         "id | device; Android: backend?(auto|native|stock); iOS: set?",
         "Stop a recording started in this process: seals its last segment and completes the manifest, which it returns (stopping a stopped \
-         recording returns it again). With device instead of id it stops nothing: the error names the device's recordings, and how to \
-         disarm its ring. Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
+         recording returns it again). With device instead of id it stops the device's newest running recording (the one record_mark \
+         {device} marks; older ones are stopped by id), and with none running it answers {already: true} (a ring is disarmed with record_ring {device, seconds: 0}). Android (#3436): a recording stops on the path that made it, so `backend` only checks it: a stock recording gets SIGINT to \
          its `screenrecord` (which finalizes the file), the pull and the cut into segments, and the answer says backend_used",
     ),
     (
@@ -1075,7 +1075,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "record_mark",
         "id | device, label; iOS: set?",
-        "Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with \
+        "Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with \
          `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns",
     ),
     (
