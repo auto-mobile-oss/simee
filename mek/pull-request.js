@@ -71,14 +71,14 @@ await Promise.all([
   formats[0],
   formats[1],
   // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
-  // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads Bazel and the
-  // two SDK packages it pins, fetches with the network and keeps the repository cache in its bucket by
-  // the module files' hash; the build then runs offline, reading grotz through mek job's proxy.
+  // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
+  // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
+  // repository cache in its bucket by the module files' hash; the build then runs offline, reading
+  // grotz through mek job's proxy.
   bazel({
     // when: ondevice, (off for this PR's trial run, so the job runs once)
     command: "test",
     configs: ["android", "ci"],
-    sdk: ["build-tools;37.0.0", "platforms;android-37.1"],
     targets: [
       "//ondevice/android:apks",
       "//ondevice/android/auto-mobile-sdk:tests",
