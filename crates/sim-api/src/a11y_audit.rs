@@ -63,6 +63,9 @@ pub(crate) struct Options {
     pub fail_on: FailOn,
     pub level: Level,
     pub region: Option<Bounds>,
+    /// Audit the software keyboard's window too. Off by default, as AutoMobile's audit leaves out
+    /// input-method nodes (`WcagAudit.ts`, `isInputMethodElement`).
+    pub include_keyboard: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +119,8 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         None => None,
         Some(v) => Some(region(v)?),
     };
-    Ok(Options { rules, baseline, fail_on, level, region })
+    let include_keyboard = crate::params::opt_bool(p, "include_keyboard")?.unwrap_or(false);
+    Ok(Options { rules, baseline, fail_on, level, region, include_keyboard })
 }
 
 /// `region`: `{x, y, width, height}` in the tree's pixels, with a positive width and height.
@@ -209,7 +213,13 @@ pub fn run(t: &mut dyn Target, p: &Value, dir: &Path) -> Result<Value, String> {
         Some((name, Mode::Compare)) => Some(load(dir, name)?),
         _ => None,
     };
-    let Reading { tree, source, scale } = t.read(str_param(p, "app"))?;
+    let Reading { mut tree, source, scale } = t.read(str_param(p, "app"))?;
+    // A tree read through Android's UI server holds every window (#2114); the keyboard's keys aren't
+    // the app's, so they're left out unless asked for. A dump marks no window's kind, and iOS's
+    // trees mark theirs the same way but are audited whole.
+    if !o.include_keyboard && source == sim_android::a11y::SOURCE_SERVER {
+        sim_a11y::drop_keyboard_windows(&mut tree);
+    }
     let scale = scale.or_else(|| t.scale()).filter(|s| s.is_finite() && *s > 0.0);
     let (mut findings, mut not_evaluated) = audit::evaluate(&tree, scale);
     if o.rules.contains(&Rule::InsufficientContrast) {
