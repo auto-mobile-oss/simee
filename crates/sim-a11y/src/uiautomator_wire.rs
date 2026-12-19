@@ -406,8 +406,27 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
         }
     }
     let offered = node.actions.iter().any(|a| *a == act.performs || (act.action == super::act::CLEAR_TEXT && a == "set_text"));
+    // An action the stock path doesn't perform is unsupported whatever covers the node.
+    if !STOCK_ACTIONS.contains(&act.performs.as_str()) {
+        return Err(format!(
+            "unsupported: the stock path performs {} through `input`; `{}` needs the native reader (backend native)",
+            STOCK_ACTIONS.join(", "),
+            act.performs
+        ));
+    }
+    let typed = act.bundle.iter().find(|e| e["type"] == "chars").and_then(|e| e["value"].as_str()).unwrap_or_default();
+    if act.performs == "set_text"
+        && let Some(c) = typed.chars().find(|c| !(' '..='~').contains(c))
+    {
+        let what = if c.is_control() { "a control character".to_owned() } else { "a character outside printable ASCII".to_owned() };
+        return Err(format!(
+            "unsupported: stock set_text types with `input text`, which can't type {what}: use backend native, or tap the field and `type`"
+        ));
+    }
     let b = visible_box(node, window).ok_or_else(|| format!("node {} has no box on the screen to touch", act.key))?;
-    let (cx, cy) = b.center();
+    // Off the keyboard and any window over the node's (#4460), not the center of its box.
+    let place = frame.windows.iter().position(|w| w.id == act.window).expect("the window was found above");
+    let (cx, cy) = super::android_press::tap_point(frame, place, window, node).map_err(|b| b.reason())?;
     let tap = format!("input tap {cx} {cy}");
     let lines = match act.performs.as_str() {
         "click" | "focus" => vec![tap],
@@ -427,13 +446,7 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
             }
         }
         "set_text" => {
-            let text = act.bundle.iter().find(|e| e["type"] == "chars").and_then(|e| e["value"].as_str()).unwrap_or_default();
-            if let Some(c) = text.chars().find(|c| !(' '..='~').contains(c)) {
-                let what = if c.is_control() { "a control character".to_owned() } else { "a character outside printable ASCII".to_owned() };
-                return Err(format!(
-                    "unsupported: stock set_text types with `input text`, which can't type {what}: use backend native, or tap the field and `type`"
-                ));
-            }
+            let text = typed;
             let mut lines = vec![tap];
             // Emptied from its end: one Delete per character it holds now. A dump's `text` is the
             // hint while the field is empty, so a value equal to the hint holds nothing. A
