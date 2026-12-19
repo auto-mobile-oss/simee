@@ -450,9 +450,21 @@ pub fn touch_sample(p: &Value) -> Result<(Point, Phase), String> {
         "down" => Phase::Down,
         "move" => Phase::Move,
         "up" => Phase::Up,
-        other => return Err(format!("unknown phase `{other}`")),
+        other => return Err(format!("unknown phase `{other}` (down, move, up)")),
     };
     Ok((Point::new(need_f64(p, "x")?, need_f64(p, "y")?), phase))
+}
+
+static TOUCHES: sim_core::gesture::TouchTracker = sim_core::gesture::TouchTracker::new();
+
+/// `touch`: refuses an `up` on `device` with no `down` before it (#4207).
+pub fn touch_check(device: &str, phase: Phase) -> Result<(), String> {
+    TOUCHES.check(device, phase)
+}
+
+/// `touch`: notes a sample that reached `device`.
+pub fn touch_sent(device: &str, phase: Phase) {
+    TOUCHES.record(device, phase);
 }
 
 /// `button`: the button and how long to hold it (hold_ms; without it `default_hold`, which each
@@ -473,6 +485,16 @@ pub fn opt_orientation(p: &Value) -> Result<Option<Orientation>, String> {
             })
         })
         .transpose()
+}
+
+/// iOS `rotate` refuses Android's `lock` and `user_rotation` rather than ignore them (#4207).
+pub fn refuse_android_rotate_params(p: &Value) -> Result<(), String> {
+    for name in ["lock", "user_rotation"] {
+        if p.get(name).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`{name}` is Android's: an iOS device turns to the `orientation` it is given"));
+        }
+    }
+    Ok(())
 }
 
 /// The screen the optional `display` parameter names: the one in use (`main`, the default), an
@@ -858,6 +880,14 @@ pub fn read_capped(path: &str, cap: u64, who: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ios_rotate_refuses_androids_lock() {
+        let e = refuse_android_rotate_params(&json!({"orientation": "portrait", "lock": true})).expect_err("lock");
+        assert!(e.contains("`lock` is Android's"), "{e}");
+        assert!(refuse_android_rotate_params(&json!({"user_rotation": 1})).is_err());
+        assert_eq!(refuse_android_rotate_params(&json!({"orientation": "portrait", "lock": null})), Ok(()));
+    }
+
     use super::*;
 
     #[test]

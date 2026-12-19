@@ -676,11 +676,11 @@ enum Cmd {
     Erase { device: String },
     /// Return a booted device to its baseline in place (#2464): `capture` records it, `apply`
     /// uninstalls apps installed since, clears the baseline apps' data and puts settings back.
+    /// With no action it reads `status` and changes nothing; name `apply` to reset.
     Reset {
         device: String,
-        /// capture, apply, status or forget.
-        #[arg(default_value = "apply")]
-        action: String,
+        /// capture, apply, status or forget; with none, prints the status and the `apply` command.
+        action: Option<String>,
         /// An app left alone (never uninstalled or cleared); repeat for more.
         #[arg(long)]
         keep: Vec<String>,
@@ -3878,6 +3878,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let keep_driver = no_keep_driver.then_some(false);
             let r = call("reset", json!({"device": device, "action": action, "keep": keep, "keep_driver": keep_driver}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            // No action named: nothing changed; say how to reset (#4207).
+            if action.is_none() {
+                writeln!(out, "nothing changed; to reset the device to its baseline: simee reset {device} apply")?;
+            }
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
@@ -3964,7 +3968,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
             match r["via"].as_str() {
                 Some("wheel") => writeln!(out, "scrolled as a trackpad")?,
-                _ => writeln!(out, "{} strokes", r["strokes"])?,
+                _ => writeln!(out, "{}", strokes_text(&r["strokes"]))?,
             }
             input = true;
         }
@@ -4553,13 +4557,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if json {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
-                writeln!(
-                    out,
-                    "{} {} ({})",
-                    r["epoch_s"],
-                    r["utc_offset"].as_str().unwrap_or("?"),
-                    r["time_zone"].as_str().unwrap_or("zone unknown")
-                )?;
+                writeln!(out, "{} ({})", clock_local(&r), r["time_zone"].as_str().unwrap_or("zone unknown"))?;
             }
         }
         Cmd::AppCompat { device, action, bundle_id, change, backend } => {
@@ -5570,7 +5568,9 @@ fn list_text(listed: &Value) -> serde_json::Result<String> {
         let runner = d.runner.map_or(String::new(), |r| format!(" (emulator: {})", r.as_str()));
         // An AVD this host can't boot (#2366) says why, with the fix.
         let blocked = v["boot_blocker"].as_str().map_or(String::new(), |why| format!(" (can't boot here: {why})"));
-        out.push_str(&format!("    {} ({}) ({}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.state.as_str(), d.label()));
+        // A parked device is frozen, not usable as booted: say so (#4207).
+        let state = if v["parked"] == true && d.state == sim_core::device::DeviceState::Booted { "Parked" } else { d.state.as_str() };
+        out.push_str(&format!("    {} ({}) ({state}){note} [{}]{runner}{blocked}\n", d.name, d.udid, d.label()));
     }
     Ok(out)
 }
@@ -5757,6 +5757,35 @@ fn xr_params(device: &str, words: &[String]) -> Result<Value> {
 
 /// `simee scroll`'s parameters: only the axes given, so the API's defaults and its refusal of a
 /// scroll that moves neither apply (#1794).
+/// The device's clock as RFC 3339 local time (`2026-12-18T14:48:15-06:00`), or the epoch number
+/// when the answer has no offset to apply (#4208).
+fn clock_local(r: &Value) -> String {
+    let offset = r["utc_offset_s"].as_i64().or_else(|| {
+        let text = r["utc_offset"].as_str()?;
+        let (sign, rest) = match text.as_bytes().first()? {
+            b'-' => (-1, &text[1..]),
+            b'+' => (1, &text[1..]),
+            _ => return None,
+        };
+        let digits: String = rest.chars().filter(char::is_ascii_digit).collect();
+        let (h, m) = (digits.get(..2)?.parse::<i64>().ok()?, digits.get(2..4).unwrap_or("00").parse::<i64>().ok()?);
+        Some(sign * (h * 3600 + m * 60))
+    });
+    match (r["epoch_s"].as_i64(), offset) {
+        (Some(epoch), Some(offset)) => sim_core::log_query::rfc3339_at(epoch, offset),
+        _ => r["epoch_s"].to_string(),
+    }
+}
+
+/// "1 stroke", "3 strokes": the scroll's count in words (#4207).
+fn strokes_text(strokes: &Value) -> String {
+    match strokes.as_u64() {
+        Some(1) => "1 stroke".to_owned(),
+        Some(n) => format!("{n} strokes"),
+        None => format!("{strokes} strokes"),
+    }
+}
+
 fn scroll_params(device: &str, x: f64, y: f64, dx: Option<f64>, dy: Option<f64>, display: &str) -> Value {
     let mut params = json!({"device": device, "x": x, "y": y, "display": display});
     for (key, value) in [("dx", dx), ("dy", dy)] {
@@ -6175,6 +6204,21 @@ fn runtime_text(r: &Value) -> String {
 mod tests {
     #![allow(clippy::unwrap_used)]
     #[test]
+    fn strokes_text_is_singular_for_one() {
+        assert_eq!(super::strokes_text(&serde_json::json!(1)), "1 stroke");
+        assert_eq!(super::strokes_text(&serde_json::json!(3)), "3 strokes");
+    }
+
+    #[test]
+    fn clock_prints_local_time_with_the_zone() {
+        let r = serde_json::json!({"epoch_s": 1_797_653_295i64, "utc_offset": "-06:00", "utc_offset_s": -21_600});
+        assert_eq!(super::clock_local(&r), "2026-12-18T22:08:15-06:00");
+        let r = serde_json::json!({"epoch_s": 1_797_653_295i64, "utc_offset": "+0530"});
+        assert_eq!(super::clock_local(&r), "2026-12-19T09:38:15+05:30");
+        assert_eq!(super::clock_local(&serde_json::json!({"epoch_s": 5})), "5", "no offset: the epoch");
+    }
+
+    #[test]
     fn boot_waits_120_s_unless_given_or_in_software_mode() {
         assert_eq!(super::boot_timeout(None, false), Some(120));
         assert_eq!(super::boot_timeout(None, true), None, "the API's 900 s applies");
@@ -6582,6 +6626,19 @@ mod tests {
             "-- rt.iOS-26-5 --\n    iPhone 17 (A) (Booted) [iOS · Phone]\n    iPad (B) (Shutting Down) (unavailable) [iPadOS · Tablet]\n\
              -- rt.watchOS-26-0 --\n    Odd (C) (Shutdown) [iOS]\n"
         );
+    }
+
+    #[test]
+    fn list_shows_a_parked_device_as_parked() {
+        let devices = json!([
+            {"udid": "A", "name": "Spare", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "ios", "form_factor": "phone", "sub_platform": "ios", "parked": true},
+            {"udid": "B", "name": "Live", "state": "Booted", "runtime_id": "r", "device_type_id": "t", "available": true,
+             "platform": "ios", "form_factor": "phone", "sub_platform": "ios", "parked": false},
+        ]);
+        let out = list_text(&devices).expect("devices");
+        assert!(out.contains("Spare (A) (Parked) [iOS · Phone]\n"), "{out}");
+        assert!(out.contains("Live (B) (Booted) [iOS · Phone]\n"), "{out}");
     }
 
     #[test]
@@ -8116,8 +8173,9 @@ mod tests {
         assert!(matches!(parse(&["boot-many", "a"]), Ok(Cmd::BootMany { park_spare: None, .. })), "none parked unless asked");
         assert!(matches!(parse(&["park", "a"]), Ok(Cmd::Park { force: false, .. })));
         assert!(matches!(parse(&["device-lease", "a"]), Ok(Cmd::DeviceLease { ref action, ttl: None, .. }) if action == "status"));
-        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action == "apply" && keep.is_empty()));
-        assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action == "capture"));
+        assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { ref action, ref keep, .. }) if action.is_none() && keep.is_empty()));
+        assert!(matches!(parse(&["reset", "a", "apply"]), Ok(Cmd::Reset { ref action, .. }) if action.as_deref() == Some("apply")));
+        assert!(matches!(parse(&["reset", "a", "capture"]), Ok(Cmd::Reset { ref action, .. }) if action.as_deref() == Some("capture")));
         assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));

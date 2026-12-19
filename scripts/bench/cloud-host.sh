@@ -32,7 +32,8 @@
 # before every phase and exits 4 when the host stays busy; this script then stops and exits 4.
 # It exits 1 when a result is not publishable (docs/research/bench-protocol.md), 3 when soft-host.sh
 # skips (it says why; nothing was measured), soft-host.sh's or encode-linux.sh's own code when one
-# fails (2: usage or a build, boot or provisioning error), else 0. The Network row of summary.md is
+# fails (2: usage or a build, boot or provisioning error, and a QEMU that is missing or won't build:
+# its build dependencies are checked first, before any build round), else 0. The Network row of summary.md is
 # one ungated download: it says the host reaches the network, and is not a publishable number.
 # A full run (3 rounds) takes about two hours on 4 vCPUs and needs about 20 GB free.
 set -uo pipefail
@@ -122,10 +123,20 @@ case $kind in
 esac
 stamp=$(date -u +%Y%m%d-%H%M%S)
 run="$out/cloud-host-$kind-$stamp"
+# QEMU's build dependencies, checked before the first of the cargo build rounds (about 25 minutes),
+# not after (#4388). Not needed when boot is skipped or a QEMU is given.
+need_qemu=1
+[ -n "${EMU_QEMU:-}" ] && need_qemu=0
+# soft-host.sh reuses the QEMU an earlier run built in its cache.
+[ -x "${SIMEE_BENCH_CACHE:-${HOME:-${TMPDIR:-/tmp}}/.cache/simee-bench}/qemu/bin/qemu-system-x86_64" ] && need_qemu=0
+for a in ${soft[@]+"${soft[@]}"}; do
+  case $a in --skip-boot | --qemu) need_qemu=0 ;; *) ;; esac
+done
 soft_cmd=("$dir/soft-host.sh" --build-qemu --out "$run" ${pass[@]+"${pass[@]}"} ${soft[@]+"${soft[@]}"})
 enc_cmd=("$dir/encode-linux.sh" --out "$run" ${pass[@]+"${pass[@]}"})
 if [ "$plan" = 1 ]; then
   echo "kind: $kind"
+  if [ "$need_qemu" = 1 ]; then echo "qemu-deps: checked first"; else echo "qemu-deps: not needed"; fi
   echo "out: $run"
   echo "profile: $dir/host-profile.sh --window 5"
   echo "soft-host: ${soft_cmd[*]}"
@@ -135,6 +146,12 @@ fi
 if [ "$(uname -s)" != Linux ]; then
   echo "cloud-host.sh: a cloud agent host is Linux; this is $(uname -s)" >&2
   exit 3
+fi
+if [ "$need_qemu" = 1 ]; then
+  "${SIMEE_QEMU_DEPS:-$dir/../qemu-deps.sh}" --for bench || {
+    echo "cloud-host.sh: QEMU cannot be built here, so nothing was run (install what is listed above, or --skip-boot for the build alone)" >&2
+    exit 2
+  }
 fi
 mkdir -p "$run"
 log() { printf '%s cloud-host: %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
