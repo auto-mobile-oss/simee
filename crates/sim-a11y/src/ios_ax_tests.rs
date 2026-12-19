@@ -1026,7 +1026,7 @@ fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
     }
     assert!(whole.iter().all(|w| reasons(w).is_none()), "another process's windows are whole");
     assert!(o.errors.is_empty(), "a cut tree is not a failed read");
-    // Neighbours: a helper that names none (or an older one that doesn't say) leaves the field out.
+    // Neighbors: a helper that names none (or an older one that doesn't say) leaves the field out.
     for none in [json!([]), Value::Null] {
         assert!(truncated(none).windows.iter().all(|w| reasons(w).is_none()));
     }
