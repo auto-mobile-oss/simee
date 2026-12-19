@@ -6,9 +6,11 @@
 #
 #   scripts/ci/mek-check.sh FUNCTION [CHECK_RUNS_JSON]
 #
+# FUNCTION `mek` is mek's verdict (the check named `mek`), which ci-ok takes for the jobs MEK_JOBS names.
+#
 # Exit 0: mek's check passed (success, neutral or skipped). 1: it failed, or ended any other way.
-# 3: mek posted no finished check within MEK_WAIT seconds: the caller runs the job itself, so a mek
-# that is down or over its limit costs time, never a red `ci-ok`.
+# 3: mek posted no finished check within MEK_WAIT seconds: for lockRules the caller runs the job itself, so a
+# mek that is down or over its limit costs time, never a red `ci-ok`.
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), MEK_APP_ID (mek-tinkworks),
 #      MEK_WAIT (seconds, default 60; mek answers in about 10 after a push, and ci-ok starts minutes later), GITHUB_STEP_SUMMARY.
@@ -21,10 +23,14 @@ wait=${MEK_WAIT:-60}
 repo=${GITHUB_REPOSITORY:-}
 head=${HEAD_SHA:-}
 
+# FUNCTION `mek` is mek's verdict, the check named `mek`: every job of mek/pull-request.js passed. ci-ok takes it
+# for the jobs the repository variable MEK_JOBS hands to mek.
+if [[ $fn == mek ]]; then name=mek; else name="mek / $fn"; fi
+
 # The newest check of mek's App for FUNCTION, as `status conclusion url`; nothing when there is none.
 pick() {
-  jq -r --arg fn "mek / $fn" --argjson app "$app" '
-    [.check_runs[]? | select(.app.id == $app and (.name == $fn or (.name | startswith($fn + " "))))]
+  jq -r --arg fn "$name" --arg exact "$([[ $fn == mek ]] && echo true)" --argjson app "$app" '
+    [.check_runs[]? | select(.app.id == $app and (.name == $fn or ($exact != "true" and (.name | startswith($fn + " ")))))]
     | sort_by(.started_at // "") | last // empty
     | "\(.status) \(.conclusion // "none") \(.html_url // "")"' "$1"
 }
@@ -35,11 +41,11 @@ answer() {
   [[ $status == completed ]] || return 3
   case $conclusion in
     success | neutral | skipped)
-      echo "mek / $fn: $conclusion ($url)"
+      echo "$name: $conclusion ($url)"
       return 0
       ;;
     *)
-      echo "::error::mek / $fn: $conclusion. mek owns this job (tinkworks/mek#161): its check says why, $url"
+      echo "::error::$name: $conclusion. mek owns this job (tinkworks/mek#161): its check says why, $url"
       return 1
       ;;
   esac
@@ -69,7 +75,7 @@ while :; do
     fi
   fi
   if ((SECONDS >= deadline)); then
-    echo "::warning::mek posted no finished check for $fn on $head within ${wait}s: ci-ok runs it itself"
+    echo "::warning::mek posted no finished check $name on $head within ${wait}s"
     exit 3
   fi
   sleep 5

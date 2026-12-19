@@ -185,7 +185,10 @@ fn walk(data: &Path) -> Result<(Vec<Found>, Swept), String> {
         for entry in read.flatten() {
             let path = entry.path();
             let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
-            if m.dev() != root.dev() {
+            // Only a directory's volume is compared with the root's: on overlayfs over layers on more
+            // than one file system a directory reports the overlay's `st_dev` and a file its layer's, so
+            // comparing a file's would skip every file. Files keep their own `st_dev` in the plan.
+            if m.is_dir() && m.dev() != root.dev() {
                 continue;
             }
             if m.is_dir() {
