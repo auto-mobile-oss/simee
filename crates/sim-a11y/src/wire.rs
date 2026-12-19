@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
-use super::{Bounds, Role};
+use super::{A11yNode, Bounds, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
 pub const SOCKET: &str = "simee-ui";
@@ -362,6 +362,126 @@ pub struct ObserveFrame {
 impl ObserveFrame {
     pub fn from_value(value: &Value) -> Result<ObserveFrame, String> {
         ObserveFrame::deserialize(value).map_err(|e| format!("an observe frame this client can't read: {e}"))
+    }
+
+    /// `display`'s screen as one accessibility tree in the shape `uiautomator::parse` gives (#2114),
+    /// so `a11y_tree` and the readers above it can read through the resident reader while it holds
+    /// the device's one UiAutomation connection. The nodes kept are AutoMobile's
+    /// ([`super::automobile`], `docs/observe.md` "The tree read through the reader"), for a device
+    /// at `api` (`None`: unknown, the API 30+ rules).
+    ///
+    /// The windows are AutoMobile's `windowsForDisplay`: every window on `display` with a root, and
+    /// on display 0 while one of its windows is focused or active, the keyboard and SystemUI
+    /// windows of the other displays too. Each window's tree is [`super::automobile::extract`]ed
+    /// against the display's size within one [`super::automobile::Budget`] and
+    /// [`super::automobile::optimize_window_root`]ed; with more than one window left,
+    /// [`super::automobile::occlude`] drops the nodes later windows cover. Then each window's tree
+    /// is [`super::automobile::clip_to_window`]ped to its window, which AutoMobile doesn't do, so a
+    /// root that overstates its window can't take the pixels of the windows below. The window
+    /// roots go under a synthetic `application` root bottom window first (layer, then id), so the
+    /// topmost is the last child, as hit-testing reads them.
+    ///
+    /// The root's bounds are the windows' union; its `native` holds the display's `rotation`, the
+    /// `package` of AutoMobile's primary window ([`super::automobile::primary_window`], else the
+    /// active window) and, when the budget stopped the read, its `truncation` reasons. Each window
+    /// root's `native` holds its window's `window_kind` (`app`, `keyboard`, `system`...) and, when
+    /// it has none, its window's app as `package`. Ids and reading order are numbered anew
+    /// (`finish_windows`): an observe frame's `key`s aren't kept.
+    pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
+        use super::automobile::{self as am, Captured, Rules, WindowMeta};
+        let rules = Rules::for_api(api);
+        let mut root = A11yNode::new(Role::Application);
+        let shown = self.displays.iter().find(|d| d.id == display);
+        if let Some(d) = shown {
+            root.native.insert("rotation".into(), json!(d.rotation.to_string()));
+        }
+        let screen = shown.map(|d| (d.width, d.height));
+        // Frame order, as the framework listed them.
+        let mut on: Vec<&Window> = self.windows.iter().filter(|w| w.display == display).collect();
+        if display == 0 && on.iter().any(|w| w.focused || w.active) {
+            let overlays = self
+                .windows
+                .iter()
+                .filter(|w| w.display != display && (w.kind == "keyboard" || w.app.as_deref() == Some("com.android.systemui")));
+            on.extend(overlays);
+        }
+        let mut seen = HashSet::new();
+        on.retain(|w| seen.insert(w.id));
+        let meta: Vec<WindowMeta> = on
+            .iter()
+            .map(|w| WindowMeta {
+                id: w.id,
+                app: w.kind == "app" || w.kind == "alert",
+                keyboard: w.kind == "keyboard",
+                layer: w.layer,
+                has_root: w.root.is_some(),
+                focused: w.focused,
+                active: w.active,
+            })
+            .collect();
+        let primary = am::primary_window(&meta);
+        // One budget for the read, a slot per window and one for the active window's fallback
+        // read (`reserveFallback`), which simee never makes: its reservation only holds nodes back
+        // from the windows before it, as in AutoMobile.
+        let fallback = on.iter().any(|w| w.active && w.root.is_some()) && !(on.len() == 1 && Some(on[0].id) == primary);
+        let mut budget = am::Budget::new(on.len() + usize::from(fallback));
+        let mut captured: Vec<Captured> = on
+            .iter()
+            .filter_map(|w| {
+                budget.open_scope(true);
+                let tree = w.root.as_ref()?.to_a11y();
+                let mut tree = am::optimize_window_root(am::extract_within(&tree, screen, rules, &mut budget, 0)?, rules)?;
+                // After pruning, so a root that gave way (below API 30) or a bare wrapper over
+                // several still names its window's app and kind.
+                if let Some(app) = &w.app {
+                    tree.native.entry("package".to_owned()).or_insert_with(|| json!(app));
+                }
+                tree.native.insert("window_kind".into(), json!(w.kind));
+                Some(Captured { id: w.id, layer: w.layer, keyboard: w.kind == "keyboard", bounds: Some(w.bounds), tree })
+            })
+            .collect();
+        am::occlude(&mut captured);
+        for c in &mut captured {
+            if let Some(bounds) = c.bounds {
+                am::clip_to_window(&mut c.tree, bounds);
+            }
+        }
+        let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
+        let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
+        captured.sort_by_key(|c| (c.layer, c.id));
+        root.children = captured.into_iter().map(|c| c.tree).collect();
+        root.bounds = super::uiautomator::union(&root.children);
+        if let Some(package) = package {
+            root.native.insert("package".into(), package);
+        }
+        let reasons = budget.reasons();
+        if !reasons.is_empty() {
+            root.native.insert("truncation".into(), json!(reasons));
+        }
+        super::finish_windows(&mut root);
+        root
+    }
+}
+
+impl Node {
+    /// This node and its subtree as the shared model: the same fields without `key`.
+    pub fn to_a11y(&self) -> A11yNode {
+        let mut n = A11yNode::new(self.role);
+        n.label = self.label.clone();
+        n.value = self.value.clone();
+        n.hint = self.hint.clone();
+        n.identifier = self.identifier.clone();
+        n.bounds = self.bounds;
+        n.enabled = self.enabled;
+        n.focusable = self.focusable;
+        n.focused = self.focused;
+        n.selected = self.selected;
+        n.checked = self.checked;
+        n.heading = self.heading;
+        n.actions = self.actions.clone();
+        n.native = self.native.clone();
+        n.children = self.children.iter().map(Node::to_a11y).collect();
+        n
     }
 }
 

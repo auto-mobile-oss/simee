@@ -2,7 +2,10 @@
 //! adb and the console. Settings is opened and read (`uiautomator dump`) and tapped (`input tap`)
 //! over adb, the sensor touched with the console's `finger touch <id>` and `finger remove` (simee's
 //! emu and the stock emulator both have them), and the enrollment counted with `dumpsys
-//! fingerprint`.
+//! fingerprint`. A device that already counts an enrollment answers `already: true` before
+//! Settings is opened, unless `finger_id` names another finger (#4426). Settings is read through
+//! simee's UI server while `observe` or `watch` holds UiAutomation (#2114), where a dump would be
+//! killed.
 //!
 //! The PIN is a secret: it is never in the result, an error or `help`, and `redact.rs` keeps only
 //! its size in the audit log. The line that types it goes through `Guest::sh_unlisted`, so it is
@@ -20,6 +23,10 @@ use crate::params::{opt_u64, str_param};
 
 /// How long one shell line may take.
 const COMMAND_LIMIT: Duration = Duration::from_secs(10);
+/// The device's language: the user's choice, else the image's.
+const LOCALE_COMMAND: &str = "getprop persist.sys.locale; getprop ro.product.locale";
+/// The activity in front (`sim_core::foreground::resumed`).
+const FRONT_COMMAND: &str = "dumpsys activity activities";
 /// How long `am start -W` may take: it waits for Settings' cold start, slow on a loaded guest.
 const START_LIMIT: Duration = Duration::from_secs(30);
 
@@ -75,14 +82,16 @@ impl Sensor for Device {
     }
 }
 
-/// The screen as uiautomator dumps it.
+/// The screen's accessibility tree.
 pub(crate) trait Screen {
     fn tree(&self) -> Result<A11yNode, String>;
 }
 
 impl Screen for Adb {
+    /// uiautomator's dump, or simee's UI server's read while `observe` or `watch` holds the
+    /// device's one UiAutomation connection (#2114): a dump then would be killed.
     fn tree(&self) -> Result<A11yNode, String> {
-        self.a11y_tree()
+        self.screen_tree().map(|(tree, _)| tree)
     }
 }
 
@@ -155,6 +164,16 @@ impl<G: Guest + Screen, S: Sensor> Enroll for OverAdb<'_, G, S> {
     fn elapsed(&self) -> Duration {
         self.start.elapsed()
     }
+
+    fn locale(&mut self) -> Option<String> {
+        let out = self.out(LOCALE_COMMAND).ok()?;
+        out.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_owned)
+    }
+
+    fn foreground(&mut self) -> Option<String> {
+        let r = sim_core::foreground::resumed(&self.out(FRONT_COMMAND).ok()?, 0)?;
+        Some(format!("{}/{}", r.package, r.activity))
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +189,8 @@ mod tests {
         seen: RefCell<Vec<String>>,
         page: RefCell<usize>,
         touches: RefCell<u32>,
+        /// Fingerprints enrolled before the call.
+        enrolled: u32,
     }
 
     const PAGES: [&str; 4] = [
@@ -181,7 +202,7 @@ mod tests {
 
     impl Phone {
         fn new() -> Phone {
-            Phone { seen: RefCell::default(), page: RefCell::new(0), touches: RefCell::new(0) }
+            Phone { seen: RefCell::default(), page: RefCell::new(0), touches: RefCell::new(0), enrolled: 0 }
         }
 
         fn run(&self, line: &str) -> Result<(bool, String), String> {
@@ -189,7 +210,8 @@ mod tests {
             match line {
                 START_COMMAND => Ok((true, "Status: ok\n".into())),
                 COUNT_COMMAND => {
-                    Ok((true, format!("{{\"prints\":[{{\"id\":0,\"count\":{}}}]}}\n", u32::from(*self.touches.borrow() >= 3))))
+                    let count = self.enrolled + u32::from(*self.touches.borrow() >= 3);
+                    Ok((true, format!("{{\"prints\":[{{\"id\":0,\"count\":{count}}}]}}\n")))
                 }
                 "input text 4821" if *page == 0 => {
                     *page = 1;
@@ -248,6 +270,60 @@ mod tests {
         // The PIN went only through the line on no host command line.
         assert!(seen.contains(&"unlisted input text 4821".to_owned()));
         assert!(seen.iter().filter(|l| !l.starts_with("unlisted ")).all(|l| !l.contains("4821")));
+    }
+
+    /// #4426: the second enroll of a device (no `finger_id`) reads the count and stops there.
+    #[test]
+    fn a_second_enroll_answers_already_and_opens_nothing() {
+        let phone = Phone { enrolled: 1, ..Phone::new() };
+        let plan = plan(&json!({"device": "x", "action": "enroll", "pin": "4821"})).expect("plan");
+        let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
+        let out = run(&mut e, &plan).expect("already");
+        assert_eq!(
+            (out["already"].as_bool(), out["enrolled"].as_bool(), out["enrolled_count"].as_u64()),
+            (Some(true), Some(false), Some(1))
+        );
+        assert_eq!(*phone.seen.borrow(), [COUNT_COMMAND], "only the count was read");
+        // A named finger is enrolled beside it.
+        let phone = Phone { enrolled: 1, ..Phone::new() };
+        let plan = super::plan(&json!({"pin": "4821", "finger_id": 2})).expect("plan");
+        let mut e = OverAdb { adb: &phone, sensor: &phone, start: Instant::now(), sleep: |_| {} };
+        let out = run(&mut e, &plan).expect("enrolled");
+        assert_eq!((out["enrolled"].as_bool(), out["enrolled_count"].as_u64(), out["finger_id"].as_u64()), (Some(true), Some(2), Some(2)));
+    }
+
+    #[test]
+    fn the_locale_and_the_front_activity_are_read_over_the_shell() {
+        struct Front;
+        impl Guest for Front {
+            fn sh(&self, line: &str, _: Duration) -> Result<(bool, String), String> {
+                Ok(match line {
+                    LOCALE_COMMAND => (true, "\nen-US\n".into()),
+                    FRONT_COMMAND => (
+                        true,
+                        "Display #0 (activities from top to bottom):\n  topResumedActivity=ActivityRecord{8a u0 \
+                         com.google.android.apps.nexuslauncher/.NexusLauncherActivity t2}\n"
+                            .into(),
+                    ),
+                    _ => (false, String::new()),
+                })
+            }
+
+            fn sh_unlisted(&self, _: &str, _: Duration) -> Result<(bool, String), String> {
+                Ok((false, String::new()))
+            }
+        }
+        impl Screen for Front {
+            fn tree(&self) -> Result<A11yNode, String> {
+                Err("not read".into())
+            }
+        }
+        let mut e = OverAdb { adb: &Front, sensor: &Phone::new(), start: Instant::now(), sleep: |_| {} };
+        assert_eq!(e.locale().as_deref(), Some("en-US"), "the image's when the user chose none");
+        assert_eq!(
+            e.foreground().as_deref(),
+            Some("com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity")
+        );
     }
 
     #[test]

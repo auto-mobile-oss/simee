@@ -154,6 +154,7 @@ mod prefs_tests;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod node_text;
 mod observe;
+mod observe_handoff;
 #[cfg(target_os = "macos")]
 mod observe_ios;
 mod outputs;

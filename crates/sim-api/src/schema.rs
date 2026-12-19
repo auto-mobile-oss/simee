@@ -62,6 +62,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "from" | "to" if method == "drag_and_drop" => Obj,
         // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
         "icon_drags" => Bool,
+        // a11y_audit (#2114): audit the software keyboard's window too.
+        "include_keyboard" => Bool,
         // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
         "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
