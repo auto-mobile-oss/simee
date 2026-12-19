@@ -308,6 +308,20 @@ fn the_farm_shows_a_restricted_client_only_its_devices() {
     assert!(tools::read_only_call("farm_ceiling", &json!({})) && !tools::read_only_call("farm_ceiling", &json!({"ceiling": 4})));
 }
 
+/// `reset` with no `action` and `appearance` with no value only read, so a read-only client may
+/// call them; applying a reset or setting a mode it may not (#4207).
+#[test]
+fn a_read_only_client_may_read_reset_status_and_appearance() {
+    for args in [json!({"device": "d"}), json!({"device": "d", "action": "status"})] {
+        assert!(tools::read_only_call("reset", &args), "{args}");
+    }
+    assert!(!tools::read_only_call("reset", &json!({"device": "d", "action": "apply"})));
+    assert!(tools::read_only_call("appearance", &json!({"device": "d"})));
+    for args in [json!({"device": "d", "mode": "dark"}), json!({"device": "d", "follow_host": true})] {
+        assert!(!tools::read_only_call("appearance", &args), "{args}");
+    }
+}
+
 /// `memory_sample` under a policy (#3085): only the devices a client may touch are listed.
 #[test]
 fn memory_sample_shows_a_restricted_client_only_its_devices() {

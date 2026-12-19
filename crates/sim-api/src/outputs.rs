@@ -394,7 +394,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "[{identifier: string, name: string, model: string, product_family: string, screen_width: number, screen_height: number,
             screen_scale: number, platform: string, form_factor: string|null}]",
     ),
-    ("create", "{...@device_fields, admission?: @admission}"),
+    ("create", "{...@device_fields, admission?: @admission, device_picked?: string, system_image_picked?: string}"),
     ("delete", "null"),
     (
         "boot",
@@ -519,7 +519,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             settings_put?: number, settings_deleted?: number, ignored?: [string], kept?: [string], kept_rows?: [string], failed?: [{step: string, target: string, error: string}],
             read_ms?: number, apps_ms?: number, settings_ms?: number, reset_ms?: number, settings_path?: string, apps?: number,
             settings_rows?: number, record?: string, capture_ms?: number, captured_unix?: number, at_baseline?: boolean,
-            plan?: object, forgot?: boolean}",
+            plan?: object, forgot?: boolean, default_action?: boolean, apply_with?: string}",
     ),
     ("link", "{link: @link}"),
     ("unlink", "{unlinked: [string], teardown: [{id: string, watch?: string, shut_down?: boolean, error?: string}]}"),
@@ -783,7 +783,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             signing: {scheme?: string|null, certificates?: [{sha256: string}], kind?: "adhoc"|"certificate"|"unsigned",
             identifier?: string|null, team_id?: string|null, cdhash?: string|null}}"#,
     ),
-    ("appearance", "null | {mode: string, following: boolean}"),
+    (
+        "appearance",
+        "null | {mode: string, following?: boolean, backend_used?: \"native\"|\"stock\"}",
+    ),
     (
         "screen_awake",
         "{on: boolean, stay_on_while_plugged_in?: number, screen_timeout_ms?: number|null, commands?: [string], \
@@ -807,9 +810,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          backend_used: \"native\"|\"stock\", fallback_reason?: string}",
     ),
     ("push", "null"),
-    ("status_bar", "null"),
+    // The fields the call set, as given, and the path that set them.
+    ("status_bar", "null | {backend_used: \"native\"}"),
     ("clear_status_bar", "null"),
-    ("content_size", "null | {size: string|null, font_scale: number|null, commands: [string]}"),
+    (
+        "content_size",
+        "null | {size: string|null, font_scale?: number|null, commands?: [string], shared_scale_with?: [string], backend_used?: \"native\"}",
+    ),
     (
         "display_density",
         "{dpi: number|null, physical_dpi: number|null, override_dpi: number|null, resolution: string|null, \
@@ -926,7 +933,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          scan?: string|null, indexed?: boolean, listed?: boolean}], location: string, directory: string, commands?: [string], \
          note: string}",
     ),
-    ("increase_contrast", "null"),
+    ("increase_contrast", "{on: boolean, backend_used: \"native\"|\"stock\"}"),
     (
         "accessibility",
         "{fields: {*: {supported: boolean|string, needs_relaunch: boolean, rendered_in_captures: boolean|null, note: string|null, \
@@ -938,9 +945,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
          value?: string|boolean|number|null}}, commands: [string]}",
     ),
     ("dynamic_island", "null"),
-    ("backlight", "null"),
+    ("backlight", "{on: boolean, backend_used: \"native\"}"),
     ("keyboard_language", "null"),
-    ("hardware_keyboard", "null"),
+    ("hardware_keyboard", "{on: boolean, backend_used: \"native\"|\"stock\"}"),
     (
         "keyboard_layout",
         "{layout: string|null, hw: string|null, input_source: string|null, keyboards: [string], previous: [string], commands: [string], \
@@ -949,13 +956,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("ca_debug", "null"),
     ("ca_debug_state", "[{id: number, option: string, label: string, on: any}]"),
     ("reset_keychain", "null"),
-    ("memory_warning", "null"),
-    ("notify", "null"),
+    ("memory_warning", "null | {scope: \"device\", backend_used: \"native\", note?: string}"),
+    ("notify", "null | {name: string, state: number|null, backend_used: \"native\"}"),
     // Android's enroll (#2473) answers what it did; every other action null.
     (
         "biometric",
         "null | {enrolled: boolean, finger_id: number, enrolled_before: number, enrolled_count: number, touches: number, \
-         taps: [string], pin_entries: number}",
+         taps: [string], pin_entries: number} | {action: string, face?: boolean, enrolled?: boolean}",
     ),
     // Android intents and app links over adb (#2440).
     (
@@ -1639,6 +1646,52 @@ fn join(alts: Vec<Value>) -> Value {
     json!({"anyOf": alts})
 }
 
+/// Whether `value` satisfies `schema`, for the keywords [`output_schema`] writes (`type`, `enum`,
+/// `anyOf`, `properties`, `required`, `items`): what an MCP client checks a result against.
+#[cfg(test)]
+pub(crate) fn conforms(schema: &Value, value: &Value) -> bool {
+    if let Some(any) = schema.get("anyOf").and_then(Value::as_array) {
+        return any.iter().any(|s| conforms(s, value));
+    }
+    if let Some(options) = schema.get("enum").and_then(Value::as_array) {
+        return options.contains(value);
+    }
+    let kind_ok = |kind: &str| match kind {
+        "null" => value.is_null(),
+        "string" => value.is_string(),
+        "number" | "integer" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        _ => true,
+    };
+    let typed = match schema.get("type") {
+        Some(Value::String(k)) => kind_ok(k),
+        Some(Value::Array(ks)) => ks.iter().filter_map(Value::as_str).any(kind_ok),
+        _ => true,
+    };
+    if !typed {
+        return false;
+    }
+    if let Some(obj) = value.as_object() {
+        let props = schema.get("properties").and_then(Value::as_object);
+        if let Some(req) = schema.get("required").and_then(Value::as_array)
+            && !req.iter().filter_map(Value::as_str).all(|k| obj.contains_key(k))
+        {
+            return false;
+        }
+        if let Some(props) = props
+            && !obj.iter().all(|(k, v)| props.get(k).is_none_or(|s| conforms(s, v)))
+        {
+            return false;
+        }
+    }
+    match (value.as_array(), schema.get("items")) {
+        (Some(items), Some(s)) => items.iter().all(|v| conforms(s, v)),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1651,6 +1704,19 @@ mod tests {
             assert!(METHODS.iter().any(|(name, ..)| name == m), "{m} is not a method");
         }
         assert_eq!(output_schema("nope"), None);
+    }
+
+    /// `increase_contrast` and `hardware_keyboard` answer `{on, backend_used}` on both platforms
+    /// (#4207): iOS's native answer and Android's adb one each satisfy the published schema.
+    #[test]
+    fn the_setters_answers_of_both_platforms_satisfy_their_output_schemas() {
+        for method in ["increase_contrast", "hardware_keyboard"] {
+            let schema = output_schema(method).expect(method);
+            for backend in ["native", "stock"] {
+                assert!(conforms(&schema, &json!({"on": true, "backend_used": backend})), "{method} {backend}: {schema}");
+            }
+            assert!(!conforms(&schema, &Value::Null) && !conforms(&schema, &json!({"on": true, "backend_used": "other"})), "{method}");
+        }
     }
 
     #[test]

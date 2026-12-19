@@ -97,6 +97,8 @@ impl Mirror {
             .env("ANDROID_HOME", self.root.join("sdk"))
             .env("ANDROID_AVD_HOME", self.root.join("avd"))
             .env("HOME", self.root.join("home"))
+            // A prebuilt QEMU is fetched from here on a software-mode host: nowhere, never github.com.
+            .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", self.root.display()))
             .env_remove("ANDROID_SDK_ROOT")
             .env_remove("SIMEE_ACCEPT_ANDROID_SDK_LICENSE")
             .output()
@@ -181,4 +183,38 @@ fn a_dry_run_names_what_a_boot_would_miss() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("missing") && String::from_utf8_lossy(&out.stderr).contains("vendor.img"));
     assert!(m.err(&["-avd", "nope", "-dry-run"]).contains("nope"));
     assert!(Path::new(&m.root).exists());
+}
+
+/// A QEMU that can't be fetched is a warning, not a failed provision: the image is installed and
+/// the AVD created (software-mode hosts only; elsewhere there is no QEMU step).
+#[cfg(soft)]
+#[test]
+fn a_failed_qemu_download_warns_and_still_creates_the_avd() {
+    if !have_tools("a_failed_qemu_download_warns_and_still_creates_the_avd", PROVISION_TOOLS) {
+        return;
+    }
+    let m = mirror("noqemu");
+    let out = Command::new(env!("CARGO_BIN_EXE_emu"))
+        .args(["-provision", "34", "-tag", "android-tv", "-abi", "arm64-v8a", "-no-renderer", "-create-avd", "TV", "-accept-licenses"])
+        .env("SDK_TEST_BASE_URL", format!("file://{}/repo", m.root.display()))
+        .env("SIMEE_QEMU_BASE_URL", format!("file://{}/no-qemu-release", m.root.display()))
+        // A QEMU that doesn't exist: nothing usable on the host, so the fetch is tried.
+        .env("EMU_QEMU", m.root.join("no-such-qemu"))
+        .env("ANDROID_HOME", m.root.join("sdk"))
+        .env("ANDROID_AVD_HOME", m.root.join("avd"))
+        .env("HOME", m.root.join("home"))
+        .env_remove("ANDROID_SDK_ROOT")
+        .output()
+        .expect("emu runs");
+    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    if stdout.contains("note: the prebuilt QEMU needs glibc") {
+        return; // a host whose glibc is too old (or musl) never tries the download
+    }
+    assert!(out.status.success(), "provisioning goes on:\n{stdout}{stderr}");
+    assert!(stdout.contains("created TV"), "{stdout}");
+    assert!(
+        stderr.contains("QEMU wasn't installed") && stderr.contains("emu -provision 34") && stderr.contains("scripts/qemu-build.sh"),
+        "{stderr}"
+    );
+    assert_eq!(m.ok(&["-list-avds"]).trim(), "TV");
 }

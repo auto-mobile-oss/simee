@@ -1535,7 +1535,7 @@
         "readOnlyHint": true,
         "title": "apps"
       },
-      "description": "Installed bundle ids (Android: third-party packages; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; Android: all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (third-party apps; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; all?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
@@ -1578,7 +1578,7 @@
         "readOnlyHint": false,
         "title": "appearance"
       },
-      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode(light|dark|auto) | follow_host; iOS: set?. Toolsets: core, settings.",
+      "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; repeating it is harmless.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "device": {
@@ -1586,11 +1586,9 @@
             "type": "string"
           },
           "follow_host": {
-            "description": "give one of `mode`, `follow_host`",
             "type": "boolean"
           },
           "mode": {
-            "description": "give one of `mode`, `follow_host`",
             "enum": [
               "light",
               "dark",
@@ -1617,6 +1615,13 @@
       "name": "appearance",
       "outputSchema": {
         "properties": {
+          "backend_used": {
+            "enum": [
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
           "following": {
             "type": "boolean"
           },
@@ -2104,7 +2109,7 @@
         "readOnlyHint": false,
         "title": "rotate"
       },
-      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
+      "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; iOS refuses them. Acts on the device. Long-running: tasks-capable clients get a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "device": {

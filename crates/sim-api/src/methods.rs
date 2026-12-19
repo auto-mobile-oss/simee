@@ -786,11 +786,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // A booted device back at its baseline between sessions, in place (#2464).
     (
         "reset",
-        "device, action?(capture|apply|status|forget), keep?, keep_driver?(true); iOS: set?",
+        "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
          provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
-         `apply` (the default) reads the device again and uninstalls each app installed since, clears each baseline app's \
+         `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
          settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
          adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
@@ -1223,12 +1223,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_run",
-        "device, plan, params?, screenshots?(on_failure|never), run?, owner?",
+        "device, plan, params?, screenshots?(on_failure|never), exact?, run?, owner?",
         "Runs an AutoMobile plan on one device (#3339, docs/plans.md), step by step through the method table, so each step is a call as a client would make it \
          (the device lease applies, `owner` goes with each). `plan` is a plan file's absolute path, or the YAML itself (a value with a newline). `params` fills the \
          plan's `${name}` placeholders; a `secretParameters` value never reaches the record. A step that names an element (`tapOn`, `waitFor`, a swipe's \
-         container) is resolved against a fresh `observe`: exact `text`, `textAny`, `id` or `contentDescription`, then the center of the node found, \
-         else the step fails naming the selector. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         container) is resolved against a fresh `observe` by AutoMobile's rules (#4459, #4456), the same on Android and iOS: `text` or `textAny` is the exact text, \
+         else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step, `caseSensitive: true` \
+         keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; \
+         the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, \
+         `selectionStrategy: unique` fails on more than one, and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
+         else the step fails naming the selector. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
+         selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
+         promotion to a clickable owner; a selector with `container`, `index`, `selectionStrategy` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
@@ -1237,10 +1243,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "plan_suite",
-        "device, dir, params?, screenshots?(on_failure|never), filter?, recursive?, fail_fast?, suite?, report?, owner?",
+        "device, dir, params?, screenshots?(on_failure|never), exact?, filter?, recursive?, fail_fast?, suite?, report?, owner?",
         "Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record \
          and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with \
-         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params` and `screenshots` \
+         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params`, `screenshots` and `exact` \
          go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
          with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, \
          failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, \
@@ -1564,7 +1570,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
-    ("apps", "device; iOS: set?; Android: all?", "Installed bundle ids (Android: third-party packages; all adds the system's)"),
+    ("apps", "device; iOS: set?; all?", "Installed bundle ids (third-party apps; all adds the system's)"),
     (
         "app_info",
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
@@ -1583,9 +1589,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "appearance",
-        "device, mode(light|dark|auto) | follow_host; iOS: set?",
+        "device, mode?(light|dark|auto) | follow_host?; iOS: set?",
         "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end \
-         puts back the mode it replaced",
+         puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: \
+         {mode, backend_used}",
     ),
     // Keep the screen on, put back when the lease ends (#2463).
     (
@@ -1969,7 +1976,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE \
          broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then \
          the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring \
-         case, as /sdcard is; HEIC from API 28, AVIF 31",
+         case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: `simctl addmedia` can't pick or create one",
     ),
     (
         "add_files",
@@ -3221,7 +3228,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          duration_ms (at most 60000), over one console session, then goes back to what it read before, even when a swing fails. \
          iOS: UIKit's shake motion event (`motionEnded` with `.motionShake`, SwiftUI's shake handlers), one event with no \
          duration_ms or intensity (refused): native posts the `com.apple.UIKit.SimulatorShake` Darwin notification through \
-         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it; returns {backend_used}",
+         CoreSimulator, stock runs `simctl spawn <udid> notifyutil -p` of it. Both answer {backend_used}",
     ),
     (
         "siri",
@@ -3276,7 +3283,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "rotate",
         "device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?",
-        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead",
+        "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; \
+         iOS refuses them",
     ),
     (
         "fold",
@@ -6015,6 +6023,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
                         made["system_image_picked"] =
                             json!(format!("{image} (`system_image` was omitted: the newest installed image that fits)"));
                     }
+                    if device.is_none() && matches!(p.get("lcd"), None | Some(Value::Null)) {
+                        made["device_picked"] = json!(device_picked_note(
+                            made["device_type_id"].as_str().unwrap_or_default(),
+                            made["screen_width"].as_f64(),
+                            made["screen_height"].as_f64(),
+                        ));
+                    }
                     if let Some(tag) = created_by {
                         made["created_by"] = json!(tag);
                     }
@@ -6230,6 +6245,13 @@ fn put_parked(entry: &mut Value, state: Option<(bool, Option<u64>)>) {
     let (parked, since) = state.unwrap_or((false, None));
     entry["parked"] = Value::Bool(parked);
     entry["parked_since"] = since.map_or(Value::Null, |s| Value::String(crate::prefs::Date::from_unix(s as i64, 0).to_iso8601()));
+}
+
+/// What an Android `create` with neither `device` nor `lcd` made, so the default isn't silent
+/// (#4207).
+fn device_picked_note(device_type_id: &str, width: Option<f64>, height: Option<f64>) -> String {
+    let size = width.zip(height).map_or(String::new(), |(w, h)| format!(" {w:.0}x{h:.0}"));
+    format!("{device_type_id}{size} (`device` was omitted: pass `device` for a named hardware profile, or `lcd` for the screen)")
 }
 
 /// `boot_many` past admission: its backend's boot window, with `hook` asked before each device
