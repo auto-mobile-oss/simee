@@ -363,6 +363,8 @@ pub(crate) struct Recorders {
     takes: Mutex<HashMap<String, Arc<Take>>>,
     /// The takes of the stock path (`adb shell screenrecord`, #3436), by id.
     stock: Mutex<HashMap<String, Arc<stock::StockTake>>>,
+    /// The stock takes being stopped (out of `stock`, manifest not yet written), by id.
+    stopping: Mutex<HashMap<String, Arc<stock::Stopping>>>,
     /// What finds a device's adb for the stock path: the host's; a test's fake.
     screens: std::sync::RwLock<Arc<stock::Opener>>,
     /// Whether a finished take starts the transcode worker (off under test).
@@ -506,6 +508,7 @@ impl Recorders {
             stop_pair_wait_ms: std::sync::atomic::AtomicU64::new(STOP_PAIR_WAIT.as_millis() as u64),
             takes: Mutex::default(),
             stock: Mutex::default(),
+            stopping: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !cfg!(test),
             lookup,
@@ -632,6 +635,10 @@ impl Recorders {
 
     fn takes(&self) -> MutexGuard<'_, HashMap<String, Arc<Take>>> {
         self.takes.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn stopping(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::Stopping>>> {
+        self.stopping.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn stock(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::StockTake>>> {
@@ -1109,7 +1116,7 @@ impl Recorders {
         let names = self.device_names(p, lookup);
         str_param(p, "device").ok_or("give `id` (a recording) or `device`")?;
         let native = self.takes_on(p, lookup)?.into_iter().map(|t| (t.started_ns(), Newest::Native(t)));
-        let stock = self.stock_on(&names).into_iter().map(|t| (t.started_ns(), Newest::Stock(t)));
+        let stock = self.stock_on(&names).into_iter().filter(|t| !t.is_lapsing()).map(|t| (t.started_ns(), Newest::Stock(t)));
         Ok(native.chain(stock).max_by_key(|(at, _)| *at).map(|(_, n)| n))
     }
 

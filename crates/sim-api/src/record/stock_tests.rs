@@ -528,3 +528,37 @@ fn record_stock_lapsed_take_stops_without_holding_up_the_reaper_or_other_takes()
     assert!(restarted, "the other take restarted at its limit: {:?}", rig.adb.log());
     wait_stopped(&rig, &a_id);
 }
+
+/// A `record_stop {id}` that arrives while the lease's stop is still pulling waits for it and
+/// answers its result: the take is neither "in another process" nor "made by the native path".
+#[test]
+fn record_stock_stop_by_id_during_a_lapse_stop_waits_for_it() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    *rig.adb.hold_pull.lock().unwrap() = Some(id.clone());
+    rig.at(31, from);
+    // The lapse stop has taken it out of the map and is held at its pull.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.stock_take(&id).is_some() {
+        assert!(Instant::now() < deadline, "the lapse stop never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rig.rec.is_stock_take(&id), "a take being stopped still reads as a stock take");
+    let (r, stop_id) = (rig.clone(), id.clone());
+    let caller = std::thread::spawn(move || {
+        let plain = r.call("record_stop", json!({"id": stop_id}));
+        let stock = r.call("record_stop", json!({"id": stop_id, "backend": "stock"}));
+        (plain, stock)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!caller.is_finished(), "the stop waits for the one in flight");
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    let (plain, stock) = caller.join().unwrap();
+    for answer in [plain, stock] {
+        let m: Manifest = serde_json::from_value(answer.unwrap()).unwrap();
+        assert_eq!(m.id, id);
+        assert!(!m.state.is_live(), "{:?}", m.state);
+    }
+}

@@ -272,6 +272,39 @@ impl Chain {
     }
 }
 
+/// How long a `record_stop` on a take another stop is finishing waits for it: a pull, then a remux.
+const STOP_WAIT: Duration = Duration::from_secs(600);
+/// How long the server's exit waits for stops that are running.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+
+/// A stop in progress, which a second `record_stop` of the same take waits on.
+#[derive(Default)]
+pub(super) struct Stopping {
+    done: Mutex<Option<Result<Value, String>>>,
+    ended: std::sync::Condvar,
+}
+
+impl Stopping {
+    fn finish(&self, result: Result<Value, String>) {
+        *self.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
+        self.ended.notify_all();
+    }
+
+    fn wait(&self, bound: Duration) -> Result<Value, String> {
+        let deadline = Instant::now() + bound;
+        let mut done = self.done.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if let Some(result) = done.as_ref() {
+                return result.clone();
+            }
+            let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
+                return Err("the recording is still being stopped: ask again with `record_status`".into());
+            };
+            done = self.ended.wait_timeout(done, left).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+}
+
 /// A recording of this process made by the stock path.
 pub(super) struct StockTake {
     pub id: String,
@@ -347,6 +380,11 @@ impl StockTake {
     /// When the take began, on the host's monotonic clock: what orders takes of one device.
     pub fn started_ns(&self) -> u64 {
         self.origin_mono_ns
+    }
+
+    /// Whether the lease reaper has handed it to its stop.
+    pub fn is_lapsing(&self) -> bool {
+        self.lapsing.load(Ordering::SeqCst)
     }
 
     pub fn token_matches(&self, token: &str) -> bool {
@@ -669,7 +707,8 @@ impl Recorders {
 
     /// Whether `id` is a stock take of this process still running.
     pub(super) fn is_stock_take(&self, id: &str) -> bool {
-        self.stock().contains_key(id)
+        // In this order: a take moves from the map to `stopping` under `stopping`'s lock.
+        self.stock().contains_key(id) || self.stopping().contains_key(id)
     }
 
     /// The stock take `id` of this process.
@@ -704,7 +743,28 @@ impl Recorders {
 
     /// `record_stop`'s stock path: SIGINT, the pull, and the files made into the recording.
     pub(super) fn stop_stock(&self, id: &str) -> Result<Value, String> {
-        let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
+        let (take, ending) = {
+            let mut stopping = self.stopping();
+            // Another stop (the lease's, or a call's) is finishing it: its answer is this one's.
+            if let Some(other) = stopping.get(id).cloned() {
+                drop(stopping);
+                return other.wait(STOP_WAIT);
+            }
+            let take = self.stock().remove(id).ok_or_else(|| format!("recording `{id}` isn't a stock take of this process"))?;
+            let ending = Arc::new(Stopping::default());
+            stopping.insert(id.to_owned(), ending.clone());
+            (take, ending)
+        };
+        let result = self.stop_taken(&take);
+        // The manifest is written: a reader that finds the id gone finds the recording finished.
+        ending.finish(result.clone());
+        self.stopping().remove(id);
+        result
+    }
+
+    /// The stop of a take already out of the map.
+    fn stop_taken(&self, take: &StockTake) -> Result<Value, String> {
+        let id = take.id.as_str();
         let (files, failed) = take.chain.lock().unwrap_or_else(|p| p.into_inner()).finish();
         let finished = self.finish_stock(&take, &files, failed);
         // Dropped last: a reader that finds the manifest finished never finds it held.
@@ -803,6 +863,11 @@ impl Recorders {
         let ids: Vec<String> = self.stock().keys().cloned().collect();
         for id in ids {
             let _ = self.stop_stock(&id);
+        }
+        // A lapse stop already running finishes its recording; leaving now would leave it crashed.
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        while !self.stopping().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
