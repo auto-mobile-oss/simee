@@ -225,6 +225,12 @@ pub trait Reader: Send {
         let _ = device;
         None
     }
+    /// The package of the app in front (a stock read: `dumpsys activity`), when it can be told;
+    /// `supplement` ties a dump to it.
+    fn foreground_package(&mut self, device: &str) -> Option<String> {
+        let _ = device;
+        None
+    }
     /// Stops the device's reader and lets go of what it holds; `true` when one was running.
     fn stop(&mut self, device: &str) -> Result<bool, String>;
     /// Runs an action on one node (#2115).
@@ -632,7 +638,13 @@ impl Reader for AndroidReader {
 
     fn api_level(&mut self, device: &str) -> Option<u32> {
         let (adb, _) = self.ready(device).ok()?;
-        adb.ui_running_api().ok().flatten().filter(|api| *api > 0)
+        // Asked twice: a failure here is a view read with the wrong rules.
+        (0..2).find_map(|_| adb.ui_running_api().ok().flatten().filter(|api| *api > 0))
+    }
+
+    fn foreground_package(&mut self, device: &str) -> Option<String> {
+        let (adb, _) = self.ready(device).ok()?;
+        adb.foreground_package_if_any().ok().flatten()
     }
 
     fn stop(&mut self, device: &str) -> Result<bool, String> {
@@ -909,7 +921,12 @@ fn supplement_frame(reader: &mut dyn Reader, device: &str, frame: Value) -> Valu
     if let Err(why) = observe_view::needs_supplement(&frame) {
         return observe_view::declined(&frame, &why);
     }
-    match reader.observe_stock(device).and_then(|dump| observe_view::supplement(&frame, &dump)) {
+    // The app in front, before and after the dump: AutoMobile merges only when it didn't change.
+    let before = reader.foreground_package(device);
+    let dump = reader.observe_stock(device);
+    let after = reader.foreground_package(device);
+    let foreground = before.filter(|b| after.as_deref() == Some(b.as_str()));
+    match dump.and_then(|dump| observe_view::supplement(&frame, &dump, foreground.as_deref())) {
         Ok(merged) => merged,
         Err(why) => observe_view::declined(&frame, &format!("the dump couldn't be read: {why}")),
     }

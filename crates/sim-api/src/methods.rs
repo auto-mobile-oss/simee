@@ -2423,10 +2423,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (display, 0 by default, plus the keyboard and SystemUI windows of the others): each window pruned and occlusion-marked as \
          its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by \
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
-         keys the reader's so act still names them; the frame says view {name, display} and, when a window it read has no tree, \
+         keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
+         API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it) and, when a window it read has no tree, \
          incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
-         backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the app's nodes the \
-         reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
+         backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
+         (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
          answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
          more. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \

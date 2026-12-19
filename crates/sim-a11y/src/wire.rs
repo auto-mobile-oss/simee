@@ -277,6 +277,10 @@ pub struct ViewSpec {
     pub name: String,
     /// The display the view reads (`displays`' `id`).
     pub display: i64,
+    /// The device's API level the rules were chosen for; null when it couldn't be read, and the
+    /// API 30+ rules (wrapper pruning on) were assumed.
+    #[serde(default)]
+    pub api: Option<u32>,
 }
 
 /// A node: `A11yNode`'s fields plus `key`. `id` (the path in its window) and `order` (its
@@ -411,6 +415,10 @@ pub struct ObserveFrame {
     /// What stopped a view's read short (`max_children`, `max_depth`, `max_nodes`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
+    /// A view's subtrees dropped for being covered by another window's nodes: `{window, node, label,
+    /// bounds, by: {window, node, label}}` each, so a call that names one can say what covers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered: Vec<Value>,
     /// Where the tree came from when more than one reader gave it: `uiautomation`, then `uiautomator`
     /// for the nodes `supplement` merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -694,6 +702,9 @@ pub struct DiffFrame {
     /// A view frame's `truncation`, when it changed (empty: the read isn't stopped short now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Vec<String>>,
+    /// A view frame's `covered`, when it changed (empty: nothing is dropped as covered now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<Vec<Value>>,
 }
 
 /// AutoMobile's primary window among `windows` as read for `display`: `pickPrimaryAppWindowId`'s,
@@ -805,6 +816,7 @@ impl DiffFrame {
             && self.foreground_activity.is_none()
             && self.incomplete.is_none()
             && self.truncation.is_none()
+            && self.covered.is_none()
     }
 }
 
@@ -1200,7 +1212,7 @@ impl Frame {
                 return Err(format!("window {id}'s hash is {computed} here; the sender said {}", w.hash));
             }
         }
-        self.check_names()
+        self.check_names(true)
     }
 
     /// The frame as an observe frame's JSON, with each node's `id` and `order`.
@@ -1357,6 +1369,13 @@ impl Frame {
                 }
             }
         }
+        if let Some(covered) = &diff.covered {
+            if covered.is_empty() {
+                next.head.remove("covered");
+            } else {
+                next.head.insert("covered".into(), json!(covered));
+            }
+        }
         if let Some(truncation) = &diff.truncation {
             if truncation.is_empty() {
                 next.head.remove("truncation");
@@ -1364,7 +1383,9 @@ impl Frame {
                 next.head.insert("truncation".into(), json!(truncation));
             }
         }
-        next.check_names()?;
+        // The accessibility focus is the host's, derived after a diff (`refresh_derived`): the one held
+        // may name a node this diff removed, and only a focus the diff itself carries is checked.
+        next.check_names(matches!(diff.a11y_focus, Some(Some(_))))?;
         // 9. The read it leads to.
         next.head.insert("seq".into(), json!(diff.seq));
         next.head.insert("captured_ns".into(), json!(diff.captured_ns));
@@ -1378,7 +1399,7 @@ impl Frame {
     }
 
     /// The focus names a window held and a node in it; every window is on one of the displays.
-    fn check_names(&self) -> Result<(), String> {
+    fn check_names(&self, a11y_focus: bool) -> Result<(), String> {
         if let Some(f) = self.head.get("focus").filter(|f| !f.is_null()) {
             let focus = Focus::deserialize(f).map_err(|e| format!("the focus isn't {{window, node}}: {e}"))?;
             let held =
@@ -1387,7 +1408,7 @@ impl Frame {
                 return Err(format!("the focus names node {} of window {}, which it doesn't hold", focus.node, focus.window));
             }
         }
-        if let Some(f) = self.head.get("a11y_focus").filter(|f| !f.is_null()) {
+        if let Some(f) = self.head.get("a11y_focus").filter(|f| a11y_focus && !f.is_null()) {
             let focus = Focus::deserialize(f).map_err(|e| format!("the accessibility focus isn't {{window, node}}: {e}"))?;
             let held = self
                 .windows
@@ -1482,6 +1503,7 @@ impl Frame {
             foreground_activity: changed("foreground_activity").map(|f| serde_json::from_value(f).unwrap_or_default()),
             incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
             truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
+            covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
         }
     }
 

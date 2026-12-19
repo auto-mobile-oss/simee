@@ -692,3 +692,14 @@ fn the_foreground_activity_is_package_slash_class_as_automobile_writes_it() {
     assert_eq!(a(None, Some("com.example"), Some("com.example.Main")), None, "no primary window");
     assert_eq!(a(Some("com.example"), Some("com.example"), None), None, "no class");
 }
+
+#[test]
+fn the_overlays_of_the_other_displays_follow_the_displays_own_windows_by_display_id() {
+    let windows = [
+        wref(1, 0, "app", Some("com.a"), true, true, true),
+        wref(8, 5, "keyboard", None, true, false, false),
+        wref(7, 3, "keyboard", None, true, false, false),
+        wref(2, 0, "system", Some("com.android.systemui"), true, false, false),
+    ];
+    assert_eq!(windows_for_display(0, &windows), [0, 3, 2, 1], "display 0's, then the overlays: display 0's, 3's, 5's");
+}

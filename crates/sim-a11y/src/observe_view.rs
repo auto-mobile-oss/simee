@@ -30,6 +30,9 @@ pub const AUTOMOBILE: &str = "automobile";
 /// node, which has none of its own).
 const BARE_ROOT: &str = "am:root";
 
+/// The most dropped subtrees a view records in `covered`.
+pub const MAX_COVERED: usize = 64;
+
 /// What a window with no root says when the reader didn't say why.
 pub const NULL_ROOT: &str = "null_root";
 
@@ -105,7 +108,7 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
             captured.push(Captured { id: w.id, layer: w.layer, keyboard: w.kind == "keyboard", bounds: Some(w.bounds), tree });
         }
     }
-    am::occlude_marked(&mut captured, true);
+    let dropped = am::occlude_marked(&mut captured, true);
 
     let mut kept: Vec<Window> = Vec::new();
     for w in &on {
@@ -138,7 +141,15 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
     out.insert("displays".into(), json_of(&displays)?);
     let focus = frame.focus.clone().filter(|f| holds(&kept, f.window, &f.node));
     out.insert("focus".into(), json_of(&focus)?);
-    out.insert("view".into(), json!({"name": AUTOMOBILE, "display": display}));
+    out.insert("view".into(), json!({"name": AUTOMOBILE, "display": display, "api": api}));
+    // What the view dropped for being covered, so a call that names such a node can say what
+    // covers it (#4527): the top of each dropped subtree, at most `MAX_COVERED`.
+    let covered: Vec<Value> = dropped
+        .iter()
+        .take(MAX_COVERED)
+        .map(|d| json!({"window": d.window, "node": d.key, "label": d.label, "bounds": d.bounds, "by": {"window": d.by_window, "node": d.by_key, "label": d.by}}))
+        .collect();
+    set_or_remove(&mut out, "covered", (!covered.is_empty()).then_some(Value::Array(covered)));
     set_or_remove(&mut out, "incomplete", incomplete.map(Value::from));
     let reasons = budget.reasons();
     set_or_remove(&mut out, "truncation", (!reasons.is_empty()).then(|| json!(reasons)));
@@ -278,29 +289,37 @@ pub fn needs_supplement(frame: &Value) -> Result<String, String> {
 /// `stock`, a `uiautomator dump` read as an observe frame, that the reader didn't read, merged
 /// under the window that has no root ([`needs_supplement`]).
 ///
-/// Of the dump's windows the active one is read, as the dump has only that one; its package is the
-/// app, and only its nodes (with a box, and not already read: same package, class, resource id,
-/// text, description and bounds) are merged: a node's key is the dump's, prefixed `uia:`, and it
+/// `foreground` is the package of the app in front, read the same before and after the dump (`None`
+/// when it couldn't be, or changed: nothing is merged, as AutoMobile merges nothing then). The nodes
+/// are those of the dump's window of that package, with a box, that the reader didn't read (not the
+/// same package, class, resource id, text, description and bounds), and the frame's primary window,
+/// when it names a package, must be that one. A node's key is the dump's, prefixed `uia:`, and it
 /// has no `actions`, so `act` can't name it and a tap at its `bounds` does.
 ///
-/// The frame answers `supplement` (`merged`, and `reason`, `window`, `nodes` and `source` when it
-/// did, else `why`) and, merged, `sources`. Its `incomplete` stays: the frame is still what the
-/// reader read plus a dump.
-pub fn supplement(frame: &Value, stock: &Value) -> Result<Value, String> {
+/// The frame answers `supplement` (`merged`, and `reason`, `window`, `nodes`, `package` and `source`
+/// when it did, else `why`) and, merged, `sources`. The window that took the nodes has a root and
+/// no `incomplete` now; the frame's `incomplete` stays: it is still what the reader read plus a dump.
+pub fn supplement(frame: &Value, stock: &Value, foreground: Option<&str>) -> Result<Value, String> {
     let typed = ObserveFrame::from_value(frame)?;
     let dump = ObserveFrame::from_value(stock)?;
     let target = match short_of(&typed) {
         Ok(t) => t,
         Err(why) => return Ok(declined(frame, &why)),
     };
-    // The dump's active window, else its first with a root.
-    let Some(front) = dump.windows.iter().find(|w| w.active && w.root.is_some()).or_else(|| dump.windows.iter().find(|w| w.root.is_some()))
-    else {
-        return Ok(declined(frame, "the dump has no window with nodes"));
+    let Some(package) = foreground else {
+        return Ok(declined(
+            frame,
+            "the foreground app couldn't be read, the same before and after the dump, so the dump can't be tied to it",
+        ));
     };
-    let Some(root) = &front.root else { return Ok(declined(frame, "the dump has no window with nodes")) };
-    let Some(package) = front.app.as_deref().or_else(|| root.native.get("package").and_then(Value::as_str)) else {
-        return Ok(declined(frame, "the dump's window names no package"));
+    if let Some(app) = typed.primary_window.as_ref().and_then(|p| p.app.as_deref()).filter(|app| *app != package) {
+        return Ok(declined(frame, &format!("the frame's primary window is {app}'s, and {package} is in front")));
+    }
+    let dump_app = |w: &Window| {
+        w.app.clone().or_else(|| w.root.as_ref().and_then(|r| r.native.get("package").and_then(Value::as_str).map(str::to_owned)))
+    };
+    let Some(root) = dump.windows.iter().find(|w| dump_app(w).as_deref() == Some(package)).and_then(|w| w.root.as_ref()) else {
+        return Ok(declined(frame, &format!("the dump has no window of {package}, which is in front")));
     };
     let have = read_keys(&typed);
     let mut count = 0;
@@ -322,6 +341,7 @@ pub fn supplement(frame: &Value, stock: &Value) -> Result<Value, String> {
         if w.id == target.window {
             w.app = Some(package.to_owned());
             w.root = Some(merged.clone());
+            w.incomplete = None;
         }
     }
     let written = written(&windows)?;
@@ -331,7 +351,7 @@ pub fn supplement(frame: &Value, stock: &Value) -> Result<Value, String> {
         m.insert("sources".into(), json!(["uiautomation", "uiautomator"]));
         m.insert(
             "supplement".into(),
-            json!({"merged": true, "source": "uiautomator", "reason": target.reason, "window": target.window, "nodes": count}),
+            json!({"merged": true, "source": "uiautomator", "reason": target.reason, "window": target.window, "nodes": count, "package": package}),
         );
     }
     wire::derive_into(&mut out)?;

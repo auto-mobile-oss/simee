@@ -65,7 +65,7 @@ const SCREEN: (i32, i32, i32, i32) = (0, 0, 1080, 2400);
 /// An app window with a button, and a SystemUI window over its top half, with one node 50% over it.
 fn covered() -> Value {
     let app = node("a", None, SCREEN, &[], vec![node("btn", Some("Pay"), (100, 1000, 200, 100), &["clickable"], vec![])]);
-    let bar = node("s", None, (0, 1000, 100, 100), &[], vec![node("scrim", Some("Banner"), (0, 1000, 150, 100), &["clickable"], vec![])]);
+    let bar = node("s", None, (0, 1000, 50, 100), &[], vec![node("scrim", Some("Banner"), (0, 1000, 150, 100), &["clickable"], vec![])]);
     frame_of(vec![
         window(1, "app", "com.example", 0, (true, true), SCREEN, Some(app)),
         window(2, "system", "com.android.systemui", 1, (false, false), (0, 1000, 150, 100), Some(bar)),
@@ -88,7 +88,7 @@ fn a_view_of_a_recorded_frame_is_a_frame_that_verifies_and_keeps_the_readers_key
         let held = Frame::new(&view).expect("a frame");
         held.verify().unwrap_or_else(|e| panic!("frame {i}: {e}"));
         let (raw, v) = (typed(raw), typed(&view));
-        assert_eq!(v.view, Some(crate::wire::ViewSpec { name: "automobile".into(), display: 0 }));
+        assert_eq!(v.view, Some(crate::wire::ViewSpec { name: "automobile".into(), display: 0, api: Some(36) }));
         assert_eq!(
             (v.epoch.as_str(), v.seq, v.captured_ns, v.device.as_str()),
             (raw.epoch.as_str(), raw.seq, raw.captured_ns, raw.device.as_str())
@@ -447,6 +447,9 @@ fn a_diff_carries_the_derived_fields_that_changed_and_a_receiver_holds_them() {
 
 // ---- Supplementing from uiautomator -----------------------------------------------------------
 
+/// The app Settings' dump is of, as `dumpsys activity` says it is in front.
+const SETTINGS_APP: Option<&str> = Some("com.android.settings");
+
 fn stock() -> Value {
     let read = StockRead { device: "emulator-5554".into(), epoch: "stock-1".into(), seq: 1, captured_ns: 9, read_ms: 2000 };
     observe_frame(&split_read(SETTINGS_READ), &read).expect("a stock frame")
@@ -455,16 +458,15 @@ fn stock() -> Value {
 /// Settings' window the reader couldn't read, under a status bar it could.
 fn unread() -> Value {
     let status = node("s", None, (0, 0, 1080, 100), &[], vec![node("clock", Some("12:00"), (0, 0, 200, 100), &[], vec![])]);
-    frame_of(vec![
-        window(1, "app", "", 0, (true, true), SCREEN, None),
-        window(2, "system", "com.android.systemui", 1, (false, false), (0, 0, 1080, 100), Some(status)),
-    ])
+    let mut gone = window(1, "app", "", 0, (true, true), SCREEN, None);
+    gone["incomplete"] = json!("null_root");
+    frame_of(vec![gone, window(2, "system", "com.android.systemui", 1, (false, false), (0, 0, 1080, 100), Some(status))])
 }
 
 #[test]
 fn a_dumps_nodes_fill_in_the_window_the_reader_could_not_read_and_are_coordinate_only() {
     let raw = unread();
-    let merged = supplement(&raw, &stock()).expect("supplemented");
+    let merged = supplement(&raw, &stock(), SETTINGS_APP).expect("supplemented");
     assert_eq!(merged["supplement"]["merged"], true);
     assert_eq!(merged["supplement"]["reason"], "active_window_null_root");
     assert_eq!((merged["supplement"]["window"].clone(), merged["supplement"]["source"].clone()), (json!(1), json!("uiautomator")));
@@ -529,15 +531,15 @@ fn a_dump_adds_only_what_the_reader_did_not_read() {
             "key": "r", "role": "group", "bounds": bounds(SCREEN), "native": {"package": "com.android.settings"}, "children": read
         })),
     ));
-    let all = supplement(&unread(), &dump).expect("supplemented")["supplement"]["nodes"].as_u64().expect("count");
-    let rest = supplement(&raw, &dump).expect("supplemented");
+    let all = supplement(&unread(), &dump, SETTINGS_APP).expect("supplemented")["supplement"]["nodes"].as_u64().expect("count");
+    let rest = supplement(&raw, &dump, SETTINGS_APP).expect("supplemented");
     let kept = rest["supplement"]["nodes"].as_u64().expect("count");
     assert_eq!(kept, all - 2, "the two rows the reader read aren't merged again");
 }
 
 #[test]
 fn a_complete_frame_and_a_frame_with_no_window_to_fill_take_nothing() {
-    let complete = supplement(&covered(), &stock()).expect("supplemented");
+    let complete = supplement(&covered(), &stock(), SETTINGS_APP).expect("supplemented");
     assert_eq!(complete["supplement"]["merged"], false);
     assert!(complete["supplement"]["why"].as_str().is_some_and(|w| w.contains("isn't short")));
     assert_eq!(complete["windows"], covered()["windows"], "the frame is as it was");
@@ -555,7 +557,7 @@ fn a_complete_frame_and_a_frame_with_no_window_to_fill_take_nothing() {
         ),
         window(3, "keyboard", "com.ime", 2, (false, true), (0, 1500, 1080, 900), None),
     ]);
-    let answer = supplement(&gone, &stock()).expect("supplemented");
+    let answer = supplement(&gone, &stock(), SETTINGS_APP).expect("supplemented");
     assert_eq!(answer["supplement"]["merged"], false);
     assert!(answer["supplement"]["why"].as_str().is_some_and(|w| w.contains("no_app_window_root")), "{answer}");
 }
@@ -609,4 +611,98 @@ fn view_cost_bench() {
             stamp
         );
     }
+}
+
+#[test]
+fn a_dump_is_tied_to_the_app_in_front_not_to_its_own_active_window() {
+    let raw = unread();
+    for (foreground, says) in [
+        (None, "couldn't be read"),
+        (Some("com.example.other"), "has no window of com.example.other"),
+        (Some("com.android.systemui"), "has no window of com.android.systemui"),
+    ] {
+        let a = supplement(&raw, &stock(), foreground).expect("answers");
+        assert_eq!(a["supplement"]["merged"], false, "{foreground:?}");
+        assert!(a["supplement"]["why"].as_str().is_some_and(|w| w.contains(says)), "{a}");
+        assert_eq!(a["windows"], raw["windows"], "the frame is as it was");
+    }
+    // The frame's own primary window names another app than the one in front.
+    let mut other = unread();
+    other["windows"][0]["app"] = json!("com.example.other");
+    other["windows"][0]["root"] = node("o", Some("x"), SCREEN, &[], vec![]);
+    other["windows"][0]["incomplete"] = Value::Null;
+    other["windows"][0]["active"] = json!(false);
+    other["windows"][1]["root"] = Value::Null;
+    other["windows"][1]["app"] = Value::Null;
+    other["windows"][1]["active"] = json!(true);
+    other["windows"][1]["focused"] = json!(true);
+    other["primary_window"] = json!({"window": 1, "app": "com.example.other"});
+    let a = supplement(&other, &stock(), SETTINGS_APP).expect("answers");
+    assert_eq!(a["supplement"]["merged"], false, "{a}");
+}
+
+#[test]
+fn the_window_that_took_the_nodes_has_no_incomplete_and_the_frame_names_the_package() {
+    let merged = supplement(&unread(), &stock(), SETTINGS_APP).expect("supplemented");
+    let v = typed(&merged);
+    assert_eq!(v.windows.iter().find(|w| w.id == 1).and_then(|w| w.incomplete.clone()), None);
+    assert_eq!(merged["supplement"]["package"], "com.android.settings");
+}
+
+#[test]
+fn a_view_records_what_it_dropped_as_covered_and_says_which_rules_it_used() {
+    let mut raw = covered();
+    raw["windows"][0]["root"]["children"][0]["bounds"] = bounds((0, 1000, 100, 100));
+    let view = automobile(&raw, 0, Some(31)).expect("a view");
+    assert_eq!(view["view"], json!({"name": "automobile", "display": 0, "api": 31}));
+    assert_eq!(
+        view["covered"],
+        json!([{"window": 1, "node": "btn", "label": "Pay", "bounds": {"x": 0, "y": 1000, "width": 100, "height": 100},
+                "by": {"window": 2, "node": "scrim", "label": "Banner"}}]),
+        "the button, named by what covers it"
+    );
+    assert!(automobile(&raw, 0, None).expect("a view")["view"]["api"].is_null(), "an API level that wasn't read says so");
+    assert!(automobile(&covered(), 0, None).expect("a view").get("covered").is_none(), "partly covered is marked, not dropped");
+}
+
+#[test]
+fn a_views_covered_list_follows_in_its_diffs() {
+    let mut hidden = covered();
+    hidden["windows"][0]["root"]["children"][0]["bounds"] = bounds((0, 1000, 100, 100));
+    let (shown, covering) = (view_at(&covered(), 1), view_at(&hidden, 2));
+    assert_eq!(consistent(&shown, &covering).covered.map(|c| c.len()), Some(1));
+    assert_eq!(consistent(&covering, &view_at(&covered(), 3)).covered, Some(vec![]));
+}
+
+#[test]
+fn the_other_displays_overlays_come_after_the_displays_own_windows_by_display_id() {
+    let mut raw = covered();
+    raw["displays"] = json!([
+        {"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0},
+        {"id": 3, "width": 800, "height": 600, "scale": 2.0, "rotation": 0},
+        {"id": 5, "width": 800, "height": 600, "scale": 2.0, "rotation": 0}
+    ]);
+    let ime = |id: i64, display: i64| {
+        let mut w = window(
+            id,
+            "keyboard",
+            "com.ime",
+            9,
+            (false, false),
+            (0, 0, 10, 10),
+            Some(node(&format!("k{id}"), Some("q"), (0, 0, 10, 10), &[], vec![])),
+        );
+        w["display"] = json!(display);
+        w
+    };
+    // The reader's frame lists display 5 before display 3: AutoMobile's overlays go by display id.
+    let list = raw["windows"].as_array_mut().expect("windows");
+    list.push(ime(8, 5));
+    list.push(ime(7, 3));
+    let view = typed(&automobile(&raw, 0, Some(36)).expect("a view"));
+    let ids: Vec<i64> = view.windows.iter().map(|w| w.id).collect();
+    // By layer: the app (0), SystemUI (1), then the two keyboards (9, by id).
+    assert_eq!(ids, [1, 2, 7, 8]);
+    let refs: Vec<_> = typed(&raw).windows.iter().map(|w| w.as_ref().id).collect();
+    assert_eq!(refs, [1, 2, 8, 7]);
 }

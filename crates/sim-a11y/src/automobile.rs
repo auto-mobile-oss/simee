@@ -442,13 +442,29 @@ pub fn occlude(windows: &mut [Captured]) {
     occlude_marked(windows, false);
 }
 
+/// A subtree [`occlude_marked`] dropped for being covered: its top node, and the node that covers
+/// it most. What an `act` or a `tap` that names it can say, instead of "no element matches"
+/// (#4527).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    pub window: i64,
+    pub key: String,
+    /// The node's label as an occluder's would be (`resolveOccluderLabel`).
+    pub label: String,
+    pub bounds: Bounds,
+    pub by_window: i64,
+    pub by_key: String,
+    pub by: String,
+}
+
 /// [`occlude`], and with `mark`, what `filterOccludedHierarchy` also does: a node covered in part
 /// says so in `native` (`occlusion_state: "partial"`, `occluded_by`: the label of the node that
 /// covers most of it, `occluded_by_key`: `{window, node}` of that node), and a window root that
-/// is covered by the threshold, which stays, says `occlusion_state: "hidden"`.
-pub fn occlude_marked(windows: &mut [Captured], mark: bool) {
+/// is covered by the threshold, which stays, says `occlusion_state: "hidden"`. With `mark` it also
+/// answers each subtree it dropped ([`Dropped`]), outermost nodes only.
+pub fn occlude_marked(windows: &mut [Captured], mark: bool) -> Vec<Dropped> {
     if windows.len() < 2 {
-        return;
+        return Vec::new();
     }
     let mut placed = Vec::new();
     for (i, w) in windows.iter().enumerate() {
@@ -459,6 +475,7 @@ pub fn occlude_marked(windows: &mut [Captured], mark: bool) {
     let clipped: Vec<Option<Rect>> = placed.iter().map(|p| clip(p.bounds, windows[p.window].bounds)).collect();
     let mut hidden: HashSet<(usize, usize)> = HashSet::new();
     let mut partial: HashMap<(usize, usize), Cover> = HashMap::new();
+    let mut gone: HashMap<(usize, usize), Dropped> = HashMap::new();
     for (i, node) in placed.iter().enumerate() {
         let (l, t, r, b) = node.bounds;
         let total = (i64::from(r) - i64::from(l)) * (i64::from(b) - i64::from(t));
@@ -486,10 +503,27 @@ pub fn occlude_marked(windows: &mut [Captured], mark: bool) {
         let covered = union_area(&covering, Some(max_area));
         if covered as f64 / total as f64 >= OCCLUSION_THRESHOLD {
             hidden.insert((node.window, node.order));
+            let covers = most.and_then(|(_, j)| placed[j].who.as_ref().map(|w| (w, windows[placed[j].window].id)));
+            if let (Some(me), Some((by, by_window))) = (node.who.as_ref(), covers) {
+                let bounds = Bounds::from_corners(l, t, r, b);
+                gone.insert(
+                    (node.window, node.order),
+                    Dropped {
+                        window: windows[node.window].id,
+                        key: me.key.clone(),
+                        label: me.label.clone(),
+                        bounds,
+                        by_window,
+                        by_key: by.key.clone(),
+                        by: by.label.clone(),
+                    },
+                );
+            }
         } else if let Some(who) = most.and_then(|(_, j)| placed[j].who.as_ref().map(|w| (w, windows[placed[j].window].id))) {
             partial.insert((node.window, node.order), Cover { label: who.0.label.clone(), window: who.1, key: who.0.key.clone() });
         }
     }
+    let mut dropped = Vec::new();
     for (i, w) in windows.iter_mut().enumerate() {
         let mut next = 1;
         if mark && hidden.contains(&(i, 0)) {
@@ -498,25 +532,36 @@ pub fn occlude_marked(windows: &mut [Captured], mark: bool) {
             c.write(&mut w.tree);
         }
         let children = std::mem::take(&mut w.tree.children);
-        w.tree.children = children.into_iter().filter_map(|c| unhide(c, i, &hidden, &partial, &mut next)).collect();
+        w.tree.children =
+            children.into_iter().filter_map(|c| unhide(c, i, &hidden, &partial, &gone, &mut dropped, false, &mut next)).collect();
     }
+    dropped
 }
 
-/// `filterOccludedHierarchy` below a window root: `node` without its hidden subtrees, a partly
-/// covered one saying what covers it.
+/// `filterOccludedHierarchy` below a window root: `node` without its hidden subtrees (the top of
+/// each into `dropped`), a partly covered one saying what covers it. `inside`: an ancestor was hidden.
+#[allow(clippy::too_many_arguments)]
 fn unhide(
     node: A11yNode,
     window: usize,
     hidden: &HashSet<(usize, usize)>,
     partial: &HashMap<(usize, usize), Cover>,
+    gone: &HashMap<(usize, usize), Dropped>,
+    dropped: &mut Vec<Dropped>,
+    inside: bool,
     next: &mut usize,
 ) -> Option<A11yNode> {
     let order = *next;
     *next += 1;
+    let is_hidden = hidden.contains(&(window, order));
+    if is_hidden && !inside {
+        dropped.extend(gone.get(&(window, order)).cloned());
+    }
     let mut node = node;
     let children = std::mem::take(&mut node.children);
-    node.children = children.into_iter().filter_map(|c| unhide(c, window, hidden, partial, next)).collect();
-    if hidden.contains(&(window, order)) {
+    node.children =
+        children.into_iter().filter_map(|c| unhide(c, window, hidden, partial, gone, dropped, inside || is_hidden, next)).collect();
+    if is_hidden {
         return None;
     }
     if let Some(c) = partial.get(&(window, order)) {
@@ -602,15 +647,24 @@ impl WindowRef<'_> {
     }
 }
 
-/// `windowsForDisplay`: the indices (in `windows`' order) of the windows AutoMobile reads for
-/// `display`: every window on it, and on display 0, while one of its windows is focused or active,
-/// the keyboard and SystemUI windows of the other displays too; each window id once.
+/// `windowsForDisplay`: the indices of the windows AutoMobile reads for `display`, in its order:
+/// every window on it, in the order given, and on display 0, while one of its windows is focused or
+/// active, the keyboard and SystemUI windows of the displays (by display id, each display's in the
+/// order given), after them; each window id once (`selected + overlays` and `distinctBy`).
 pub fn windows_for_display(display: i64, windows: &[WindowRef<'_>]) -> Vec<usize> {
     let on = |w: &WindowRef<'_>| w.display == display;
     let overlays = display == 0 && windows.iter().any(|w| on(w) && (w.focused || w.active));
+    let mut order: Vec<usize> = (0..windows.len()).filter(|&i| on(&windows[i])).collect();
+    if overlays {
+        let mut other: Vec<usize> =
+            (0..windows.len()).filter(|&i| windows[i].kind == "keyboard" || windows[i].app == Some(SYSTEM_UI)).collect();
+        // A stable sort: the framework lists displays by id, and a display's windows in its order.
+        other.sort_by_key(|&i| windows[i].display);
+        order.extend(other);
+    }
     let mut seen = HashSet::new();
-    let picked = |w: &WindowRef<'_>| on(w) || (overlays && (w.kind == "keyboard" || w.app == Some(SYSTEM_UI)));
-    (0..windows.len()).filter(|&i| picked(&windows[i]) && seen.insert(windows[i].id)).collect()
+    order.retain(|&i| seen.insert(windows[i].id));
+    order
 }
 
 /// The SystemUI package: its windows join display 0's, and a read that finds only them isn't

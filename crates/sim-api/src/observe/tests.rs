@@ -48,6 +48,8 @@ struct Fake {
     stock: Arc<Mutex<Vec<Value>>>,
     /// The frame a watch starts from, instead of `frame(1, "first")`.
     first: Arc<Mutex<Option<Value>>>,
+    /// The package in front, as `dumpsys` says it, before and after each dump (the same, by default).
+    front: Arc<Mutex<Vec<Option<String>>>>,
     /// What the stock path's observe answers, instead of a one-window stock `frame(4, "stock")`.
     dump: Arc<Mutex<Option<Result<Value, String>>>>,
 }
@@ -99,6 +101,12 @@ impl Reader for Fake {
         let mut f = frame(4, "stock");
         f["source"] = json!("uiautomator");
         Ok(f)
+    }
+
+    fn foreground_package(&mut self, _: &str) -> Option<String> {
+        // Each call takes the next answer, the last one for good; the default is the dump's app.
+        let mut front = self.front.lock().expect("lock");
+        if front.len() > 1 { front.remove(0) } else { front.first().cloned().unwrap_or_else(|| Some("com.example".to_owned())) }
     }
 
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
@@ -1270,7 +1278,7 @@ fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
     *fake.screen.lock().expect("lock") = Some(gboard());
     let view = observe(&mut fake, json!({"view": "automobile"}));
     assert_eq!(ids(&view), [22, 15], "bottom first");
-    assert_eq!(view["view"], json!({"name": "automobile", "display": 0}));
+    assert_eq!(view["view"], json!({"name": "automobile", "display": 0, "api": null}));
     assert_eq!(view["primary_window"], json!({"window": 22, "app": "com.android.chrome"}));
     assert_eq!(
         (view["backend_used"].clone(), view["device"].clone()),
@@ -1285,6 +1293,7 @@ fn observe_with_the_automobile_view_is_its_tree_of_one_display() {
         .sum();
     let view_nodes: usize = view["windows"].as_array().expect("windows").iter().map(|w| w.to_string().matches("\"key\"").count()).sum();
     assert!(view_nodes < raw_nodes, "{view_nodes} of {raw_nodes}: pruned");
+    assert_eq!(view["view"]["api"], Value::Null, "the fake reader can't say the API level: the frame says the rules were assumed");
     sim_a11y::wire::Frame::new(&view).expect("a frame").verify().expect("its windows hash as written");
     // Another display than the frame has windows on is a bad parameter, not an `extract`.
     let e = call(&mut fake, Platform::Android, "emulator-5554", "observe", &json!({"view": "automobile", "display": 4}))
@@ -1347,6 +1356,7 @@ fn supplement_reads_a_dump_only_for_a_frame_that_is_short_and_merges_what_the_re
     assert_eq!(short["supplement"]["reason"], "active_window_null_root");
     assert_eq!(short["sources"], json!(["uiautomation", "uiautomator"]));
     assert_eq!(fake.stock.lock().expect("lock").len(), 1);
+    assert!(short["windows"][0].get("incomplete").is_none_or(Value::is_null), "the window that took the nodes has a tree now");
     let nodes = short["windows"][0]["root"].to_string();
     assert!(nodes.contains("uia:") && nodes.contains("coordinate_only") && nodes.contains("Pay"), "{nodes}");
     // Without `supplement` the same frame stays as it was, and says why it has no tree.
@@ -1355,6 +1365,14 @@ fn supplement_reads_a_dump_only_for_a_frame_that_is_short_and_merges_what_the_re
     // With the view, the frame says what is short, and the dump fills it in all the same.
     let both = observe(&mut fake, json!({"view": "automobile", "supplement": true}));
     assert_eq!((both["incomplete"].clone(), both["supplement"]["merged"].clone()), (json!("active_window_null_root"), json!(true)));
+    // The app in front changed between the two reads of it, or couldn't be read: nothing is merged.
+    for front in [vec![Some("com.example".to_owned()), Some("com.other".to_owned())], vec![None]] {
+        *fake.front.lock().expect("lock") = front.clone();
+        let tied = observe(&mut fake, json!({"supplement": true}));
+        assert_eq!(tied["supplement"]["merged"], false, "{front:?}: {tied}");
+        assert!(tied["supplement"]["why"].as_str().is_some_and(|w| w.contains("foreground")), "{tied}");
+    }
+    *fake.front.lock().expect("lock") = vec![];
     // A dump that can't be read leaves the frame as it was and says so; the observe is not an error.
     *fake.dump.lock().expect("lock") = Some(Err("busy: another client".into()));
     let failed = observe(&mut fake, json!({"supplement": true}));
@@ -1376,7 +1394,7 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     let dev = device("view");
     let view = json!({"view": "automobile"});
     let (c, first) = watch_view(&mut fake, &dev, screen(1, "Pay", 0), view.clone());
-    assert_eq!(first["view"], json!({"name": "automobile", "display": 0}));
+    assert_eq!(first["view"], json!({"name": "automobile", "display": 0, "api": null}));
     let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
     held.verify().expect("hashes");
     // The reader's diff moved a wrapper the view prunes: no frame for the caller.

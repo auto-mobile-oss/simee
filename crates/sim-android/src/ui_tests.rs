@@ -253,6 +253,35 @@ fn the_host_adds_the_primary_window_focus_and_foreground_activity_to_frames_and_
     assert_eq!(watch.frame().foreground_activity().as_deref(), Some("com.example/.MainActivity"));
 }
 
+/// With TalkBack on, the node with accessibility focus goes when its screen does. The device's
+/// diff doesn't say the host's `a11y_focus` changed, and a diff that removes the node it names must
+/// still apply: the watch goes on, and the diff says the focus is gone.
+#[test]
+fn a_diff_that_removes_the_node_with_accessibility_focus_applies_and_clears_it() {
+    let rehash = |mut f: Value| {
+        f["windows"][0]["hash"] = Value::Null;
+        f["windows"][0]["hash"] = json!(wire::window_hash(&f["windows"][0]));
+        f
+    };
+    let mut focused = observe_value(1, "Off");
+    focused["windows"][0]["root"]["children"][0]["native"]["flags"] = json!(["enabled", "accessibility_focused"]);
+    let focused = rehash(focused);
+    let mut left = observe_value(2, "Off");
+    left["windows"][0]["root"]["children"] = json!([]);
+    let left = rehash(left);
+    let (from, to) = (Frame::new(&focused).expect("a"), Frame::new(&left).expect("b"));
+    let removal = serde_json::to_string(&from.diff(&to)).expect("json");
+    let stream = fake_server(move |op| if op == "watch" { vec![focused.to_string(), removal.clone()] } else { vec![] });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    assert_eq!(watch.frame().a11y_focus(), Some(wire::Focus { window: 5, node: "t".into() }));
+    let Some(Update::Diff(d)) = watch.next(Duration::from_secs(5)).expect("the diff applies, the watch doesn't fail") else {
+        panic!("a diff")
+    };
+    assert_eq!(d.a11y_focus, Some(None), "no node has accessibility focus now");
+    assert_eq!(watch.frame().a11y_focus(), None);
+    watch.frame().verify().expect("the frame holds together after it");
+}
+
 #[test]
 fn a_watch_gives_transient_ui_events_between_its_diffs() {
     let toast = r#"{"t":"event","type":"notification_state_changed","package":"com.example","class":"android.widget.Toast","text":["Saved"],"uptime_ms":4242}"#;
