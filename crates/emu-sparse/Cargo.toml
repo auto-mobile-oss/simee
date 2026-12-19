@@ -15,6 +15,9 @@ include = ["/Cargo.toml", "/LICENSE", "/src"]
 [lib]
 doctest = false
 
+[dependencies]
+emu-blockmath.workspace = true
+
 # Linux: rustix's safe `fallocate`.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true

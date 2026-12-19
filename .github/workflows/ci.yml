@@ -1551,7 +1551,9 @@ jobs:
     if: always()
     needs: [runner-scope, mac-route, checks, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict waits for every job of its pipeline,
+    # the Windows jobs it starts on GitHub's runners too (about 40 minutes at most).
+    timeout-minutes: ${{ vars.MEK_JOBS != '' && 60 || 5 }}
     permissions:
       contents: read
       actions: read # the run's jobs, for the lost-runner check
@@ -1667,14 +1669,15 @@ jobs:
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
       # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request, so mek's verdict, the `mek`
-      # check (every job of mek/pull-request.js), stands for them. mek answers in about 4 minutes; this waits
-      # up to 15. No verdict in that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.
+      # check (every job of mek/pull-request.js), stands for them. It comes once every job has answered, the
+      # Windows jobs mek starts on GitHub's runners included, so this waits up to 55 minutes. No verdict in
+      # that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.
       - id: mek-verdict
         if: github.event_name == 'pull_request' && env.MEK_JOBS != ''
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          MEK_WAIT: 900
+          MEK_WAIT: 3300
         run: |
           rc=0
           bash scripts/ci/mek-check.sh mek || rc=$?
