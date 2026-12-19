@@ -3551,6 +3551,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-blockmath"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-container"
 version = "0.5.1"
 dependencies = [
@@ -3568,6 +3572,9 @@ version = "0.5.1"
 [[package]]
 name = "simee-emu-ext4"
 version = "0.5.1"
+dependencies = [
+ "simee-emu-blockmath",
+]
 
 [[package]]
 name = "simee-emu-fdt"
@@ -3661,6 +3668,7 @@ version = "0.5.1"
 dependencies = [
  "libc",
  "rustix",
+ "simee-emu-blockmath",
  "windows-sys 0.61.2",
 ]
 
