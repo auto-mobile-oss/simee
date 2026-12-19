@@ -2309,11 +2309,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          adbd and drops the device's adb forwards and open shells. iOS: each app's containers found by their metadata; \
          native reads it in process, stock runs `plutil` per container (the list is the same either way and, being a list, names no backend_used)",
     ),
-    ("ls", "device, path?; iOS: set?; Android: root?", "List a directory under the device data dir (Android: in an app's container)"),
+    (
+        "ls",
+        "device, path?; iOS: set?; Android: root?",
+        "List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read)",
+    ),
     ("read", "device, path; iOS: set?; Android: root?", "Read a file (base64; Android: at most 128 MiB)"),
     ("write", "device, path, text | base64; iOS: set?; Android: root?", "Write a file"),
     ("rm", "device, path; iOS: set?; Android: root?", "Remove a file or directory"),
-    ("du", "device, path?; iOS: set?; Android: root?", "Size in bytes (Android: of a path in an app's container)"),
+    (
+        "du",
+        "device, path?; iOS: set?; Android: root?",
+        "Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read)",
+    ),
     (
         "clear_container",
         "device, path; iOS: set?; Android: root?, pm_clear?",
@@ -9528,8 +9536,8 @@ pub(crate) mod tests {
         ("delete", "refuses a running device before it reads parameters"),
         ("create", "its required parameters depend on `platform`, and it creates a device"),
         ("clone", "creates a device from a golden that has booted"),
-        ("ls", "without a path it lists the device's `/`, in no app's container; android_files.rs runs it on the files fake"),
-        ("du", "without a path it sizes the device's `/`, in no app's container; android_files.rs runs it on the files fake"),
+        ("ls", "without a path it lists the readable app data dirs; android_files.rs runs it on the files fake"),
+        ("du", "without a path it sums the readable app data dirs; android_files.rs runs it on the files fake"),
         (
             "car_start",
             "every parameter is optional (read by `start_options`), and the call needs the DHU, Android Auto and its server: android_car.rs runs it on a fake DHU",

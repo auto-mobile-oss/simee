@@ -1341,7 +1341,7 @@ class Methods:
         return self.call("containers", {k: v for k, v in params.items() if v is not None})
 
     def ls(self, *, device: str, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, root: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """List a directory under the device data dir (Android: in an app's container) Platforms: Android, iOS."""
+        """List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "path": path, "platform": platform, "root": root, "set": set}
         params.update(extra)
         return self.call("ls", {k: v for k, v in params.items() if v is not None})
@@ -1365,7 +1365,7 @@ class Methods:
         return self.call("rm", {k: v for k, v in params.items() if v is not None})
 
     def du(self, *, device: str, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, root: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Size in bytes (Android: of a path in an app's container) Platforms: Android, iOS."""
+        """Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "path": path, "platform": platform, "root": root, "set": set}
         params.update(extra)
         return self.call("du", {k: v for k, v in params.items() if v is not None})

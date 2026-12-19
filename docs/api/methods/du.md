@@ -7,4 +7,4 @@
 - **MCP toolsets:** `files`
 - **Parameters:** `device, path?; iOS: set?; Android: root?`
 
-Size in bytes (Android: of a path in an app's container)
+Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read)
