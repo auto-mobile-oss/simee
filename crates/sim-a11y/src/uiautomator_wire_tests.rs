@@ -373,3 +373,47 @@ fn a_permission_prompt_reads_as_the_same_alert_both_ways() {
     let labels: Vec<&str> = all.iter().filter(|n| n["role"] == "button").filter_map(|n| n["label"].as_str()).collect();
     assert_eq!(labels, ["While using the app", "Only this time", "Don’t allow"]);
 }
+
+/// Recorded Settings with the recorded permission prompt listed over it, as a `--windows` dump
+/// lists a dialog before the window under it (#4460).
+fn settings_under_the_prompt() -> ObserveFrame {
+    let open = "<hierarchy rotation=\"0\">";
+    let inner = |t: &str| {
+        let s = t.find(open).expect("hierarchy") + open.len();
+        t[s..t.find("</hierarchy>").expect("end")].to_owned()
+    };
+    let text = SETTINGS.replacen(open, &format!("{open}{}", inner(PERMISSION)), 1);
+    let f = ObserveFrame::from_value(&frame_of(&text)).expect("typed");
+    assert_eq!(f.windows.iter().map(|w| w.kind.as_str()).collect::<Vec<_>>(), ["alert", "app"]);
+    f
+}
+
+#[test]
+fn a_recorded_dump_with_a_prompt_over_a_node_refuses_the_tap_and_names_the_prompt() {
+    let f = settings_under_the_prompt();
+    let under = f.windows[1].id;
+    let key = f.windows[1]
+        .root
+        .as_ref()
+        .expect("root")
+        .walk()
+        .into_iter()
+        .find(|n| n.identifier.as_deref() == Some("com.android.settings:id/search_action_bar"))
+        .expect("node")
+        .key
+        .clone();
+    let a = Act::new(under, &key, "click", &Value::Null).expect("act");
+    let e = plan(&f, &a).expect_err("covered");
+    assert!(
+        e.contains("covered") && e.contains("alert window") && e.contains("permissioncontroller") && e.contains("nothing was sent"),
+        "{e}"
+    );
+    // An action the stock path can't perform is unsupported first, covered or not.
+    let a = Act::new(under, &key, "dismiss", &Value::Null).expect("act");
+    let e = plan(&f, &a).expect_err("unsupported");
+    assert!(e.starts_with("unsupported:"), "{e}");
+    // The same node with no prompt over it is tapped where it always was.
+    let alone = settings();
+    let k = key_of(&alone, "com.android.settings:id/search_action_bar");
+    assert_eq!(plan(&alone, &act(&alone, &k, "click", Value::Null)).expect("plan").lines, ["input tap 360 136"]);
+}

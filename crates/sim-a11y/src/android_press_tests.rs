@@ -112,3 +112,52 @@ fn subtracting_a_cut_leaves_the_pieces_around_it() {
     let pieces = subtract(r, Bounds { x: 4, y: 4, width: 2, height: 2 });
     assert_eq!(pieces.iter().map(|b| b.width * b.height).sum::<i32>(), 96);
 }
+
+/// Window `w` of `v` as a copy with another id, kind and box (its root node keeps the box too).
+fn window_like(v: &Value, w: usize, id: i64, kind: &str, b: (i64, i64, i64, i64)) -> Value {
+    let mut c = v["windows"][w].clone();
+    let bounds = json!({"x": b.0, "y": b.1, "width": b.2, "height": b.3});
+    c["id"] = json!(id);
+    c["kind"] = json!(kind);
+    c["bounds"] = bounds.clone();
+    c["root"]["bounds"] = bounds;
+    c["root"]["children"] = json!([]);
+    c
+}
+
+#[test]
+fn system_bars_and_the_status_bar_let_a_tap_through() {
+    let mut v = read(2);
+    for (id, kind) in [(40, "system"), (41, "status_bar")] {
+        let bar = window_like(&v, 1, id, kind, (0, 600, 720, 100));
+        v["windows"].as_array_mut().expect("windows").insert(1, bar);
+    }
+    place(&mut v, APP, CONTENT, (0, 580, 720, 120));
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((360, 640)));
+}
+
+#[test]
+fn the_empty_part_of_an_app_window_lets_a_tap_through_but_its_nodes_cover() {
+    let mut v = read(2);
+    // A full-screen app window above, holding one 100x100 node at (0, 0).
+    let mut top = window_like(&v, 1, 50, "app", (0, 0, 720, 1280));
+    top["root"]["children"] = json!([]);
+    top["root"]["bounds"] = json!({"x": 0, "y": 0, "width": 100, "height": 100});
+    v["windows"].as_array_mut().expect("windows").insert(1, top);
+    place(&mut v, APP, CONTENT, (0, 0, 720, 200));
+    // The center (360, 100) is clear of the node, so the tap isn't moved.
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((360, 100)));
+    place(&mut v, APP, CONTENT, (0, 0, 100, 100));
+    assert!(matches!(press_point(&typed(&v), APP, CONTENT), Err(Blocked::Covered(c)) if c.window == 50));
+}
+
+#[test]
+fn the_error_names_the_window_over_the_nodes_center() {
+    let mut v = read(2);
+    // The keyboard (674..1280) and a dialog (18, 58, 684x1115) both reach the node; the dialog is on top.
+    let dialog = read(1)["windows"][0].clone();
+    v["windows"].as_array_mut().expect("windows").insert(0, dialog);
+    let err = press_point(&typed(&v), APP, NAV_BAR).expect_err("covered");
+    let Blocked::Covered(c) = &err else { panic!("{err:?}") };
+    assert_eq!(c.window, KEYBOARD, "the nav bar (1232..1280) lies below the dialog, so only the keyboard holds its center");
+}

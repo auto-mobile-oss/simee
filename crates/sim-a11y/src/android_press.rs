@@ -2,10 +2,11 @@
 //! iOS: the part of the node that shows, off the software keyboard and off any window drawn over
 //! its own, not the center of its full box.
 //!
-//! The visible part is the node's box cut to its display and its window. Each window above the
-//! node's (a frame lists windows topmost first) is cut out of it: the keyboard, a dialog, another
-//! app's window, the status bar. An `overlay` window is skipped: the stock accessibility overlays
-//! cover the screen without drawing on it. The center of the visible part is the point when
+//! The visible part is the node's box cut to its display and its window. What is cut out of it
+//! follows AutoMobile's rule: the keyboard's window, and the nodes of any app or dialog window
+//! above the node's (a frame lists windows topmost first), so the empty part of a window lets a tap
+//! through. The status bar, the navigation bars (the gesture bar lets taps through), other system
+//! windows and `overlay` windows (the stock accessibility overlays) don't cover. The center of the visible part is the point when
 //! nothing covers it, else the center of the largest piece left. A node with nothing left is
 //! [`Blocked::Covered`], naming the window on top. Only windows cover: a view over another inside
 //! one window isn't told apart (a dump has no draw order for siblings).
@@ -75,13 +76,33 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     if let Some(s) = screen {
         visible = intersect(visible, s).ok_or(Blocked::OffScreen)?;
     }
-    let above: Vec<&Window> = frame.windows[..place]
-        .iter()
-        .filter(|w| w.display == own.display && w.kind != "overlay" && w.bounds.width > 0 && w.bounds.height > 0)
-        .collect();
+    // What can take the touch over the node, topmost first (a frame lists windows topmost first):
+    // the keyboard's window, and the nodes of an app or dialog window, as AutoMobile counts them:
+    // the empty part of a window lets the touch through, and so do the system bars (the gesture
+    // navigation bar included), the status bar and the `overlay` windows.
+    let mut covers: Vec<(&Window, Vec<Bounds>)> = Vec::new();
+    for w in frame.windows[..place].iter().filter(|w| w.display == own.display) {
+        let rects: Vec<Bounds> = match w.kind.as_str() {
+            "keyboard" => vec![w.bounds],
+            "app" | "alert" => w
+                .root
+                .iter()
+                .flat_map(|r| r.walk())
+                .filter_map(|n| n.bounds)
+                .filter_map(|b| intersect(b, w.bounds))
+                .filter(|b| intersect(*b, visible).is_some())
+                .collect(),
+            _ => continue,
+        };
+        if rects.iter().any(|b| b.width > 0 && b.height > 0) {
+            covers.push((w, rects));
+        }
+    }
     let mut left = vec![visible];
-    for w in &above {
-        left = left.into_iter().flat_map(|r| subtract(r, w.bounds)).collect();
+    for (_, rects) in &covers {
+        for cut in rects {
+            left = left.into_iter().flat_map(|r| subtract(r, *cut)).collect();
+        }
     }
     let center = visible.center();
     if left.iter().any(|r| r.contains(center.0, center.1)) {
@@ -97,7 +118,17 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     if let Some(r) = best {
         return Ok(r.center());
     }
-    let cover = above.iter().find(|w| intersect(visible, w.bounds).is_some()).expect("what left nothing covers some of it");
+    // Named for what holds the node's center: the topmost cover with a node there, else the one
+    // that covers most of the node.
+    let held = |rects: &[Bounds], p: (i32, i32)| rects.iter().any(|b| b.contains(p.0, p.1));
+    let area = |rects: &[Bounds]| {
+        rects.iter().filter_map(|b| intersect(*b, visible)).map(|b| i64::from(b.width) * i64::from(b.height)).sum::<i64>()
+    };
+    let (cover, _) = covers
+        .iter()
+        .find(|(_, rects)| held(rects, center))
+        .or_else(|| covers.iter().max_by_key(|(_, rects)| area(rects)))
+        .expect("what left nothing is covered by some window");
     Err(Blocked::Covered(Cover {
         window: cover.id,
         kind: cover.kind.clone(),
