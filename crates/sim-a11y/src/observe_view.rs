@@ -213,7 +213,7 @@ fn holds(windows: &[Window], window: i64, node: &str) -> bool {
 /// (those the windows are on, and `display`), `focus` (null when the node it names went),
 /// `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` of what is left, `incomplete`
 /// (AutoMobile's reason, [`am::incomplete_reason`]) when the tree is short, and `truncation` when
-/// the budget stopped the read.
+/// the budget stopped the read or the reader cut part of a window out (as `a11y_tree`'s).
 pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Value, String> {
     automobile_of(observe, &typed_android(observe)?, display, api)
 }
@@ -298,7 +298,10 @@ fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Optio
     let omitted = dropped.len().saturating_sub(MAX_COVERED);
     set_or_remove(&mut out, "covered_omitted", (omitted > 0).then(|| json!(omitted)));
     set_or_remove(&mut out, "incomplete", incomplete.map(Value::from));
-    let reasons = budget.reasons();
+    // The view's own budget, and what the reader itself cut (`root_timeout`, `read_busy`, ...),
+    // as `ObserveFrame::a11y_tree`'s `truncation` has them.
+    let mut reasons: std::collections::BTreeSet<&str> = budget.reasons().into_iter().collect();
+    reasons.extend(on.iter().flat_map(|w| w.truncation.iter().map(String::as_str)));
     set_or_remove(&mut out, "truncation", (!reasons.is_empty()).then(|| json!(reasons)));
     out.insert("windows".into(), Value::Array(written(&kept)?));
     let mut out = Value::Object(out);

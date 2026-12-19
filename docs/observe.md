@@ -336,7 +336,7 @@ children of a node (`HierarchySnapshotOptions`' defaults and `MAX_CHILDREN`). Th
 shared across the windows in the order the framework lists them, each window not yet read keeping
 `10000 / (2 x slots)` nodes for itself (`HierarchySnapshotBudget`, with AutoMobile's extra slot for
 the active window's fallback read). A read that stopped short says why in the root's
-`native.truncation` (`max_children`, `max_depth`, `max_nodes`, and from the reader `root_timeout` and `window_list_timeout`).
+`native.truncation` (`max_children`, `max_depth`, `max_nodes`, and from the reader `root_timeout`, `read_busy` and `window_list_timeout`).
 
 The reader (`SimeeUi.java`) enforces the same limits while it reads (#4463), so what it sends is
 already within them: it stops at depth 100, 10 000 nodes shared by the windows of a display with the
@@ -345,8 +345,11 @@ same reservations (each display has its own budget; `SimeeUi.Budget` is
 no time limit. What is bounded, as in AutoMobile's `WindowReadGuard`, is the call for a window's
 root and the call for the window list, each 1 500 ms on a worker, with a window that missed it left
 alone for 5 s and until its worker is done. A window whose root missed it is in the frame without a
-tree and with the reason `root_timeout`; a window list that missed it falls back to the active
-window, which carries `window_list_timeout`. Each window's own `truncation` says which limits cut
+tree and with the reason `root_timeout` (in its `truncation` and as its `incomplete`, not `null_root`:
+the framework didn't answer, it didn't say there was no root); a read the pool couldn't start (all
+8 workers are stuck in calls that never returned) says `read_busy` the same way, as it isn't a
+timeout; a window list that missed it falls back to the active window, which carries
+`window_list_timeout`. Each window's own `truncation` says which limits cut
 it, and the tree's `native.truncation` is their union with the host's budget's.
 
 Each window root's `native` says its window's `window_kind` (`app`, `keyboard`, `system`, `alert`,
@@ -424,7 +427,7 @@ What it does, with the rules of [The tree read through the reader](#the-tree-rea
   order, the reverse of the reader's.
   `view.name` says which order a frame has.
 - `view`, `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` are of the view's windows. `focus` is
-  null when the node it named was pruned or covered. `truncation` says when the budget stopped the read.
+  null when the node it named was pruned or covered. `truncation` says when the budget stopped the read or the reader cut part of a window out (its windows' `truncation`, as `a11y_tree`'s).
 - **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`
   or `read_failed`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
   `ctrlProxyIncompleteReason` in its precedence: `active_window_null_root` (the active window has no
@@ -575,7 +578,7 @@ Every observe frame is one envelope:
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
 | `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view; a record the caps cut says how many it left out in `nodes_omitted`), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
 | `covered_omitted` | integer | How many dropped subtrees `covered` leaves out past its cap of 64 (#4539); absent when it holds them all. |
-| `truncation` | array | A view's reasons a read stopped short (`max_children`, `max_depth`, `max_nodes`). Absent when it didn't. |
+| `truncation` | array | A view's reasons a read stopped short (`max_children`, `max_depth`, `max_nodes`, and the reader's own: `root_timeout`, `read_busy`, `window_list_timeout`). Absent when it didn't. |
 | `sources` | array | `["uiautomation", "uiautomator"]` when `supplement` merged a dump's nodes. |
 | `supplement` | object | What `supplement: true` did ([below](#supplementing-from-uiautomator)). |
 | `windows` | array | Every window on every display, topmost first (see [Windows](#windows)); a view's, of one display, bottom first. |
@@ -633,9 +636,9 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 | `focused` | boolean | The window has input focus. |
 | `title` | string or null | The window's title, when the platform gives one. |
 | `pip` | boolean | The window is in picture-in-picture. |
-| `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children`, `root_timeout` (the call for its root took over 1 500 ms, so it has no tree) or `window_list_timeout` (the window list did, and this is the active window alone). Sent, not hashed. |
+| `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children`, `root_timeout` (the call for its root took over 1 500 ms, so it has no tree), `read_busy` (the read couldn't start: every pool worker is stuck, so it has no tree) or `window_list_timeout` (the window list did, and this is the active window alone). Sent, not hashed. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
-| `incomplete` | string | Android: why `root` is null: `null_root` (the framework gave no root: the app blocks accessibility, or the window is closing) or `read_failed` (reading it threw). Absent when the window has a root. Not hashed. |
+| `incomplete` | string | Android: why `root` is null: `null_root` (the framework gave no root: the app blocks accessibility, or the window is closing), `read_failed` (reading it threw), or `root_timeout` or `read_busy` (the read timed out or never started, also in its `truncation`). Absent when the window has a root. Not hashed. |
 | `root` | node or null | The window's tree; null when the window has no content to read (one being torn down). |
 
 On Android the kind comes from `AccessibilityWindowInfo.getType()`: `TYPE_APPLICATION` is `app`,
