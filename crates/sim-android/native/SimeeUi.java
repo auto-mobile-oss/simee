@@ -120,11 +120,14 @@ public final class SimeeUi {
     static final String SOCKET = "simee-ui";
     static final String PID_FILE = "/data/local/tmp/simee-ui.pid";
     /**
-     * Written when the server leaves because the framework restarted (and removed by the next
-     * server that starts): the host tells a watch whose server went with the framework from one
-     * another client stopped.
+     * One line per server that left because the framework restarted (`framework <pid>`), the last
+     * `EXIT_KEEP` kept: the host tells a watch whose server went with the framework from one
+     * another client stopped, by the pid of the server it watches, so another server's start or
+     * exit doesn't change the answer.
      */
     static final String EXIT_FILE = "/data/local/tmp/simee-ui.exit";
+    /** How many exits the exit file keeps (`ui.rs`'s `EXIT_KEEP`). */
+    static final int EXIT_KEEP = 8;
     /** The peers served: shell (adbd) and, on userdebug images, root. */
     static final int SHELL_UID = 2000;
     static final int ROOT_UID = 0;
@@ -245,7 +248,8 @@ public final class SimeeUi {
         }
         serverSocket = server;
         ownPid = String.valueOf(android.os.Process.myPid());
-        new File(exitFile).delete();
+        // A line left by an earlier process that had this pid would name this server as gone.
+        recordExit(null);
         HandlerThread a11y = new HandlerThread("simee-ui-a11y");
         a11y.start();
         try {
@@ -434,11 +438,7 @@ public final class SimeeUi {
         } catch (IOException ignored) {
             // No pid file, or none that is readable: there is nothing of this server's to remove.
         }
-        try (FileOutputStream out = new FileOutputStream(exitFile)) {
-            out.write(("framework " + ownPid + "\n").getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ignored) {
-            // The host then can't tell this exit from a stop; a `restarted` answer still says it.
-        }
+        recordExit(ownPid);
         LocalServerSocket socket = serverSocket;
         if (socket != null) {
             try {
@@ -447,6 +447,42 @@ public final class SimeeUi {
                 // Closed with the process.
             }
         }
+    }
+
+    /**
+     * Rewrites the exit file with the lines that don't name this process, then `leaving` (when
+     * given) as a line `framework <pid>`, the last `EXIT_KEEP` lines in all. Failing to write it
+     * only costs the host the way to tell this exit from a stop: a `restarted` answer still says it.
+     */
+    static void recordExit(String leaving) {
+        File file = new File(exitFile);
+        java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+        try {
+            for (String line : new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).split("\n")) {
+                if (!line.isEmpty() && !line.trim().equals("framework " + ownPid)) {
+                    lines.add(line);
+                }
+            }
+        } catch (IOException ignored) {
+            // No exit file yet.
+        }
+        if (leaving != null) {
+            lines.add("framework " + leaving);
+        }
+        while (lines.size() > EXIT_KEEP) {
+            lines.remove(0);
+        }
+        if (lines.isEmpty()) {
+            file.delete();
+            return;
+        }
+        File temp = new File(exitFile + ".new");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write((String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            return;
+        }
+        temp.renameTo(file);
     }
 
     /** Ends the process because the framework restarted, with the log line the host reads. */

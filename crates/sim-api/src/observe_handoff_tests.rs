@@ -10,7 +10,7 @@ use super::*;
 use crate::observe::{Automation, Reader};
 
 /// A serial no other test hands off (hand-offs are per process).
-fn serial(tag: &str) -> String {
+pub(crate) fn serial(tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     format!("emulator-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
@@ -116,13 +116,13 @@ fn frame(seq: u64, label: &str) -> Value {
     })
 }
 
-enum Step {
+pub(crate) enum Step {
     Diff(Value),
     Fail(String),
 }
 
 /// A watch on a fake server: each step the test sends, in turn.
-struct FakeWatch {
+pub(crate) struct FakeWatch {
     rx: Receiver<Step>,
     frame: Frame,
 }
@@ -144,13 +144,13 @@ impl UiWatch for FakeWatch {
 
 /// The device: each watch opened on it, and the label its next watch starts from.
 #[derive(Clone, Default)]
-struct Device {
+pub(crate) struct Device {
     watches: Arc<Mutex<Vec<Sender<Step>>>>,
-    label: Arc<Mutex<String>>,
+    pub(crate) label: Arc<Mutex<String>>,
 }
 
 impl Device {
-    fn open(&self) -> Result<FakeWatch, String> {
+    pub(crate) fn open(&self) -> Result<FakeWatch, String> {
         let (tx, rx) = channel();
         let mut watches = self.watches.lock().expect("lock");
         watches.push(tx);
@@ -158,11 +158,11 @@ impl Device {
         Ok(FakeWatch { rx, frame: Frame::new(&frame(watches.len() as u64, &label))? })
     }
 
-    fn send(&self, step: Step) {
+    pub(crate) fn send(&self, step: Step) {
         let _ = self.watches.lock().expect("lock").last().expect("a watch").send(step);
     }
 
-    fn opened(&self) -> usize {
+    pub(crate) fn opened(&self) -> usize {
         self.watches.lock().expect("lock").len()
     }
 
@@ -172,7 +172,7 @@ impl Device {
     }
 }
 
-fn label(stream: &dyn Stream) -> Option<String> {
+pub(crate) fn label(stream: &dyn Stream) -> Option<String> {
     stream.frame().observe().expect("typed").windows[0].root.as_ref().expect("root").label.clone()
 }
 

@@ -78,7 +78,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -625,12 +625,17 @@ impl Reader for AndroidReader {
         let exited = adb.clone();
         // A hand-off's wait covers the server's restart, which gets this device's start budget.
         let start_budget = adb.ui_start_budget();
-        let open = move || {
-            after_start(
-                || adb.ui_start(sdk.as_deref()).map(drop),
-                android_start_error(sdk.as_deref()),
-                || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
-            )
+        // The server the watch is on, by pid: what the device's exit file is asked about.
+        let on = Arc::new(AtomicU32::new(0));
+        let open = {
+            let on = on.clone();
+            move || {
+                after_start(
+                    || adb.ui_start(sdk.as_deref()).map(|server| on.store(server.pid, Ordering::SeqCst)),
+                    android_start_error(sdk.as_deref()),
+                    || adb.ui_connect().and_then(sim_android::ui::UiClient::watch),
+                )
+            }
         };
         let watch = open()?;
         // A stock call's hand-off stops the reader under this watch; it then watches anew (#2114),
@@ -639,11 +644,12 @@ impl Reader for AndroidReader {
         let reopen = move |ended: &AtomicBool| crate::observe_handoff::reopen_unless_ended(&ANDROID_CONNS, &device, ended, &open);
         let wait = crate::observe_handoff::wait_limit(start_budget);
         // A framework restart ends the server too (#4524): the watch follows it to its replacement
-        // when the server said so, or its connection closed and the device says it left with the
-        // framework (a close at another client's `observe_stop` ends the watch).
+        // when the server said so, or its connection closed and the device says this server (by its
+        // pid, which another server's start doesn't change) left with the framework; a close at
+        // another client's `observe_stop` ends the watch.
         let stream = crate::observe_handoff::Resuming::new(watch, &serial, Box::new(reopen))
             .waiting(wait)
-            .after_restart(Box::new(move || exited.ui_exited_with_framework()));
+            .after_restart(Box::new(move || exited.ui_exited_with_framework(on.load(Ordering::SeqCst))));
         Ok(Box::new(stream))
     }
 

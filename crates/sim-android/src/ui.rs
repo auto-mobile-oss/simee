@@ -41,9 +41,12 @@ const DEVICE_TMP: &str = "/data/local/tmp";
 /// The running server's log: each start writes its own ([`start_log`]) and the one that serves
 /// is moved here.
 const LOG: &str = "/data/local/tmp/simee-ui.log";
-/// Written by a server that ended because system_server restarted (`framework <pid>`), removed by
-/// the next server that starts ([`Adb::ui_exited_with_framework`]).
+/// One line per server that ended because system_server restarted (`framework <pid>`), the last
+/// [`EXIT_KEEP`] kept: a watch asks about its own server's pid ([`Adb::ui_exited_with_framework`]),
+/// so a server another client starts meanwhile doesn't take the answer away (#4524).
 const EXIT_FILE: &str = "/data/local/tmp/simee-ui.exit";
+/// How many exits [`EXIT_FILE`] keeps (`SimeeUi.EXIT_KEEP`).
+const EXIT_KEEP: usize = 8;
 /// Written by the server once it serves: `<pid> <version>`.
 const PID_FILE: &str = "/data/local/tmp/simee-ui.pid";
 /// What a start that never served says: its log's last lines (it holds the server's stdout and
@@ -341,6 +344,20 @@ const STOP_POLLS: u32 = (STOP_LIMIT.as_millis() / POLL.as_millis()) as u32;
 /// mentions `SimeeUi` (a probe, the start line, `grep SimeeUi`) that reuses the pid doesn't match.
 fn is_server_cmdline(pid: u32) -> String {
     format!("tr '\\0' ' ' < /proc/{pid}/cmdline 2>/dev/null | grep -q '^app_process[0-9]* /system/bin {CLASS} '")
+}
+
+/// Whether the exit file `text` says the server `pid` left with the framework.
+fn exit_names(text: &str, pid: u32) -> bool {
+    text.lines().any(|l| l.trim().strip_prefix("framework ").is_some_and(|p| p.trim() == pid.to_string()))
+}
+
+/// The guest-side line in [`EXIT_FILE`] that says the server `pid` left with the framework, after
+/// the last `EXIT_KEEP - 1` of the lines already there, in one rename.
+fn exit_mark_script(pid: u32) -> String {
+    format!(
+        "{{ tail -n {keep} {EXIT_FILE} 2>/dev/null; echo 'framework {pid}'; }} > {EXIT_FILE}.new && mv -f {EXIT_FILE}.new {EXIT_FILE}",
+        keep = EXIT_KEEP - 1
+    )
 }
 
 /// The guest-side kill of `pid`, only while it is the server.
@@ -753,11 +770,24 @@ impl Adb {
         holder(&self.shell(&holder_script(), self.deadlines.query).ok()?)
     }
 
-    /// Whether the last UI server on the device ended because system_server restarted under it
-    /// (#4524), and no server has started since: a watch whose connection closed then follows the
-    /// server to its replacement, where one that closed at another client's `observe_stop` ends.
-    pub fn ui_exited_with_framework(&self) -> bool {
-        self.shell(&format!("[ -f {EXIT_FILE} ] && echo exited; true"), self.deadlines.query).is_ok_and(|out| out.contains("exited"))
+    /// Whether the UI server `pid` ended because system_server restarted under it (#4524), or was
+    /// stopped for a restart ([`Adb::ui_stop_for_restart`]): a watch on it whose connection closed
+    /// then follows it to its replacement, where one that closed at another client's `observe_stop`
+    /// ends. It names the server, so another server's start or exit doesn't change the answer.
+    pub fn ui_exited_with_framework(&self, pid: u32) -> bool {
+        self.shell(&format!("cat {EXIT_FILE} 2>/dev/null; true"), self.deadlines.query).is_ok_and(|out| exit_names(&out, pid))
+    }
+
+    /// [`Adb::ui_stop`] for a framework restart that was just issued: the server is marked as
+    /// leaving with the framework first, which is what a watch on it follows to the server that
+    /// replaces it, and a server that didn't notice the restart is gone before anything reads
+    /// through it (#4524). `true` when one was running.
+    pub fn ui_stop_for_restart(&self) -> Result<bool, String> {
+        let query = self.deadlines.query;
+        if let Some((pid, _, true)) = parse_probe(&self.shell(&probe_script(), query)?).running {
+            self.shell(&exit_mark_script(pid), query)?;
+        }
+        self.ui_stop()
     }
 
     /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.

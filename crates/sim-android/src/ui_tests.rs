@@ -604,6 +604,24 @@ public final class SimeeUiFrameworkHarness {
         java.nio.file.Files.write(pid.toPath(), "9999 v1\n".getBytes("UTF-8"));
         SimeeUi.stopServing();
         System.out.println("other " + state(pid));
+        // Another server starting doesn't take that line away, and leaving adds its own.
+        SimeeUi.ownPid = "5555";
+        SimeeUi.recordExit(null);
+        System.out.println("started " + state(exit));
+        SimeeUi.LEAVING.set(false);
+        SimeeUi.stopServing();
+        System.out.println("both " + state(exit).replace("\n", ","));
+        // A process that gets a pid an earlier server had isn't named gone by that server's line.
+        SimeeUi.ownPid = "4242";
+        SimeeUi.recordExit(null);
+        System.out.println("reused " + state(exit));
+        // The file keeps the last EXIT_KEEP.
+        for (int i = 0; i < 12; i++) {
+            SimeeUi.ownPid = String.valueOf(100 + i);
+            SimeeUi.recordExit(SimeeUi.ownPid);
+        }
+        String[] kept = state(exit).split("\n");
+        System.out.println("kept " + kept.length + " " + kept[0] + " " + kept[kept.length - 1]);
         pid.delete();
         exit.delete();
         dir.delete();
@@ -629,7 +647,11 @@ fn the_java_server_tells_a_dead_framework_binder_from_a_live_one() {
             "6 accessibility",
             "before 4242 v1 | gone",
             "stopped gone | framework 4242 | leaving true",
-            "other 9999 v1"
+            "other 9999 v1",
+            "started framework 4242",
+            "both framework 4242,framework 5555",
+            "reused framework 5555",
+            "kept 8 framework 104 framework 111"
         ]
     );
 }
@@ -1831,4 +1853,80 @@ fn a_server_that_stopped_serving_is_replaced_not_reused() {
     d.set("log", READY);
     assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 900, api: 36, reused: false }));
     assert_eq!(d.start_logs().len(), 1, "{:?}", d.calls());
+}
+
+/// #4524: the exit file names each server that left with the framework, and a watch asks about its
+/// own: another server's line, or none, answers no.
+#[test]
+fn the_exit_file_names_the_servers_that_left_with_the_framework() {
+    assert!(exit_names("framework 812\nframework 900\n", 812));
+    assert!(exit_names("framework 812\nframework 900\n", 900));
+    assert!(!exit_names("framework 812\nframework 900\n", 81));
+    assert!(!exit_names("framework 8120\n", 812), "a pid is matched whole");
+    assert!(!exit_names("", 812));
+    assert!(!exit_names("started 812\n", 812));
+    let script = exit_mark_script(812);
+    assert!(script.contains("tail -n 7") && script.contains("echo 'framework 812'") && script.contains("mv -f"), "{script}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watch_asks_the_device_about_its_own_server() {
+    let d = FakeDevice::new("exit-names");
+    d.set("log", "framework 700\nframework 812\n");
+    assert!(d.adb.ui_exited_with_framework(812));
+    assert!(d.adb.ui_exited_with_framework(700), "an older line still counts: a later server's start didn't remove it");
+    assert!(!d.adb.ui_exited_with_framework(900));
+    d.set("log", "");
+    assert!(!d.adb.ui_exited_with_framework(812));
+}
+
+/// #4524: a server stopped for a framework restart is marked as leaving with it before it is
+/// stopped, so a watch on it follows it; with no server running there is nothing to mark.
+#[cfg(unix)]
+#[test]
+fn a_server_stopped_for_a_restart_is_marked_before_it_is_stopped() {
+    let d = FakeDevice::new("restart-mark");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("wait", "gone\n");
+    assert_eq!(d.adb.ui_stop_for_restart(), Ok(true));
+    let calls = d.calls();
+    let at = |what: &str| calls.iter().position(|c| c.contains(what)).unwrap_or_else(|| panic!("no `{what}` in {calls:?}"));
+    assert!(at("echo 'framework 812'") < at("i=0; while"), "{calls:?}");
+    let d = FakeDevice::new("restart-idle");
+    d.set("probe", "api 36\npushed\n");
+    assert_eq!(d.adb.ui_stop_for_restart(), Ok(false));
+    assert!(!d.calls().iter().any(|c| c.contains("framework")), "{:?}", d.calls());
+}
+
+/// #4524: the whole fallback path of a server whose binder never said the framework died. It
+/// answers `restarted` and, as the Java server does first, gives up its pid file; the read asks
+/// again, and the start that connection makes finds no server to reuse and launches one, which is
+/// what answers the read.
+#[cfg(unix)]
+#[test]
+fn a_server_that_answered_restarted_with_no_death_notice_is_replaced_for_the_second_read() {
+    let d = FakeDevice::new("fallback");
+    // First probe: the old server (pid 812) serves. Later probes: its pid file is gone and nothing serves.
+    d.set("probe.1", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("probe", "api 36\npushed\nstarting\n");
+    d.set("log", READY);
+    let adb = d.adb.clone();
+    let servers = std::cell::RefCell::new(Vec::new());
+    let connect = || {
+        let server = adb.ui_start_with(&no_build)?;
+        let frames = if server.reused { vec![RESTARTED_FRAME.to_owned()] } else { vec![observe(1, "After the restart")] };
+        servers.borrow_mut().push(server);
+        let mut client = UiClient::new(fake_server(move |op| if op == "observe" { frames.clone() } else { vec![] }))?;
+        client.device = "emulator-5554".into();
+        Ok(client)
+    };
+    let frame = read_restarting(connect, UiClient::observe).expect("a frame");
+    assert_eq!(frame.windows[0].root.as_ref().expect("root").children[0].label.as_deref(), Some("After the restart"));
+    assert_eq!(
+        servers.into_inner(),
+        [UiServer { pid: 812, api: 36, reused: true }, UiServer { pid: 900, api: 36, reused: false }],
+        "the old server answered `restarted`, a new one answered the read"
+    );
+    assert_eq!(d.start_logs().len(), 1, "one launch, for the second read: {:?}", d.calls());
 }

@@ -266,4 +266,4 @@ impl UiWatch for sim_android::ui::Watch {
 
 #[cfg(test)]
 #[path = "observe_handoff_tests.rs"]
-mod tests;
+pub(crate) mod tests;
