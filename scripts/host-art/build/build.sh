@@ -3,9 +3,10 @@
 #
 #   scripts/host-art/build/build.sh <work dir>   # sources in <dir>/src, build in <dir>/out
 #
-# Needs git, python3, ninja and clang with libc++ (CC/CXX override the defaults in
-# overrides.json: clang-19 on Linux, Xcode's clang on macOS). The result is <dir>/out/bin/dalvikvm
-# and <dir>/out/lib/*. Run it with the boot jars of the same release (see README.md).
+# Needs git, python3, ninja, clang with libc++ (CC/CXX override the defaults in overrides.json:
+# clang-19 on Linux, Xcode's clang on macOS), curl and a JDK 21 (javac, java). The result is
+# <dir>/out/bin/dalvikvm, <dir>/out/lib/*, the boot jar <dir>/out/framework/core-all.jar and the
+# runtime root <dir>/out/root. run.sh <dir>/out runs it.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,5 +24,18 @@ case $(uname -s)-$(uname -m) in
 esac
 tree=$("$here/fetch.sh" "$dir/src")
 python3 -I "$here/gen.py" --tree "$tree" --out "$dir/out" --os "$os" --arch "$arch" \
-  dalvikvm libjavacore libopenjdk libopenjdkjvm | grep -v '^skipping' || true
+  dalvikvm libjavacore libopenjdk libopenjdkjvm libicu_jni | grep -v '^skipping' || true
 ninja -C "$dir/out"
+
+# R8 for D8 (Java 21 class files need a newer D8 than AOSP's prebuilt at the tag).
+r8=$dir/r8-9.6.3.jar
+r8_sha256=1b6a1ae2e088c7821256c71e1e5df7b0d0b1e4ed397bede779bfe116754895ac
+if [[ ! -f $r8 ]]; then
+  curl -fsSL -o "$r8.part" https://dl.google.com/android/maven2/com/android/tools/r8/9.6.3/r8-9.6.3.jar
+  echo "$r8_sha256  $r8.part" | shasum -a 256 -c - >/dev/null
+  mv "$r8.part" "$r8"
+fi
+jar=$dir/out/framework/core-all.jar
+if [[ ! -f $jar || -n $(find "$tree/libcore" "$tree/external/icu/android_icu4j" "$here/java.py" -newer "$jar" -name '*.java' -o -newer "$jar" -name java.py | head -1) ]]; then
+  python3 -I "$here/java.py" --tree "$tree" --out "$dir/out" --r8 "$r8"
+fi

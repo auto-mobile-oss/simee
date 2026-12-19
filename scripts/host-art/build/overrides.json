@@ -37,7 +37,7 @@
       "-D__STDC_CONSTANT_MACROS",
       "-funwind-tables",
       "-fno-omit-frame-pointer",
-      "-DART_TARGET_HOST_BUILD=0"
+      "-DART_TARGET_HOST_BUILD=0", "-ftrivial-auto-var-init=zero"
     ],
     "cppflags": [
       "-std=gnu++20",

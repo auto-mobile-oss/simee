@@ -7,7 +7,8 @@
 # <dir>/<repo> holds a shallow clone per line of sources.txt, in AOSP's layout (real directories,
 # not symlinks: some sources include "../../external/..." relative to their own path), which
 # gen.py reads. A clone already at the pinned commit is kept. Patches in
-# patches/<repo path with / as _>.patch apply with `git apply` once (a stamp marks it).
+# patches/<repo path with / as _>.patch apply with `git apply` once (a stamp marks it). A third
+# field on a sources.txt line names the remote when it isn't platform/<repo path>.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,13 +18,13 @@ dir=$(cd "$dir" && pwd)
 tag=$(sed -n 's/^tag //p' "$here/sources.txt")
 base=$(sed -n 's/^base //p' "$here/sources.txt")
 
-grep -v '^\(#\|tag \|base \|$\)' "$here/sources.txt" | while read -r repo commit; do
+grep -v '^\(#\|tag \|base \|$\)' "$here/sources.txt" | while read -r repo commit remote; do
   name=${repo//\//_}
   src=$dir/$repo
   if [[ ! -d $src/.git ]] || [[ $(git -C "$src" rev-parse HEAD) != "$commit" ]]; then
     rm -rf "$src"
     mkdir -p "$(dirname "$src")"
-    git clone -q --depth 1 --branch "$tag" "$base/platform/$repo" "$src" 2>/dev/null
+    git clone -q --depth 1 --branch "$tag" "$base/${remote:-platform/$repo}" "$src" 2>/dev/null
     got=$(git -C "$src" rev-parse HEAD)
     [[ $got == "$commit" ]] || {
       echo "fetch.sh: $repo at $tag is $got, sources.txt pins $commit" >&2

@@ -13,10 +13,21 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   itself (operator_out sources, mterp, `asm_defines.h`, aconfig flag headers, which read false).
 - `overrides.json`: what Soong decides in Go (global flags, ART's `art.go` flags, codegen arches),
   modules taken from the system (libcap on Linux), dropped, or extended.
-- `shims/`: headers for what this build leaves out (Rust demangling).
-- `build.sh <dir>`: fetch, generate, ninja.
+- `java.py`: builds the boot jar, `core-all.jar` (core-oj, core-libart, okhttp and ICU4J in one
+  dex jar), the way Soong compiles core-all: javac with `--patch-module java.base`, then D8 (R8
+  9.6.3, sha256-checked: the tag's own D8 can't read Java 21 class files). aconfig flags compile
+  as `Flags` classes that read false, like the C headers. Lays out the runtime root
+  (`out/root`, ICU's data).
+- `shims/`: headers for what this build leaves out (Rust demangling, `<stdatomic.h>` for C++) and
+  `shims/java`, compile-only stand-ins for other APEXes' classes, left out of the jar.
+- `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
+  dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and checks its output.
 
-Status (2026-12-19): the Linux x86_64 build links (1,663 steps with clang 19 and libc++) and
-starts. It needs boot jars built from the same libcore: an image's ART module jars come from a
-different ART and fail its class checks. Next: build libcore's Java (core-oj, core-libart) from
-the pinned tag, then macOS arm64.
+Soong flags that matter at run time: `-ftrivial-auto-var-init=zero` (ART 16's `InlinedVector`
+leaves its size to it; without it reflection asks for gigabytes) and `-DUSE_D8_DESUGAR=1`
+(String's layout).
+
+Status (2026-12-19): on Linux x86_64 (clang 19, libc++) the runtime, `core-all.jar`, libcore's
+natives and `libicu_jni` build from the tag, and `smoke/smoke.sh` passes with the JIT on: no
+system image involved. macOS arm64 is in progress (#4514). Next: the image's framework jars and
+layoutlib's `libandroid_runtime` on top, for scripts/bench/host-art-tests.

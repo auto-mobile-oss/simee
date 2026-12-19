@@ -1,4 +1,4 @@
-# AOSP repos host ART builds from (scripts/host-art/build/fetch.sh). repo path, then the commit tag points at.
+# AOSP repos host ART builds from (scripts/host-art/build/fetch.sh). repo path, the commit the tag points at, and the remote when it is not platform/<path>.
 tag android-16.0.0_r4
 base https://android.googlesource.com
 art 1690c6912a7972c9e62c39b48c706de9b8b18b4a
@@ -26,3 +26,5 @@ external/vixl c55682a8f0573d52d644a0e31354a29b49640b1d
 external/zlib a6f47e8bd7c1ba412c4b5a3539aa77fe628d0172
 external/zstd 996b72e71cca662bb3dbcc6dc490ab8c6f1f8d17
 frameworks/libs/modules-utils e945bbce0ccb83e1111b6031a3bba89e6b5cac6f
+external/okhttp e3d37d381375156dfad90887870775137e0481bf
+tools/platform-compat 4ab77c670ae118637c8f9d2aadc8885243449d07 tools/platform-compat
