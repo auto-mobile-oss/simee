@@ -154,6 +154,12 @@ fn session_open_refuses_what_no_device_matches() {
     let mut t = Fake::new(&[("a", "Booted")]);
     let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android", "form_factor": "tablet"}}), 1).expect_err("no tablet");
     assert!(err.starts_with("unsupported_hardware:"), "{err}");
+    assert!(
+        err.contains("no Android tablet device matches") && err.contains("`create` makes one") && !err.contains("isn't done yet"),
+        "{err}"
+    );
+    let err = open(&mut t, &dir, &json!({"requirements": {}}), 1).expect_err("no platform");
+    assert!(err.starts_with("invalid_requirement: requirements needs a `platform`") && !err.contains("missing field"), "{err}");
     let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android", "bogus": 1}}), 1).expect_err("bad requirement");
     assert!(err.starts_with("invalid_requirement:"), "{err}");
     for ttl in [json!(0), json!(7200), json!(1.5), json!("9")] {

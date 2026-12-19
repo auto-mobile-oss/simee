@@ -225,6 +225,10 @@ fn applied(pending: &Pending, item: &Item, made: &Value) -> Option<String> {
 /// After a setter: records `pending` when the setter worked.
 pub(crate) fn after(pending: Option<Pending>, result: &Result<Value, String>) {
     let (Some(pending), Ok(made)) = (pending, result) else { return };
+    // A call whose work was already done changed nothing: there is no change to put back (#4205).
+    if sim_core::already::is_already(made) {
+        return;
+    }
     for item in &pending.items {
         let applied = applied(&pending, item, made);
         journal().record(Change {
@@ -527,6 +531,22 @@ mod tests {
 
     fn secure(s: &mut Session, key: &str, value: &str) {
         run(s, "settings", json!({"action": "put", "namespace": "secure", "key": key, "value": value})).expect("seed");
+    }
+
+    #[test]
+    fn a_call_that_answers_already_is_not_recorded_as_a_change() {
+        let (mut s, root, _adb, _emulator, _agent) = session("already");
+        lease(&mut s);
+        let p = json!({"device": NAME.with(|n| n.borrow().clone()), "platform": "android", "owner": "alice",
+            "action": "put", "namespace": "global", "key": "k", "value": "1"});
+        let entries = |s: &mut Session| run(s, "journal", json!({})).expect("journal")["count"].clone();
+        let pending = before(&mut s, "settings", &p).expect("a leased setter's prior");
+        after(Some(pending), &Ok(sim_core::already::answer()));
+        assert_eq!(entries(&mut s), json!(0), "nothing was changed");
+        let pending = before(&mut s, "settings", &p).expect("prior");
+        after(Some(pending), &Ok(json!({"value": "1"})));
+        assert_eq!(entries(&mut s), json!(1), "a real change is");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

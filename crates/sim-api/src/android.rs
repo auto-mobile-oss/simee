@@ -287,7 +287,6 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
 /// `terminate`, `{url, app}` for `open_url` (the package in front once the URL is opened, null if none; `install` says what it installed and which backend ran), `{pid}` for `launch` (null when the app's process
 /// isn't named for its package) with the launcher `activity` it started, the package names for `apps`.
 fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> Result<Value, String> {
-    let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
         "install" => {
             let mut plan = InstallPlan::read(p)?;
@@ -307,7 +306,8 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "uninstall" => {
             let package = need_str(p, "bundle_id")?;
             let user = user_param(p)?;
-            null(d.adb(android)?.uninstall_for(package, user.as_ref()))
+            // A package that isn't installed is already uninstalled (#4205).
+            Ok(if d.adb(android)?.uninstall_if_installed(package, user.as_ref())? { Value::Null } else { sim_core::already::answer() })
         }
         "launch" => {
             let package = need_str(p, "bundle_id")?;
@@ -364,7 +364,8 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         "terminate" => {
             let package = need_str(p, "bundle_id")?;
             let user = user_param(p)?;
-            null(d.adb(android)?.terminate_for(package, user.as_ref()))
+            // An app that wasn't running is already stopped (#4205).
+            Ok(if d.adb(android)?.terminate_reporting(package, user.as_ref())? { Value::Null } else { sim_core::already::answer() })
         }
         "apps" => {
             let all = opt_bool(p, "all")?.unwrap_or(false);
@@ -1310,7 +1311,8 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             }))
         }
         "shutdown" => {
-            let out = null(android.shutdown(&d));
+            // A device that isn't running is already shut down (#4205).
+            let out = sim_core::already::settle(null(android.shutdown(&d)), sim_core::already::not_running);
             if out.is_ok() {
                 crate::android_screen_lock::forget(&d);
             }
@@ -4052,6 +4054,26 @@ mod tests {
     }
 
     #[test]
+    fn work_that_was_already_done_answers_already() {
+        let (mut s, root, _adb, _emulator) = session_with("already", |android, _| {
+            android.create("off", "system-images;android-36;google_apis;x86_64", None).expect("a second AVD, never booted");
+        });
+        let already = json!({"already": true});
+        // Not running (`pidof` finds nothing) and not installed (`pm path` finds nothing).
+        assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.missing.app"})), Ok(already.clone()));
+        assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.missing.app"})), Ok(already.clone()));
+        // A second shutdown: the AVD has no emulator.
+        let off = |s: &mut Session, method: &str| call(s, method, &json!({"device": "off", "platform": "android"}));
+        assert_eq!(off(&mut s, "shutdown"), Ok(already));
+        // Neighbors that must not change: work that was done answers as before, errors stay errors.
+        assert_eq!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
+        assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
+        assert!(run(&mut s, "uninstall", json!({"bundle_id": "bad name"})).is_err());
+        assert!(off(&mut s, "screenshot").expect_err("not running").contains("isn't running"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn the_app_methods_answer_as_on_ios() {
         let (mut s, root, adb, _emulator) = session("shapes");
         let apk = root.join("app.apk");
@@ -4090,6 +4112,7 @@ mod tests {
                 "shell pm list packages",
                 "shell am start -a android.intent.action.VIEW -d 'https://example.com/'",
                 "shell dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' || true",
+                "shell pidof -s com.example.app",
                 "shell am force-stop com.example.app",
                 "shell pm uninstall com.example.app",
             ]
@@ -4099,7 +4122,11 @@ mod tests {
         assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "10"})), Ok(Value::Null));
         assert_eq!(
             adb.calls()[before..],
-            ["shell am force-stop --user 10 com.example.app", "shell pm uninstall --user 10 com.example.app"]
+            [
+                "shell pidof -s com.example.app",
+                "shell am force-stop --user 10 com.example.app",
+                "shell pm uninstall --user 10 com.example.app"
+            ]
         );
         assert!(run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "user": "all"})).expect_err("all").contains("user id"));
         assert!(run(&mut s, "terminate", json!({"bundle_id": "com.example.app", "user": "bob"})).is_err());
@@ -5372,8 +5399,8 @@ mod tests {
     #[test]
     fn failures_reach_the_caller() {
         let (mut s, root, _adb, _emulator) = session("fail");
-        let err = run(&mut s, "uninstall", json!({"bundle_id": "com.missing.app"})).expect_err("not installed");
-        assert_eq!(err, "adb failed: Failure [DELETE_FAILED_INTERNAL_ERROR]");
+        // Not installed is already uninstalled (#4205), no longer `DELETE_FAILED_INTERNAL_ERROR`.
+        assert_eq!(run(&mut s, "uninstall", json!({"bundle_id": "com.missing.app"})), Ok(json!({"already": true})));
         let err = run(&mut s, "launch", json!({"bundle_id": "com.missing.app"})).expect_err("no launcher");
         assert!(err.contains("has no launcher activity"), "{err}");
         let err = run(&mut s, "install", json!({"path": root.join("absent.apk")})).expect_err("absent");

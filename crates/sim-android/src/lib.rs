@@ -2794,7 +2794,14 @@ impl Device {
     fn require(&self, input: InputMethod, what: &str) -> Result<(), String> {
         match self.info.kind() {
             Some(k) if k.accepts(input) => Ok(()),
-            Some(k) => Err(format!("{what} needs a device with {}; {} is {}", input.label(Platform::Android), self.info.name, k.label())),
+            Some(k) => {
+                // Name the device that has it (a foldable, a Wear OS watch), then what this one is (#4205).
+                let needs = input.needs_form_factor().map_or_else(
+                    || format!("a device with {}", input.label(Platform::Android)),
+                    |f| format!("{} ({})", f.needed_device(Platform::Android), input.label(Platform::Android)),
+                );
+                Err(format!("{what} needs {needs}; {} is {}", self.info.name, k.label()))
+            }
             None => Err(format!("{what}: {}'s form factor is unknown", self.info.name)),
         }
     }
@@ -4092,7 +4099,7 @@ mod tests {
         assert_eq!(d.rotate(&f.android), Err("watch isn't running; boot it first".into()));
         assert_eq!(d.touch(1.0, 1.0, Phase::Down), Err("watch isn't running; boot it first".into()), "not a socket error");
         assert_eq!(d.rotary(1), Err("watch isn't running; boot it first".into()));
-        assert!(d.fold(90.0).expect_err("not a foldable").starts_with("folding needs a device with Hinge; watch is Wear OS · Watch"));
+        assert!(d.fold(90.0).expect_err("not a foldable").starts_with("folding needs a foldable (Hinge); watch is Wear OS · Watch"));
         assert!(d.button(Button::Siri, Direction::Down).expect_err("no Siri").contains("doesn't exist on Android"));
         f.android.delete(&d).expect("delete");
         assert!(f.android.devices().is_empty());
@@ -4480,7 +4487,7 @@ mod tests {
 
         d.play(&sim_core::gesture::tap(sim_core::geometry::Point::new(100.0, 200.0), Duration::ZERO)).expect("tap");
         assert_eq!(wait_for(&fake.display, 2), ["touch 100 200 down", "touch 100 200 up"]);
-        assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a device with Rotary input"));
+        assert!(d.rotary(1).expect_err("not a watch").starts_with("rotary input needs a Wear OS watch (Rotary input)"));
         assert!(f.android.delete(&d).expect_err("running").contains("is running"));
     }
 
@@ -6193,7 +6200,7 @@ esac
             watch
                 .vehicle_set("gear", 0, "drive")
                 .expect_err("not a car")
-                .starts_with("the vehicle HAL needs a device with Automotive head unit; watch is Wear OS")
+                .starts_with("the vehicle HAL needs an Android Automotive device (Automotive head unit); watch is Wear OS")
         );
 
         let d = f.android.device("car").expect("car");
