@@ -85,12 +85,22 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -116,12 +126,25 @@ public final class SimeeUi {
     /** The largest request accepted (`sim_core::a11y::act::MAX_REQUEST`): room for a long `set_text`. */
     static final int MAX_REQUEST = 1 << 20;
     /**
-     * How deep a tree is read (the root is 0): a deeper subtree is left out. The Rust receiver
-     * parses with serde_json's nesting limit of 128, which a node 56 levels down still fits with
-     * room to spare (each level is a node object and its `children` array; the envelope, a diff's
-     * lists and `native.range` add 7 more). docs/observe.md gap 4.
+     * AutoMobile's read budget (`HierarchySnapshotOptions`, `ViewHierarchyExtractor.MAX_CHILDREN`;
+     * `sim_a11y::automobile`'s `MAX_DEPTH`, `MAX_NODES`, `MAX_CHILDREN`): how deep a tree is read
+     * (the root is 0), how many nodes one read visits across its windows, and how many children
+     * of a node. What a limit leaves out is named in its window's `truncation`. The Rust receiver
+     * parses frames this deep (`wire::parse_json`).
      */
-    static final int MAX_DEPTH = 56;
+    static final int MAX_DEPTH = 100;
+    static final int MAX_NODES = 10_000;
+    static final int MAX_CHILDREN = 256;
+    /**
+     * `WindowReadGuard`'s `WINDOW_READ_BUDGET_MS` and `WINDOW_READ_QUARANTINE_MS`: what one call
+     * for a window's root or for the window list may take, and how long a window that missed it
+     * is left alone. The walk below a root has no time limit, as in AutoMobile.
+     */
+    static final long WINDOW_READ_MS = 1_500;
+    static final long WINDOW_QUARANTINE_MS = 5_000;
+    /** The guard key of the window list (AutoMobile's `WINDOW_LIST_KEY`) and of the active window's root. */
+    static final int WINDOW_LIST_KEY = -1;
+    static final int ACTIVE_ROOT_KEY = -2;
     /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
     static final int MAX_QUEUED = 16;
     /** How many replies a client may leave unread before it is dropped. */
@@ -713,6 +736,187 @@ public final class SimeeUi {
         /** Pre-order. */
         final LinkedHashMap<String, Node> nodes = new LinkedHashMap<>();
         final HashSet<String> keys = new HashSet<>();
+        /** Why part of this window's tree was left out, sorted: `max_depth`, `max_nodes`, `max_children`, `root_timeout`. */
+        final TreeSet<String> truncation = new TreeSet<>();
+    }
+
+    /**
+     * `HierarchySnapshotBudget` (`sim_a11y::automobile::Budget`, the same arithmetic): one read's
+     * node and depth limits, shared by its windows in turn (`openScope` per window). Each window
+     * not yet read keeps a reservation of `maxNodes / (2 x slots)` nodes, so a large window early
+     * in the list can't starve the later ones.
+     */
+    static final class Budget {
+        final int maxDepth;
+        final int maxNodes;
+        final int reservation;
+        int remainingSlots;
+        int nodes;
+        /** The node count the open scope may reach. */
+        int limit;
+
+        Budget(int maxDepth, int maxNodes, int slots) {
+            this.maxDepth = maxDepth;
+            this.maxNodes = Math.max(maxNodes, 1);
+            slots = Math.max(slots, 1);
+            this.reservation = Math.max(this.maxNodes / (2 * slots), 1);
+            this.remainingSlots = slots;
+            this.limit = this.maxNodes;
+        }
+
+        /** `openScope`: the next window's share; `reserved`: it takes one of the slots. */
+        void openScope(boolean reserved) {
+            if (reserved) {
+                remainingSlots = Math.max(remainingSlots - 1, 0);
+            }
+            long held = Math.min((long) maxNodes, (long) remainingSlots * reservation);
+            limit = (int) (maxNodes - held);
+        }
+
+        /** `enter`: whether a node at `depth` may be read, counting it if so; else the reason goes to `reasons`. */
+        boolean enter(int depth, Set<String> reasons) {
+            if (depth > maxDepth) {
+                reasons.add("max_depth");
+                return false;
+            }
+            if (nodes >= limit) {
+                reasons.add("max_nodes");
+                return false;
+            }
+            nodes++;
+            return true;
+        }
+    }
+
+    /** One `\u2022` per UTF-16 unit of a password field's text, as CtrlProxy masks it: the length shows, the text never does. */
+    static String mask(String text) {
+        StringBuilder b = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            b.append('\u2022');
+        }
+        return b.toString();
+    }
+
+    static final String[] TEST_TAG_KEYS = {"androidx.compose.ui.semantics.testTag", "androidx.compose.ui.semantics.TestTag",
+            "androidx.compose.ui.testTag", "testTag", "test-tag"};
+
+    /**
+     * A Compose test tag from a node's extras (`ViewHierarchyExtractor.testTagFromExtras`): the
+     * first of the keys Compose and its wrappers use that has a non-blank value, else the first
+     * extra, in the Bundle's order, whose key contains "testtag" in any case. Null when none.
+     */
+    static String testTag(Map<String, ?> extras) {
+        if (extras == null || extras.isEmpty()) {
+            return null;
+        }
+        for (String key : TEST_TAG_KEYS) {
+            Object v = extras.get(key);
+            if (v != null && !v.toString().trim().isEmpty()) {
+                return v.toString();
+            }
+        }
+        for (Map.Entry<String, ?> e : extras.entrySet()) {
+            if (e.getKey() != null && e.getKey().toLowerCase(Locale.ROOT).contains("testtag")) {
+                return e.getValue() == null ? null : nz(e.getValue().toString());
+            }
+        }
+        return null;
+    }
+
+    /** What a guarded read gave: its value, or `skipped` when it ran out of time or its key is quarantined. */
+    static final class Read<T> {
+        final T value;
+        final boolean skipped;
+
+        Read(T value, boolean skipped) {
+            this.value = value;
+            this.skipped = skipped;
+        }
+    }
+
+    /**
+     * Reads run on a small cached pool of daemon threads, not one thread each: Android keeps an
+     * `AccessibilityInteractionClient` per calling thread for good, so a thread per call would
+     * grow memory for as long as a watch runs. An idle worker is reused (and ends after 30 s); a
+     * worker stuck in a binder call is never waited for, the next read gets another.
+     */
+    static final ThreadPoolExecutor POOL = new ThreadPoolExecutor(0, 8, 30, TimeUnit.SECONDS, new SynchronousQueue<Runnable>(), r -> {
+        Thread t = new Thread(r, "simee-ui-read");
+        t.setDaemon(true);
+        return t;
+    });
+    /** The reads that missed their time, by key: one is neither retried nor queued behind while it is stuck. */
+    static final Map<Integer, Future<?>> STUCK = new HashMap<>();
+    static final Map<Integer, Long> RETRY_AT = new HashMap<>();
+
+    /** A read's outcome handed from its worker to the caller; whichever comes second disposes of a node the other gave up on. */
+    static final class Slot<T> {
+        T value;
+        boolean done;
+        boolean abandoned;
+    }
+
+    static void discard(Object late) {
+        if (late instanceof AccessibilityNodeInfo) {
+            recycle((AccessibilityNodeInfo) late);
+        }
+    }
+
+    /**
+     * `QuarantiningWindowReadGuard.read`: `body` on a worker, given `WINDOW_READ_MS` (`timeoutMs`).
+     * A read that misses it is `skipped`, its worker left to finish alone (a node it returns late
+     * is recycled), and its key (a window id) isn't read again until that worker is done and
+     * `quarantineMs` have passed since the miss.
+     */
+    static <T> Read<T> guarded(int key, long timeoutMs, long quarantineMs, Callable<T> body) {
+        synchronized (STUCK) {
+            Future<?> stuck = STUCK.get(key);
+            Long retry = RETRY_AT.get(key);
+            if (stuck != null && !stuck.isDone() || retry != null && System.nanoTime() / 1_000_000 < retry) {
+                return new Read<>(null, true);
+            }
+            STUCK.remove(key);
+            RETRY_AT.remove(key);
+        }
+        Slot<T> slot = new Slot<>();
+        FutureTask<T> task = new FutureTask<>(() -> {
+            T v = body.call();
+            synchronized (slot) {
+                slot.value = v;
+                slot.done = true;
+                if (slot.abandoned) {
+                    discard(v);
+                }
+            }
+            return v;
+        });
+        try {
+            POOL.execute(task);
+        } catch (RejectedExecutionException e) {
+            // Every worker is stuck: this read can't be started either.
+            return new Read<>(null, true);
+        }
+        try {
+            return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
+        } catch (TimeoutException e) {
+            synchronized (slot) {
+                slot.abandoned = true;
+                if (slot.done) {
+                    discard(slot.value);
+                }
+            }
+            synchronized (STUCK) {
+                STUCK.put(key, task);
+                RETRY_AT.put(key, System.nanoTime() / 1_000_000 + quarantineMs);
+            }
+            return new Read<>(null, true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Read<>(null, true);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            throw cause instanceof RuntimeException ? (RuntimeException) cause : new IllegalStateException(cause);
+        }
     }
 
     static final class Obs {
@@ -734,16 +938,25 @@ public final class SimeeUi {
             Obs obs = new Obs();
             List<AccessibilityWindowInfo> windows = new ArrayList<>();
             List<Integer> displayOf = new ArrayList<>();
+            // The window list is a system_server call that can stall: past its budget, the read
+            // falls back to the active window (`selectDisplayWindows`).
+            boolean listTimedOut = false;
             if (Build.VERSION.SDK_INT >= 30) {
-                SparseArray<List<AccessibilityWindowInfo>> all = ua.getWindowsOnAllDisplays();
-                for (int i = 0; i < all.size(); i++) {
+                Read<SparseArray<List<AccessibilityWindowInfo>>> got =
+                        guarded(WINDOW_LIST_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> ua.getWindowsOnAllDisplays());
+                listTimedOut = got.skipped;
+                SparseArray<List<AccessibilityWindowInfo>> all = got.value;
+                for (int i = 0; all != null && i < all.size(); i++) {
                     for (AccessibilityWindowInfo w : all.valueAt(i)) {
                         windows.add(w);
                         displayOf.add(all.keyAt(i));
                     }
                 }
             } else {
-                for (AccessibilityWindowInfo w : ua.getWindows()) {
+                Read<List<AccessibilityWindowInfo>> got =
+                        guarded(WINDOW_LIST_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> ua.getWindows());
+                listTimedOut = got.skipped;
+                for (AccessibilityWindowInfo w : got.skipped ? new ArrayList<AccessibilityWindowInfo>() : got.value) {
                     windows.add(w);
                     displayOf.add(Display.DEFAULT_DISPLAY);
                 }
@@ -751,11 +964,40 @@ public final class SimeeUi {
             // A window on a display that can't be described is left out: every window must be on
             // one of `displays` (docs/observe.md "Applying a diff" step 8), and a display that
             // can't be read has just gone or soon will.
+            boolean fellBack = false;
+            if (windows.isEmpty() && listTimedOut) {
+                Read<AccessibilityWindowInfo> active = guarded(ACTIVE_ROOT_KEY, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> {
+                    AccessibilityNodeInfo r = ua.getRootInActiveWindow();
+                    return r == null ? null : r.getWindow();
+                });
+                if (active.value == null) {
+                    throw new IllegalStateException("the window list timed out and the active window couldn't be read");
+                }
+                windows.add(active.value);
+                displayOf.add(Display.DEFAULT_DISPLAY);
+                fellBack = true;
+            }
             TreeMap<Integer, Object> described = displays(new TreeSet<>(displayOf));
             if (described.isEmpty() && !windows.isEmpty()) {
                 throw new IllegalStateException("no display the windows are on could be read: " + displayOf);
             }
             H structural = new H(true);
+            // A slot a window, and one more for the active window's fallback read when there are
+            // several windows (`reserveFallback`), which holds nodes back from the windows before it.
+            // Each display has its own budget, as `a11y_tree`'s host budget has (one read per display).
+            Map<Integer, int[]> counts = new HashMap<>();
+            for (int i = 0; i < windows.size(); i++) {
+                if (described.containsKey(displayOf.get(i))) {
+                    int[] c = counts.computeIfAbsent(displayOf.get(i), d -> new int[2]);
+                    c[0]++;
+                    c[1] |= windows.get(i).isActive() ? 1 : 0;
+                }
+            }
+            Map<Integer, Budget> budgets = new HashMap<>();
+            for (Map.Entry<Integer, int[]> e : counts.entrySet()) {
+                int[] c = e.getValue();
+                budgets.put(e.getKey(), new Budget(MAX_DEPTH, MAX_NODES, c[0] + (c[1] != 0 && c[0] > 1 ? 1 : 0)));
+            }
             for (int i = 0; i < windows.size(); i++) {
                 if (!described.containsKey(displayOf.get(i))) {
                     continue;
@@ -763,10 +1005,21 @@ public final class SimeeUi {
                 AccessibilityWindowInfo w = windows.get(i);
                 Win win = new Win();
                 win.id = w.getId();
+                Budget budget = budgets.get(displayOf.get(i));
+                budget.openScope(true);
+                if (fellBack) {
+                    win.truncation.add("window_list_timeout");
+                }
+                // The one call that can hang is the window's root: `getRoot()` gets its 1 500 ms, a
+                // window whose root misses it is left out of this read (quarantined for 5 s).
                 AccessibilityNodeInfo root;
                 boolean readFailed = false;
                 try {
-                    root = w.getRoot();
+                    Read<AccessibilityNodeInfo> got = guarded(win.id, WINDOW_READ_MS, WINDOW_QUARANTINE_MS, () -> w.getRoot());
+                    root = got.value;
+                    if (got.skipped) {
+                        win.truncation.add("root_timeout");
+                    }
                 } catch (RuntimeException e) {
                     root = null;
                     readFailed = true;
@@ -785,12 +1038,17 @@ public final class SimeeUi {
                 f.put("title", nz(w.getTitle()));
                 f.put("pip", w.isInPictureInPictureMode());
                 if (root != null) {
-                    win.root = visit(root, win, obs, "0", 0, pkg);
+                    if (budget.enter(0, win.truncation)) {
+                        win.root = visit(root, win, obs, "0", 0, pkg, budget);
+                    }
                     f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
                 } else {
                     // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
                     // (the app blocks accessibility, or the window is closing), or reading it threw.
                     f.put("incomplete", readFailed ? "read_failed" : "null_root");
+                }
+                if (!win.truncation.isEmpty()) {
+                    f.put("truncation", new ArrayList<Object>(win.truncation));
                 }
                 win.fields = f;
                 win.json = members(f);
@@ -937,7 +1195,8 @@ public final class SimeeUi {
         return unique;
     }
 
-    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg) {
+    /** Reads `n` (already entered into `budget`) and its subtree, to the limits `truncation` names. */
+    static String visit(AccessibilityNodeInfo n, Win win, Obs obs, String path, int depth, String windowPkg, Budget budget) {
         String key = keyOf(n, path, win);
         Node node = new Node(key);
         win.nodes.put(key, node);
@@ -946,31 +1205,83 @@ public final class SimeeUi {
             J.quote(f, key);
             obs.focus = f.append('}').toString();
         }
-        if (depth < MAX_DEPTH) {
-            int count = n.getChildCount();
-            for (int i = 0; i < count; i++) {
-                AccessibilityNodeInfo child;
-                try {
-                    child = n.getChild(i);
-                } catch (RuntimeException e) {
-                    child = null;
-                }
-                if (child == null) {
-                    continue;
-                }
-                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg));
-                recycle(child);
-            }
-        }
+        readChildren(n, depth, budget, win.truncation, FRAMEWORK, (child, i) ->
+                node.kids.add(visit(child, win, obs, path + "." + i, depth + 1, windowPkg, budget)));
         node.fields = fields(n, !node.kids.isEmpty(), windowPkg);
         node.json = members(node.fields);
         return key;
     }
 
+    /** How a tree is walked: a node's child count, its child `i` (null when it is gone) and the release of a child once read. */
+    interface Kids<N> {
+        int count(N n);
+
+        N child(N n, int i);
+
+        void release(N child);
+    }
+
+    interface ChildVisitor<N> {
+        void visit(N child, int index);
+    }
+
+    static final Kids<AccessibilityNodeInfo> FRAMEWORK = new Kids<AccessibilityNodeInfo>() {
+        public int count(AccessibilityNodeInfo n) {
+            return n.getChildCount();
+        }
+
+        public AccessibilityNodeInfo child(AccessibilityNodeInfo n, int i) {
+            try {
+                return n.getChild(i);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        public void release(AccessibilityNodeInfo child) {
+            recycle(child);
+        }
+    };
+
+    /**
+     * The walk below `n` (at `depth`) to AutoMobile's limits: at most `MAX_CHILDREN` children, each
+     * entered into `budget` (depth, then the node count) before it is read; the first one refused
+     * ends its siblings, which would be refused the same way. The reasons go to `reasons`. No time limit.
+     */
+    static <N> void readChildren(N n, int depth, Budget budget, Set<String> reasons, Kids<N> kids, ChildVisitor<N> visitor) {
+        int count = kids.count(n);
+        if (count > MAX_CHILDREN) {
+            reasons.add("max_children");
+        }
+        for (int i = 0; i < Math.min(count, MAX_CHILDREN); i++) {
+            N child = kids.child(n, i);
+            if (child == null) {
+                continue;
+            }
+            boolean read = budget.enter(depth + 1, reasons);
+            if (read) {
+                visitor.visit(child, i);
+            }
+            kids.release(child);
+            if (!read) {
+                break;
+            }
+        }
+    }
+
+    /** A node's text as a frame carries it: null when empty, and for a password field one `•` per UTF-16 unit, whatever the framework gave. */
+    static String textOf(CharSequence text, boolean password) {
+        String t = nz(text);
+        return password && t != null ? mask(t) : t;
+    }
+
     /** docs/observe.md "Nodes": `A11yNode`'s fields, with Android's own under `native`. */
     static TreeMap<String, Object> fields(AccessibilityNodeInfo n, boolean hasChildren, String windowPkg) {
         String cls = nz(n.getClassName());
-        String text = nz(n.getText());
+        int f = flags(n);
+        boolean password = (f & PASSWORD) != 0;
+        // Masked at the source (CtrlProxy does): no frame holds a password field's text.
+        String text = textOf(n.getText(), password);
         String desc = nz(n.getContentDescription());
         String rid = nz(n.getViewIdResourceName());
         String sd = Build.VERSION.SDK_INT >= 30 ? nz(n.getStateDescription()) : null;
@@ -978,7 +1289,6 @@ public final class SimeeUi {
         if (pkg == null) {
             pkg = windowPkg;
         }
-        int f = flags(n);
         String webRole = extra(n, CHROME_ROLE);
         String role = (f & EDITABLE) != 0 ? "text_field" : role(cls, (f & CLICKABLE) != 0, hasChildren, webRole);
         TreeMap<String, Object> m = obj();
@@ -1028,7 +1338,7 @@ public final class SimeeUi {
         }
         nat.put("flags", names);
         nat.put("text", text);
-        nat.put("links", links(n.getText()));
+        nat.put("links", password ? null : links(n.getText()));
         nat.put("web_role", webRole);
         nat.put("url", extra(n, TARGET_URL));
         nat.put("desc", desc);
@@ -1044,6 +1354,10 @@ public final class SimeeUi {
         if (Build.VERSION.SDK_INT >= 33) {
             nat.put("unique_id", nz(n.getUniqueId()));
         }
+        if (Build.VERSION.SDK_INT >= 34) {
+            nat.put("container-title", nz(n.getContainerTitle()));
+        }
+        nat.put("test-tag", testTag(extras(n)));
         AccessibilityNodeInfo.RangeInfo range = n.getRangeInfo();
         if (range != null) {
             TreeMap<String, Object> r = obj();
@@ -1101,6 +1415,27 @@ public final class SimeeUi {
         try {
             Bundle b = n.getExtras();
             return b == null ? null : nz(b.getCharSequence(name));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** The node's extras as text by key, in the Bundle's order; null when there are none or they can't be read. */
+    @SuppressWarnings("deprecation")
+    static Map<String, String> extras(AccessibilityNodeInfo n) {
+        try {
+            Bundle b = n.getExtras();
+            if (b == null || b.isEmpty()) {
+                return null;
+            }
+            Map<String, String> out = new LinkedHashMap<>();
+            for (String key : b.keySet()) {
+                Object v = key == null ? null : b.get(key);
+                if (v != null) {
+                    out.put(key, v.toString());
+                }
+            }
+            return out;
         } catch (RuntimeException e) {
             return null;
         }
@@ -1719,7 +2054,7 @@ public final class SimeeUi {
             while (!queue.isEmpty() && seen < MAX_REGION_NODES) {
                 AccessibilityNodeInfo node = queue.poll();
                 seen++;
-                String t = nz(node.getText());
+                String t = textOf(node.getText(), node.isPassword());
                 if (t == null) {
                     t = nz(node.getContentDescription());
                 }
@@ -1993,7 +2328,7 @@ public final class SimeeUi {
             if (depth >= MAX_DEPTH) {
                 return null;
             }
-            int count = n.getChildCount();
+            int count = Math.min(n.getChildCount(), MAX_CHILDREN);
             for (int i = 0; i < count; i++) {
                 AccessibilityNodeInfo child;
                 try {
