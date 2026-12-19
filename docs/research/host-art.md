@@ -37,6 +37,8 @@ carries one tag, as in [container-backend.md](container-backend.md):
   `libandroid_runtime` loads under ART's JNI and, on the matched Android 15 set, runs `Parcel`,
   `Looper`, `Log`, `Bitmap` and `Canvas`; API 36 needs an Android 16 host ART nobody publishes
   **[verified]**.
+- macOS (section 10): the owner chose a native macOS arm64 build of host ART, staged from
+  interpreter-only to JIT, built from the same pinned AOSP tree as a Linux build of simee's own.
 - Recommendation: a four-milestone proof of concept (section 7). M0 and M1 are cheap and decide
   whether the rest is worth it: M0 measures host ART startup and a real app's release dex on it,
   M1 boots `android.*` classes from a real system image on host ART and lists every native that
@@ -252,8 +254,8 @@ the answer is bad.
   classpath. M0 and M1 redo them properly.
 - Robolectric's baseline was not measured: its `androidx.test` dependencies resolve only from
   Google's Maven (`dl.google.com`), which this container's network doesn't allow.
-- No AOSP source was read directly (`android.googlesource.com` and `ci.android.com` aren't
-  reachable from here); the cited facts come from the linked pages.
+- AOSP source was not read for sections 1 to 9 (`android.googlesource.com` was blocked then);
+  the cited facts there come from the linked pages. Section 10 reads ART at `android-16.0.0_r4`.
 
 ## 9. M1 results: a system image's framework on host ART
 
@@ -347,3 +349,68 @@ on host ART means building ART for the host from an Android 16 branch
 layoutlib 15.0.1) is the runnable tier today. Before `host_test`, three small pieces: a property
 seed that lands before `JNI_OnLoad` (or a small JNI `SystemProperties` of simee's own), fonts for
 text, and a main `Looper` prepared by the runner. Binder and the window system are M3's fakes.
+
+## 10. Native host ART on macOS: the plan
+
+The owner chose (2026-12-19) a native macOS build of host ART, with simee carrying its upkeep,
+over running the Linux build in a VM on the Mac: simee's tools are meant to be fast on the
+platforms engineers develop on and run CI on. Windows follows macOS.
+
+**Where things stand.** AOSP stopped supporting platform builds on macOS in June 2021
+([android-building](https://groups.google.com/g/android-building/c/OjmWbdSfKFA)) **[cited]**,
+and the only public port of the runtime to Darwin is an old community fork
+([art-darwin](https://github.com/tiann/art-darwin/wiki)) **[cited]**. R8 pins Linux x86_64 host
+ART builds only (section 2) **[verified]**. layoutlib already publishes a macOS arm64
+`libandroid_runtime` (`layoutlib-runtime:<v>:mac-arm`), the same native half section 9 loads on
+Linux **[verified]**. Section 9 also found that API 36 needs a host ART simee builds itself from an
+Android 16 branch. So both platforms come from one build: simee's own host ART, from a pinned
+AOSP release tag, for Linux x86_64 and macOS arm64, published as release assets the way simee's
+QEMU fork is.
+
+**What the source says** (ART at `android-16.0.0_r4`, read 2026-12-19) **[verified]**:
+
+- Soong disables every ART module on Darwin (`build/Android.bp`: `darwin: { enabled: false }`).
+  So simee needs a build description of its own (CMake, or Bazel on grotz).
+- Remnants of ART's old Darwin x86 host support are still in 31 source files: a non-futex mutex
+  path (`ART_USE_FUTEXES` is 0 off Linux, `runtime/base/mutex.h`), Darwin thread and stack
+  queries (`runtime/thread.cc`), and oat loading that skips `dlopen` on Apple and uses ART's own
+  ELF reader (`runtime/oat/oat_file.cc`), so oat files can stay ELF on a Mach-O host.
+- ART's arm64 assembly already leaves `x18`, Apple's platform register, alone (Android reserves it
+  too, `runtime/arch/arm64/quick_entrypoints_arm64.S`).
+- Even with no JIT and no compiled code, a native call goes through assembly: the generic JNI
+  trampoline and `BuildNativeCallFrameStateMachine`
+  (`runtime/entrypoints/quick/quick_trampoline_entrypoints.cc`) lay out the native frame with
+  AAPCS64's rules. Apple packs stack arguments by natural size and passes variadic arguments on
+  the stack, so this state machine needs an Apple variant in stage 1, not later.
+
+**Still to do on Darwin** **[inferred]**: the libraries around the runtime (`libartbase`,
+`libdexfile`, `libartpalette` as a host stub, `libnativehelper`, `libnativeloader` and
+`libnativebridge` as stubs, `libbase`, `liblog`, `libziparchive`, `libcutils` pieces, libcore's
+`libjavacore` and `libopenjdk`, ICU4C and its data, zlib, lz4, later BoringSSL for Conscrypt);
+shims for `/proc/self/maps`, `memfd_create`, `mremap`, `prctl` and `gettid`; backtraces stubbed
+(`libunwindstack` is Linux-only); the arm64 `.S` files assembled as Mach-O (symbol prefixes,
+section directives, CFI); `sigchain` and the fault handler on Darwin, with implicit checks off in
+stage 1; and for the JIT, `MAP_JIT` pages with `pthread_jit_write_protect_np`.
+
+**Stages, each one usable on its own:**
+
+1. **Interpreter only.** The switch interpreter, no nterp, no JIT, no boot image (imageless boot),
+   the quick entrypoints and generic JNI trampoline in Mach-O with Apple's native frame layout.
+   Runs the same `Suite` as `scripts/bench/host-art-tests.sh` with layoutlib's mac-arm natives.
+   Slower than Linux host ART, but it answers whether the port holds together.
+2. **nterp.** ART's assembly interpreter for arm64, with its `.S` macros made Mach-O-friendly.
+   Expected to close most of the gap to Linux for short test runs.
+3. **Boot image and JIT.** `dex2oat` for the boot image on macOS, then the JIT with `MAP_JIT`
+   and Apple's frame layout in compiled JNI stubs.
+4. **The Linux build from the same tree**, replacing R8's pin and opening API 36.
+5. **Windows x86_64**, after macOS proves the build outside Soong. On top of the Darwin shims it
+   needs PE/COFF libraries built with clang-cl, vectored exception handling in place of signals
+   for the fault handler, Win32 replacements for `mmap`/`pthread`/file APIs (as simee's own
+   `sim_core::hostfs` does for its code), and the Windows x64 calling convention in the JNI
+   stubs once compiled code runs. layoutlib publishes a Windows `libandroid_runtime` too
+   **[cited]**.
+
+**Upkeep.** A patch series on a pinned AOSP release tag, rebased once per Android release
+(yearly, plus QPRs when the framework needs them), built on the owner's Mac runner and on Linux,
+with `host-art-tests.sh` as the gate on both. Fetching the source needs `android.googlesource.com`
+in the cloud environment's allowed hosts; building and testing the macOS stages needs a Mac.
