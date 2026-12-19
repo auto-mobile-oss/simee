@@ -4,6 +4,8 @@
 //
 //   FrameworkProbe <out-dir> [--load <native lib>] [--props <build.prop>] [--app <apk>]
 //                  [--calls <name>,...] <jar>...
+//   FrameworkProbe <out-dir> [--load <native lib>] [--props <build.prop>] --main <class> [arg...]
+//                  (a launcher: <class> must be on the classpath; the program's own exit stands)
 //
 // Writes <out-dir>/natives.txt (every native method the classes declare, "class method"),
 // <out-dir>/unsatisfied.txt (each UnsatisfiedLinkError message seen) and
@@ -82,6 +84,12 @@ public class FrameworkProbe {
         System.out.printf("loaded %s in %.0f ms%n", a[i + 1], (System.nanoTime() - t) / 1e6);
       } else if (a[i].equals("--props")) {
         System.out.printf("set %d system properties from %s%n", props(a[i + 1]), a[i + 1]);
+      } else if (a[i].equals("--main")) {
+        // A launcher: the native lib loaded and the properties set, run that class's main.
+        Class.forName(a[i + 1]).getMethod("main", String[].class)
+            .invoke(null, (Object) Arrays.copyOfRange(a, i + 2, a.length));
+        System.out.flush();
+        Runtime.getRuntime().halt(0);
       } else if (a[i].equals("--app")) {
         app = a[i + 1];
       } else if (a[i].equals("--calls")) {
