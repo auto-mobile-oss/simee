@@ -3586,8 +3586,9 @@ mod tests {
     #[test]
     fn install_agrees_on_both_backends() {
         let (mut s, root, adb, emulator) = session("install-both");
-        // The fake emulator pins the binary because it serves no adbd; this one does.
-        sim_android::adb::Mode::pin(sim_android::adb::Mode::Auto);
+        // The fake emulator pins the binary because it serves no adbd; this one does. Pinned for
+        // this thread only: other tests in the process pin the binary meanwhile.
+        sim_android::adb::Mode::pin_thread(sim_android::adb::Mode::Auto);
         let script = root.join("sdk/platform-tools/adb");
         let adbd = emulator.adbd(move |cmd, adbd| {
             let Some(flags) = cmd.strip_prefix("cmd package install ") else { return (Vec::new(), b"unexpected".to_vec(), 1) };
