@@ -10,6 +10,7 @@
 //! allocation.
 
 use crate::hostfs::FileExt;
+use emu_blockmath::{LeafRun, extent_len, extent_start, extent_unwritten, leaf_run};
 use std::fs::File;
 use std::io::{self, Error, ErrorKind};
 
@@ -149,11 +150,20 @@ impl<'a> Reader<'a> {
                 Error::new(ErrorKind::FileTooLarge, "the extent tree has more runs than the file has blocks")
             })?;
             if depth == 0 {
-                let len = u64::from(u16_at(e, 4));
-                // Over 32768: an unwritten extent, which reads as zeroes.
-                let (len, unwritten) = if len > 32768 { (len - 32768, true) } else { (len, false) };
-                let start = (u64::from(u16_at(e, 6)) << 32) | u64::from(u32_at(e, 8));
-                out.push((u64::from(u32_at(e, 0)), if unwritten { 0 } else { start }, len));
+                // In order, not overlapping the run before, and inside the bytes read, as the
+                // kernel checks a leaf. An unwritten extent reads as zeroes (physical 0).
+                let next = out.last().map_or(0, |&(l, _, n)| l + n);
+                let (logical, raw_len, start_hi, start_lo) = (u32_at(e, 0), u16_at(e, 4), u16_at(e, 6), u32_at(e, 8));
+                match leaf_run(next, logical, raw_len, start_hi, start_lo, self.len / self.block) {
+                    LeafRun::Run { logical, physical, len } => out.push((logical, physical, len)),
+                    LeafRun::Corrupt => {
+                        // Still counted by `shared_with_another`, which keeps the runs read
+                        // before a fault: a block this entry names can't be ruled out.
+                        let start = if extent_unwritten(raw_len) { 0 } else { extent_start(start_hi, start_lo) };
+                        out.push((u64::from(logical), start, extent_len(raw_len)));
+                        return Err(bad("corrupt extent: empty, out of order or past the filesystem"));
+                    }
+                }
             } else {
                 let leaf = (u64::from(u16_at(e, 8)) << 32) | u64::from(u32_at(e, 4));
                 self.extents(&self.read_block(leaf)?, depth - 1, budget, out)?;
@@ -518,7 +528,7 @@ pub(crate) mod tests {
         for i in 0..340 {
             put32(&mut index, 12 + i * 12 + 4, leaf_block as u32);
         }
-        file.write_all_at(&index, index_block * BS).expect("index");
+        point_at_empty_leaf(&file, &mut index, index_block, last - 14);
         // Inode 14 is a well-formed tree with more runs than a 3-block file may have: its blocks
         // are unknown to the scan, so the fix must not go ahead.
         let mut other = vec![0u8; INODE_SIZE as usize];
@@ -610,6 +620,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_extent_past_the_filesystem_is_refused() {
+        let (path, file) = image("pastend");
+        add_file(&file, &sample(3 * BS as usize), true);
+        // The file's tree is an index in the inode over one leaf block.
+        let mut root = [0u8; 60];
+        file.read_exact_at(&mut root, inode_offset(&file, 13) + 0x28).expect("i_block");
+        let leaf_at = u64::from(u32::from_le_bytes([root[16], root[17], root[18], root[19]])) * BS;
+        let mut leaf = vec![0u8; BS as usize];
+        file.read_exact_at(&mut leaf, leaf_at).expect("leaf");
+        // The first run (two blocks) from the filesystem's last block: one past its end.
+        put32(&mut leaf, 12 + 8, (SIZE / BS - 1) as u32);
+        file.write_all_at(&leaf, leaf_at).expect("leaf");
+        let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("past the end");
+        assert!(err.to_string().contains("past the filesystem"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Writes an empty extent leaf at block `empty` and points every entry of the depth-1 `index`
+    /// (written at `index_block`) at it: a fan-out that maps nothing, so only the run budget ends it.
+    fn point_at_empty_leaf(file: &File, index: &mut [u8], index_block: u64, empty: u64) {
+        let mut leaf = vec![0u8; BS as usize];
+        put16(&mut leaf, 0, 0xF30A);
+        put16(&mut leaf, 4, 340);
+        file.write_all_at(&leaf, empty * BS).expect("empty leaf");
+        for i in 0..340 {
+            put32(index, 12 + i * 12 + 4, empty as u32);
+        }
+        file.write_all_at(index, index_block * BS).expect("index");
+    }
+
+    #[test]
     fn index_entries_that_all_point_at_one_block_are_refused() {
         let (path, file) = image("fanout");
         let data = sample(3 * BS as usize);
@@ -636,6 +677,11 @@ pub(crate) mod tests {
             put32(&mut root, 12 + i * 12 + 4, index_block as u32);
         }
         file.write_all_at(&root, at + 0x28).expect("i_block");
+        // The leaf's second visit repeats logical blocks the first one mapped: refused as overlapping.
+        let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("fan-out");
+        assert!(err.to_string().contains("out of order"), "{err}");
+        // Pointed at an empty leaf instead, nothing overlaps, and the run budget stops the walk.
+        point_at_empty_leaf(&file, &mut index, index_block, last - 14);
         let err = Reader::open(&file, 0, SIZE).expect("open").read("/etc/plat.cil").expect_err("fan-out");
         assert!(err.to_string().contains("more runs than the file has blocks"), "{err}");
         let _ = std::fs::remove_file(path);

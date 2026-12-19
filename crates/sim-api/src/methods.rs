@@ -1240,7 +1240,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
          attempts, duration_ms, calls, error?, capture_file?}]}. Kept under `<state dir>/broker/plans/<run>/`; each step's duration is the series \
-         `plan.<run>.step_ms` in the perf store. Not yet: a step naming a plan `device` label, and `lookFor` in a swipe or scroll, fail the step",
+         `plan.<run>.step_ms` in the perf store. A `swipeOn` or `scroll` step with `lookFor` swipes until the element shows (#4461), the same on Android and iOS: it \
+         scrolls across `container`, else the innermost scrollable holding the screen's center that scrolls along `direction`, else the screen, 75% of it a swipe, \
+         waits for the screen to settle, and looks again; the element counts once its center is inside that container. A swipe that moves nothing is the end: \
+         `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
+         with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
+         fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Not yet: a step naming a plan `device` label fails the step",
     ),
     (
         "plan_suite",
@@ -2481,7 +2487,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
          pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): \
          click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, \
-         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A long press, and the \
+         custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on \
+         a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the \
+         switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} \
+         acts on the named node itself (#4452). A long press, and the \
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
          over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \

@@ -136,6 +136,28 @@ pub fn locate<'a>(o: &'a Observation, window: i64, key: &str) -> Option<(&'a sup
     find_keyed(&w.root, key, &mut keys).map(|n| (w, n))
 }
 
+/// The key an observe frame sends for `target`, a node of the tree at `root` (found by identity):
+/// what `act` takes to name it, with the `#n` a clash gets. `None` when `target` isn't in the tree.
+pub fn key_of(root: &A11yNode, target: &A11yNode) -> Option<String> {
+    fn walk(n: &A11yNode, target: &A11yNode, keys: &mut HashSet<String>) -> Option<String> {
+        let base = match n.native.get("key") {
+            Some(Value::String(k)) => k.clone(),
+            _ => format!("p{}", n.id),
+        };
+        let mut key = base.clone();
+        let mut again = 0;
+        while !keys.insert(key.clone()) {
+            again += 1;
+            key = format!("{base}#{again}");
+        }
+        if std::ptr::eq(n, target) {
+            return Some(key);
+        }
+        n.children.iter().find_map(|c| walk(c, target, keys))
+    }
+    walk(root, target, &mut HashSet::new())
+}
+
 /// The node of `n`'s subtree whose key, given in [`node`]'s order (`keys` holding those taken), is
 /// `want`.
 fn find_keyed<'a>(n: &'a A11yNode, want: &str, keys: &mut HashSet<String>) -> Option<&'a A11yNode> {

@@ -48,6 +48,8 @@ crates=(
   "crates/emu-pipeframe Simee/Pipeframe simee.pipeframe"
   "crates/emu-peermem Simee/Peermem simee.peermem"
   "crates/emu-adbframe Simee/Adbframe simee.adbframe"
+  "crates/emu-blockmath Simee/Blockmath simee.blockmath"
+  "crates/sim-aapframe Simee/Aapframe simee.aapframe"
 )
 
 tag=$(cat verify/aeneas-release)
