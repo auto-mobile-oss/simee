@@ -531,6 +531,18 @@ fn a_window_tree_is_clipped_to_its_window() {
     assert_eq!(kept.bounds, b(0, 48, 720, 1280), "an empty window clips nothing");
 }
 
+/// #4466: a Compose test tag or an API 34 container title is a string AutoMobile keeps a node for
+/// (`hasStringCriteria`), though nothing else about it would.
+#[test]
+fn a_test_tag_or_container_title_keeps_a_node() {
+    let rules = Rules::for_api(Some(36));
+    let leaf = || bare(b(0, 0, 10, 10), vec![]);
+    assert!(!meets_criteria(&leaf(), rules), "nothing on it: pruned");
+    assert!(meets_criteria(&with(leaf(), "test-tag", json!("login_button")), rules));
+    assert!(meets_criteria(&with(leaf(), "container-title", json!("Inbox")), rules));
+    assert!(!meets_criteria(&with(leaf(), "test-tag", json!("  ")), rules), "a blank tag counts for nothing");
+}
+
 // ---- Partial occlusion against AutoMobile's captures ---------------------------------------
 
 /// The `occlusionState`s of a capture, by `<window>:<path>` (the key the frame below gives the node).
