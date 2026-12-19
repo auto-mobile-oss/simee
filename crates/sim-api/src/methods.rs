@@ -2430,12 +2430,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input \
          focus), window_state (the last window-state event) and foreground_activity (package/class of the activity in front, \
          null until the reader has seen one), and a window with no root says why in incomplete (null_root or read_failed). \
+         display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one \
+         display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the \
+         others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or \
+         active window, else the first display with one), all and none are every display, as before. \
          view: raw (the default) is the frame as the reader read it; view: automobile (Android) is AutoMobile's tree of one display \
-         (display, 0 by default, plus the keyboard and SystemUI windows of the others): each window pruned and occlusion-marked as \
+         (display, active by default, plus the keyboard and SystemUI windows of the others; all is refused): each window pruned and occlusion-marked as \
          its CtrlProxy extractor does (a node 95% covered goes; one covered in part has native.occlusion_state partial, occluded_by \
          and occluded_by_key), at most 10000 nodes and depth 100 (truncation says when it stopped short), windows bottom first, node \
          keys the reader's so act still names them; the frame says view {name, display, api} (api null: the level couldn't be read and the \
-         API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it) and, when a window it read has no tree, \
+         API 30+ rules were assumed), covered (the subtrees it dropped as covered, each with what covers it, at most 64, with covered_omitted counting the rest) and, when a window it read has no tree, \
          incomplete (active_window_null_root, app_window_null_root or no_app_window_root). supplement: true (observe, Android, not \
          backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
          (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
@@ -2470,7 +2474,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          announcements, with VoiceOver off; each with kind, text, package, device_uptime_ms and captured_ns), oldest first, \
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
-         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display: its frames and diffs are \
+         automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
+         (a change in a window it doesn't read is no diff; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
          is no diff; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
          observe's",

@@ -208,6 +208,94 @@ fn a_screen_is_named_from_its_title_tab_or_activity_and_always_inferred() {
     assert!([&ios, &android, &none].iter().all(|n| n.inferred));
 }
 
+/// A node with a native `pane_title` (and the label of a title bar's text, when given).
+fn pane(title: &str, label: Option<&str>, children: Vec<A11yNode>) -> A11yNode {
+    let mut n = A11yNode::new(if label.is_some() { Role::Heading } else { Role::Group });
+    n.label = label.map(str::to_owned);
+    n.native.insert("pane_title".into(), Value::String(title.to_owned()));
+    n.children = children;
+    n
+}
+
+#[test]
+fn a_panes_title_names_the_screen_above_a_title_read_off_the_layout() {
+    // The app says it is `Wi-Fi`; the layout shows a heading `Network`.
+    let heading = {
+        let mut h = A11yNode::new(Role::Heading);
+        h.label = Some("Network".into());
+        h
+    };
+    let mut root = A11yNode::new(Role::Application);
+    root.children = vec![pane("  Wi-Fi ", None, vec![heading])];
+    let n = name(&root, Some("com.example.MainActivity"));
+    assert_eq!((n.name.as_str(), n.source, n.confidence, n.inferred), ("Wi-Fi", NameSource::PaneTitle, PANE_TITLE_CONFIDENCE, true));
+    let title = name(&app_tree(IOS_HOME), None);
+    assert!(n.confidence > title.confidence, "a pane title is the tier above a title");
+    // A user's name still wins over it.
+    let mut names = Names::default();
+    let hash = fingerprint(&root).hash;
+    names.rename(&hash, "Home");
+    assert_eq!(names.resolve(&hash, n).source, NameSource::User);
+}
+
+#[test]
+fn the_first_non_blank_pane_title_in_document_order_names_it_and_the_keyboards_never_does() {
+    let mut keyboard = pane("Keyboard", None, vec![]);
+    keyboard.native.insert("package".into(), Value::String("com.google.android.inputmethod.latin".into()));
+    let mut root = A11yNode::new(Role::Application);
+    root.children = vec![keyboard, pane("   ", None, vec![pane("Inner", None, vec![])]), pane("Later", None, vec![])];
+    assert_eq!(name(&root, None).name, "Inner", "the keyboard's and a blank one are skipped; the first in order wins");
+    let mut none = A11yNode::new(Role::Application);
+    none.children = vec![pane("", None, vec![])];
+    assert_eq!(name(&none, Some("a.b.Main")).source, NameSource::Activity, "an empty pane title names nothing");
+}
+
+/// A frame of an app window (`pane` its pane title, if any), a status bar that always says `Status bar`, and the keyboard.
+fn frame_with_panes(pane_title: Option<&str>) -> ObserveFrame {
+    let node = |key: &str, pane: Option<&str>, kids: Vec<Value>| {
+        let mut native = serde_json::json!({"class": "android.view.View", "package": "com.example"});
+        if let Some(p) = pane {
+            native["pane_title"] = Value::String(p.into());
+        }
+        serde_json::json!({"key": key, "role": "group", "label": null, "bounds": {"x": 0, "y": 0, "width": 100, "height": 100},
+                           "enabled": true, "actions": [], "native": native, "children": kids})
+    };
+    let window = |id: i64, kind: &str, app: &str, layer: i64, focused: bool, root: Value| {
+        serde_json::json!({"id": id, "kind": kind, "app": app, "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}, "display": 0,
+                           "layer": layer, "active": focused, "focused": focused, "pip": false, "hash": "", "root": root})
+    };
+    let frame = serde_json::json!({
+        "wire": 1, "frame": "observe", "platform": "android", "device": "d", "epoch": "e", "seq": 1, "captured_ns": 1,
+        "device_uptime_ms": 1, "source": "uiautomation", "read_ms": 1, "focus": null,
+        "displays": [{"id": 0, "width": 100, "height": 100, "scale": 1.0, "rotation": 0}],
+        "windows": [
+            window(9, "status_bar", "com.android.systemui", 3, false, node("s", Some("Status bar"), vec![])),
+            window(2, "app", "com.other", 1, false, node("o", None, vec![])),
+            window(1, "app", "com.example", 0, true, node("a", pane_title, vec![node("b", None, vec![])])),
+        ],
+    });
+    ObserveFrame::from_value(&frame).expect("a frame")
+}
+
+#[test]
+fn the_foreground_app_windows_pane_title_names_the_frames_screen_and_a_system_windows_never_does() {
+    let mut frame = frame_with_panes(Some("Settings"));
+    assert_eq!(foreground_app_window(&frame).map(|w| w.id), Some(1), "the focused app window, not the topmost");
+    let n = name_frame(&frame, None).expect("a name");
+    assert_eq!((n.name.as_str(), n.source), ("Settings", NameSource::PaneTitle));
+    // The primary window says which app is in front when another app window is also there.
+    frame.primary_window = Some(crate::wire::PrimaryWindow { window: 2, app: Some("com.other".into()) });
+    assert_eq!(foreground_app_window(&frame).map(|w| w.id), Some(2));
+    assert_eq!(name_frame(&frame, Some("com.other.Main")).expect("a name").source, NameSource::Activity, "that window has no pane title");
+    // The app window with no pane title is not named by the status bar's.
+    let plain = name_frame(&frame_with_panes(None), Some("com.example.Main")).expect("a name");
+    assert_eq!((plain.name.as_str(), plain.source), ("Main", NameSource::Activity));
+    // No application window, no name.
+    let mut system_only = frame_with_panes(Some("Settings"));
+    system_only.windows.retain(|w| w.kind != "app");
+    assert!(name_frame(&system_only, None).is_none());
+}
+
 #[test]
 fn a_rows_title_is_not_the_screens() {
     // Android's `android:id/title` is every settings row's: it must not name the screen.
@@ -249,4 +337,45 @@ fn the_detector_settles_then_reports_moves_and_recognizes_a_return() {
     assert_eq!((back.from, back.to, back.new_screen), (1, 0, false));
     assert!(back.confidence >= SAME_SCREEN_SIMILARITY);
     assert_eq!((d.screens().len(), d.screens()[0].visits, d.current().map(|s| s.id)), (2, 2, Some(0)));
+}
+
+#[test]
+fn a_pane_title_is_the_screens_identity_ahead_of_its_fingerprint_and_part_of_the_fingerprint() {
+    let mut app = A11yNode::new(Role::Application);
+    app.native.insert("package".into(), Value::String("com.example".into()));
+    app.children = vec![pane("Wi-Fi", None, vec![])];
+    let who = identity(&app);
+    assert_eq!(who.tier, IdentityTier::PaneTitle);
+    assert_eq!(who.key, r#"[["package","com.example"],["paneTitle","Wi-Fi"]]"#, "AutoMobile's key");
+    assert_eq!(who.confidence, PANE_TITLE_IDENTITY_CONFIDENCE);
+    // The same layout under another pane title is another screen; without one the fingerprint identifies.
+    let mut other = app.clone();
+    other.children = vec![pane("Bluetooth", None, vec![])];
+    assert_ne!(fingerprint(&app).hash, fingerprint(&other).hash);
+    assert!(!same_screen(&fingerprint(&app), &fingerprint(&other)));
+    assert_ne!(identity(&other).key, who.key);
+    let plain = identity(&A11yNode::new(Role::Application));
+    assert_eq!(plain.tier, IdentityTier::Fingerprint);
+    assert!(plain.confidence < who.confidence);
+    // A tree with no pane title keeps the fingerprint it had: the hash is unchanged by this tier.
+    assert!(fingerprint(&app_tree(ANDROID_HOME)).pane_title.is_none());
+    // The frame's own: the foreground app window's, not the status bar's.
+    assert_eq!(identity_frame(&frame_with_panes(Some("Settings"))).map(|i| i.tier), Some(IdentityTier::PaneTitle));
+    assert_eq!(identity_frame(&frame_with_panes(None)).map(|i| i.tier), Some(IdentityTier::Fingerprint));
+}
+
+#[test]
+fn the_detector_tells_two_screens_apart_by_pane_title_and_keeps_each_ones_identity() {
+    let screen = |title: &str| {
+        let mut r = A11yNode::new(Role::Application);
+        r.children = vec![pane(title, None, vec![])];
+        r
+    };
+    let mut d = Detector::new(1);
+    let first = d.observe(&screen("Wi-Fi"), None).expect("a screen");
+    let second = d.observe(&screen("Bluetooth"), None).expect("another");
+    assert!(first.new_screen && second.new_screen && first.to != second.to);
+    assert_eq!(d.screens()[0].identity.tier, IdentityTier::PaneTitle);
+    assert_ne!(d.screens()[0].identity.key, d.screens()[1].identity.key);
+    assert_eq!(d.observe(&screen("Wi-Fi"), None).map(|t| (t.to, t.new_screen)), Some((first.to, false)), "a return is recognized");
 }

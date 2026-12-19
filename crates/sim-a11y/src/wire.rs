@@ -316,7 +316,8 @@ pub struct WindowState {
 /// ([`super::observe_view`]). Left out of a frame as the reader read it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewSpec {
-    /// `automobile`.
+    /// `automobile`, or `raw` for the reader's frame cut to one display (`observe`'s `display`,
+    /// [`super::observe_view::on_display`]).
     pub name: String,
     /// The display the view reads (`displays`' `id`).
     pub display: i64,
@@ -468,6 +469,10 @@ pub struct ObserveFrame {
     /// a window's node is written without its children, at most `MAX_COVERED_NODES` of one subtree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covered: Vec<Value>,
+    /// How many covered subtrees `covered` leaves out past its cap ([`super::observe_view::MAX_COVERED`]);
+    /// absent when it holds them all.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub covered_omitted: usize,
     /// Where the tree came from when more than one reader gave it: `uiautomation`, then `uiautomator`
     /// for the nodes `supplement` merged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -564,8 +569,9 @@ impl ObserveFrame {
 }
 
 impl ObserveFrame {
-    /// The windows [`super::automobile::windows_for_display`] reads for `display`, in frame order, with
-    /// each one's `pickPrimaryAppWindowId` metadata.
+    /// The windows [`super::automobile::windows_for_display`] reads for `display`, in its order (the
+    /// display's own windows in the order the frame has them, then, on display 0, the keyboard and
+    /// SystemUI windows of the others), with each one's `pickPrimaryAppWindowId` metadata.
     pub fn display_windows(&self, display: i64) -> (Vec<&Window>, Vec<super::automobile::WindowMeta>) {
         let refs: Vec<super::automobile::WindowRef<'_>> = self.windows.iter().map(Window::as_ref).collect();
         let on: Vec<&Window> = super::automobile::windows_for_display(display, &refs).into_iter().map(|i| &self.windows[i]).collect();
@@ -757,6 +763,9 @@ pub struct DiffFrame {
     /// A view frame's `covered`, when it changed (empty: nothing is dropped as covered now).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<Vec<Value>>,
+    /// A view frame's `covered_omitted`, when it changed (0: `covered` holds them all now).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_omitted: Option<usize>,
 }
 
 /// AutoMobile's primary window among `windows` as read for `display`: `pickPrimaryAppWindowId`'s,
@@ -845,6 +854,10 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 /// A member that is there, null included, is `Some`; an absent one is the `default` `None`.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
@@ -869,6 +882,7 @@ impl DiffFrame {
             && self.incomplete.is_none()
             && self.truncation.is_none()
             && self.covered.is_none()
+            && self.covered_omitted.is_none()
     }
 }
 
@@ -1428,6 +1442,13 @@ impl Frame {
                 next.head.insert("covered".into(), json!(covered));
             }
         }
+        if let Some(omitted) = diff.covered_omitted {
+            if omitted == 0 {
+                next.head.remove("covered_omitted");
+            } else {
+                next.head.insert("covered_omitted".into(), json!(omitted));
+            }
+        }
         if let Some(truncation) = &diff.truncation {
             if truncation.is_empty() {
                 next.head.remove("truncation");
@@ -1556,6 +1577,7 @@ impl Frame {
             incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
             truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
             covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
+            covered_omitted: changed("covered_omitted").map(|n| serde_json::from_value(n).unwrap_or_default()),
         }
     }
 
@@ -1573,6 +1595,11 @@ impl Frame {
             Some(&self.windows.get(&focus.window)?.nodes.get(&focus.node)?.fields)
         });
         keyboard::state(&View { platform, keyboard, focused })
+    }
+
+    /// The display a view frame was cut to (`view.display`); `None` for the reader's frame as it is.
+    pub fn view_display(&self) -> Option<i64> {
+        self.head.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64)
     }
 
     /// The display a view reads (the frame's `view.display`), else the default display's.
