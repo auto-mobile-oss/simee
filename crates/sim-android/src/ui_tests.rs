@@ -220,6 +220,39 @@ fn watch_starts_from_a_frame_and_applies_each_diff() {
     client.release().expect("release");
 }
 
+/// #4469: the server sends the windows and the last window-state event; the host puts the primary
+/// window, the accessibility focus and the foreground activity in the frame, and in each diff that
+/// changes one.
+#[test]
+fn the_host_adds_the_primary_window_focus_and_foreground_activity_to_frames_and_diffs() {
+    let stream = fake_server(|op| if op == "observe" { vec![observe(1, "Off")] } else { vec![] });
+    let mut client = UiClient::new(stream).expect("client");
+    let frame = client.observe_value().expect("observe");
+    assert_eq!(frame["primary_window"], json!({"window": 5, "app": "com.example"}));
+    assert_eq!((frame["a11y_focus"].clone(), frame["foreground_activity"].clone()), (Value::Null, Value::Null), "none yet");
+    let stream = fake_server({
+        let focused = {
+            let mut f = observe_value(2, "Off");
+            f["windows"][0]["root"]["children"][0]["native"]["flags"] = json!(["enabled", "accessibility_focused"]);
+            f["window_state"] = json!({"package": "com.example", "class": "com.example.MainActivity"});
+            f
+        };
+        move |op| match op {
+            "watch" => {
+                let (from, to) = (Frame::new(&observe_value(1, "Off")).expect("a"), Frame::new(&focused).expect("b"));
+                vec![observe(1, "Off"), serde_json::to_string(&from.diff(&to)).expect("json")]
+            }
+            _ => vec![],
+        }
+    });
+    let mut watch = UiClient::new(stream).expect("client").watch().expect("watch");
+    let Some(Update::Diff(d)) = watch.next(Duration::from_secs(5)).expect("next") else { panic!("a diff") };
+    assert_eq!(d.a11y_focus, Some(Some(wire::Focus { window: 5, node: "t".into() })));
+    assert_eq!(d.foreground_activity, Some(Some("com.example/.MainActivity".into())));
+    assert_eq!(d.primary_window, None, "the same window stays in front");
+    assert_eq!(watch.frame().foreground_activity().as_deref(), Some("com.example/.MainActivity"));
+}
+
 #[test]
 fn a_watch_gives_transient_ui_events_between_its_diffs() {
     let toast = r#"{"t":"event","type":"notification_state_changed","package":"com.example","class":"android.widget.Toast","text":["Saved"],"uptime_ms":4242}"#;
@@ -394,12 +427,21 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     let Message::Diff(d) = Message::parse(lines[1].as_bytes()).expect("diff") else { panic!("not a diff: {}", lines[1]) };
     assert_eq!((d.base_seq, d.seq, d.windows.removed.as_slice()), (1, 2, &[40][..]));
     let added: Vec<i64> = d.windows.added.iter().filter_map(|w| w.get("id").and_then(Value::as_i64)).collect();
-    assert_eq!(added, [7, 50], "the new window, and the list window that changed too much, whole");
+    assert_eq!(added, [7, 50, 60], "the new window, the list window that changed too much, whole, and the window with no root");
+    assert_eq!(
+        d.window_state,
+        Some(Some(wire::WindowState { package: Some("com.example".into()), class: Some("com.example.Main".into()) })),
+        "the last window-state event, where it changed"
+    );
     assert_eq!(d.windows.changed.iter().map(|c| c.id).collect::<Vec<_>>(), [12]);
     assert_eq!(d.focus, Some(Some(wire::Focus { window: 12, node: "d".into() })));
     one.apply(&d).expect("the Java diff applies");
     assert_eq!(one.observe().expect("typed"), two.observe().expect("typed"), "and gives the Java server's next frame");
     let o = two.observe().expect("typed");
+    let ghost = o.windows.iter().find(|w| w.id == 60).expect("the window with no root");
+    assert_eq!((ghost.root.is_none(), ghost.incomplete.as_deref()), (true, Some("null_root")), "why it has none");
+    assert_eq!(first_window_state(lines[0]), None, "no event seen yet: the field is left out");
+    assert!(o.window_state.is_some());
     let bar = o.windows[0].root.as_ref().expect("the system bar's root");
     assert_eq!(bar.label.as_deref(), Some("é 😀 \u{FFFD}x"), "UTF-8, and a lone surrogate sent and hashed as U+FFFD");
     let range = &bar.native["range"];
@@ -410,6 +452,10 @@ fn the_java_servers_frames_hash_and_apply_in_rust() {
     let first = frame(lines[0]).observe().expect("typed");
     assert_eq!((joined.seq, joined.device_uptime_ms, joined.read_ms), (1, 7777, 9), "read 1, as of the later read");
     assert_eq!(joined.windows, first.windows);
+}
+
+fn first_window_state(frame: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(frame).ok()?.get("window_state").cloned()
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
@@ -722,7 +768,13 @@ public final class SimeeUiHarness {
         node(app2, "r", "a", "A2", 10);
         node(app2, "r", "d", "D", 40);
         node(app2, "d", "c", "C", 30);
-        SimeeUi.Obs two = obs(2, "{\"window\":12,\"node\":\"d\"}", bar, app2, list(" changed"));
+        // A window whose root couldn't be read says why (`incomplete`), and the last window-state
+        // event (none before any) goes in the envelope and in the diff that changes it.
+        SimeeUi.Win ghost = win(60, "app", 0);
+        ghost.fields.put("incomplete", "null_root");
+        ghost.json = SimeeUi.members(ghost.fields);
+        SimeeUi.Obs two = obs(2, "{\"window\":12,\"node\":\"d\"}", bar, app2, list(" changed"), ghost);
+        two.windowState = "{\"package\":\"com.example\",\"class\":\"com.example.Main\"}";
 
         System.out.println(SimeeUi.full(one));
         System.out.println(SimeeUi.diff(one, two));

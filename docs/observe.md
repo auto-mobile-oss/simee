@@ -19,8 +19,11 @@ on the host (`sim_core::a11y::ios_wire`, #2180) and their diffs (`wire::Frame::d
 The commands are `observe`, `watch` and `observe_stop`. They reach the CLI, the socket API and MCP through sim-api's
 method table (#2121).
 
-- `observe {device, automation?, backend?}`: one read of every window, answered as an observe frame
-  ([The envelope](#the-envelope)) with `backend_used`. `backend: native` is the resident reader and
+- `observe {device, automation?, backend?, view?, display?, supplement?}`: one read of every window,
+  answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
+  `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of `display` instead
+  of every window as read, and `supplement: true` merges a `uiautomator dump`'s nodes into a window the reader
+  couldn't read ([Supplementing from uiautomator](#supplementing-from-uiautomator)). `backend: native` is the resident reader and
   `auto` runs it first. Android's `backend: stock` is `uiautomator dump`, converted to the same
   frame ([The stock path](#the-stock-path-android)); `auto` reads it only when the reader can't
   start on the device (`unsupported`, `not_built`), with `fallback_reason` saying why, and answers
@@ -34,7 +37,7 @@ method table (#2121).
   `SIMEE_STATE_DIR`), the call reads as it is. `assert` does the same but fails with
   `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
   never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
-- `watch {device, cursor?, wait_ms?, stop?, kinds?, automation?}`: a long poll on a cursor, the way
+- `watch {device, cursor?, wait_ms?, stop?, kinds?, view?, display?, automation?}`: a long poll on a cursor, the way
   `prefs_watch` works (see [Watching](#watching)), with the transient UI after the cursor beside the
   frames (see [UI events](#ui-events)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
   once if there are any, otherwise it waits up to `wait_ms` for the next one. simee never pushes to a
@@ -368,6 +371,100 @@ On Settings' home screen on API 36 this keeps about as many nodes as AutoMobile'
 than a dump, which leaves out the system windows and lists only the views important for
 accessibility.
 
+### AutoMobile's view (Android)
+
+`observe` and `watch` answer the frame as the reader read it: every window of every display, topmost
+first, nothing pruned. `view: automobile` (#4462; `raw`, the default, is the frame as read) answers
+the tree AutoMobile's CtrlProxy would for one display, in the same v1 frame, so a receiver, `act`
+and `hit_test`'s keys work on it as on any frame. The default stays `raw`: callers that read every window (the
+keyboard, a status bar, another display's) and `act` on what they see rely on it, and a view changes
+which nodes, windows and window order they get. It is a parameter, not the default, until that is decided.
+
+What it does, with the rules of [The tree read through the reader](#the-tree-read-through-the-reader)
+(`sim_a11y::observe_view`, over `sim_a11y::automobile`):
+
+- `display` (0 by default): AutoMobile's `windowsForDisplay`: the windows on that display and, on
+  display 0 while one of its windows is focused or active, the keyboard and SystemUI windows of the
+  other displays. `displays` lists the ones the windows are on and `display`.
+- Per window: extraction, wrapper pruning and the node and depth budget, as [there](#the-tree-read-through-the-reader).
+  A window whose tree comes to nothing is left out, as AutoMobile leaves it. With more than one window,
+  occlusion: a node 95% covered by later windows' nodes goes with its subtree; **a node covered in part
+  says so** in `native`: `occlusion_state: "partial"`, `occluded_by` (the label of the node that covers
+  most of it: its resource id, else description, else text, else a class that isn't a generic one, else
+  `unlabeled view`) and `occluded_by_key: {window, node}`. A window root that is 95% covered stays and says
+  `occlusion_state: "hidden"`. The marks are AutoMobile's `occlusionState`, `occludedBy` and
+  `occludedByViewId`, checked against its API 30 to 36 captures.
+- Nothing is clipped (`a11y_tree` clips to each window; AutoMobile doesn't), and the reader's `key`s are
+  kept, with `id` and `order` numbered anew in each window. A node the rules make (below API 30 the pruned
+  roots can leave several nodes at the top, which go under one bare node) has the key `am:root`.
+- Windows go **bottom first**, by `layer` then `id`: AutoMobile's order, the reverse of the reader's.
+  `view.name` says which order a frame has.
+- `view`, `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` are of the view's windows. `focus` is
+  null when the node it named was pruned or covered. `truncation` says when the budget stopped the read.
+- **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`
+  or `read_failed`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
+  `ctrlProxyIncompleteReason` in its precedence: `active_window_null_root` (the active window has no
+  root), `app_window_null_root` (the primary window has none), `no_app_window_root` (no application
+  window has a root and SystemUI isn't in front). AutoMobile's `window_read_skipped` and
+  `window_list_skipped` are its extractor's own timeouts: the reader has none.
+  These reasons are those of the CtrlProxy source simee imports (`ondevice/android/control-proxy`).
+
+`watch` with a view is a feed of its own (one per device and display; `observe_stop` ends them all, and `stop` with a
+feed's cursor ends it whatever `view` the call names): the feed reads the reader's frames, takes the
+view of each and diffs the view before against the view after (`Frame::diff`), so each diff leads
+from the frame the caller holds to the next. A change of the reader the view doesn't show (a wrapper
+the rules prune moved, a hidden node changed) is no diff and takes no cursor position, and the next
+diff's `base_seq` is the last read sent. Pass the same `view` and `display` with every poll: a cursor
+of another view's feed resets to this one's.
+
+A frame that is already a view is refused, as is `view: automobile` on iOS, whose accessibility tree isn't Android's (the
+rules read `native.flags`, window kinds and layers); a `display` the frame has no window on is a bad
+parameter.
+
+### The frame's own fields (Android)
+
+Three fields of the envelope say what the screen is showing, all derived on the host from what the reader
+sent (`wire::Frame::refresh_derived`), so they are in every Android frame, a stock one too, and in the diff
+that changes them:
+
+- `primary_window` (#4469): AutoMobile's `pickPrimaryAppWindowId` over the display's windows (display 0 in a
+  frame as read, a view's display in a view): the focused application window (the topmost when several);
+  with the keyboard up or no window focused, the active application window that has a root, else the topmost; none
+  when another kind of window has focus, then the active window. An `alert` counts as an application window. Its
+  `app` is the package AutoMobile calls `packageName`: with the keyboard focused it is still the app under the
+  keyboard's, where the focused window's `app`, which a converter would take, is the keyboard's.
+- `foreground_activity`: `<package>/<class>` as AutoMobile writes `foregroundActivity`, from the reader's
+  `window_state`, the last `TYPE_WINDOW_STATE_CHANGED` event (the reader keeps it whether or not anyone
+  watches): the class cut to what follows the package when it starts with it
+  (`com.example/.MainActivity`); null when the event came from another package than the primary window's
+  (an overlay), when its class is a framework view's (`android.widget.*`, `android.view.*`, a `DecorView`), or
+  when the reader hasn't seen an event since it started. It follows activity changes, not what a screen shows: for
+  the activity in front now, whatever the reader has seen, `foreground` reads the system.
+- `a11y_focus`: the first node, windows in order, that lists `accessibility_focused` in `native.flags` (the
+  system has one): `{window, node}`, or null.
+
+### Supplementing from uiautomator
+
+`supplement: true` on `observe` (#4468, Android, not `backend: stock`; a watch can't, as a dump takes seconds
+and takes the reader's connection) is AutoMobile's fallback for a frame short of nodes: when the frame is
+short, it reads `uiautomator dump` (the reader's connection handed over and given back, as `backend: stock`
+does) and merges what the dump has that the reader didn't. The dump is read only when the frame is
+short: a window of display 0 (a view's display) has no root and it is the active window
+(`active_window_null_root`) or the primary one (`app_window_null_root`), the same reasons as `incomplete`.
+For `no_app_window_root` no window is there to take the nodes and nothing is merged.
+
+- The nodes are the dump's active window's, of its package, with a box, that the reader didn't read (not the
+  same package, class, resource id, text, description and bounds: AutoMobile's `nodeKey`). They go under the
+  window with no root, which takes the dump's package as its `app`, below a `uia:root` group.
+- Each is **coordinate-only**: `native.source: "uiautomator"` and `native.coordinate_only: true`, no
+  `actions`, and the dump's key prefixed `uia:`, which no reader knows, so `act` answers `stale` and
+  `tap` at its `bounds` is how to use it.
+- The frame says `sources: ["uiautomation", "uiautomator"]` and `supplement: {merged: true, source, reason,
+  window, nodes}`; a frame it didn't change says `supplement: {merged: false, why}` (the frame isn't short, nothing
+  to merge, the dump couldn't be read). `incomplete` stays: the frame is the reader's plus a dump.
+- A dump of a screen that changed since the read can merge another screen's nodes: AutoMobile checks the foreground
+  app before and after its dump; simee's reader and the dump are two reads a second or two apart.
+
 ## The envelope
 
 Every observe frame is one envelope:
@@ -390,7 +487,16 @@ Every observe frame is one envelope:
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
-| `windows` | array | Every window on every display, topmost first (see [Windows](#windows)). |
+| `a11y_focus` | object or null | Android: `{window, node}`, the node with accessibility focus (TalkBack's cursor, the `accessibility_focused` flag), or null; `focus` is input focus. The host derives it from the windows it holds. |
+| `primary_window` | object or null | Android: `{window, app}`, the window AutoMobile takes for the app in front (`pickPrimaryAppWindowId`, [below](#the-frames-own-fields-android)), else the active window; `app` is its package. Null with no window. Derived on the host. |
+| `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
+| `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
+| `view` | object | `{name, display}` of the [view](#automobiles-view-android) applied to this frame, when one was; absent on a frame as the reader read it. |
+| `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
+| `truncation` | array | A view's reasons a read stopped short (`max_children`, `max_depth`, `max_nodes`). Absent when it didn't. |
+| `sources` | array | `["uiautomation", "uiautomator"]` when `supplement` merged a dump's nodes. |
+| `supplement` | object | What `supplement: true` did ([below](#supplementing-from-uiautomator)). |
+| `windows` | array | Every window on every display, topmost first (see [Windows](#windows)); a view's, of one display, bottom first. |
 
 ## Bounds and scale
 
@@ -446,6 +552,7 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 | `title` | string or null | The window's title, when the platform gives one. |
 | `pip` | boolean | The window is in picture-in-picture. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
+| `incomplete` | string | Android: why `root` is null: `null_root` (the framework gave no root: the app blocks accessibility, or the window is closing) or `read_failed` (reading it threw). Absent when the window has a root. Not hashed. |
 | `root` | node or null | The window's tree; null when the window has no content to read (one being torn down). |
 
 On Android the kind comes from `AccessibilityWindowInfo.getType()`: `TYPE_APPLICATION` is `app`,
@@ -742,7 +849,10 @@ A diff frame:
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
-  focus now.
+  focus now. Android's `a11y_focus`, `primary_window`, `window_state`, `foreground_activity` and a
+  view's `incomplete` and `truncation` follow the same rule: present when they changed, null (an
+  empty list for `truncation`) when there is none now. The reader sends `window_state`; the client
+  adds the others from what it holds, as it does `keyboard`.
   `order` must be present whenever a window is added or removed.
 
 Sending a window whole in `added` instead of as ops in `changed` is always allowed: when to do it
@@ -1323,8 +1433,8 @@ Where the code and this spec still differ, or the spec leaves a choice open.
 dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app`. A window type a later Android
    adds reads as `system`.
 2. An Android window's `pid` is always null: AccessibilityWindowInfo doesn't give one.
-3. Accessibility focus isn't in the envelope (`focus` is input focus); a node that has it lists
-   `accessibility_focused` in `native.flags`. Where it goes is undecided.
+3. Accessibility focus is the envelope's `a11y_focus` (#4469), derived on the host from the nodes
+   that list `accessibility_focused` in `native.flags`; `focus` stays input focus.
 4. The reader stops 56 levels below a window's root and leaves deeper nodes out (a node there is
    sent without its children): the Rust receiver parses with serde_json's nesting limit of 128,
    which a tree about 60 levels deep reaches. A deeper WebView or Compose tree is truncated, not

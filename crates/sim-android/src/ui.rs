@@ -14,7 +14,8 @@
 //! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
 //! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
 //! (`sim_hostclock::mono_ns()` when the frame arrived), adds `keyboard`, the keyboard's state the
-//! frame shows (`sim_a11y::keyboard`; on a diff when it changed), and applies diffs with
+//! frame shows (`sim_a11y::keyboard`; on a diff when it changed), `primary_window`, `a11y_focus` and
+//! `foreground_activity` (`wire::Frame::refresh_derived`, the same), and applies diffs with
 //! `sim_a11y::wire::Frame`, which checks each window's hash.
 
 use std::io::{ErrorKind, Read, Write};
@@ -667,6 +668,10 @@ impl UiClient {
                     o.insert("device".into(), json!(self.device));
                     o.insert("keyboard".into(), keyboard);
                 }
+                // The primary window, the accessibility focus and the foreground activity are the
+                // host's too, from the windows and the reader's last window-state event. A frame
+                // that doesn't build is left as it came: the receiver refuses it with a reason.
+                let _ = wire::derive_into(&mut v);
                 Message::Observe(v)
             }
             Message::Diff(mut d) => {
@@ -884,6 +889,7 @@ impl Watch {
                         // The server doesn't send the keyboard's state: it is the host's, from
                         // what the diff left (`sim_a11y::keyboard`), sent when it changed.
                         d.keyboard = self.frame.refresh_keyboard();
+                        self.frame.refresh_derived().into_diff(&mut d);
                         return Ok(Some(Update::Diff(d)));
                     }
                     Err(e) if self.after_resync => return Err(format!("{e}, right after a resync")),

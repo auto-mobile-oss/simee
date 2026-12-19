@@ -160,6 +160,12 @@ public final class SimeeUi {
     static final HashSet<String> WINDOW_HASHED = new HashSet<>(Arrays.asList("kind", "pid", "app", "bounds",
             "display", "layer", "active", "focused", "title", "pip"));
     static Method sourceNodeId;
+    /**
+     * The last window-state event (a new activity or dialog in front), `{package, class}`, or null
+     * before any: the envelope's `window_state`, which the host reads `foreground_activity` from
+     * (docs/observe.md "AutoMobile's view"). Kept whether or not anyone watches.
+     */
+    static volatile String[] windowState;
     static Handler work;
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
     /** An `onEvent` is posted and hasn't run: further events need no other. */
@@ -216,6 +222,9 @@ public final class SimeeUi {
         ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
             @Override
             public void onAccessibilityEvent(AccessibilityEvent event) {
+                if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                    windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
+                }
                 if (watchers.isEmpty()) {
                     return;
                 }
@@ -713,6 +722,8 @@ public final class SimeeUi {
         String displays;
         /** `{"window":..,"node":..}` or `null`. */
         String focus = "null";
+        /** `{"package":..,"class":..}` as the last window-state event said, or null before one. */
+        String windowState;
         long structural;
         final List<Win> windows = new ArrayList<>();
     }
@@ -753,10 +764,12 @@ public final class SimeeUi {
                 Win win = new Win();
                 win.id = w.getId();
                 AccessibilityNodeInfo root;
+                boolean readFailed = false;
                 try {
                     root = w.getRoot();
                 } catch (RuntimeException e) {
                     root = null;
+                    readFailed = true;
                 }
                 String pkg = root == null ? null : nz(root.getPackageName());
                 Rect b = new Rect();
@@ -774,6 +787,10 @@ public final class SimeeUi {
                 if (root != null) {
                     win.root = visit(root, win, obs, "0", 0, pkg);
                     f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
+                } else {
+                    // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
+                    // (the app blocks accessibility, or the window is closing), or reading it threw.
+                    f.put("incomplete", readFailed ? "read_failed" : "null_root");
                 }
                 win.fields = f;
                 win.json = members(f);
@@ -790,6 +807,22 @@ public final class SimeeUi {
             StringBuilder ds = new StringBuilder();
             json(ds, new ArrayList<>(described.values()));
             obs.displays = ds.toString();
+            String[] state = windowState;
+            if (state != null) {
+                StringBuilder ws = new StringBuilder("{\"package\":");
+                if (state[0] == null) {
+                    ws.append("null");
+                } else {
+                    J.quote(ws, state[0]);
+                }
+                ws.append(",\"class\":");
+                if (state[1] == null) {
+                    ws.append("null");
+                } else {
+                    J.quote(ws, state[1]);
+                }
+                obs.windowState = ws.append('}').toString();
+            }
             obs.structural = structural.h;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
@@ -1219,7 +1252,11 @@ public final class SimeeUi {
     /** An observe frame. */
     static String full(Obs s) {
         StringBuilder out = new StringBuilder("{").append(head("observe", s)).append(",\"displays\":").append(s.displays)
-                .append(",\"focus\":").append(s.focus).append(",\"windows\":[");
+                .append(",\"focus\":").append(s.focus);
+        if (s.windowState != null) {
+            out.append(",\"window_state\":").append(s.windowState);
+        }
+        out.append(",\"windows\":[");
         for (int i = 0; i < s.windows.size(); i++) {
             if (i > 0) {
                 out.append(',');
@@ -1342,7 +1379,9 @@ public final class SimeeUi {
         }
         boolean displaysChanged = !a.displays.equals(b.displays);
         boolean focusChanged = !a.focus.equals(b.focus);
-        if (added.length() == 0 && changed.length() == 0 && removed.length() == 0 && !orderChanged && !displaysChanged && !focusChanged) {
+        boolean stateChanged = !eq(a.windowState, b.windowState);
+        if (added.length() == 0 && changed.length() == 0 && removed.length() == 0 && !orderChanged && !displaysChanged && !focusChanged
+                && !stateChanged) {
             return null;
         }
         StringBuilder out = new StringBuilder("{").append(head("diff", b)).append(",\"base_seq\":").append(a.seq)
@@ -1357,6 +1396,9 @@ public final class SimeeUi {
         }
         if (focusChanged) {
             out.append(",\"focus\":").append(b.focus);
+        }
+        if (stateChanged) {
+            out.append(",\"window_state\":").append(b.windowState == null ? "null" : b.windowState);
         }
         return out.append('}').toString();
     }
@@ -1495,6 +1537,7 @@ public final class SimeeUi {
             o.ms = read.ms;
             o.displays = base.displays;
             o.focus = base.focus;
+            o.windowState = base.windowState;
             o.structural = base.structural;
             o.windows.addAll(base.windows);
             return o;

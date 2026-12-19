@@ -530,3 +530,165 @@ fn a_window_tree_is_clipped_to_its_window() {
     clip_to_window(&mut kept, Bounds { x: 0, y: 0, width: 0, height: 0 });
     assert_eq!(kept.bounds, b(0, 48, 720, 1280), "an empty window clips nothing");
 }
+
+// ---- Partial occlusion against AutoMobile's captures ---------------------------------------
+
+/// The `occlusionState`s of a capture, by `<window>:<path>` (the key the frame below gives the node).
+fn capture_marks(api: u32) -> std::collections::BTreeMap<String, (String, String)> {
+    fn walk(n: &Value, key: String, out: &mut std::collections::BTreeMap<String, (String, String)>) {
+        if let Some(state) = n.get("occlusionState").and_then(Value::as_str) {
+            out.insert(key.clone(), (state.to_owned(), n.get("occludedBy").and_then(Value::as_str).unwrap_or_default().to_owned()));
+        }
+        let kids: Vec<&Value> = match n.get("node") {
+            Some(Value::Array(a)) => a.iter().collect(),
+            Some(c @ Value::Object(_)) => vec![c],
+            _ => vec![],
+        };
+        for (i, c) in kids.into_iter().enumerate() {
+            walk(c, format!("{key}.{i}"), out);
+        }
+    }
+    let text = match api {
+        30 => include_str!("../testdata/automobile-wrapper-pruning/a30-off.json"),
+        31 => include_str!("../testdata/automobile-wrapper-pruning/a31-off.json"),
+        32 => include_str!("../testdata/automobile-wrapper-pruning/a32-off.json"),
+        33 => include_str!("../testdata/automobile-wrapper-pruning/a33-off.json"),
+        34 => include_str!("../testdata/automobile-wrapper-pruning/a34-off.json"),
+        35 => include_str!("../testdata/automobile-wrapper-pruning/a35-off.json"),
+        36 => include_str!("../testdata/automobile-wrapper-pruning/a36-off.json"),
+        _ => unreachable!(),
+    };
+    let v: Value = serde_json::from_str(text).expect("json");
+    let roots: Vec<&Value> = match &v["hierarchy"]["node"] {
+        Value::Array(a) => a.iter().collect(),
+        one => vec![one],
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (i, r) in roots.into_iter().enumerate() {
+        walk(r, format!("{i}:0"), &mut out);
+    }
+    out
+}
+
+/// A capture's windows as an observe frame: window `i` is the `i`-th root, bottom first, keyed
+/// `<i>:0.<path>`.
+fn capture_frame(api: u32) -> Value {
+    fn key(n: &mut A11yNode, at: String) {
+        n.id = at.clone();
+        for (i, c) in n.children.iter_mut().enumerate() {
+            key(c, format!("{at}.{i}"));
+        }
+    }
+    let windows: Vec<Value> = fixture(api)
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut root)| {
+            key(&mut root, format!("{i}:0"));
+            let bounds = root.bounds.expect("a window root has bounds");
+            json!({
+                "id": i + 1, "kind": if i == 0 { "app" } else { "system" }, "app": "com.example", "display": 0, "layer": i,
+                "bounds": bounds, "active": i == 0, "focused": i == 0, "pip": false, "hash": "",
+                "root": crate::wire::Node::from_a11y_keyed(&root, "bare"),
+            })
+        })
+        .collect();
+    json!({
+        "wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation",
+        "read_ms": 1, "displays": [{"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0}], "focus": null,
+        "windows": windows
+    })
+}
+
+#[test]
+fn partial_occlusion_marks_are_the_ones_automobiles_captures_have() {
+    let mut compared = 0;
+    for api in 30..=36 {
+        let marks = capture_marks(api);
+        let view = crate::observe_view::automobile(&capture_frame(api), 0, Some(api)).expect("a view");
+        let typed = crate::wire::ObserveFrame::from_value(&view).expect("typed");
+        for n in typed.windows.iter().flat_map(|w| w.root.iter().flat_map(crate::wire::Node::walk)) {
+            let state = n.native.get("occlusion_state").and_then(Value::as_str);
+            let by = n.native.get("occluded_by").and_then(Value::as_str);
+            match marks.get(&n.key) {
+                Some((s, label)) => {
+                    assert_eq!((state, by), (Some(s.as_str()), Some(label.as_str())), "API {api}: {} is {s} in the capture", n.key);
+                    compared += 1;
+                }
+                None => assert_eq!(state, None, "API {api}: {} is covered in no capture", n.key),
+            }
+        }
+    }
+    assert_eq!(compared, 21, "the captures' covered nodes that pruning keeps are compared");
+}
+
+// ---- Windows, incompleteness and the foreground activity -----------------------------------
+
+fn wref<'a>(id: i64, display: i64, kind: &'a str, app: Option<&'a str>, root: bool, focused: bool, active: bool) -> WindowRef<'a> {
+    WindowRef { id, display, kind, app, layer: id, focused, active, has_root: root }
+}
+
+#[test]
+fn a_display_reads_its_windows_and_display_zero_the_keyboard_and_systemui_of_the_others() {
+    let windows = [
+        wref(1, 0, "app", Some("com.a"), true, true, true),
+        wref(2, 1, "app", Some("com.b"), true, false, false),
+        wref(3, 1, "keyboard", None, true, false, false),
+        wref(4, 1, "system", Some("com.android.systemui"), true, false, false),
+        wref(1, 1, "system", Some("com.android.systemui"), true, false, false),
+    ];
+    assert_eq!(windows_for_display(0, &windows), [0, 2, 3], "display 0's, then the others' keyboard and SystemUI; each id once");
+    assert_eq!(windows_for_display(1, &windows), [1, 2, 3, 4], "another display reads its own");
+    let idle = [wref(1, 0, "app", Some("com.a"), true, false, false), wref(3, 1, "keyboard", None, true, false, false)];
+    assert_eq!(windows_for_display(0, &idle), [0], "no focused or active window on display 0: no overlays");
+}
+
+#[test]
+fn a_read_is_incomplete_for_the_first_reason_that_applies() {
+    let app = |id, root, active| wref(id, 0, "app", Some("com.a"), root, false, active);
+    assert_eq!(incomplete_reason(&[], None, None), None);
+    assert_eq!(
+        incomplete_reason(&[app(1, false, true), app(2, false, false)], Some(2), Some("com.a")),
+        Some(INCOMPLETE_ACTIVE_WINDOW_NULL_ROOT)
+    );
+    assert_eq!(
+        incomplete_reason(&[app(1, true, true), app(2, false, false)], Some(2), Some("com.a")),
+        Some(INCOMPLETE_APP_WINDOW_NULL_ROOT)
+    );
+    assert_eq!(
+        incomplete_reason(&[app(1, true, true), app(2, false, false)], Some(1), Some("com.a")),
+        None,
+        "a window nobody reads from has no root: fine"
+    );
+    let bar = wref(5, 0, "system", Some("com.android.systemui"), true, false, false);
+    assert_eq!(incomplete_reason(&[bar], None, Some("com.other")), Some(INCOMPLETE_NO_APP_WINDOW_ROOT));
+    assert_eq!(incomplete_reason(&[bar], None, Some(SYSTEM_UI)), None, "SystemUI in front is no failure");
+    assert_eq!(
+        incomplete_reason(&[bar, wref(6, 0, "alert", None, true, false, false)], None, None),
+        None,
+        "an alert is an application window"
+    );
+}
+
+#[test]
+fn the_foreground_activity_is_package_slash_class_as_automobile_writes_it() {
+    let a = |p: Option<&str>, e: Option<&str>, c: Option<&str>| foreground_activity(p, e, c);
+    assert_eq!(
+        a(Some("com.example"), Some("com.example"), Some("com.example.ui.MainActivity")).as_deref(),
+        Some("com.example/.ui.MainActivity")
+    );
+    assert_eq!(
+        a(Some("com.example"), Some("com.example"), Some("org.other.Splash")).as_deref(),
+        Some("com.example/org.other.Splash"),
+        "a class outside the package stays whole"
+    );
+    assert_eq!(
+        a(Some("com.example"), None, Some("com.example.Main")).as_deref(),
+        Some("com.example/.Main"),
+        "an event with no package is trusted"
+    );
+    assert_eq!(a(Some("com.example"), Some("com.other"), Some("com.other.Main")), None, "another package's event");
+    assert_eq!(a(Some("com.example"), Some("com.example"), Some("android.widget.FrameLayout")), None);
+    assert_eq!(a(Some("com.example"), Some("com.example"), Some("com.android.internal.policy.DecorView")), None);
+    assert_eq!(a(None, Some("com.example"), Some("com.example.Main")), None, "no primary window");
+    assert_eq!(a(Some("com.example"), Some("com.example"), None), None, "no class");
+}

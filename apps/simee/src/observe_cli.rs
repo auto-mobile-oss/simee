@@ -31,6 +31,18 @@ pub struct ObserveArgs {
     /// `stock` is answered `unsupported` (no stock tool reads this).
     #[arg(long, value_parser = ["auto", "native", "stock"])]
     pub backend: Option<String>,
+    /// Android: `raw` (the default) is the frame as the reader read it; `automobile` is AutoMobile's
+    /// tree of one display: pruned, occlusion-marked, windows bottom first, node keys kept
+    /// (docs/observe.md "AutoMobile's view").
+    #[arg(long, value_parser = ["raw", "automobile"])]
+    pub view: Option<String>,
+    /// With `--view automobile`: the display it reads (0 by default).
+    #[arg(long, requires = "view")]
+    pub display: Option<i64>,
+    /// Android: when the reader couldn't read a window, merge the nodes of a `uiautomator dump`
+    /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
+    #[arg(long)]
+    pub supplement: bool,
 }
 
 /// `simee watch`'s arguments.
@@ -60,6 +72,12 @@ pub struct WatchArgs {
     /// notification.
     #[arg(long = "kind", requires = "events")]
     pub kinds: Vec<String>,
+    /// Android: as `observe --view`: the frame and its diffs as AutoMobile's tree of one display.
+    #[arg(long, value_parser = ["raw", "automobile"])]
+    pub view: Option<String>,
+    /// With `--view automobile`: the display it reads (0 by default).
+    #[arg(long, requires = "view")]
+    pub display: Option<i64>,
 }
 
 /// `simee observe-stop`'s arguments.
@@ -181,6 +199,15 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     if let Some(backend) = a.backend {
         params["backend"] = json!(backend);
     }
+    if let Some(view) = a.view {
+        params["view"] = json!(view);
+    }
+    if let Some(display) = a.display {
+        params["display"] = json!(display);
+    }
+    if a.supplement {
+        params["supplement"] = json!(true);
+    }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
     Ok(())
@@ -195,6 +222,15 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
     if let Some(mode) = &a.automation {
         params["automation"] = json!(mode);
     }
+    // The view goes with every poll: a feed is one view's.
+    let mut view = serde_json::Map::new();
+    if let Some(v) = &a.view {
+        view.insert("view".into(), json!(v));
+    }
+    if let Some(d) = a.display {
+        view.insert("display".into(), json!(d));
+    }
+    params.as_object_mut().into_iter().for_each(|p| p.extend(view.clone()));
     loop {
         let answer = call("watch", params.clone())?;
         if answer["reset"] == true {
@@ -230,6 +266,7 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
         }
         let Some(cursor) = answer["cursor"].as_str() else { bail!("`watch` answered no cursor: {answer}") };
         params = json!({"device": a.device, "cursor": cursor, "wait_ms": a.wait_ms});
+        params.as_object_mut().into_iter().for_each(|p| p.extend(view.clone()));
         if !a.kinds.is_empty() {
             params["kinds"] = json!(a.kinds);
         }
