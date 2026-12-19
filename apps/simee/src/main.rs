@@ -26,6 +26,7 @@ mod prefs_cli;
 mod record_cli;
 mod storage_cli;
 mod stream_cli;
+mod text_out;
 mod tooling_cli;
 
 use std::io::Write;
@@ -206,33 +207,43 @@ struct LinkArgs {
 
 #[derive(clap::Args)]
 struct UnlinkArgs {
+    /// The link to remove, by id (from `links`); or name a device with --device.
     link: Option<String>,
+    /// Remove every link this device is in (of --kind, if given).
     #[arg(long)]
     device: Option<String>,
+    /// With --device: only links of this kind (watch-phone, car-phone, headset-phone or network).
     #[arg(long)]
     kind: Option<String>,
+    /// Print the result as JSON.
     #[arg(long)]
     json: bool,
 }
 
 #[derive(clap::Args)]
 struct LinksArgs {
+    /// Only the links this device is in.
     #[arg(long)]
     device: Option<String>,
+    /// Only links of this kind (watch-phone, car-phone, headset-phone or network).
     #[arg(long)]
     kind: Option<String>,
     /// pending, active or broken.
     #[arg(long)]
     state: Option<String>,
+    /// Print the result as JSON.
     #[arg(long)]
     json: bool,
 }
 
 #[derive(clap::Args)]
 struct LinkStatusArgs {
+    /// The link to probe, by id (from `links`); or name a device with --device.
     link: Option<String>,
+    /// Probe the link this device is in.
     #[arg(long)]
     device: Option<String>,
+    /// Print the result as JSON.
     #[arg(long)]
     json: bool,
 }
@@ -1358,6 +1369,9 @@ enum Cmd {
         /// Which path runs it: `native` (simee's own adb client), `stock` (the adb binary) or `auto`.
         #[arg(long)]
         backend: Option<String>,
+        /// Print the result as JSON, not lines.
+        #[arg(long)]
+        json: bool,
     },
     /// Android: a display profile, set and read back: a display-cutout overlay, the navigation-bar
     /// mode, an OEM persona's display facets and force dark; with none given, only read them.
@@ -1377,6 +1391,9 @@ enum Cmd {
         /// Which path runs it: `native` (not built yet), `stock` (the adb binary) or `auto`.
         #[arg(long)]
         backend: Option<String>,
+        /// Print the result as JSON, not lines.
+        #[arg(long)]
+        json: bool,
     },
     /// Android: set the screen lock to a PIN or password, or clear it. The credential is secret:
     /// it is never logged or echoed (but a command line is visible to other users' `ps`).
@@ -1397,6 +1414,9 @@ enum Cmd {
         /// Which path runs it: `native` (not built yet), `stock` (`locksettings` over adb) or `auto`.
         #[arg(long)]
         backend: Option<String>,
+        /// Print the result as JSON, not lines.
+        #[arg(long)]
+        json: bool,
     },
     /// The fingerprint (Android) or Touch ID / Face ID (iOS) sensor: `match`, `nomatch`, `enroll` or
     /// `unenroll`. Android's `enroll` drives Settings' enroll flow and needs the screen lock's --pin
@@ -1445,8 +1465,9 @@ enum Cmd {
     Privacy {
         device: String,
         action: String,
-        service: String,
-        bundle_id: String,
+        /// `SERVICE BUNDLE_ID`; for `read` just `BUNDLE_ID` reads every service.
+        #[arg(num_args = 1..=2, required = true)]
+        target: Vec<String>,
         /// auto, native (CoreSimulator, or the guest agent) or stock (`simctl privacy`, or adb's `pm`).
         #[arg(long)]
         backend: Option<String>,
@@ -2170,7 +2191,7 @@ enum Cmd {
     /// Drains the host's transcode queue in this process (what a foreground `record start` starts, detached, when it stops).
     #[command(hide = true)]
     TranscodeWorker,
-    /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
+    /// Serve the JSON-lines API on a unix socket, or a named pipe on Windows (default `$SIMEE_SOCKET`, else `$SIMEE_STATE_DIR/simee.sock` when set, else `$TMPDIR/simee.sock` or `\\.\pipe\simee-<sid>`).
     Serve {
         #[arg(long)]
         socket: Option<std::path::PathBuf>,
@@ -2670,7 +2691,41 @@ impl std::fmt::Display for ProgramExit {
 
 impl std::error::Error for ProgramExit {}
 
+/// Exit status of a command whose reader closed the pipe (`simee ... | head -1`): 128 + SIGPIPE,
+/// as other Unix tools end (#4423).
+const BROKEN_PIPE_EXIT: i32 = 141;
+
+/// Whether a panic message is `println!`'s "failed printing to stdout: Broken pipe".
+fn is_broken_pipe_panic(message: &str) -> bool {
+    message.contains("failed printing to std") && message.contains("Broken pipe")
+}
+
+/// Whether an error is a write to a closed pipe, however deep in the chain.
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe))
+}
+
 fn main() -> Result<()> {
+    // Rust ignores SIGPIPE, so a write to a closed pipe is an error (or a `println!` panic): a
+    // reader that stops early is not a failure of ours, so end quietly with no panic text.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let payload = info.payload();
+        let message =
+            payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("");
+        if is_broken_pipe_panic(message) {
+            std::process::exit(BROKEN_PIPE_EXIT);
+        }
+        default_hook(info);
+    }));
+    real_main().inspect_err(|e| {
+        if is_broken_pipe(e) {
+            std::process::exit(BROKEN_PIPE_EXIT);
+        }
+    })
+}
+
+fn real_main() -> Result<()> {
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
     let namespace = namespace::requested(&argv, std::env::var_os(sim_core::namespace::ENV));
@@ -2697,6 +2752,10 @@ fn main() -> Result<()> {
             start_metrics(metrics.as_deref())?;
             let path = socket.clone().unwrap_or_else(sim_api::default_socket);
             namespace::guard(&path, namespace.as_deref(), allow_shared, true)?;
+            // The default socket lives in `$SIMEE_STATE_DIR`, which may not exist yet.
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty() && !d.exists()) {
+                std::fs::create_dir_all(dir).with_context(|| format!("creating {} for the socket", dir.display()))?;
+            }
             sim_core::serve_log::info("simee", &format!("simee API on {}", path.display()));
             // Until SIGINT or SIGTERM, then a shutdown in order: 130 or 143.
             let code = sim_api::serve(&path)?;
@@ -2814,6 +2873,34 @@ impl std::error::Error for CallFailed {}
 /// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
 /// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
 /// keeps while it waits for them (#1276).
+/// `privacy`'s parameters from its positional words: `SERVICE BUNDLE_ID`, or for `read` alone just
+/// `BUNDLE_ID` (every service). Any other action needs the service.
+fn privacy_params(device: &str, action: &str, target: &[String], backend: Option<&str>) -> Result<Value> {
+    let mut params = json!({"device": device, "action": action});
+    match target {
+        [bundle_id] if action == "read" => params["bundle_id"] = json!(bundle_id),
+        [service, bundle_id] => {
+            params["service"] = json!(service);
+            params["bundle_id"] = json!(bundle_id);
+        }
+        _ => anyhow::bail!("`privacy {action}` takes SERVICE BUNDLE_ID (only `read` may leave out the service and read them all)"),
+    }
+    if let Some(backend) = backend {
+        params["backend"] = json!(backend);
+    }
+    Ok(params)
+}
+
+/// `r` as pretty JSON when `json`, else as the lines `render` makes of it (#4204).
+fn write_json_or(out: &mut dyn Write, json: bool, r: &Value, render: impl FnOnce(&Value) -> String) -> Result<()> {
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(r)?)?;
+    } else {
+        write!(out, "{}", render(r))?;
+    }
+    Ok(())
+}
+
 fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R {
     f(&mut std::io::stdout(), &mut std::io::stderr())
 }
@@ -3924,7 +4011,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             input = true;
         }
         Cmd::Type { device, text } => {
-            call("type", json!({"device": device, "text": text}))?;
+            let params = json!({"device": device, "text": text});
+            let said = text_out::summary("type", &params);
+            call("type", params)?;
+            if let Some(said) = said {
+                writeln!(out, "{said}")?;
+            }
             input = true;
         }
         Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
@@ -4237,9 +4329,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Location { device, latitude, longitude } => {
             drop(call("location", json!({"device": device, "latitude": latitude, "longitude": longitude}))?)
         }
-        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend } => {
+        Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend, json } => {
             let params = connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref());
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("connectivity", params)?)?)?;
+            let r = call("connectivity", params)?;
+            write_json_or(out, json, &r, text_out::connectivity)?;
         }
         Cmd::Jobs { device, bundle_id, run, force, backend } => {
             let params = work_params(&device, bundle_id.as_deref(), run, force, backend.as_deref());
@@ -4249,10 +4342,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             let params = work_params(&device, bundle_id.as_deref(), None, false, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("alarms", params)?)?)?;
         }
-        Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend } => {
+        Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend, json } => {
             let params =
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref());
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("display_profile", params)?)?)?;
+            let r = call("display_profile", params)?;
+            write_json_or(out, json, &r, text_out::display_profile)?;
         }
         Cmd::Biometric { device, action, finger_id, pin, timeout_s, face } => {
             let mut params = json!({"device": device, "action": action});
@@ -4274,9 +4368,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             }
         }
-        Cmd::ScreenLock { device, pin, password, none, old, backend } => {
+        Cmd::ScreenLock { device, pin, password, none, old, backend, json } => {
             let params = screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref());
-            writeln!(out, "{}", serde_json::to_string_pretty(&call("screen_lock", params)?)?)?;
+            let r = call("screen_lock", params)?;
+            write_json_or(out, json, &r, text_out::screen_lock)?;
         }
         Cmd::PushFile { device, host_path, device_path, backend } => {
             let params = transfer_params(&device, "device_path", &device_path, &host_path, false, backend.as_deref());
@@ -4287,16 +4382,13 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 transfer_params(&device, if apks { "bundle_id" } else { "device_path" }, &source, &host_path, apks, backend.as_deref());
             writeln!(out, "{}", serde_json::to_string_pretty(&call("pull_file", params)?)?)?;
         }
-        Cmd::Privacy { device, action, service, bundle_id, backend } => {
-            let mut params = json!({"device": device, "action": action, "service": service, "bundle_id": bundle_id});
-            if let Some(backend) = backend {
-                params["backend"] = json!(backend);
-            }
+        Cmd::Privacy { device, action, target, backend } => {
+            let params = privacy_params(&device, &action, &target, backend.as_deref())?;
             let r = call("privacy", params)?;
             if action == "read" {
                 writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             } else {
-                writeln!(out, "{action} {service}")?;
+                writeln!(out, "{action} {}", target[0])?;
             }
         }
         Cmd::Settings { device, action, namespace, key, value, user, backend, json } => {
@@ -4708,8 +4800,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 return Ok(());
             }
             let params = generic_cli::params(method, rest).map_err(anyhow::Error::msg)?;
+            let said = text_out::summary(method, &params);
             match call(method, params)? {
-                Value::Null => writeln!(out, "ok")?,
+                Value::Null => writeln!(out, "{}", said.as_deref().unwrap_or("ok"))?,
                 Value::String(s) => writeln!(out, "{s}")?,
                 r => writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?,
             }
@@ -6634,7 +6727,7 @@ mod tests {
     fn connectivity_sends_the_toggles_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let params = |args: &[&str]| match parse(args) {
-            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend }) => {
+            Ok(Cmd::Connectivity { device, wifi, data, bluetooth, nfc, airplane, location, backend, .. }) => {
                 connectivity_params(&device, [wifi, data, bluetooth, nfc, airplane, location], backend.as_deref())
             }
             _ => panic!("{args:?} didn't parse"),
@@ -6687,7 +6780,7 @@ mod tests {
     fn display_profile_and_rotate_send_only_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         match parse(&["display-profile", "Pixel", "--cutout", "hole", "--force-dark", "true", "--backend", "stock"]) {
-            Ok(Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend }) => assert_eq!(
+            Ok(Cmd::DisplayProfile { device, cutout, nav_mode, oem, force_dark, backend, .. }) => assert_eq!(
                 display_profile_params(&device, [("cutout", cutout), ("nav_mode", nav_mode), ("oem", oem)], force_dark, backend.as_deref()),
                 json!({"device": "Pixel", "cutout": "hole", "force_dark": true, "backend": "stock"})
             ),
@@ -6737,7 +6830,7 @@ mod tests {
     fn screen_lock_sends_only_what_was_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         match parse(&["screen-lock", "Pixel", "--pin", "4821", "--old", "1111", "--backend", "stock"]) {
-            Ok(Cmd::ScreenLock { device, pin, password, none, old, backend }) => assert_eq!(
+            Ok(Cmd::ScreenLock { device, pin, password, none, old, backend, .. }) => assert_eq!(
                 screen_lock_params(&device, [("pin", pin), ("password", password), ("old", old)], none, backend.as_deref()),
                 json!({"device": "Pixel", "pin": "4821", "old": "1111", "backend": "stock"})
             ),
@@ -7219,6 +7312,60 @@ mod tests {
         assert!(err.is_some_and(|e| e.contains("no `--timee` (did you mean `--time`?)")));
         let (_, _, err) = outputs(&mut transport, &["bot", "pixel"]);
         assert!(err.is_some_and(|e| e.contains("neither a command nor an API method") && e.contains("did you mean `boot`")));
+    }
+
+    /// #4204: `privacy read` takes just the app (every service); the others need the service too.
+    #[test]
+    fn privacy_read_takes_the_app_alone() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            privacy_params("d", "read", &words(&["com.a"]), None).expect("read"),
+            json!({"device": "d", "action": "read", "bundle_id": "com.a"})
+        );
+        assert_eq!(
+            privacy_params("d", "grant", &words(&["photos", "com.a"]), Some("stock")).expect("grant"),
+            json!({"device": "d", "action": "grant", "service": "photos", "bundle_id": "com.a", "backend": "stock"})
+        );
+        assert!(
+            privacy_params("d", "grant", &words(&["com.a"]), None).expect_err("needs a service").to_string().contains("SERVICE BUNDLE_ID")
+        );
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["privacy", "d", "read", "com.a"]), Ok(Cmd::Privacy { ref target, .. }) if target.len() == 1));
+        assert!(matches!(parse(&["privacy", "d", "grant", "photos", "com.a"]), Ok(Cmd::Privacy { ref target, .. }) if target.len() == 2));
+        assert!(parse(&["privacy", "d", "read"]).is_err(), "an app is needed");
+    }
+
+    /// #4204: the link commands' arguments are described, not blank, in `--help`.
+    #[test]
+    fn link_arguments_have_descriptions() {
+        use clap::CommandFactory;
+        let cli = Cli::command();
+        for name in ["unlink", "links", "link-status"] {
+            let sub = cli.find_subcommand(name).expect(name);
+            let blank: Vec<_> = sub
+                .get_arguments()
+                .filter(|a| !a.is_global_set() && a.get_id() != "help" && a.get_help().is_none())
+                .map(|a| a.get_id().to_string())
+                .collect();
+            assert!(blank.is_empty(), "`simee {name} --help` leaves {blank:?} blank");
+        }
+    }
+
+    /// #4204: connectivity, display-profile, screen-lock and hit-test print lines, and `--json` the result.
+    #[test]
+    fn read_back_commands_print_text_unless_asked_for_json() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        assert!(matches!(parse(&["connectivity", "d"]), Ok(Cmd::Connectivity { json: false, .. })));
+        assert!(matches!(parse(&["connectivity", "d", "--json"]), Ok(Cmd::Connectivity { json: true, .. })));
+        assert!(matches!(parse(&["display-profile", "d", "--json"]), Ok(Cmd::DisplayProfile { json: true, .. })));
+        assert!(matches!(parse(&["screen-lock", "d", "--none", "--json"]), Ok(Cmd::ScreenLock { json: true, .. })));
+        let r = json!({"wifi": true, "data": null, "commands": []});
+        let mut out = Vec::new();
+        write_json_or(&mut out, false, &r, text_out::connectivity).expect("text");
+        assert!(String::from_utf8_lossy(&out).starts_with("wifi: on\nmobile data: n/a\n"));
+        let mut out = Vec::new();
+        write_json_or(&mut out, true, &r, text_out::connectivity).expect("json");
+        assert_eq!(serde_json::from_slice::<Value>(&out).expect("json"), r);
     }
 
     /// #4204: a command that did its work and has nothing to show still says so.

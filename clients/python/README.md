@@ -8,7 +8,7 @@ PYTHONPATH=clients/python/src python3 your_script.py
 ```
 
 Start a server with `simee serve` first. The client finds it the way the CLI does: `$SIMEE_SOCKET`,
-else `$TMPDIR/simee.sock`. Pass `simee.Client("/path/to.sock")` for another one.
+else `$SIMEE_STATE_DIR/simee.sock` when that is set, else `$TMPDIR/simee.sock`. Pass `simee.Client("/path/to.sock")` for another one.
 
 ```python
 import simee

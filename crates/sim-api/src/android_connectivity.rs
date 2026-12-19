@@ -109,9 +109,14 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, want: &[(Radio, bool)], s
         if let Some(w) = wanted
             && now != Some(w)
         {
-            let state = now.map_or("nothing".to_owned(), |n| if n { "on" } else { "off" }.to_owned());
-            let state = if now.is_none() { format!("{state} (the device may have no such radio)") } else { state };
-            return Err(format!("{} reads {state} after setting it {}", radio.name(), if w { "on" } else { "off" }));
+            let (name, set) = (radio.name(), if w { "on" } else { "off" });
+            // Nothing to read back is a device without the radio (an AVD profile without NFC), not a radio that stayed put (#4205).
+            let Some(state) = now.map(|n| if n { "on" } else { "off" }) else {
+                return Err(format!(
+                    "{name} can't be turned {set}: this device has no {name} radio (its state reads nothing after setting it)"
+                ));
+            };
+            return Err(format!("{name} reads {state} after setting it {set}"));
         }
         out.insert(radio.name().to_owned(), json!(now));
     }
@@ -258,7 +263,7 @@ mod tests {
     fn a_radio_that_does_not_read_back_as_asked_is_an_error() {
         let g = Guest { absent: vec!["nfc"], ..Guest::default() };
         let e = go(&g, json!({"nfc": true})).expect_err("no nfc");
-        assert_eq!(e, "nfc reads nothing (the device may have no such radio) after setting it on");
+        assert_eq!(e, "nfc can't be turned on: this device has no nfc radio (its state reads nothing after setting it)");
         // Reading it without asking is not an error.
         assert_eq!(go(&g, json!({})).expect("read")["nfc"], Value::Null);
         let g = Guest { refuse: Some("svc nfc"), ..Guest::default() };

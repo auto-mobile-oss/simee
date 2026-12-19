@@ -79,13 +79,25 @@ fn kinds(rows: &[Value]) -> Vec<sim_host::farm::Running> {
 
 /// The devices running on the host, as `devices_usage` labels them (every simulator and emulator
 /// the host's process table shows, booting ones too, simee's or not); where the process table
-/// can't be read (Linux), the Android devices simee runs.
+/// can't be read (Linux), the Android devices simee runs. Without a wait: right after the sampler
+/// started, a device's `cpu_pct` is null (no interval to rate yet), which admission can live with.
 pub(crate) fn running(s: &mut Session) -> Vec<Value> {
+    running_from(s, || sim_host::global().usage_now())
+}
+
+/// [`running`] for a report a person reads (`farm_status`): it waits (a few seconds at most) for
+/// the sampler's second sample, so a device's `cpu_pct` is a rate and not null (#4209).
+fn running_rated(s: &mut Session) -> Vec<Value> {
+    running_from(s, || sim_host::global().usage())
+}
+
+/// [`running`] over the usage report `report` reads.
+fn running_from(s: &mut Session, report: impl FnOnce() -> sim_host::usage::Report) -> Vec<Value> {
     #[cfg(test)]
     if let Some(r) = &s.fake_running {
         return r.clone();
     }
-    let report = sim_host::global().usage_now();
+    let report = report();
     if report.available {
         let rows = crate::usage::labeled(s, &report).unwrap_or_default();
         return rows["devices"]
@@ -250,7 +262,7 @@ fn status(s: &mut Session) -> Result<Value, String> {
         Some(f) => f.queue().map_err(|e| format!("can't read the boot queue in {}: {e}", f.dir().display()))?,
         None => Vec::new(),
     };
-    let devices = running(s);
+    let devices = running_rated(s);
     let kinds = kinds(&devices);
     crate::methods::observe(s);
     let platforms: &[Platform] = if cfg!(target_os = "macos") { &Platform::ALL } else { &[Platform::Android] };
@@ -285,6 +297,36 @@ fn status(s: &mut Session) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tracker over one running emu (`fold`, pid 7) that has taken `samples` one-second samples.
+    fn tracker_report(samples: u64) -> sim_host::usage::Report {
+        use sim_host::usage::{Attribution, Counters, Group, Kind, Observation, Tracker};
+        let devices = vec![Group { kind: Kind::Emu, id: "fold".into(), root: 7, pids: vec![7], apps: vec![] }];
+        let mut t = Tracker::new(4);
+        for second in 0..samples {
+            t.update(Observation {
+                at_ns: second * 1_000_000_000,
+                attribution: Attribution { devices: devices.clone(), simee: vec![] },
+                counters: [(7, Counters { start_ns: 1, cpu_ns: second * 500_000_000, ..Counters::default() })].into(),
+                host_ticks: None,
+            });
+        }
+        let mut report = t.report();
+        report.available = true;
+        report
+    }
+
+    #[test]
+    fn a_device_has_no_cpu_rate_until_the_sampler_has_two_samples() {
+        let mut s = Session::default();
+        // What `running` (admission) reads right after the sampler started: one sample, no interval.
+        let cold = running_from(&mut s, || tracker_report(1));
+        assert_eq!(cold[0]["cpu_pct"], json!({"1s": null, "1m": null}), "{cold:?}");
+        // What `farm_status` waits for (#4209): the second sample rates the device.
+        let rated = running_from(&mut s, || tracker_report(2));
+        assert_eq!((rated[0]["id"].as_str(), rated[0]["kind"].as_str()), (Some("fold"), Some("emu")), "{rated:?}");
+        assert_eq!((rated[0]["cpu_pct"]["1s"].as_f64(), rated[0]["cpu_pct"]["1m"].as_f64()), (Some(50.0), Some(50.0)), "{rated:?}");
+    }
 
     #[test]
     fn ceiling_parameters() {
