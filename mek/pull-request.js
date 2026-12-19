@@ -15,7 +15,7 @@
 // and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
 const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
 
-const { rust, ondevice } = await plan({
+const { rust, ondevice, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -60,6 +60,38 @@ const { rust, ondevice } = await plan({
   reach: true,
 });
 
+// The Linux builds, smart about what they build: tests only for the crates the change reaches (reach.crates
+// is every crate when the plan can't tell), the wasm and feature builds only when a crate they cover is reached.
+const crates = reach.crates;
+const has = (name) => crates.includes(name);
+const codecs = ["simee/openh264", "simee/hevc", "simee/vp9", "simee/av1"];
+const mac = {
+  target: "aarch64-apple-darwin",
+  noDefaultFeatures: true,
+  cfg: ["simee_no_apple_sdk"],
+  env: { LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
+  profile: "ci",
+};
+const linux = [
+  // linux-lint
+  lint({ when: rust, profile: "ci" }),
+  docs({ when: rust, profile: "ci" }),
+  lint({ when: rust && has("simee"), profile: "ci", features: [...codecs, "simee-emu/openh264", "simee-emu/hevc", "simee-emu/vp9", "simee-emu/av1"] }),
+  // linux: the reached crates' tests, with the codecs when the CLI is one of them.
+  test({
+    when: rust && crates.length > 0,
+    profile: "ci",
+    threads: 8,
+    ...(reach.everything ? {} : { packages: crates }),
+    ...(has("simee") ? { features: codecs } : {}),
+  }),
+  // wasm
+  check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
+  // mac-cross-lint (root workspace)
+  lint({ when: rust, ...mac }),
+  docs({ when: rust, ...mac }),
+];
+
 await Promise.all([
   repoRules(),
   // ci.yml's lock-rules job, which mek owns: duplicates and sources warn, in all four lock files, and
@@ -70,8 +102,8 @@ await Promise.all([
   }),
   formats[0],
   formats[1],
-  // Trial (tinkworks/mek#162): clippy on a warm slot, timed cold then warm (warm run 9). Not for merge.
-  lint({ when: rust }),
+  // Trial: ci.yml's Linux jobs at once, each its own machine on a warm slot (not for merge).
+  ...linux,
   // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
   // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
   // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
