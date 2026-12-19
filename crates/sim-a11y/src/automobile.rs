@@ -67,10 +67,11 @@ const BASELINE_ACTIONS: [&str; 4] = ["select", "clear_selection", "accessibility
 /// variation together); any other it leaves out, so it keeps no node.
 const NAMED_INPUT_TYPES: [i64; 18] = [1, 2, 3, 4, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0];
 
-/// The string fields `hasStringCriteria` reads, as simee's reader names them in `native`. Its
-/// `testTag` is an extra (the `extras` flag), its `role` is never set at extraction, and its
-/// `containerTitle` (API 34) isn't read by simee's reader.
-const STRING_FIELDS: [&str; 8] = ["text", "desc", "resource-id", "unique_id", "state_description", "error", "tooltip", "pane_title"];
+/// The string fields `hasStringCriteria` reads, as simee's reader names them in `native`
+/// (`test-tag` is Compose's `testTag` and `container-title` API 34's `containerTitle`). Its `role`
+/// is never set at extraction.
+const STRING_FIELDS: [&str; 10] =
+    ["text", "desc", "resource-id", "test-tag", "unique_id", "container-title", "state_description", "error", "tooltip", "pane_title"];
 
 /// How AutoMobile's rules are applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

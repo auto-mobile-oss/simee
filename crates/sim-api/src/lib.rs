@@ -646,13 +646,15 @@ fn reply(
     out: &mut Vec<u8>,
     call: impl FnOnce(&str, &Value) -> Result<Value, String>,
 ) -> Option<Vec<u8>> {
-    let req = match serde_json::from_str::<Request>(line) {
-        Ok(req) => req,
-        Err(e) => {
-            respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
-            return None;
-        }
-    };
+    // A request may carry a saved `observe` frame (`screen_compare`'s, `system_alert`'s): past serde_json's own nesting limit.
+    let req =
+        match sim_a11y::wire::parse_json(line.as_bytes()).and_then(|v| serde_json::from_value::<Request>(v).map_err(|e| e.to_string())) {
+            Ok(req) => req,
+            Err(e) => {
+                respond(&Value::Null, &Err(format!("bad request: {e}")), None, out);
+                return None;
+            }
+        };
     // A static answer is written as its stored bytes (the same line `respond` would make).
     if let Some(result) = methods::canned_result(&req.method, &req.params).filter(|_| canned && methods::deprecation(&req.method).is_none())
     {
@@ -1148,7 +1150,8 @@ impl Client {
         self.stream.get_mut().write_all(&request).map_err(|e| e.to_string())?;
         self.line.clear();
         self.stream.read_until(b'\n', &mut self.line).map_err(|e| e.to_string())?;
-        let mut value: Value = serde_json::from_slice(&self.line).map_err(|e| format!("bad response: {e}"))?;
+        // Past serde_json's own nesting limit: an `observe` tree is read to depth 100.
+        let mut value: Value = sim_a11y::wire::parse_json(&self.line).map_err(|e| format!("bad response: {e}"))?;
         if self.line.capacity() > IO_BUFFER {
             self.line = Vec::new();
         }

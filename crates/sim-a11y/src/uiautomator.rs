@@ -60,7 +60,8 @@ fn convert(n: roxmltree::Node) -> A11yNode {
     let clickable = flag("clickable") == Some(true);
     let role = role_for_class(class, clickable, !children.is_empty());
     let mut node = A11yNode::new(role);
-    let (content_desc, shown) = (text("content-desc"), text("text"));
+    let password = flag("password") == Some(true);
+    let (content_desc, shown) = (text("content-desc"), text("text").map(|t| if password { mask_password(&t) } else { t }));
     // A field's text is what was typed into it; everywhere else it is the label.
     if role == Role::TextField {
         node.label = content_desc;
@@ -99,6 +100,14 @@ fn convert(n: roxmltree::Node) -> A11yNode {
     }
     node.children = children;
     node
+}
+
+/// A password field's text as CtrlProxy gives it (`ViewHierarchyExtractor.kt`): one `•` per UTF-16
+/// unit, so the length shows and the text never does. The framework's own text for such a field
+/// is the transformed one (bullets, the last typed character shown for a moment), which this
+/// makes the same however the device is set.
+pub fn mask_password(text: &str) -> String {
+    "•".repeat(text.encode_utf16().count())
 }
 
 /// The role a widget class stands for. A bare `View` that can be clicked and holds nothing is

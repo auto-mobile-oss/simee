@@ -239,7 +239,9 @@ fn node(
     let class = text_attr(n, "class");
     let kids: Vec<roxmltree::Node> = n.children().filter(|c| c.has_tag_name("node")).collect();
     let role = role_for_class(class.as_deref().unwrap_or_default(), flag("clickable"), !kids.is_empty());
-    let (text, desc) = (text_attr(n, "text"), text_attr(n, "content-desc"));
+    // A password field's text never reaches a frame: one `•` per character, as the native reader sends.
+    let text = text_attr(n, "text").map(|t| if flag("password") { super::uiautomator::mask_password(&t) } else { t });
+    let desc = text_attr(n, "content-desc");
     let identifier = text_attr(n, "resource-id");
     let bounds = n.attribute("bounds").and_then(parse_bounds);
     // A dump lists rows scrolled out of a list with an empty box; the framework calls those not
