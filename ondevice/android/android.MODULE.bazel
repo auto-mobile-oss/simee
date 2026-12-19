@@ -81,13 +81,23 @@ remote_android_extensions = use_extension(
 )
 use_repo(remote_android_extensions, "android_tools")
 
-# Reads $ANDROID_HOME. .bazelrc's android config pins the platform (compileSdk 37.1).
+# The platform (compileSdk 37.1) and build tools 37.0.0 from pinned archives, never $ANDROID_HOME, so
+# a machine's own SDK doesn't change the actions and a remote executor has the same SDK
+# (//bazel/android:sdk.bzl, #4430). .bazelrc's android config selects the platform.
+pinned_android_sdk = use_extension("//bazel/android:sdk.bzl", "pinned_android_sdk_extension")
+use_repo(pinned_android_sdk, "androidsdk")
+
+# rules_android's SDK BUILD file names @remote_java_tools, which a repository of this module's
+# extension sees only if this module does.
+rules_java_toolchains = use_extension("@rules_java//java:extensions.bzl", "toolchains")
+use_repo(rules_java_toolchains, "remote_java_tools")
+
+# rules_android's own toolchains name its extension's @androidsdk: give them this one.
 android_sdk_repository_extension = use_extension(
     "@rules_android//rules/android_sdk_repository:rule.bzl",
     "android_sdk_repository_extension",
 )
-android_sdk_repository_extension.configure(build_tools_version = "37.0.0")
-use_repo(android_sdk_repository_extension, "androidsdk")
+override_repo(android_sdk_repository_extension, androidsdk = "androidsdk")
 
 register_toolchains(
     "@androidsdk//:sdk-toolchain",
