@@ -134,3 +134,137 @@ id = "unpinned-tool"
 why = "give the tool a version: `tool: name@X.Y.Z` (and add an `agree` rule if scripts/cloud-env-setup.sh installs it too)"
 files = [".github/workflows/*.yml"]
 pattern = 'tool: ([^,\s]*@[^,\s]*,)*[^,@\s]+(,|\s*$)'
+
+# The rules that replace scripts/check-fixture-provenance.py, check-map.py and check-porting-map.py (repo-rules 0.5.1):
+# while both run, CI runs the scripts too; they go once mek and ci.yml agree.
+
+# scripts/check-fixture-provenance.py (allow = its baseline)
+[[require]]
+id = "fixture-provenance"
+why = "say where a fixture came from"
+dirs = ["**/testdata", "**/testdata/**", "**/fixtures", "**/fixtures/**"]
+file = "provenance.jsonc"
+up-to = ["testdata", "fixtures"]
+allow = [
+  { dirs = "apps/emu/testdata", why = "predates the rule" },
+  { dirs = "crates/emu-container/tests/fixtures", why = "predates the rule" },
+  { dirs = "crates/emu-container/tests/fixtures/hello-world-oci", why = "predates the rule" },
+  { dirs = "crates/emu-container/tests/fixtures/hello-world-oci/blobs/sha256", why = "predates the rule" },
+  { dirs = "crates/emu-proto/testdata", why = "predates the rule" },
+  { dirs = "crates/emu-sdk/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-a11y/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-a11y/testdata/xcui-debug", why = "predates the rule" },
+  { dirs = "crates/sim-android/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-android/testdata/leakapp", why = "predates the rule" },
+  { dirs = "crates/sim-android/testdata/leakapp/jni", why = "predates the rule" },
+  { dirs = "crates/sim-android/testdata/leakapp/src/com/rl01/leak", why = "predates the rule" },
+  { dirs = "crates/sim-api/tests/fixtures/compare", why = "predates the rule" },
+  { dirs = "crates/sim-api/tests/fixtures/duo", why = "predates the rule" },
+  { dirs = "crates/sim-api/tests/fixtures/memtools", why = "predates the rule" },
+  { dirs = "crates/sim-apple-tooling/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-audio/fixtures", why = "predates the rule" },
+  { dirs = "crates/sim-body/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-camera/fixtures", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/app-ops-api36", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/app-switcher", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/broker/automobile-config", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/car-projection", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/car-templates", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/ctrlproxy", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/ctrlproxy-ios-launch", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/display-inventory", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/dnd-access", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/failure-group", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/foreground", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/getevent", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/highlight", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/input-nodes", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/kill-profile-api35", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/observe", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/prototype-egress-policy", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/sdk", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/signposts", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/swc", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/tasks", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/wear-surface", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/window-rotation", why = "predates the rule" },
+  { dirs = "crates/sim-core/testdata/window-rotation/windowDumps", why = "predates the rule" },
+  { dirs = "crates/sim-debug/fixtures", why = "predates the rule" },
+  { dirs = "crates/sim-prefs-links/src/prefs/fixtures", why = "predates the rule" },
+  { dirs = "crates/sim-prototype/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-prototype/testdata/compose-golden", why = "predates the rule" },
+  { dirs = "crates/sim-prototype/testdata/embed-golden", why = "predates the rule" },
+  { dirs = "crates/sim-prototype/testdata/swiftui-golden", why = "predates the rule" },
+  { dirs = "crates/sim-recording/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-rtc/tests/fixtures", why = "predates the rule" },
+  { dirs = "crates/sim-trace/testdata", why = "predates the rule" },
+  { dirs = "crates/sim-trace/testdata/androidmem", why = "predates the rule" },
+  { dirs = "crates/sim-trace/testdata/art-trace", why = "predates the rule" },
+  { dirs = "crates/sim-trace/testdata/compose-trace", why = "predates the rule" },
+  { dirs = "ondevice/test/fixtures", why = "predates the rule" },
+  { dirs = "scripts/ci/testdata/pr-wall-time", why = "predates the rule" },
+  { dirs = "scripts/ci/testdata/slow-tests", why = "predates the rule" },
+]
+
+# scripts/check-map.py (empty baseline)
+[[require]]
+id = "map-exists"
+why = "every crate has a MAP.md, one bullet per module"
+dirs = ["crates/*", "apps/*", "desktop", "website", "tear", "xtask", "scripts"]
+file = "MAP.md"
+
+[[mention]]
+id = "map-linked"
+why = "AGENTS.md's Map links each crate's MAP.md; add a one-line entry"
+files = ["crates/*/MAP.md", "apps/*/MAP.md", "{desktop,website,tear,xtask,scripts}/MAP.md"]
+in = "AGENTS.md"
+as = '\]\(([^()\s]+/MAP\.md)\)'
+
+[[mention]]
+id = "map"
+why = "describe the module in its crate's MAP.md: a bullet `- `name`: what it does` in sorted place"
+files = [
+  "crates/*/src/*.rs", "crates/*/src/*/**", "apps/*/src/*.rs", "apps/*/src/*/**",
+  "{desktop,website,tear,xtask}/src/*.rs", "{desktop,website,tear,xtask}/src/*/**",
+]
+in = "{crate}/MAP.md"
+as = '`\s*([^`]*?)\s*`'
+from = "{crate}/src"
+suffixes = [".rs"]
+exist = { as = '^- `(?:docs/[^`]*|([^`\s:*]*(?:\.\w+|/))(?:[`\s:]|$))', from = ["{crate}/src", "{crate}", "{crate}/native", "{crate}/tests", "{crate}/examples"] }
+allow = [
+  { files = "{crates/*,apps/*,desktop,website,tear,xtask}/src/{lib,main,mod,build}.rs", why = "the crate itself" },
+  { files = "crates/sim-core/src/gesture.rs", why = "named only as ctrlproxy/gesture.rs, another file" },
+]
+
+[[mention]]
+id = "map-scripts"
+why = "describe the script in scripts/MAP.md: a bullet `- `name`: what it does` in sorted place"
+files = ["scripts/*.sh", "scripts/*.py", "scripts/*/**"]
+in = "scripts/MAP.md"
+as = '`\s*([^`]*?)\s*`'
+exist = { as = '^- `(?:docs/[^`]*|([^`\s:*]*(?:\.\w+|/))(?:[`\s:]|$))', from = ["scripts/src", "scripts", "scripts/native", "scripts/tests", "scripts/examples"] }
+
+# scripts/check-porting-map.py: names leading the "simee method" cell (column 3), then the names after a top-level comma
+# that stand alone or with a parenthesis, as the script splits them. METHODS is read from clients/methods.json, which
+# `cargo xtask docs` generates from it (a test fails when stale).
+[[agree]]
+id = "porting-map"
+why = "the porting map's simee method column names methods in METHODS; fix the name or mark the row `none`"
+each = "in"
+at = [
+  { file = "docs/automobile-tool-matrix.md", pattern = '^\|[^|]*\|[^|]*\|\s*`([a-z_0-9]+)`', after = '^## Porting map' },
+  { file = "clients/methods.json", pattern = '^      "name": "([a-z_0-9]+)",$' },
+]
+allow = [{ value = "none", why = "no simee method does this" }]
+
+[[agree]]
+id = "porting-map-more"
+why = "the porting map's simee method column names methods in METHODS; fix the name or mark the row `none`"
+each = "in"
+at = [
+  { file = "docs/automobile-tool-matrix.md", after = '^## Porting map', pattern = '^[^|].*|^\|[^|]*\|[^|]*\|(?:[^,|]|,[^()|]*\))*(?:,|\|.*|$)|\s*`([a-z_0-9]+)`\s*(?:\((?:[^,|]|,[^()|]*\))*(?:\)|,[^()|]*\)))?\s*(?:,|\|.*|$)|(?:[^,|]|,[^()|]*\))*(?:,|\|.*|$)' },
+  { file = "clients/methods.json", pattern = '^      "name": "([a-z_0-9]+)",$' },
+]
+allow = [{ value = "none", why = "no simee method does this" }]

@@ -160,8 +160,8 @@ scripts/automobile-farm.sh <udid> emulator-5554 emulator-5556
 ## Map
 
 One line per crate. A crate's modules are described in its `MAP.md`, one bullet per module, sorted by file
-name: describe a new module there, never here (`scripts/check-map.py` fails a module no map names; its
-baseline lists those that predate it and only shrinks). A new crate gets a `MAP.md` and a line here.
+name: describe a new module there, never here (`repo-rules.toml`'s `map` rules and `scripts/check-map.py` fail a module no
+map names; its baseline lists those that predate it and only shrinks). A new crate gets a `MAP.md` and a line here.
 
 - `crates/sim-core`: pure logic shared by every front end (device models, form factors, gestures, recordings, perf store, parsers), no FFI; modules in [crates/sim-core/MAP.md](crates/sim-core/MAP.md).
 - `crates/sim-trace`: trace and profile formats: Perfetto, ART, hprof, Android memory reports, AttributeGraph, xctrace, gfxinfo frames; below `sim-core`, which re-exports it; modules in [crates/sim-trace/MAP.md](crates/sim-trace/MAP.md).
