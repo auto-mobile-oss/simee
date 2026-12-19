@@ -1036,7 +1036,24 @@ pub fn set_long_lived() {
 /// server, or a long-lived in-process caller ([`set_long_lived`]). The connections `observe` keeps
 /// are kept only then too.
 pub(crate) fn holds_across_calls() -> bool {
+    #[cfg(test)]
+    if let Some(pinned) = HOLDS_PIN.with(std::cell::Cell::get) {
+        return pinned;
+    }
     serving() || LONG_LIVED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`pin_holds_on_thread`]'s answer for this thread.
+    static HOLDS_PIN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pins this thread's [`holds_across_calls`], for a test that must not depend on the process-wide
+/// flags another test sets (a crate's tests run as threads of one process under `cargo test` and Bazel).
+#[cfg(test)]
+pub(crate) fn pin_holds_on_thread(holds: bool) {
+    HOLDS_PIN.with(|pin| pin.set(Some(holds)));
 }
 
 /// `touch`: refuses an `up` with no `down` before it, where a `down` can have been remembered: a

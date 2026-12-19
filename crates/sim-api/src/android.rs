@@ -4915,6 +4915,7 @@ mod tests {
     #[test]
     fn touch_up_needs_a_down_and_select_needs_a_count() {
         let (mut s, root, _adb, _emulator) = session("touch-checks");
+        crate::pin_holds_on_thread(false);
         run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "up"})).expect("up alone: its down ran in another CLI process");
         let e = run(&mut s, "touch", json!({"x": 1, "y": 2, "phase": "wiggle"})).expect_err("phase");
         assert!(e.contains("`wiggle`") && e.contains("down, move, up"), "{e}");

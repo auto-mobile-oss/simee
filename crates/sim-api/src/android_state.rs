@@ -251,8 +251,13 @@ mod tests {
         let bar = json!({"time": "09:41", "battery_state": "charged", "battery_level": 100});
         assert_eq!(run(&mut s, "status_bar", bar), Ok(Value::Null));
         assert_eq!(run(&mut s, "clear_status_bar", json!({})), Ok(Value::Null));
-        assert_eq!(run(&mut s, "increase_contrast", json!({"on": true})), Ok(json!({"on": true, "backend_used": "stock"})));
-        assert_eq!(run(&mut s, "hardware_keyboard", json!({"on": false})), Ok(json!({"on": false, "backend_used": "stock"})));
+        // Each answer is what the method's published output schema accepts.
+        for (method, on) in [("increase_contrast", true), ("hardware_keyboard", false)] {
+            let answer = run(&mut s, method, json!({"on": on}));
+            assert_eq!(answer, Ok(json!({"on": on, "backend_used": "stock"})), "{method}");
+            let schema = crate::output_schema(method).expect("schema");
+            assert!(crate::outputs::conforms(&schema, &answer.expect("answer")), "{method}: {schema}");
+        }
         assert_eq!(run(&mut s, "memory_warning", json!({})), Ok(Value::Null));
         assert_eq!(run(&mut s, "memory_warning", json!({"bundle_id": "com.example.app"})), Ok(Value::Null));
         let demo = "am broadcast -a com.android.systemui.demo -e command";
