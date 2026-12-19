@@ -2514,6 +2514,7 @@ case "$2" in
       fi;;
     "pm list packages -3 -f") printf 'package:/data/app/~~Ab==/com.example.app-Cd==/base.apk=com.example.app\n';;
     "pm list packages") printf 'package:com.android.settings\npackage:com.example.zeta\npackage:android\npackage:com.example.app\n';;
+    "pm path com.missing.app") exit 1;;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
       echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;

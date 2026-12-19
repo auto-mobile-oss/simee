@@ -6782,7 +6782,7 @@ pub(crate) mod tests {
         let err = call(&mut s, "dynamic_island", &json!({"device": "watch"})).expect_err("iOS-only");
         assert_eq!(err, "`dynamic_island` isn't available on Android devices (it works on iOS)");
         let err = call(&mut s, "fold", &json!({"device": "watch", "posture": "closed"})).expect_err("not a foldable");
-        assert!(err.starts_with("folding needs a device with Hinge; watch is Wear OS · Watch"), "{err}");
+        assert!(err.starts_with("folding needs a foldable (Hinge); watch is Wear OS · Watch"), "{err}");
         assert_eq!(
             call(&mut s, "fold", &json!({"device": "fold", "posture": "ajar"})).expect_err("posture"),
             "unknown posture `ajar` (closed, half-opened, opened, flipped, tent)"
@@ -7303,7 +7303,7 @@ pub(crate) mod tests {
             assert!(refused.contains("on Android has one path and takes no `backend`"), "{method}: {refused}");
         }
         assert_eq!(fake.console.lock().expect("console").len(), before, "nothing reached the emulator");
-        assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a device with Rotary"));
+        assert!(err(&mut s, "rotary", json!({"device": "fold", "ticks": 1})).starts_with("rotary input needs a Wear OS watch (Rotary"));
         assert!(err(&mut s, "vehicle", json!({"device": "fold"})).contains("vehicle HAL"));
         assert!(err(&mut s, "touchpad", json!({"device": "fold", "x": 1, "y": 1})).contains("no touchpad"));
         assert_eq!(err(&mut s, "rotary", json!({"device": "fold"})), "missing number parameter `ticks`");
@@ -9174,7 +9174,10 @@ pub(crate) mod tests {
         call(&mut s, "create", &json!({"platform": "android", "name": "phone", "system_image": mobile})).expect("phone");
 
         let err = call(&mut s, "vehicle", &json!({"device": "phone"})).expect_err("not a car");
-        assert!(err.starts_with("the vehicle HAL needs a device with Automotive head unit; phone is Android · Phone"), "{err}");
+        assert!(
+            err.starts_with("the vehicle HAL needs an Android Automotive device (Automotive head unit); phone is Android · Phone"),
+            "{err}"
+        );
         let err = call(&mut s, "vehicle", &json!({"device": "car", "property": "warp", "value": 1})).expect_err("unknown property");
         assert!(err.contains("unknown vehicle property `warp`"), "{err}");
         let err = call(&mut s, "vehicle", &json!({"device": "car", "property": "gear", "value": "fast"})).expect_err("bad value");

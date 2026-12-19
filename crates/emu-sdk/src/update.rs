@@ -160,7 +160,7 @@ pub fn parse_channel(name: &str) -> Result<&'static str> {
         .iter()
         .find(|c| **c == name)
         .copied()
-        .ok_or_else(|| Error::Manifest(format!("unknown channel '{name}': one of {}", manifest::CHANNELS.join(", "))))
+        .ok_or_else(|| Error::InvalidArgument(format!("`channel` is one of {}, not '{name}'", manifest::CHANNELS.join(", "))))
 }
 
 #[cfg(test)]
@@ -242,6 +242,10 @@ mod tests {
     #[test]
     fn channel_names_are_checked() {
         assert_eq!(parse_channel("beta").expect("beta"), "beta");
+        // An unknown name is the caller's argument, not a bad manifest (#4205): it lists the channels.
+        let e = parse_channel("banana").expect_err("unknown").to_string();
+        assert_eq!(e, format!("invalid argument: `channel` is one of {}, not 'banana'", manifest::CHANNELS.join(", ")));
+        assert!(!e.contains("manifest"));
         assert!(parse_channel("nightly").is_err());
         assert_eq!(channels_up_to("beta"), Some(&["stable", "beta"][..]));
         assert_eq!(channels_up_to("nightly"), None);
