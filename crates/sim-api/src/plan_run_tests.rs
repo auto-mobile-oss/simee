@@ -489,3 +489,52 @@ fn plan_run_exact_is_a_bool() {
     assert!(parse_request(&json!({"plan": TWO, "exact": "yes"})).is_err());
     assert!(parse_request(&json!({"plan": TWO, "exact": true})).is_ok());
 }
+
+#[test]
+fn plan_run_exact_is_the_old_lookup_not_only_the_old_comparison() {
+    // Where the default taps the visible Save and the row that holds a title, `exact` takes the
+    // first equal node and taps its own center, as before #4459.
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", true);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((100, 3050)), "the first Save in the tree, below the screen");
+    let (rec, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", true);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(tapped(&calls), Some((300, 150)), "the title's own center, not its clickable row (500, 200)");
+    // The same plans without `exact`.
+    let (_, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n", false);
+    assert_eq!(tapped(&calls), Some((100, 1050)));
+    let (_, calls) = tap_of("name: t\nsteps:\n  - tool: tapOn\n    text: Network & internet\n", false);
+    assert_eq!(tapped(&calls), Some((500, 200)));
+}
+
+#[test]
+fn plan_run_exact_refuses_what_the_old_lookup_could_not_do() {
+    for (selector, named) in [
+        ("text: Save\n      match: regex", "match: regex"),
+        ("text: Save\n      match: contains", "match: contains"),
+        ("text: Save\n      index: 1", "index"),
+        ("text: Save\n      selectionStrategy: unique", "selectionStrategy"),
+    ] {
+        let yaml = format!("name: t\nsteps:\n  - tool: tapOn\n    selector:\n      {selector}\n");
+        let (rec, calls) = tap_of(&yaml, true);
+        assert_eq!(rec["status"], "failed", "{selector}: {rec}");
+        assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains(named) && e.contains("`exact`")), "{rec}");
+        assert_eq!(tapped(&calls), None);
+        // Without `exact` the same selector is a fine one (a regex of `Save`, the first of two, ...).
+        let (rec, _) = tap_of(&yaml, false);
+        assert!(rec["status"] == "passed" || selector.contains("index"), "{selector}: {rec}");
+    }
+}
+
+#[test]
+fn plan_run_wait_for_answers_an_ambiguous_selector_at_once() {
+    let d = dir("plan-lookup-ambiguous");
+    let mut f = Fake { frame: Some(SCREEN.into()), ..Fake::default() };
+    // Two nodes' text contains `e`; the selector says there must be one.
+    let yaml = "name: w\nsteps:\n  - tool: observe\n    waitFor:\n      text: e\n      match: contains\n      selectionStrategy: unique\n      timeout: 5000\n";
+    let rec = go(&mut f, d.path(), "wait_ambiguous", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let e = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(e.contains("elements match") && !e.contains("5000 ms"), "{e}");
+    assert_eq!(f.calls.iter().filter(|(m, _)| m == "observe").count(), 2, "one look for the wait, one capture of the failure");
+}

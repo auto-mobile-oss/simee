@@ -1,15 +1,17 @@
 //! AutoMobile's element resolver (#4459, #4456): how a selector finds a node of an observe frame.
 //!
-//! Owner decision, 2026-12-19: these are the defaults on both platforms, and [`Matching::exact`]
-//! (`exact: true` on a call, `exactText` and `caseSensitive` on a selector) is the way back.
+//! Owner decision, 2026-12-19: these are the defaults on both platforms, and [`Matching::legacy`]
+//! (`exact: true` on a call) is the way back: the lookup from before, field for field. `exactText`
+//! and `caseSensitive` on a selector tighten the new comparison one step at a time.
 //!
 //! - **Text** (`text`, `textAny`) reads a node's text, content description, label and value;
 //!   `contentDescription` reads its content description (iOS: its label). Quotes, dashes and
 //!   whitespace are normalized, and case is ignored. The exact tier goes first: when any node's
 //!   field equals the query, only those nodes match; otherwise the nodes whose field contains it
 //!   do, except SystemUI's status bar. `match` (`exact`, `contains`, `regex`) and `exactText`
-//!   name a tier and skip the fallback. With no match at all, a hint (an input's placeholder) is
-//!   tried the same way.
+//!   name a tier and skip the fallback. With no match at all, the hint of an Android input field
+//!   (its placeholder) is tried the same way. `textAny` tries its texts in order, and the first
+//!   one that matches anything decides, as AutoMobile's `tapOn` does.
 //! - **Ids** (`elementId`, `id`, `resourceId`) match the full resource id or identifier; with no
 //!   such node, the short name after `:id/`. `testTag` and `className` match exactly.
 //! - Only nodes a person can see count (see [`super::flatten`]), so a duplicate scrolled away
@@ -20,6 +22,11 @@
 //! - **A tap goes to its clickable owner** (`promoteClickableAncestor`): the nearest ancestor (or
 //!   the node) that is clickable. A label nothing clickable holds is tapped where it is.
 //! - `container` confines the search to what is under the node it selects.
+//!
+//! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
+//!   description equals the query's, case-sensitively and as written, boxes off screen and all, with
+//!   no ranking and no promotion. It has no `container`, `index` or `selectionStrategy`, and
+//!   [`Query::legacy`] refuses a query that asks for one, or for `contains` or `regex`.
 //!
 //! Left for later, each with a hook: where inside a node's box a tap lands is [`Resolved::tap_point`]
 //! (#4460); scrolling to an element not yet on screen builds on [`resolve_all`] and this module's
@@ -67,13 +74,18 @@ pub struct Matching {
     pub case_sensitive: bool,
     /// Compare the strings as given: no quote, dash or whitespace normalization.
     pub verbatim: bool,
+    /// The lookup from before AutoMobile's rules were the default (see [`Matching::legacy`]).
+    pub legacy: bool,
 }
 
 impl Matching {
-    /// The behavior before AutoMobile's rules were the default: equal strings, case-sensitive,
-    /// nothing normalized, no substring fallback.
-    pub const fn exact() -> Matching {
-        Matching { mode: Some(Mode::Exact), case_sensitive: true, verbatim: true }
+    /// The lookup from before AutoMobile's rules were the default (`exact: true`): the first node
+    /// in reading order, topmost window first, whose own field equals the text, case-sensitively
+    /// and as written. The fields are the old ones (`text`: label, value, native text;
+    /// `contentDescription`: description, label); nodes off screen count; nothing is ranked and a
+    /// tap is not promoted to a clickable owner.
+    pub const fn legacy() -> Matching {
+        Matching { mode: Some(Mode::Exact), case_sensitive: true, verbatim: true, legacy: true }
     }
 }
 
@@ -261,6 +273,27 @@ impl Query {
         self
     }
 
+    /// The query as the old lookup ([`Matching::legacy`]) reads it. It refuses what that lookup
+    /// can't do, so `exact` never quietly drops a key: `container`, `index`,
+    /// `selectionStrategy: unique`, and `match: contains` or `regex`, which contradict it.
+    pub fn legacy(self) -> Result<Query, String> {
+        let refuse =
+            |what: &str| Err(format!("`exact` is the lookup from before AutoMobile's rules, and it has no {what}: drop one of them"));
+        if matches!(self.matching.mode, Some(Mode::Contains | Mode::Regex)) {
+            return refuse(&format!("`match: {}`", self.matching.mode.map_or("", Mode::as_str)));
+        }
+        if self.container.is_some() {
+            return refuse("`container`");
+        }
+        if self.index.is_some() {
+            return refuse("`index`");
+        }
+        if self.strategy == Strategy::Unique {
+            return refuse("`selectionStrategy`");
+        }
+        Ok(self.with_matching(Matching::legacy()))
+    }
+
     fn text_clause(&self) -> Option<(&[String], bool)> {
         if !self.text.is_empty() {
             Some((&self.text, false))
@@ -437,6 +470,12 @@ fn by_id(flat: &[Flat<'_>], pool: &[usize], want: &str, m: Matching) -> Result<(
     }
 }
 
+/// An Android input field: the only node whose hint (placeholder) names it. An iOS node's hint is
+/// its accessibility help text, which isn't what a person reads on the screen.
+fn editable(node: &Node) -> bool {
+    node.role == Role::TextField || node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == "editable"))
+}
+
 /// Whether a tap on the node does something: Android's `clickable` or `checkable`, a `click`
 /// action, and on iOS, where nodes carry no flags, a control's role.
 fn clickable(node: &Node, ios: bool) -> bool {
@@ -486,12 +525,26 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
     }
     if let Some((queries, description_only)) = q.text_clause() {
         let fields = move |n: &Node| text_fields(n, ios, description_only).into_iter().map(str::to_owned).collect::<Vec<_>>();
-        let (mut found, m) = tier(flat, &pool, queries, &fields, q.matching)?;
-        mode = m;
-        // An input named only by its placeholder.
-        if found.is_empty() && !description_only {
-            let hints = |n: &Node| non_empty(n.hint.as_deref()).map(str::to_owned).into_iter().collect::<Vec<_>>();
-            (found, mode) = tier(flat, &pool, queries, &hints, q.matching)?;
+        // An Android input named only by its placeholder.
+        let hints = move |n: &Node| {
+            Some(n)
+                .filter(|n| !ios && editable(n))
+                .and_then(|n| non_empty(n.hint.as_deref()))
+                .map(str::to_owned)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        // Each text is a lookup of its own, in order: the first that finds anything decides.
+        let mut found = Vec::new();
+        for query in queries {
+            let one = std::slice::from_ref(query);
+            (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
+            if found.is_empty() && !description_only {
+                (found, mode) = tier(flat, &pool, one, &hints, q.matching)?;
+            }
+            if !found.is_empty() {
+                break;
+            }
         }
         pool = found;
     }
@@ -511,6 +564,22 @@ fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Option<usize>
         up = flat[i].parent;
     }
     None
+}
+
+/// What a tap on `at` acts on: its clickable owner, else the node.
+pub(super) fn tap_owner(flat: &[Flat<'_>], at: usize, ios: bool) -> usize {
+    clickable_owner(flat, at, ios, None).unwrap_or(at)
+}
+
+/// The flat index `q` yields under `intent`, with no container: what `resolve` would pick.
+pub(super) fn first_target(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent) -> Option<usize> {
+    let (ranked, _) = hits(flat, q, ios, intent, None).ok()?;
+    pick(flat, q, &ranked).ok().map(|h| h.target)
+}
+
+/// The flat indexes `q` yields under `intent`, best first, with no container.
+pub(super) fn ranked_targets(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent) -> Vec<usize> {
+    hits(flat, q, ios, intent, None).map(|(r, _)| r.into_iter().map(|h| h.target).collect()).unwrap_or_default()
 }
 
 fn area(flat: &Flat<'_>) -> i64 {
@@ -577,6 +646,40 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
     }
 }
 
+/// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box
+/// that has area, every key of the selector holding as an exact, case-sensitive equality.
+fn legacy_hits(flat: &[Flat<'_>], q: &Query) -> Vec<usize> {
+    let same = |have: &[Option<&str>], want: &str| have.iter().flatten().any(|h| *h == want);
+    (0..flat.len())
+        .filter(|&i| {
+            let n = flat[i].node;
+            n.bounds.is_some_and(|b| b.width > 0 && b.height > 0)
+                && (q.text.is_empty()
+                    || q.text.iter().any(|t| same(&[n.label.as_deref(), n.value.as_deref(), native_str_raw(n, "text")], t)))
+                && q.element_id.as_ref().is_none_or(|w| {
+                    [n.identifier.as_deref(), native_str_raw(n, "resource-id")]
+                        .iter()
+                        .flatten()
+                        .any(|h| h == w || h.rsplit_once(":id/").is_some_and(|(_, tail)| tail == w))
+                })
+                && q.content_description.as_ref().is_none_or(|w| same(&[native_str_raw(n, "desc"), n.label.as_deref()], w))
+                && q.test_tag.as_ref().is_none_or(|w| same(&[n.identifier.as_deref()], w))
+                && q.class_name.as_ref().is_none_or(|w| class(n) == Some(w.as_str()))
+        })
+        .collect()
+}
+
+/// A native string field as the old lookup read it: present, even when empty.
+fn native_str_raw<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
+    node.native.get(name).and_then(Value::as_str)
+}
+
+fn legacy<'a>(frame: &'a ObserveFrame, q: &Query) -> Result<Vec<Resolved<'a>>, Error> {
+    let flat = flatten(frame);
+    let hit = |i: usize| Hit { target: i, source: i };
+    Ok(legacy_hits(&flat, q).into_iter().filter_map(|i| resolved(&flat, frame, hit(i), Mode::Exact)).collect())
+}
+
 fn resolved<'a>(flat: &[Flat<'a>], frame: &'a ObserveFrame, h: Hit, mode: Mode) -> Option<Resolved<'a>> {
     let node = flat[h.target].node;
     let window = frame.windows.iter().filter(|w| w.root.is_some()).nth(flat[h.target].window)?.id;
@@ -586,6 +689,9 @@ fn resolved<'a>(flat: &[Flat<'a>], frame: &'a ObserveFrame, h: Hit, mode: Mode) 
 /// Every node the query finds, best first: what `index` counts. For a caller that wants more than
 /// the best (scrolling until an element shows, #4461).
 pub fn resolve_all<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Vec<Resolved<'a>>, Error> {
+    if q.matching.legacy {
+        return legacy(frame, q);
+    }
     let flat = flatten(frame);
     let ios = frame.platform == "ios";
     let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;
@@ -595,6 +701,9 @@ pub fn resolve_all<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
 
 /// The node `q` selects: the best ranked, the `index`th, or the only one, as the query says.
 pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
+    if q.matching.legacy {
+        return legacy(frame, q)?.into_iter().next().ok_or(Error::NotFound);
+    }
     let flat = flatten(frame);
     let ios = frame.platform == "ios";
     let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;

@@ -231,6 +231,6 @@ fn selector_matches_lists_what_a_selector_selects() {
     let m = second.matches(&f);
     assert_eq!(m.len(), 1);
     assert!(std::ptr::eq(m[0], leaf(&f, 1)));
-    // AutoMobile's matching ignores case (#4459); `Matching::exact()` is the way back.
+    // AutoMobile's matching ignores case (#4459); `Matching::legacy()` is the way back.
     assert_eq!(Selector::plain(Field::Text("ok".into())).matches(&f).len(), 2);
 }

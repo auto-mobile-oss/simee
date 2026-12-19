@@ -21,8 +21,9 @@
 //! - A step that names an element (`tapOn`, `waitFor`, a swipe's container, `highlight`) is resolved
 //!   against a fresh `observe` by `sim_core::selector`'s resolver, AutoMobile's rules (#4459, #4456):
 //!   exact text first, then case-insensitive contains, `match: regex`, ranked candidates, a tap on
-//!   the clickable owner, nodes off screen skipped. `exact: true` brings back the exact,
-//!   case-sensitive comparison of every selector.
+//!   the clickable owner, nodes off screen skipped. `exact: true` brings back the old lookup of
+//!   every selector: the first node whose own text or id equals it, case-sensitively, with no
+//!   ranking and no promotion.
 //!
 //! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
 //! one device the call names), and `lookFor` in a swipe or scroll is refused.
@@ -38,7 +39,7 @@ use sim_core::a11y::wire::ObserveFrame;
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::selector as lookup;
-use sim_core::selector::{Intent, Matching, Query};
+use sim_core::selector::{Intent, Query};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
@@ -254,8 +255,8 @@ pub(crate) struct Request {
     run: String,
     pub(crate) params: std::collections::BTreeMap<String, String>,
     screenshots: bool,
-    /// `exact`: every selector compares exactly and case-sensitively, as before AutoMobile's
-    /// matching became the default (#4459).
+    /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
+    /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
 }
 
@@ -475,7 +476,6 @@ pub(crate) fn execute_on(
         requires: req.plan.requires.clone(),
     };
     let watch = CancelWatch { flag: cancel.clone(), file: cancel_path(state, &req.run) };
-    let matching = req.exact.then(Matching::exact);
     let mut port = Port {
         dispatch,
         device: device.clone(),
@@ -483,7 +483,7 @@ pub(crate) fn execute_on(
         clock: wait_clock,
         watch: &watch,
         stopped_wait: false,
-        matching,
+        exact: req.exact,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -624,8 +624,8 @@ struct Port<'a> {
     watch: &'a CancelWatch,
     /// A cancel ended a `waitFor` early.
     stopped_wait: bool,
-    /// Set by `exact`: how every selector compares, over what its own keys say.
-    matching: Option<Matching>,
+    /// Set by `exact`: every selector is looked up the old way (`Matching::legacy`).
+    exact: bool,
 }
 
 impl Port<'_> {
@@ -650,13 +650,12 @@ impl Port<'_> {
         self.send("observe", json!({})).map_err(PortError::Failed)
     }
 
-    /// The step's selector as a query, `exact` applied; a key it doesn't know fails the step.
+    /// The step's selector as a query, `exact` applied; a key it doesn't know, or one `exact` has no
+    /// answer to, fails the step.
     fn query(&self, selector: &Map<String, Value>) -> Result<Query, PortError> {
-        let q = Query::from_json(selector).map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?;
-        Ok(match self.matching {
-            Some(m) => q.with_matching(m),
-            None => q,
-        })
+        let named = |e: String| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone())));
+        let q = Query::from_json(selector).map_err(named)?;
+        if self.exact { q.legacy().map_err(named) } else { Ok(q) }
     }
 }
 
@@ -700,7 +699,9 @@ impl StepPort for Port<'_> {
                     let frame = self.observe()?;
                     match lookup::resolve(&frame_of(&frame)?, &query, Intent::Inspect) {
                         Ok(_) => return Ok(()),
-                        Err(e @ lookup::Error::Invalid(_)) => return Err(lookup_error(selector, &e)),
+                        // A selector that can't be used, or one that names several nodes, won't
+                        // change by waiting: say so now rather than at the timeout.
+                        Err(e @ (lookup::Error::Invalid(_) | lookup::Error::Ambiguous { .. })) => return Err(lookup_error(selector, &e)),
                         Err(_) => {}
                     }
                     if self.clock.now_ms().saturating_sub(start) >= *timeout_ms {

@@ -6,8 +6,9 @@
 //! the class with its index. Matching is AutoMobile's resolver (`resolve`, #4459, #4456): exact
 //! text first, then case-insensitive contains, and only on-screen nodes count, so a duplicate
 //! scrolled out of view doesn't make a text ambiguous. A selector `for_node` gives selects its
-//! node and no other under those rules. A `text` selector matches a node's text, content
-//! description, label or value, or, with nothing else matching, its hint, as `tapOn`'s does.
+//! node and no other under those rules, and a tap on it reaches that node's clickable owner. A
+//! `text` selector matches a node's text, content description, label or value, or, with nothing
+//! else matching, the hint of an Android input field, as `tapOn`'s does.
 //!
 //! Pure, no I/O. [`Selector::to_json`] is the object a plan step's `tapOn` takes, and
 //! [`Query::from_json`] reads it back.
@@ -237,10 +238,17 @@ pub fn for_node(frame: &ObserveFrame, node: &Node) -> Option<Selector> {
     if same == [target] {
         return Some(all);
     }
-    // `index` counts in the resolver's ranking, not the reading order.
+    // `index` counts in the resolver's ranking, not the reading order, and a tap ranks the clickable
+    // owners of the matches where a look ranks the matches themselves. Offer the position in
+    // either list and keep the one that gives this node to a look and its owner to a tap.
     resolve::rank(&flat, &mut same, Intent::Inspect, ios);
-    let index = same.iter().position(|&i| i == target)?;
-    Some(Selector { field: class, index: Some(index), container: None })
+    let owner = resolve::tap_owner(&flat, target, ios);
+    let by_tap = resolve::ranked_targets(&flat, &all.query(), ios, Intent::Tap);
+    [same.iter().position(|&i| i == target), by_tap.iter().position(|&i| i == owner)].into_iter().flatten().find_map(|index| {
+        let selector = Selector { field: class.clone(), index: Some(index), container: None };
+        let tapped = resolve::first_target(&flat, &Query { index: Some(index), ..all.query() }, ios, Intent::Tap);
+        (selector.select(&flat, ios) == [target] && tapped == Some(owner)).then_some(selector)
+    })
 }
 
 /// The selector of the node at `id` (its path) in window `window`; see [`for_node`].

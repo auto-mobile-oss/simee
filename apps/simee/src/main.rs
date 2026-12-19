@@ -1091,8 +1091,8 @@ enum Cmd {
         /// Capture nothing when a step fails.
         #[arg(long)]
         no_screenshots: bool,
-        /// Compare every selector's text exactly and case-sensitively, as plans ran before AutoMobile's
-        /// matching (contains, ignoring case) became the default.
+        /// Look every selector up as plans did before AutoMobile's rules became the default: the first
+        /// node whose own text or id equals it, case-sensitively, with no ranking or clickable-owner tap.
         #[arg(long)]
         exact: bool,
         /// Name the run, so `plan-cancel` can stop it from another terminal.
