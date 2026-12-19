@@ -54,6 +54,8 @@ struct Adb {
     now_ms: AtomicU64,
     started: Mutex<HashMap<String, u64>>,
     interrupted: Mutex<HashSet<String>>,
+    /// A pull of a file whose name has this in it waits until it is cleared.
+    hold_pull: Mutex<Option<String>>,
 }
 
 impl Adb {
@@ -79,6 +81,9 @@ impl Screen for FakeScreen {
     }
 
     fn pull(&self, remote: &str, local: &Path) -> Result<(), String> {
+        while self.0.hold_pull.lock().unwrap().as_deref().is_some_and(|h| remote.contains(h)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.0.log.lock().unwrap().push(format!("pull {remote}"));
         fs::write(local, CLIP).map_err(|e| e.to_string())
     }
@@ -189,7 +194,7 @@ fn record_stock_runs_screenrecord_with_the_bitrate_size_and_limit() {
 #[test]
 fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
     let rig = Rig::new();
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(179, from);
     assert_eq!(rig.adb.log().len(), 1, "nothing before the limit: {:?}", rig.adb.log());
@@ -209,7 +214,7 @@ fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
 #[test]
 fn record_stock_interrupts_a_file_that_outlives_its_limit() {
     let rig = Rig::new();
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     // The device's clock stalls (a frozen guest): the file doesn't end by itself.
     *rig.clock.0.lock().unwrap() = from + Duration::from_secs(LIMIT_S) + GRACE;
@@ -220,7 +225,7 @@ fn record_stock_interrupts_a_file_that_outlives_its_limit() {
 #[test]
 fn record_stock_stop_sends_sigint_then_pulls_and_reads_back() {
     let Some(rig) = with_ffmpeg() else { return };
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(180, from);
     let stopped = rig.call("record_stop", json!({"id": id})).unwrap();
@@ -275,7 +280,8 @@ fn record_stock_stops_on_the_path_that_started_it() {
     let e = rig.call("record_stop", json!({"id": id, "backend": "native"})).unwrap_err();
     assert!(e.contains("made by the stock path"), "{e}");
     assert_eq!(rig.call("record_stop", json!({"id": id, "backend": "stock"})).unwrap()["backend_used"], "stock");
-    assert!(rig.call("record_stop", json!({"device": "emulator-5554"})).is_err(), "by device it still stops nothing");
+    let again = rig.call("record_stop", json!({"device": "emulator-5554"})).unwrap();
+    assert_eq!(again["already"], true, "nothing left to stop by device: {again}");
 }
 
 #[test]
@@ -356,8 +362,6 @@ fn record_stock_takes_answer_mark_status_and_stop_by_device() {
     // A tap on the device reaches the take's events track.
     let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"track": "input", "type": "tap", "args": {"x": 1}}));
     assert!(matches!(fed, super::super::Fed::Local(1)), "{fed:?}");
-    let e = rig.call("record_stop", json!({"device": "pixel"})).unwrap_err();
-    assert!(e.contains(&id), "stop by device names the stock take: {e}");
     let events = std::fs::read_to_string(rig.rec.store.dir("emulator-5554", &id).unwrap().join("events.jsonl")).unwrap();
     let kinds: Vec<String> =
         events.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_owned()).collect();
@@ -377,4 +381,184 @@ fn record_stock_stop_counts_its_events_and_markers() {
     // Fed after the stop: dropped, not an error.
     let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"type": "tap"}));
     assert!(matches!(fed, super::super::Fed::Local(0) | super::super::Fed::NoRecorder), "{fed:?}");
+}
+
+/// Waits for a lapsed take's stop, which runs on its own thread.
+fn wait_stopped(rig: &Rig, id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.is_stock_take(id) || rig.rec.read(id).is_ok_and(|(_, m)| m.state.is_live()) {
+        assert!(Instant::now() < deadline, "the lapsed take was never stopped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ids_of(status: &Value) -> Vec<String> {
+    status["takes"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A stock take has the lease a native one has (#4189): `lease_s` (default 120) and a token that
+/// only `record_status {id, lease_token}` renews; when it lapses the take is stopped and says why.
+#[test]
+fn record_stock_take_ends_when_its_lease_lapses() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert_eq!(started["lease_s"], 30, "{started}");
+    assert!(started["lease_token"].as_str().is_some_and(|t| !t.is_empty()), "{started}");
+    let status = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!(status["lease_s"], 30, "{status}");
+    rig.at(29, from);
+    assert!(rig.rec.is_stock_take(&id), "still inside its lease");
+    rig.at(31, from);
+    wait_stopped(&rig, &id);
+    assert!(rig.adb.log().contains(&format!("interrupt {}", remote(&id, 0))), "{:?}", rig.adb.log());
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.warnings.iter().any(|w| w.starts_with("lease_lapsed:")), "{:?}", m.warnings);
+}
+
+#[test]
+fn record_stock_status_with_its_token_renews_the_lease_and_without_it_does_not() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (id, token) = (started["id"].as_str().unwrap().to_owned(), started["lease_token"].as_str().unwrap().to_owned());
+    rig.at(20, from);
+    let e = rig.call("record_status", json!({"id": id, "lease_token": "nope"})).unwrap_err();
+    assert!(e.contains("lease_token"), "{e}");
+    // A poller without the token reads and renews nothing.
+    rig.call("record_status", json!({"id": id})).unwrap();
+    rig.at(31, from);
+    wait_stopped(&rig, &id);
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (id, token2) = (started["id"].as_str().unwrap().to_owned(), started["lease_token"].as_str().unwrap().to_owned());
+    assert_ne!(token, token2, "a token per take");
+    rig.at(20, from);
+    rig.call("record_status", json!({"id": id, "lease_token": token2})).unwrap();
+    rig.at(40, from);
+    assert!(rig.rec.is_stock_take(&id), "renewed at 20 s: lives to 50 s");
+    rig.at(51, from);
+    wait_stopped(&rig, &id);
+}
+
+/// Neighbors that don't change: the default lease is the native one's, and 0 is no lease.
+#[test]
+fn record_stock_default_lease_is_the_native_one_and_zero_is_none() {
+    let rig = Rig::new();
+    let (started, _) = rig.start(json!({"backend": "stock"}));
+    assert_eq!(started["lease_s"], 120, "{started}");
+    let (none, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    assert!(none["lease_s"].is_null(), "{none}");
+    let id = none["id"].as_str().unwrap();
+    rig.at(100_000, from);
+    assert!(rig.rec.is_stock_take(id), "no lease, no lapse");
+}
+
+/// A device names its newest take, in `record_mark` and `record_stop` alike (#4189).
+#[test]
+fn record_stock_by_device_marks_and_stops_the_newest_take() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (first, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    std::thread::sleep(Duration::from_millis(5));
+    let (second, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (old, new) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
+    let marked = rig.call("record_mark", json!({"device": "pixel", "label": "now"})).unwrap();
+    let ids: Vec<&str> = marked["marked"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [new.as_str()], "{marked}");
+    assert_eq!(rig.rec.read(&old).unwrap().1.markers, 0);
+    // Both are listed by a status by device.
+    assert_eq!(ids_of(&rig.call("record_status", json!({"device": "pixel"})).unwrap()).len(), 2);
+    rig.at(5, from);
+    let stopped = rig.call("record_stop", json!({"device": "pixel"})).unwrap();
+    assert_eq!(stopped["id"], json!(new), "{stopped}");
+    assert!(rig.rec.is_stock_take(&old) && !rig.rec.is_stock_take(&new), "only the newest stopped");
+}
+
+/// A stock take reads the device's logs as a native take does (#4189).
+#[cfg(unix)]
+#[test]
+fn record_stock_take_has_the_logs_track() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (started, fake) = super::super::tests::fake_sources(&rig.rec);
+    let (take, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let id = take["id"].as_str().unwrap().to_owned();
+    assert_eq!(started.load(Ordering::SeqCst), 1, "logs are on by default");
+    assert_eq!(rig.rec.read(&id).unwrap().1.tracks.logs.len(), 1, "the track is named while it runs");
+    {
+        let guard = fake.lock().unwrap();
+        guard.as_ref().unwrap().write(&format!("{}  10  11 E Crash: boom", super::super::tests::epoch_now()));
+    }
+    rig.at(5, from);
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!((m.tracks.logs.len(), m.tracks.logs[0].source.as_str(), m.tracks.logs[0].count), (1, "logcat", 1), "{:?}", m.tracks);
+    assert!(fake.lock().unwrap().as_ref().unwrap().stopped.load(Ordering::SeqCst), "the stop ended the source");
+    let raw = fs::read_to_string(rig.rec.store.dir("emulator-5554", &id).unwrap().join("logs/logcat.jsonl")).unwrap();
+    assert!(raw.starts_with("{\"t\":") && raw.contains("boom"), "{raw}");
+}
+
+#[cfg(unix)]
+#[test]
+fn record_stock_without_logs_has_no_logs_track() {
+    let rig = Rig::new();
+    let (started, _) = super::super::tests::fake_sources(&rig.rec);
+    let (take, _) = rig.start(json!({"backend": "stock", "logs": false}));
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+    assert!(rig.rec.read(take["id"].as_str().unwrap()).unwrap().1.tracks.logs.is_empty());
+}
+
+/// A lapsed take's stop (its pull, its remux) runs on its own thread: the reaper returns, and
+/// another take still restarts at its file limit meanwhile.
+#[test]
+fn record_stock_lapsed_take_stops_without_holding_up_the_reaper_or_other_takes() {
+    let rig = Arc::new(Rig::new());
+    let (a, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (b, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (a_id, b_id) = (a["id"].as_str().unwrap().to_owned(), b["id"].as_str().unwrap().to_owned());
+    *rig.adb.hold_pull.lock().unwrap() = Some(a_id.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = rig.clone();
+    std::thread::spawn(move || {
+        r.at(31, from);
+        r.at(180, from);
+        tx.send(()).unwrap();
+    });
+    let finished = rx.recv_timeout(Duration::from_secs(10));
+    let restarted = rig.adb.log().contains(&format!("spawn {}", argv(2_500_000, Some((576, 1280)), &remote(&b_id, 1)).join(" ")));
+    // Let the held pull go either way, so no thread outlives the test.
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    assert!(finished.is_ok(), "the reaper waited on the lapsed take's stop");
+    assert!(restarted, "the other take restarted at its limit: {:?}", rig.adb.log());
+    wait_stopped(&rig, &a_id);
+}
+
+/// A `record_stop {id}` that arrives while the lease's stop is still pulling waits for it and
+/// answers its result: the take is neither "in another process" nor "made by the native path".
+#[test]
+fn record_stock_stop_by_id_during_a_lapse_stop_waits_for_it() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    *rig.adb.hold_pull.lock().unwrap() = Some(id.clone());
+    rig.at(31, from);
+    // The lapse stop has taken it out of the map and is held at its pull.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.stock_take(&id).is_some() {
+        assert!(Instant::now() < deadline, "the lapse stop never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(rig.rec.is_stock_take(&id), "a take being stopped still reads as a stock take");
+    let (r, stop_id) = (rig.clone(), id.clone());
+    let caller = std::thread::spawn(move || {
+        let plain = r.call("record_stop", json!({"id": stop_id}));
+        let stock = r.call("record_stop", json!({"id": stop_id, "backend": "stock"}));
+        (plain, stock)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!caller.is_finished(), "the stop waits for the one in flight");
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    let (plain, stock) = caller.join().unwrap();
+    for answer in [plain, stock] {
+        let m: Manifest = serde_json::from_value(answer.unwrap()).unwrap();
+        assert_eq!(m.id, id);
+        assert!(!m.state.is_live(), "{:?}", m.state);
+    }
 }
