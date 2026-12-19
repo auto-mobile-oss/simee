@@ -795,3 +795,57 @@ fn an_optional_section_that_times_out_is_skipped_and_its_track_goes_on() {
     assert_eq!(sec(&rec.steps[0]).wait_ms, 500);
     assert_eq!(rig.urls(), ["a-after"]);
 }
+
+#[test]
+fn a_look_for_step_runs_through_the_ports_search_and_records_one_call() {
+    struct Searching(Rc<RefCell<Vec<(String, Resolve)>>>);
+    impl StepPort for Searching {
+        fn call(&mut self, method: &str, _: Value) -> Result<Value, PortError> {
+            panic!("the executor sent `{method}` itself");
+        }
+        fn search(&mut self, method: &str, resolve: &Resolve) -> Result<Searched, PortError> {
+            self.0.borrow_mut().push((method.to_string(), resolve.clone()));
+            Ok(Searched { result: json!({"found": true, "swipes": 3}), swipes: 3 })
+        }
+    }
+    let s = steps("  - tool: swipeOn\n    direction: ${way}\n    expect:\n      contains: '\"found\":true'\n    lookFor:\n      text: ${row}\n      maxTime: 5000\n");
+    let seen = Rc::default();
+    let mut port = Searching(Rc::clone(&seen));
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let opts = RunOptions { params: [("way", "up"), ("row", "Row 9")].map(|(k, v)| (k.to_string(), v.to_string())).into(), ..RunOptions::default() };
+    let rec = run(&s, &opts, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed, "{:?}", rec.error);
+    // The port got the search with its placeholders filled; the record has the one call.
+    let seen = seen.borrow();
+    let (method, Resolve::Gesture { direction, look_for, max_time_ms, .. }) = &seen[0] else { panic!("a gesture") };
+    assert_eq!((method.as_str(), direction.as_str(), *max_time_ms), ("swipe", "up", Some(5000)));
+    assert_eq!(look_for.as_ref().unwrap()["text"], "Row 9");
+    let calls = &rec.steps[0].calls;
+    assert_eq!((calls.len(), calls[0].method.as_str(), calls[0].args["swipes"].clone()), (1, "swipe", json!(3)));
+    assert_eq!(calls[0].args["lookFor"], json!({"text": "Row 9"}));
+}
+
+#[test]
+fn a_port_that_cannot_search_fails_a_look_for_step_and_a_plain_swipe_still_goes() {
+    let (clock, log) = fixtures();
+    struct Plain(Log);
+    impl StepPort for Plain {
+        fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+            self.0.borrow_mut().push((method.to_string(), args));
+            Ok(Value::Null)
+        }
+    }
+    let s = steps("  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: x\n");
+    let mut port = Plain(log.clone());
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(rec.steps[0].error.as_deref().is_some_and(|e| e.contains("can't run `lookFor`")), "{:?}", rec.steps[0].error);
+    assert!(log.borrow().is_empty());
+    // Without `lookFor`, a swipe is one call, as before.
+    let s = steps("  - tool: swipeOn\n    direction: up\n");
+    let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
+    let rec = run(&s, &RunOptions::default(), &mut ports, &mut clock.clone(), &AtomicBool::new(false));
+    assert_eq!(rec.outcome, Outcome::Passed);
+    assert_eq!(log.borrow().len(), 1);
+}

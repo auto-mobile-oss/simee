@@ -594,3 +594,202 @@ fn tap_point_off_android_is_the_center() {
     frame["platform"] = json!("ios");
     assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 700))));
 }
+
+// ---- `lookFor`: swipe or scroll until the element shows (#4461) -------------------------------
+
+/// A device with a list of `Row n` rows under the screen's top: `swipe` and `scroll` move it, `observe`
+/// shows the rows in view, as an Android or an iOS frame.
+struct Scroller {
+    ios: bool,
+    rows: usize,
+    offset: i64,
+    calls: Vec<(String, Value)>,
+    /// Cancel this run when the Nth swipe or scroll arrives.
+    cancel_at: Option<(String, usize)>,
+}
+
+const LIST: (i64, i64, i64, i64) = (0, 200, 1000, 1200);
+const ROW_H: i64 = 100;
+
+impl Scroller {
+    fn new(ios: bool, rows: usize) -> Scroller {
+        Scroller { ios, rows, offset: 0, calls: vec![], cancel_at: None }
+    }
+
+    fn frame(&self) -> Value {
+        let (x, y, w, h) = LIST;
+        let rows: Vec<Value> = (0..self.rows as i64)
+            .filter_map(|i| {
+                let top = y + i * ROW_H - self.offset;
+                if top + ROW_H <= y || top >= y + h {
+                    return None;
+                }
+                let b = json!({"x": x, "y": top, "width": w, "height": ROW_H});
+                let text = format!("Row {i}");
+                Some(if self.ios {
+                    json!({"key": format!("row{i}"), "id": format!("0.{i}"), "role": "button", "label": text, "bounds": b, "children": []})
+                } else {
+                    json!({"key": format!("row{i}"), "id": format!("0.{i}"), "role": "button", "bounds": b, "children": [],
+                           "native": {"class": "android.widget.TextView", "text": text, "flags": ["clickable", "enabled", "visible_to_user"]}})
+                })
+            })
+            .collect();
+        let list_bounds = json!({"x": x, "y": y, "width": w, "height": h});
+        let list = if self.ios {
+            json!({"key": "list", "id": "0", "role": "list", "bounds": list_bounds, "children": rows})
+        } else {
+            json!({"key": "list", "id": "0", "role": "list", "bounds": list_bounds, "children": rows,
+                   "native": {"class": "androidx.recyclerview.widget.RecyclerView", "flags": ["scrollable", "enabled", "visible_to_user"]}})
+        };
+        json!({"wire": 1, "frame": "observe", "platform": if self.ios { "ios" } else { "android" }, "epoch": "e", "seq": 1,
+               "device_uptime_ms": 1, "source": "uiautomation", "read_ms": 1,
+               "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}],
+               "windows": [{"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0,
+                            "active": true, "focused": true, "pip": false, "hash": "h",
+                            "root": {"key": "r", "id": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "children": [list]}}]})
+    }
+
+    fn max_offset(&self) -> i64 {
+        (self.rows as i64 * ROW_H - LIST.3).max(0)
+    }
+}
+
+impl Dispatch for Scroller {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        self.calls.push((method.to_owned(), args.clone()));
+        let n = |k: &str| args[k].as_i64().unwrap_or(0);
+        match method {
+            "observe" => Ok(self.frame()),
+            "swipe" | "scroll" => {
+                // `swipe` moves the finger from (x1, y1) to (x2, y2); `scroll` moves the content by dy.
+                let content = if method == "swipe" { n("y1") - n("y2") } else { n("dy") };
+                self.offset = (self.offset + content).clamp(0, self.max_offset());
+                let sent = self.calls.iter().filter(|(m, _)| m == "swipe" || m == "scroll").count();
+                if let Some((run, at)) = &self.cancel_at
+                    && sent == *at
+                {
+                    cancel(&None, &json!({"run": run})).expect("cancel while running");
+                }
+                Ok(json!({"ok": true}))
+            }
+            "tap" | "button" => Ok(json!({"ok": true})),
+            other => Err(format!("fake: no method {other}")),
+        }
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        Some(if self.ios { PlanPlatform::Ios } else { PlanPlatform::Android })
+    }
+}
+
+fn scrolled(f: &mut Scroller, run: &str, yaml: &str) -> Value {
+    let d = dir(run);
+    let mut clock = Ticks::default();
+    execute_on(f, d.path(), None, "A1", &json!({"device": "A1"}), None, request(run, yaml), &mut clock).expect("run")
+}
+
+fn sent(f: &Scroller) -> Vec<&(String, Value)> {
+    f.calls.iter().filter(|(m, _)| m == "swipe" || m == "scroll").collect()
+}
+
+const LOOK_UP: &str = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 25\n  - tool: tapOn\n    text: Row 25\n";
+
+#[test]
+fn plan_run_look_for_swipes_until_the_row_shows_and_the_next_step_taps_it_on_both_platforms() {
+    for ios in [false, true] {
+        let mut f = Scroller::new(ios, 40);
+        let rec = scrolled(&mut f, if ios { "look_ios" } else { "look_android" }, LOOK_UP);
+        assert_eq!(rec["status"], "passed", "ios={ios}: {rec}");
+        // The list is 1200 px high; a swipe covers 75% of it: 900 px. Row 25 (2500 px down) shows at
+        // offset 1400: two swipes.
+        let swipes = sent(&f);
+        assert_eq!(swipes.len(), 2, "ios={ios}: {swipes:?}");
+        assert!(swipes.iter().all(|(m, a)| m == "swipe" && a["duration_ms"] == 600 && a["x1"] == a["x2"]), "{swipes:?}");
+        assert_eq!((swipes[0].1["y1"].as_i64(), swipes[0].1["y2"].as_i64()), (Some(1250), Some(350)), "from the list's center, 900 px up");
+        // One call on the record, with the swipes it took; the step after it taps the row where it is now.
+        let calls = rec["steps"][0]["calls"].as_array().expect("calls");
+        assert_eq!((calls.len(), calls[0]["method"].as_str(), calls[0]["args"]["swipes"].as_u64()), (1, Some("swipe"), Some(2)));
+        assert_eq!(calls[0]["args"]["lookFor"], json!({"text": "Row 25"}));
+        let tap = f.calls.iter().find(|(m, _)| m == "tap").expect("tap").1.clone();
+        assert_eq!(tap["y"].as_i64(), Some(200 + 2500 - 1800 + 50), "ios={ios}: the row at offset 1800");
+    }
+}
+
+#[test]
+fn plan_run_look_for_on_a_scroll_step_scrolls_the_content_down() {
+    let mut f = Scroller::new(false, 40);
+    let yaml = "name: s\nsteps:\n  - tool: scroll\n    direction: down\n    lookFor:\n      text: Row 25\n";
+    let rec = scrolled(&mut f, "look_scroll", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let swipes = sent(&f);
+    assert!(swipes.iter().all(|(m, a)| m == "scroll" && a["dy"] == 900 && a["dx"] == 0 && a["x"] == 500 && a["y"] == 800), "{swipes:?}");
+    assert_eq!(f.offset, 1800);
+}
+
+#[test]
+fn plan_run_look_for_that_reaches_both_ends_fails_the_step_and_says_so() {
+    let mut f = Scroller::new(true, 20);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Nowhere\n";
+    let rec = scrolled(&mut f, "look_miss", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let e = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(e.contains("both directions (up and down;") && e.contains("Nowhere") && e.contains("not found"), "{e}");
+    assert!(f.offset <= 800, "the way back ran too: {}", f.offset);
+}
+
+#[test]
+fn plan_run_look_for_obeys_its_limits_and_placeholders() {
+    // maxSwipes inside lookFor caps the swipes.
+    let mut f = Scroller::new(false, 400);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n      maxSwipes: 2\n";
+    let rec = scrolled(&mut f, "look_cap", yaml);
+    assert_eq!(rec["status"], "failed");
+    assert_eq!(sent(&f).len(), 2);
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("maxSwipes=2")), "{rec}");
+    // maxTime is read off the run's clock: this one pays 300 ms of sleeps per swipe.
+    let mut f = Scroller::new(false, 400);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n      maxTime: 1000\n";
+    let rec = scrolled(&mut f, "look_time", yaml);
+    assert_eq!(rec["status"], "failed");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("maxTime=1000ms")), "{rec}");
+    assert!((1..=4).contains(&sent(&f).len()), "{}", sent(&f).len());
+    // A `${param}` names the row.
+    let mut f = Scroller::new(false, 40);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: ${row}\n";
+    let req = parse_request(&json!({"plan": yaml, "run": "look_param", "params": {"row": "Row 12"}})).expect("request");
+    let d = dir("look-param");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert!(f.offset > 0);
+}
+
+#[test]
+fn plan_run_look_for_stops_at_a_cancel_and_ends_the_run_canceled() {
+    let mut f = Scroller::new(false, 400);
+    f.cancel_at = Some(("look_cancel".into(), 3));
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n  - tool: pressButton\n    button: home\n";
+    let rec = scrolled(&mut f, "look_cancel", yaml);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert_eq!(sent(&f).len(), 3, "no swipe after the cancel");
+    assert!(!f.calls.iter().any(|(m, _)| m == "button"));
+    assert!(rec.get("error").is_none_or(Value::is_null), "{rec}");
+}
+
+#[test]
+fn plan_run_look_for_uses_its_own_container_and_exact_still_scrolls() {
+    // A `container` the plan names is the node the swipes go across; here a list the size of the
+    // screen's lower half. `exact` brings back the old comparison, and the row must still scroll in.
+    let mut f = Scroller::new(false, 40);
+    let yaml = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    container:\n      elementId: nothing\n    lookFor:\n      text: Row 25\n";
+    let rec = scrolled(&mut f, "look_container", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(sent(&f).is_empty(), "a container that isn't there fails before any swipe");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("nothing")), "{rec}");
+
+    let d = dir("look-exact");
+    let mut f = Scroller::new(false, 40);
+    let req = parse_request(&json!({"plan": LOOK_UP, "run": "look_exact", "exact": true})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(sent(&f).len(), 2, "the old lookup sees Row 25 off screen from the start, but not within reach");
+}

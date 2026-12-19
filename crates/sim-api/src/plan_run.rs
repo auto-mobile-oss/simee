@@ -25,8 +25,12 @@
 //!   every selector: the first node whose own text or id equals it, case-sensitively, with no
 //!   ranking and no promotion.
 //!
+//! - A swipe or scroll with `lookFor` (#4461) is `sim_core::selector::scroll_search`: swipes across
+//!   the scroll container until the element shows, the same way on both platforms. The search reads
+//!   this run's clock for `maxTime` and its cancel flag between swipes, as a `waitFor` does.
+//!
 //! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
-//! one device the call names), and `lookFor` in a swipe or scroll is refused.
+//! one device the call names).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -39,8 +43,9 @@ use sim_core::a11y::wire::ObserveFrame;
 use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::selector as lookup;
+use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
 use sim_core::selector::{Intent, Query};
-use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, StepPort, StepStatus, run};
+use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
 use crate::methods::Session;
@@ -722,10 +727,7 @@ impl StepPort for Port<'_> {
                     .insert("bounds".into(), json!({"x": b.x, "y": b.y, "width": b.width, "height": b.height}));
                 Ok(())
             }
-            Resolve::Gesture { direction, container, look_for, .. } => {
-                if look_for.is_some() {
-                    return Err(PortError::Failed("`lookFor` is not run yet: a swipe or scroll goes once".into()));
-                }
+            Resolve::Gesture { direction, container, .. } => {
                 let container = container.as_ref().map(|sel| self.query(sel).map(|q| (sel, q))).transpose()?;
                 let frame = self.observe()?;
                 let rect = match container {
@@ -738,6 +740,88 @@ impl StepPort for Port<'_> {
                 fill_gesture(args, direction, rect)
             }
         }
+    }
+
+    /// A swipe or scroll with `lookFor` (#4461): swipes through `sim_core`'s scroll search until
+    /// the element shows, on either platform, with this run's clock and cancel.
+    fn search(&mut self, method: &str, resolve: &Resolve) -> Result<Searched, PortError> {
+        let Resolve::Gesture { direction, container, look_for: Some(look_for), max_swipes, max_time_ms, max_unchanged } = resolve else {
+            return Err(PortError::Failed("a search needs a gesture with `lookFor`".into()));
+        };
+        let way = Direction::parse(direction)
+            .ok_or_else(|| PortError::Failed(format!("`direction` is up, down, left or right, not `{direction}`")))?;
+        let target = self.query(look_for)?;
+        let container = container.as_ref().map(|sel| self.query(sel)).transpose()?;
+        let default = Limits::default();
+        let limits = Limits {
+            max_swipes: *max_swipes,
+            max_time_ms: max_time_ms.unwrap_or(default.max_time_ms),
+            max_unchanged: max_unchanged.unwrap_or(default.max_unchanged),
+        };
+        let req = scroll_search::Request { target, direction: way, container, limits };
+        let mut probe = Probe { port: self, method, canceled: false };
+        let done = scroll_search::search(&mut probe, &req);
+        let what = format!("element {}", Value::Object(look_for.clone()));
+        match done {
+            Err(f) => {
+                let moved = if f.swipes > 0 { format!(" ({} swipes were sent: the screen has scrolled)", f.swipes) } else { String::new() };
+                Err(PortError::Failed(format!("lookFor {}: {}{moved}", Value::Object(look_for.clone()), f.message)))
+            }
+            Ok(report) => match &report.ended {
+                Ended::Found(_) => Ok(Searched { result: report.to_json(), swipes: report.swipes }),
+                Ended::Canceled => {
+                    self.stopped_wait = true;
+                    Err(PortError::Interrupted(format!(
+                        "canceled while looking for {what} after {} swipes: the screen has scrolled, observe before retrying",
+                        report.swipes
+                    )))
+                }
+                Ended::Missed(_) => Err(PortError::Failed(report.miss_message(&req, &what).unwrap_or_else(|| no_match(look_for)))),
+            },
+        }
+    }
+}
+
+/// How long a search swipe's stroke takes: slow, so the list doesn't fling past the element
+/// (AutoMobile's `lookFor` limits its speed the same way). A `scroll` has no fling to slow.
+const SEARCH_SWIPE_MS: u64 = 600;
+
+/// The scroll search's view of the device: this run's observe, swipes, clock and cancel.
+struct Probe<'a, 'p> {
+    port: &'a mut Port<'p>,
+    method: &'a str,
+    /// The run's cancel was seen during the search.
+    canceled: bool,
+}
+
+impl Surface for Probe<'_, '_> {
+    fn observe(&mut self) -> Result<ObserveFrame, String> {
+        let message = |e: PortError| match e {
+            PortError::Failed(m) | PortError::Interrupted(m) => m,
+        };
+        let frame = self.port.observe().map_err(message)?;
+        frame_of(&frame).map_err(message)
+    }
+
+    fn swipe(&mut self, mv: &Move) -> Result<(), String> {
+        let mut args = json!({"gesture": {"x": mv.x, "y": mv.y, "dx": mv.dx, "dy": mv.dy}});
+        if self.method == "swipe" {
+            args["duration_ms"] = json!(SEARCH_SWIPE_MS);
+        }
+        self.port.send(self.method, args).map(|_| ())
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        self.port.clock.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.port.clock.sleep_ms(ms);
+    }
+
+    fn canceled(&mut self) -> bool {
+        self.canceled = self.canceled || self.port.watch.poll();
+        self.canceled
     }
 }
 
