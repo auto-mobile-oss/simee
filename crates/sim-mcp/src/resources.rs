@@ -476,7 +476,12 @@ fn screenshot_png(backend: &dyn Backend, uri: &str, device: &str) -> Result<Stri
 fn log_tail(backend: &dyn Backend, uri: &str, device: &str) -> Result<String, RpcError> {
     let params = json!({"device": device, "last": LOG_WINDOW, "stream": true});
     let logs = passive_call(backend, "logs", params).map_err(|e| failed(uri, e))?;
-    let text = match &logs {
+    // Android's answer is an object holding the `lines`; iOS and older answers are the list itself.
+    let logs = match &logs {
+        Value::Object(o) if matches!(o.get("lines"), Some(Value::Array(_) | Value::String(_))) => &o["lines"],
+        other => other,
+    };
+    let text = match logs {
         Value::String(s) => s.clone(),
         Value::Array(lines) if lines.iter().all(Value::is_string) => lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"),
         other => return Ok(serde_json::to_string_pretty(other).unwrap_or_default()),
@@ -1052,6 +1057,11 @@ mod tests {
             read(&fake, &Toolsets::all(), "simee://devices/phone/logs").expect("logs").remove(0)["text"].as_str().expect("text").to_owned();
         let got: Vec<&str> = text.lines().collect();
         assert_eq!((got.len(), got[0], got[got.len() - 1]), (LOG_TAIL_LINES, "line 50", "line 249"));
+        // Android's object answer reads the same, from its `lines`.
+        fake.answer("logs", Ok(json!({"lines": lines, "buffers": ["main"], "cleared": false, "backend_used": "native"})));
+        let object =
+            read(&fake, &Toolsets::all(), "simee://devices/phone/logs").expect("logs").remove(0)["text"].as_str().expect("text").to_owned();
+        assert_eq!(object, text);
         // A text answer is cut the same way, and a short one is whole.
         fake.answer("logs", Ok(json!("a\nb\nc")));
         assert_eq!(read(&fake, &Toolsets::all(), "simee://devices/phone/logs").expect("logs").remove(0)["text"], "a\nb\nc");

@@ -687,7 +687,7 @@ fn logs_stream_reads_the_guests_logcat() {
     let mut read = || {
         let params = serde_json::json!({"device": avd, "stream": true, "last": "1d", "lines": 50});
         let lines = sim_api::call_method(&mut session, "logs", &params).expect("logs");
-        lines.as_array().expect("a list of lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect::<Vec<_>>()
+        lines["lines"].as_array().expect("a list of lines").iter().map(|l| l.as_str().expect("a line").to_owned()).collect::<Vec<_>>()
     };
     let first = read();
     assert!(!first.is_empty() && first.len() <= 50, "{first:?}");

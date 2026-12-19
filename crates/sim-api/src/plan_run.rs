@@ -634,7 +634,7 @@ impl StepPort for Port<'_> {
         match resolve {
             Resolve::Element { selector } => {
                 let frame = self.observe()?;
-                let (x, y) = find(&frame, selector).ok_or_else(|| not_found(selector))?;
+                let (x, y) = tap_point(&frame, selector).map_err(PortError::Failed)?.ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
                 args.insert("y".into(), json!(y));
                 Ok(())
@@ -770,6 +770,30 @@ fn first_match(frame: &Value, selector: &Map<String, Value>) -> Option<Rect> {
 
 fn find(frame: &Value, selector: &Map<String, Value>) -> Option<(i64, i64)> {
     first_match(frame, selector).map(|(x, y, w, h)| (x + w / 2, y + h / 2))
+}
+
+/// Where a `tap` on the element `selector` names presses (`None`: no element matches). On Android
+/// that is the visible part of the node, off the keyboard and any window over it
+/// (`sim_a11y::android_press`, #4460); a node nothing of which shows is an `Err` naming what covers
+/// it. iOS and a frame this can't read keep the center of the box.
+fn tap_point(frame: &Value, selector: &Map<String, Value>) -> Result<Option<(i64, i64)>, String> {
+    if selector.is_empty() {
+        return Ok(None);
+    }
+    let android = frame.get("platform").and_then(Value::as_str) == Some("android");
+    let hit = frame.get("windows").and_then(Value::as_array).into_iter().flatten().find_map(|w| {
+        let mut all = Vec::new();
+        walk(w.get("root").filter(|r| !r.is_null())?, &mut all);
+        let n = all.into_iter().filter(|n| selector.iter().all(|(k, v)| key_matches(n, k, v))).find(|n| node_rect(n).is_some())?;
+        Some((w.get("id").and_then(Value::as_i64)?, n))
+    });
+    let Some((window, n)) = hit else { return Ok(None) };
+    if android && let (Ok(typed), Some(key)) = (sim_a11y::wire::ObserveFrame::from_value(frame), n.get("key").and_then(Value::as_str)) {
+        return sim_a11y::android_press::press_point(&typed, window, key)
+            .map(|(x, y)| Some((i64::from(x), i64::from(y))))
+            .map_err(|b| b.reason());
+    }
+    Ok(node_rect(n).map(|(x, y, w, h)| (x + w / 2, y + h / 2)))
 }
 
 fn bounds_of(frame: &Value, selector: &Map<String, Value>) -> Option<Rect> {

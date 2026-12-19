@@ -76,3 +76,14 @@ fn a_watcher_says_when_its_shapes_end() {
     assert!(w.shapes(2_000).is_empty());
     assert_eq!(w.expires_in_ms(2_000), None, "ended");
 }
+
+#[test]
+fn the_ttl_a_highlight_was_set_with_is_kept_beside_its_shapes() {
+    let (_dir, st) = temp("keptttl");
+    assert_eq!(st.ttl_ms("A1"), None, "no file");
+    st.write("A1", &Active { shapes: vec![rect()], expires_at_ms: 10_000 }).expect("write");
+    assert_eq!(st.ttl_ms("A1"), None, "a plain write keeps none");
+    st.write_with_ttl("A1", &Active { shapes: vec![rect()], expires_at_ms: 10_000 }, Some(60_000)).expect("write");
+    assert_eq!(st.ttl_ms("A1"), Some(60_000));
+    assert_eq!(st.read("A1", 0).expect("read").shapes.len(), 1, "the shapes read as before");
+}

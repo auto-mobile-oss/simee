@@ -416,3 +416,55 @@ fn plan_run_wait_for_bounds_the_server_start_by_its_timeout_and_a_cancel() {
         .expect("run");
     assert_eq!(rec["status"], "canceled", "a cancel during the start is a cancel, not a failure: {rec}");
 }
+
+/// Gboard over Settings, recorded on an API 36 emulator (720x1280).
+const GBOARD: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
+
+/// The recorded frame with the app's content node named `field` and put at `bounds`.
+fn gboard_frame(bounds: Value) -> Value {
+    fn go(n: &mut Value, bounds: &Value) {
+        if n["key"] == "ffffffff00000060" {
+            n["identifier"] = json!("field");
+            n["bounds"] = bounds.clone();
+        }
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            go(c, bounds);
+        }
+    }
+    let mut frame: Value = serde_json::from_str(GBOARD.lines().nth(2).expect("frame")).expect("json");
+    // Only the app's window (22): the keyboard's own tree has a node with the same key.
+    for w in frame["windows"].as_array_mut().expect("windows").iter_mut().filter(|w| w["id"] == 22) {
+        go(&mut w["root"], &bounds);
+    }
+    frame
+}
+
+fn field() -> Map<String, Value> {
+    json!({"testTag": "field"}).as_object().cloned().expect("object")
+}
+
+#[test]
+fn tap_point_on_android_stays_off_the_keyboard() {
+    // 600..800 on a keyboard from 674: the center (700) is a key, so the tap is the part above it.
+    let frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
+    assert_eq!(find(&frame, &field()), Some((360, 700)), "the old center");
+    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 637))));
+    // A node clear of it keeps its center.
+    let clear = gboard_frame(json!({"x": 0, "y": 100, "width": 720, "height": 200}));
+    assert_eq!(tap_point(&clear, &field()), Ok(Some((360, 200))));
+    assert_eq!(tap_point(&clear, &json!({"testTag": "nothing"}).as_object().cloned().expect("object")), Ok(None));
+}
+
+#[test]
+fn tap_point_on_a_node_the_keyboard_covers_names_it() {
+    let frame = gboard_frame(json!({"x": 0, "y": 700, "width": 720, "height": 100}));
+    let why = tap_point(&frame, &field()).expect_err("covered");
+    assert!(why.contains("keyboard window 15"), "{why}");
+}
+
+#[test]
+fn tap_point_off_android_is_the_center() {
+    let mut frame = gboard_frame(json!({"x": 0, "y": 600, "width": 720, "height": 200}));
+    frame["platform"] = json!("ios");
+    assert_eq!(tap_point(&frame, &field()), Ok(Some((360, 700))));
+}

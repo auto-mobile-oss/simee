@@ -1358,7 +1358,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                     (model, Some(why))
                 }
             };
-            let mut v = area.to_json();
+            let mut v = area.to_json_dp();
             v["platform"] = json!("android");
             if let Some(why) = note {
                 v["note"] = json!(format!("simee's screen model: {why}"));
@@ -4641,6 +4641,23 @@ mod tests {
         guard
     }
 
+    /// The `lines` of an unrouted `logs` answer, which is the routed shape too.
+    fn lines_of(answer: Result<Value, String>) -> Result<Value, String> {
+        answer.map(|a| a["lines"].clone())
+    }
+
+    #[test]
+    fn logs_without_a_backend_answer_the_routed_shape() {
+        let (mut s, root, _adb, _emulator) = session("logsshape");
+        let (dir, _) = phone_logs(&mut s);
+        std::fs::write(dir.join("logcat.txt"), "l1\nl2\n").expect("logcat");
+        let out = run(&mut s, "logs", json!({"lines": 5})).expect("logs");
+        assert_eq!(out["lines"], json!(["l1", "l2"]), "{out}");
+        assert_eq!((&out["cleared"], &out["backend_used"]), (&json!(false), &json!("native")));
+        assert_eq!(out["buffers"], json!(["main", "system", "crash"]));
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn logs_without_a_stream_read_what_emu_wrote_and_ask_adb_for_nothing() {
         let (mut s, root, adb, _emulator) = session("logsfile");
@@ -4648,11 +4665,11 @@ mod tests {
         std::fs::write(dir.join("console.log"), "Kernel panic - not syncing\n").expect("console");
         std::fs::write(dir.join("logcat.txt"), (1..=9).map(|i| format!("l{i}\n")).collect::<String>()).expect("logcat");
         assert_eq!(
-            run(&mut s, "logs", json!({"lines": 8})),
+            lines_of(run(&mut s, "logs", json!({"lines": 8}))),
             Ok(json!(["Kernel panic - not syncing", "l3", "l4", "l5", "l6", "l7", "l8", "l9"]))
         );
         // `last` is read (and checked) but a file has no times to cut at.
-        assert_eq!(run(&mut s, "logs", json!({"lines": 2, "last": "1s"})), Ok(json!(["l8", "l9"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"lines": 2, "last": "1s"}))), Ok(json!(["l8", "l9"])));
         assert!(run(&mut s, "logs", json!({"last": "soon"})).is_err());
         assert!(run(&mut s, "logs", json!({"predicate": "x"})).expect_err("predicate").contains("iOS"));
         assert!(adb.calls().is_empty(), "{:?}", adb.calls());
@@ -4667,7 +4684,7 @@ mod tests {
         std::fs::write(dir.join("console.log"), "init: FATAL\n").expect("console");
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: from the file\n").expect("logcat");
         adb.logcat(&serial, &["11-29 10:00:00.000 1 1 I live: one", "11-29 10:00:01.000 1 1 W live: two"]);
-        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs");
+        let stream = |s: &mut Session| run(s, "logs", json!({"stream": true, "last": "1d", "lines": 20})).expect("logs")["lines"].clone();
         // The stream fills on its own thread, and its first call waits only for adb's first line:
         // on a loaded host a call can answer before the rest of the backlog (#762). Poll until
         // `word` has arrived, then return that answer.
@@ -4692,7 +4709,7 @@ mod tests {
         let started = adb.calls().iter().filter(|c| c.starts_with("logcat ")).count();
         assert_eq!(started, 1, "later calls answer from the one stream: {:?}", adb.calls());
         // `lines` caps what is answered, the console's share included.
-        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two");
+        let two = run(&mut s, "logs", json!({"stream": true, "last": "1d", "lines": 2})).expect("two")["lines"].clone();
         assert_eq!(two.as_array().map(Vec::len), Some(2), "{two}");
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
@@ -4742,7 +4759,7 @@ mod tests {
         // An adb that fails at once, as for a device it doesn't list (the host's own adb, when it
         // has one, isn't reached: the SDK's comes first).
         sim_android::testing::write_script(&root.join("sdk/platform-tools/adb"), "echo 'error: device offline' >&2\nexit 1\n");
-        assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"stream": true}))), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
     }
@@ -4760,7 +4777,7 @@ mod tests {
         std::fs::write(dir.join("logcat.txt"), "11-29 09:00:00.000 1 1 I file: kept\n11-29 09:00:01.000 1 1 W other: not\n")
             .expect("logcat");
         std::fs::remove_file(root.join("sdk/platform-tools/adb")).expect("no adb");
-        assert_eq!(run(&mut s, "logs", json!({"tag": "file"})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({"tag": "file"}))), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])));
         let e = run(&mut s, "logs", json!({"min_level": "debug"})).expect_err("below info");
         assert!(e.starts_with("adb can't reach phone (adb not found"), "{e}");
         assert!(e.contains("info and up only"), "{e}");
@@ -4780,7 +4797,11 @@ mod tests {
         // Every read, not only the one that started the stream: a window that polls would
         // otherwise be handed an empty log by its second read.
         for call in 1..=3 {
-            assert_eq!(run(&mut s, "logs", json!({"stream": true})), Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])), "call {call}");
+            assert_eq!(
+                lines_of(run(&mut s, "logs", json!({"stream": true}))),
+                Ok(json!(["11-29 09:00:00.000 1 1 I file: kept"])),
+                "call {call}"
+            );
         }
         crate::android_logs::end_all();
         std::fs::remove_dir_all(root).ok();
