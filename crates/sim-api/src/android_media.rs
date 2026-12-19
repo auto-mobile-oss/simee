@@ -77,6 +77,18 @@ fn host_file(path: &Path, platform: Platform, api: Option<u32>) -> Result<HostFi
     Ok(HostFile { path: path.to_owned(), media })
 }
 
+/// iOS `add_media` refuses `album`: `simctl addmedia` adds to the Photos library and can neither
+/// pick an album nor create one, so a named album would silently not exist (#4208).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn refuse_ios_album(p: &Value) -> Result<(), String> {
+    match str_param(p, "album") {
+        Some(name) => Err(format!(
+            "no album `{name}` on iOS: `simctl addmedia` adds to the Photos library and can't pick or create an album (`album` is Android's)"
+        )),
+        None => Ok(()),
+    }
+}
+
 /// The album `p.album` names, or the default.
 pub(crate) fn album(p: &Value) -> Result<String, String> {
     media::album(str_param(p, "album"))
@@ -247,6 +259,13 @@ pub(crate) fn describe(f: &HostFile) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ios_refuses_a_named_album() {
+        let e = refuse_ios_album(&json!({"album": "Nope"})).expect_err("album");
+        assert!(e.contains("no album `Nope`"), "{e}");
+        assert_eq!(refuse_ios_album(&json!({"paths": ["/a.png"], "album": null})), Ok(()));
+    }
+
     use super::*;
     use std::cell::RefCell;
     use std::collections::BTreeMap;

@@ -3093,7 +3093,12 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => gesture_on(input, udid, method, p),
         "touch" => {
             let (at, phase) = touch_sample(p)?;
-            play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?)
+            crate::params::touch_check(udid, phase)?;
+            let sent = play_on(input, udid, p, &[Sample { point: at, phase, delay: Duration::ZERO }], opt_edge(p)?);
+            if sent.is_ok() {
+                crate::params::touch_sent(udid, phase);
+            }
+            sent
         }
         "stylus" => {
             let samples = pencil_samples(p)?;
@@ -3171,7 +3176,7 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // Extends the selection in the focused field with key chords (#2435).
         "select" => {
             let extent = sim_core::textedit::Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
-            let count = opt_u64(p, "count").unwrap_or(1).min(u64::from(sim_core::textedit::MAX_SELECT_COUNT)) as u32;
+            let count = sim_core::textedit::select_count(opt_u64(p, "count"))?;
             let keys = sim_core::textedit::ios_select_events(extent, count);
             refuse_stock_keys("select", p)?;
             crate::backend::run(
@@ -3532,7 +3537,21 @@ fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, St
 
 /// `add_media` (#163): photos and videos from host files into the device's Photos library through
 /// `simctl addmedia` (in the device's own set), every file checked on the host first.
+/// A setter's answer on iOS: the parameters of `keys` it was given, as applied, and the path
+/// that ran, so the answer is not a bare `null` (#4208).
+fn applied_answer(p: &Value, keys: &[&str]) -> Value {
+    let mut out = serde_json::Map::new();
+    for key in keys {
+        if let Some(v) = p.get(*key).filter(|v| !v.is_null()) {
+            out.insert((*key).to_owned(), v.clone());
+        }
+    }
+    out.insert("backend_used".to_owned(), json!("native"));
+    Value::Object(out)
+}
+
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
+    crate::android_media::refuse_ios_album(p)?;
     let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: `simctl addmedia` adds to a booted device's Photos library".into());
@@ -5977,6 +5996,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         ),
         m if INPUT_METHODS.contains(&m) => input(s, m, p),
         "rotate" => {
+            crate::params::refuse_android_rotate_params(p)?;
             let device = s.device(p)?;
             if duo::folds(&device.info().device_type_id) {
                 duo_rotate(s, p, &device)
@@ -6130,9 +6150,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             })
         }
         "terminate" => ok(s.device(p)?.terminate(need_str(p, "bundle_id")?)),
-        "apps" => serde_json::to_value(s.device(p)?.installed_apps().map_err(err)?).map_err(err),
+        // The user's apps; `all` adds the runtime's system apps (#4207).
+        "apps" => {
+            let d = s.device(p)?;
+            let mut apps = d.installed_apps().map_err(err)?;
+            if !opt_bool(p, "all")?.unwrap_or(false) {
+                apps = crate::device_reset::user_apps_only(apps, &crate::device_reset::ios_user_apps(Path::new(&d.data_path())));
+            }
+            serde_json::to_value(apps).map_err(err)
+        }
         "appearance" => {
-            let mode = match need_str(p, "mode")? {
+            // No mode: a read of the mode in force (#4207).
+            let Some(mode) = str_param(p, "mode") else {
+                return Ok(json!({"mode": appearance_now(s, p)?, "backend_used": "native"}));
+            };
+            let mode = match mode {
                 "light" => Appearance::Light,
                 "dark" => Appearance::Dark,
                 other => return Err(format!("unknown mode `{other}` (light or dark)")),
@@ -6193,13 +6225,28 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 operator: str_param(p, "operator").map(str::to_owned),
                 battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, battery_level)),
             };
-            ok(s.device(p)?.override_status_bar(&overrides))
+            s.device(p)?.override_status_bar(&overrides).map_err(err)?;
+            Ok(applied_answer(
+                p,
+                &[
+                    "time",
+                    "data_network",
+                    "wifi_mode",
+                    "wifi_bars",
+                    "cellular_mode",
+                    "cellular_bars",
+                    "operator",
+                    "battery_state",
+                    "battery_level",
+                ],
+            ))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
             let size = p.get("size").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `size`")?;
-            let category = debug::content_size(&size).ok_or_else(|| format!("unknown size `{size}`"))?;
-            ok(s.device(p)?.set_content_size(category))
+            let category = debug::content_size(&size).ok_or_else(|| debug::unknown_content_size(&size))?;
+            s.device(p)?.set_content_size(category).map_err(err)?;
+            Ok(json!({"size": debug::CONTENT_SIZES[category as usize], "backend_used": "native"}))
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
@@ -6231,14 +6278,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 },
             ),
         ),
-        "increase_contrast" => ok(s.device(p)?.set_increase_contrast(need_bool(p, "on")?)),
+        "increase_contrast" => {
+            let on = need_bool(p, "on")?;
+            s.device(p)?.set_increase_contrast(on).map_err(err)?;
+            Ok(json!({"on": on, "backend_used": "native"}))
+        }
         // The display accommodations by one set of names on both platforms (#674).
         "accessibility" => accessibility(s.set()?.as_deref(), &s.device(p)?, Some(sim_core::accessibility::Request::parse(p)?)),
         "accessibility_reset" => accessibility(s.set()?.as_deref(), &s.device(p)?, None),
         "dynamic_island" => ok(s.device(p)?.set_dynamic_island_suppressed(need_bool(p, "suppressed")?)),
-        "backlight" => ok(s.device(p)?.set_backlight(need_bool(p, "on")?)),
+        "backlight" => {
+            let on = need_bool(p, "on")?;
+            s.device(p)?.set_backlight(on).map_err(err)?;
+            Ok(json!({"on": on, "backend_used": "native"}))
+        }
         "keyboard_language" => ok(s.device(p)?.set_keyboard_language(need_str(p, "language")?)),
-        "hardware_keyboard" => ok(s.device(p)?.set_hardware_keyboard(need_bool(p, "on")?)),
+        "hardware_keyboard" => {
+            let on = need_bool(p, "on")?;
+            s.device(p)?.set_hardware_keyboard(on).map_err(err)?;
+            Ok(json!({"on": on, "backend_used": "native"}))
+        }
         // The hardware keyboard's layout, the host's by default (#1244).
         "keyboard_layout" => keyboard_layout(s.set()?.as_deref(), &s.device(p)?, p),
         "ca_debug" => {
@@ -6268,28 +6327,34 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // The warning is the device's: an app can't be singled out, so say so (#4191).
             Ok(match str_param(p, "bundle_id") {
                 Some(bundle) => {
-                    json!({"scope": "device", "note": format!("iOS posts the memory warning to the whole device; `bundle_id` {bundle} did not narrow it")})
+                    json!({"scope": "device", "backend_used": "native", "note": format!("iOS posts the memory warning to the whole device; `bundle_id` {bundle} did not narrow it")})
                 }
-                None => Value::Null,
+                None => json!({"scope": "device", "backend_used": "native"}),
             })
         }
         "notify" => {
             let d = s.device(p)?;
             let name = sim_core::input_check::notification_name(need_str(p, "name")?)?;
-            if let Some(state) = sim_core::input_check::notification_state(p)? {
+            let state = sim_core::input_check::notification_state(p)?;
+            if let Some(state) = state {
                 d.set_notification_state(name, state).map_err(err)?;
             }
-            ok(d.post_notification(name))
+            d.post_notification(name).map_err(err)?;
+            Ok(json!({"name": name, "state": state, "backend_used": "native"}))
         }
         "biometric" => {
             let d = s.device(p)?;
             let face = p.get("face").and_then(Value::as_bool).unwrap_or(true);
             match need_str(p, "action")? {
-                "match" => ok(d.post_notification(debug::biometric_notification(face, true))),
-                "nomatch" => ok(d.post_notification(debug::biometric_notification(face, false))),
+                action @ ("match" | "nomatch") => {
+                    debug::biometric_match_check(d.notification_state(debug::BIOMETRIC_ENROLLMENT).ok(), face)?;
+                    d.post_notification(debug::biometric_notification(face, action == "match")).map_err(err)?;
+                    Ok(json!({"action": action, "face": face}))
+                }
                 action @ ("enroll" | "unenroll") => {
                     d.set_notification_state(debug::BIOMETRIC_ENROLLMENT, u64::from(action == "enroll")).map_err(err)?;
-                    ok(d.post_notification(debug::BIOMETRIC_ENROLLMENT))
+                    d.post_notification(debug::BIOMETRIC_ENROLLMENT).map_err(err)?;
+                    Ok(json!({"action": action, "enrolled": action == "enroll"}))
                 }
                 other => Err(format!("unknown action `{other}`")),
             }

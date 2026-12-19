@@ -3,8 +3,8 @@
 //! (`settings put system font_scale`), and Android's own `display_density` (`wm density` / `wm
 //! size`). Each runs over adb's shell and reads back what it set; a reading that isn't what was set
 //! is an error. `privacy`, `content_size` and `display_density` answer with that reading and the
-//! commands they ran; `appearance` answers null, as on iOS (its core MCP tool stays as small as it
-//! was). The mappings and the reading of the output are `sim_core::android_settings`'.
+//! commands they ran; `appearance` answers null when it sets, as on iOS (its core MCP tool stays as
+//! small as it was), and `{mode}` when it reads. The mappings and the reading of the output are `sim_core::android_settings`'.
 
 use serde_json::{Value, json};
 use sim_android::{Android, Device};
@@ -32,6 +32,8 @@ pub(crate) struct PrivacyCall {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Plan {
     Appearance(Night),
+    /// `appearance` with no `mode`: the night mode in force (#4207).
+    AppearanceRead,
     Privacy(PrivacyCall),
     ContentSize(FontSize),
     Display(Display),
@@ -43,7 +45,10 @@ pub(crate) enum Plan {
 /// so on a stopped device too.
 pub(crate) fn parse(method: &str, p: &Value) -> Result<Plan, String> {
     Ok(match method {
-        "appearance" => Plan::Appearance(Night::parse(need_str(p, "mode")?)?),
+        "appearance" => match str_param(p, "mode") {
+            Some(mode) => Plan::Appearance(Night::parse(mode)?),
+            None => Plan::AppearanceRead,
+        },
         "privacy" => {
             // Every missing parameter is said before any value is checked; a read takes every service
             // by default.
@@ -128,6 +133,11 @@ pub(crate) fn apply(sh: &impl Shell, api: Option<u32>, plan: &Plan) -> Result<Va
                 return Err(format!("the night mode reads {} after setting {}", now.as_deref().unwrap_or("nothing"), night.name()));
             }
             Ok(Value::Null)
+        }
+        Plan::AppearanceRead => {
+            let out = read(sh, &settings::night_get())?;
+            let mode = settings::parse_night(&out).ok_or_else(|| format!("the night mode wasn't readable from `{}`", out.trim()))?;
+            Ok(json!({"mode": mode, "backend_used": "native"}))
         }
         Plan::ContentSize(size) => {
             run(sh, &size.set(), &mut ran)?;
@@ -425,7 +435,13 @@ mod tests {
         assert_eq!(go(&g, "appearance", json!({"mode": "light"})), Ok(Value::Null));
         assert_eq!(g.get("night").as_deref(), Some("no"));
         assert!(parse("appearance", &json!({"mode": "sepia"})).expect_err("mode").starts_with("unknown mode `sepia`"));
-        assert_eq!(parse("appearance", &json!({})), Err("missing string parameter `mode`".into()));
+        // No mode is a read of the night mode in force, nothing set (#4207).
+        assert_eq!(parse("appearance", &json!({})), Ok(Plan::AppearanceRead));
+        let g = guest();
+        assert_eq!(go(&g, "appearance", json!({"mode": "dark"})), Ok(Value::Null));
+        g.log.borrow_mut().clear();
+        assert_eq!(go(&g, "appearance", json!({})), Ok(json!({"mode": "dark", "backend_used": "native"})));
+        assert_eq!(*g.log.borrow(), ["cmd uimode night"], "a read runs no set");
         let inert = Guest { inert: true, ..guest() };
         assert_eq!(go(&inert, "appearance", json!({"mode": "dark"})), Err("the night mode reads light after setting dark".into()));
     }
