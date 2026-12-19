@@ -3,10 +3,12 @@
 // it takes `mek / lockRules` for the lock-rules job (scripts/ci/mek-check.sh). The plan and repoRules
 // are still shadows, compared with ci.yml's.
 //
-// mek runs this on the files as they would be after the merge. Only the functions that need no
-// machine are here: the plan, repo-rules and lock-rules. They read the files from mek's git mirror of
-// simee: nothing builds and no script runs.
-await plan({
+// mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules
+// need no machine: they read the files from mek's git mirror of simee. `format` runs on a Fly machine
+// of mek's, with no network: a shadow of the `checks` job's three format steps, compared with them
+// while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
+// it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
+const { rust } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -45,4 +47,7 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
+  // `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files.
+  format({ when: rust }),
+  format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] }),
 ]);
