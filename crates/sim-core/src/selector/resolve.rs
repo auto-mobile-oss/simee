@@ -15,13 +15,16 @@
 //!   one that matches anything decides, as AutoMobile's `tapOn` does.
 //! - **Ids** (`elementId`, `id`, `resourceId`) match the full resource id or identifier; with no
 //!   such node, the short name after `:id/`. `testTag` and `className` match exactly.
-//! - Only nodes a person can see count (see [`super::flatten`]), so a duplicate scrolled away
-//!   neither wins nor makes a selector ambiguous.
+//! - Only nodes a person can see count (see [`super::flatten`]; on iOS a row scrolled out of the list
+//!   or scroll view that holds it does not, #4508), so a duplicate scrolled away neither wins nor makes
+//!   a selector ambiguous.
 //! - **Ranking** (`ElementResolver.rankCandidates`, `selectionRank.ts`): topmost window, then for a
 //!   tap the clickable ones, then the smaller box, then reading order. `index` picks from that
 //!   order, `selectionStrategy: unique` demands exactly one, `first` (the default) takes the best.
 //! - **A tap goes to its clickable owner** (`promoteClickableAncestor`): the nearest ancestor (or
-//!   the node) that is clickable. A label nothing clickable holds is tapped where it is.
+//!   the node) that is clickable. On iOS, a label nothing clickable holds that AutoMobile attributes
+//!   to a switch, checkbox, radio or slider (the text drawn right before an unlabeled one,
+//!   `sim_a11y::ios_owner`, #4452) goes to that control. Any other label is tapped where it is.
 //! - `container` confines the search to what is under the node it selects.
 //!
 //! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
@@ -43,7 +46,7 @@ use std::sync::OnceLock;
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value};
 use sim_a11y::wire::{Node, ObserveFrame};
-use sim_a11y::{Bounds, Role};
+use sim_a11y::{Bounds, Role, ios_owner};
 
 use super::{Flat, class, description, element_id, flatten, native_str, non_empty, password};
 
@@ -486,13 +489,11 @@ fn editable(node: &Node) -> bool {
 }
 
 /// Whether a tap on the node does something: Android's `clickable` or `checkable`, a `click`
-/// action, and on iOS, where nodes carry no flags, a control's role.
+/// action, and on iOS, where nodes carry no such flags, a control's role
+/// ([`sim_a11y::ios_owner::pressable`]).
 fn clickable(node: &Node, ios: bool) -> bool {
     let flag = |name: &str| node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == name));
-    flag("clickable")
-        || flag("checkable")
-        || node.actions.iter().any(|a| a == "click")
-        || (ios && matches!(node.role, Role::Button | Role::Link | Role::Switch | Role::Checkbox | Role::Radio | Role::Tab))
+    flag("clickable") || flag("checkable") || node.actions.iter().any(|a| a == "click") || (ios && ios_owner::pressable(node))
 }
 
 // ---- Finding and ranking ---------------------------------------------------------------------
@@ -555,7 +556,9 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
     Ok((pool, mode))
 }
 
-/// The nearest node from `at` up (itself first) that is clickable and drawn, not above `scope`.
+/// The nearest node from `at` up (itself first) that is clickable and drawn, not above `scope`;
+/// on iOS, failing that, the switch, checkbox, radio or slider that `at` is the label of
+/// (AutoMobile's preceding-sibling label, `ios_owner`, #4452) when it is drawn under `scope` too.
 fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Option<usize>) -> Option<usize> {
     let mut up = Some(at);
     while let Some(i) = up {
@@ -567,7 +570,8 @@ fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Option<usize>
         }
         up = flat[i].parent;
     }
-    None
+    let control = flat[at].labels.filter(|&c| flat[c].on_screen && scope.is_none_or(|s| c > s && c < flat[s].end))?;
+    Some(control)
 }
 
 /// What a tap on `at` acts on: its clickable owner, else the node.

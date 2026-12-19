@@ -620,3 +620,152 @@ fn an_ios_secure_field_is_found_by_id_by_label_and_tapped() {
     assert!(find(&f, json!({"text": "\u{2022}\u{2022}\u{2022}"}), Intent::Tap).is_err());
     assert!(resolve(&f, &query(json!({"elementId": "login.password"})).legacy().expect("legacy"), Intent::Tap).is_ok());
 }
+
+// ---- iOS: a label's control and a scroll view's clip (#4452, #4508) ----------------------------
+
+/// An iOS node of a wire frame: its role, label, box and actions.
+fn ios_node(role: &str, label: &str, b: [i32; 4], actions: &[&str], children: Vec<Value>) -> Value {
+    json!({
+        "key": format!("{role}-{label}-{}", b[1]), "id": "0", "role": role, "label": (!label.is_empty()).then_some(label), "order": 0,
+        "actions": actions, "native": {}, "children": children,
+        "bounds": {"x": b[0], "y": b[1], "width": b[2], "height": b[3]},
+    })
+}
+
+fn ios_frame(children: Vec<Value>) -> ObserveFrame {
+    let root = ios_node("application", "", [0, 0, 400, 800], &[], children);
+    ObserveFrame::from_value(&json!({
+        "wire": 1, "frame": "observe", "platform": "ios", "epoch": "e", "seq": 1, "device_uptime_ms": 1,
+        "source": "axserver", "read_ms": 1,
+        "displays": [{"id": 0, "width": 400, "height": 800, "scale": 2.0, "rotation": 0}],
+        "windows": [{"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 400, "height": 800}, "display": 0,
+                     "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h", "root": root}],
+    }))
+    .expect("frame")
+}
+
+fn switch_row() -> Value {
+    let mut switch = ios_node("switch", "", [300, 100, 60, 40], &[], vec![]);
+    switch["checked"] = json!(false);
+    ios_node("group", "", [0, 100, 400, 40], &[], vec![ios_node("text", "Airplane Mode", [20, 100, 200, 40], &[], vec![]), switch])
+}
+
+#[test]
+fn an_ios_tap_on_a_label_goes_to_the_switch_it_labels() {
+    let f = ios_frame(vec![switch_row()]);
+    let tap = find(&f, json!({"text": "airplane mode"}), Intent::Tap).expect("found");
+    assert_eq!((tap.node.role, tap.bounds.x), (sim_a11y::Role::Switch, 300), "the switch, not the text");
+    assert_eq!(tap.matched.label.as_deref(), Some("Airplane Mode"), "found by the label it carries");
+    assert_eq!(tap.tap_point(&f), Ok((330, 120)));
+    // A look at the label is still the label, and a selector that names the label reaches the switch for a tap.
+    let look = find(&f, json!({"text": "airplane mode"}), Intent::Inspect).expect("found");
+    assert_eq!(look.node.role, sim_a11y::Role::Text);
+}
+
+#[test]
+fn an_ios_label_beside_a_labeled_switch_or_a_plain_label_stays_where_it_is() {
+    // The switch names itself: the text is only text.
+    let mut own = ios_node("switch", "Wi-Fi", [300, 100, 60, 40], &[], vec![]);
+    own["checked"] = json!(true);
+    let f = ios_frame(vec![ios_node(
+        "group",
+        "",
+        [0, 100, 400, 40],
+        &[],
+        vec![ios_node("text", "Wi-Fi", [20, 100, 200, 40], &[], vec![]), own],
+    )]);
+    let tap = find(&f, json!({"text": "wi-fi"}), Intent::Tap).expect("found");
+    assert_eq!(tap.node.role, sim_a11y::Role::Switch, "the switch names itself, and is what a tap reaches");
+    // A label with no control after it is tapped where it is.
+    let f = ios_frame(vec![ios_node("text", "Version 1.0", [20, 100, 200, 40], &[], vec![])]);
+    let tap = find(&f, json!({"text": "version"}), Intent::Tap).expect("found");
+    assert_eq!(tap.node.role, sim_a11y::Role::Text);
+}
+
+#[test]
+fn an_android_label_before_a_switch_is_not_attributed_to_it() {
+    let mut a = android(vec![
+        node("android.widget.TextView", json!({"text": "Airplane Mode"}), [0, 0, 100, 40], vec![]),
+        node("android.widget.Switch", json!({"flags": ["checkable", "enabled", "visible_to_user"]}), [100, 0, 60, 40], vec![]),
+    ]);
+    a.platform = "android".into();
+    let tap = find(&a, json!({"text": "airplane mode"}), Intent::Tap).expect("found");
+    assert_eq!(tap.node.native["class"], "android.widget.TextView", "Android keeps its ancestor rule");
+}
+
+fn rows_in_a_list() -> ObserveFrame {
+    let row = |label: &str, y: i32| {
+        ios_node("list_item", "", [0, y, 400, 100], &["click"], vec![ios_node("button", label, [0, y, 400, 100], &["click"], vec![])])
+    };
+    // The list shows y 200 to 500; "Above" was scrolled up out of it, "Edge" is half out, "Below" is out at the bottom.
+    let list =
+        ios_node("list", "", [0, 200, 400, 300], &[], vec![row("Above", 50), row("Edge", 150), row("Visible", 300), row("Below", 520)]);
+    ios_frame(vec![list, row("Below", 600)])
+}
+
+#[test]
+fn an_ios_row_scrolled_out_of_its_list_is_not_on_screen() {
+    let f = rows_in_a_list();
+    assert_eq!(find(&f, json!({"text": "Above"}), Intent::Tap).expect_err("scrolled out"), Error::NotFound);
+    // Part of the row inside the list is on screen; so is a row of the same name below the list, outside it.
+    assert!(find(&f, json!({"text": "Edge"}), Intent::Tap).is_ok());
+    assert!(find(&f, json!({"text": "Visible"}), Intent::Tap).is_ok());
+    let below = resolve_all(&f, &query(json!({"text": "Below"})), Intent::Tap).expect("found");
+    assert_eq!(below.iter().map(|r| r.bounds.y).collect::<Vec<_>>(), vec![600], "the list's own 'Below' is clipped");
+}
+
+#[test]
+fn an_ios_row_scrolled_away_does_not_make_a_selector_ambiguous_or_get_one() {
+    let f = rows_in_a_list();
+    let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": "Below"})) };
+    assert!(resolve(&f, &strict, Intent::Tap).is_ok(), "one of the two is on screen");
+    let scrolled = nodes(&f).into_iter().find(|n| n.label.as_deref() == Some("Above")).expect("node");
+    assert_eq!(for_node(&f, scrolled), None, "a node nobody can see has no selector");
+}
+
+#[test]
+fn an_ios_scroll_view_clips_its_descendants_and_a_remote_view_is_not_clipped() {
+    let item = |label: &str, y: i32| ios_node("button", label, [0, y, 400, 50], &["click"], vec![]);
+    let mut remote = item("Remote", 0);
+    remote["native"] = json!({"window_context": 7});
+    let inner = ios_node("scroll_view", "", [0, 0, 400, 100], &[], vec![item("Inner out", 150), item("Inner in", 20)]);
+    let outer = ios_node("scroll_view", "", [0, 100, 400, 100], &[], vec![inner, item("Outer in", 120)]);
+    let f = ios_frame(vec![outer]);
+    // The inner view's box (0..100) lies wholly above the outer's (100..200): nothing in it is drawn.
+    for hidden in ["Inner out", "Inner in"] {
+        assert!(find(&f, json!({"text": hidden}), Intent::Tap).is_err(), "{hidden}");
+    }
+    assert!(find(&f, json!({"text": "Outer in"}), Intent::Tap).is_ok());
+    let mut hosted = ios_node("scroll_view", "", [0, 100, 400, 100], &[], vec![remote]);
+    hosted["native"] = json!({"window_context": 3});
+    let f = ios_frame(vec![hosted]);
+    assert!(find(&f, json!({"text": "Remote"}), Intent::Tap).is_ok(), "another process's view starts unclipped");
+}
+
+#[test]
+fn an_android_list_is_not_clipped_by_its_box() {
+    // The Android reader gives a scrolled-away row an empty box; the clip is iOS's rule.
+    let list = node("android.widget.ListView", json!({}), [0, 200, 400, 100], vec![button(json!({"text": "Far"}), 600)]);
+    let f = android(vec![list]);
+    assert!(find(&f, json!({"text": "Far"}), Intent::Tap).is_ok());
+}
+
+#[test]
+fn a_recorded_settings_screen_sends_a_press_on_a_label_to_the_row_button_and_to_its_field() {
+    use sim_a11y::ios_owner::{Why, owner_of};
+    let f = frame(IOS);
+    let root = f.windows[0].root.as_ref().expect("root").to_a11y();
+    fn all(n: &sim_a11y::A11yNode) -> Vec<&sim_a11y::A11yNode> {
+        std::iter::once(n).chain(n.children.iter().flat_map(all)).collect()
+    }
+    let all = all(&root);
+    let owner_role = |label: &str, role: sim_a11y::Role| {
+        let n = all.iter().find(|n| n.label.as_deref() == Some(label) && n.role == role).unwrap_or_else(|| panic!("{label} {role:?}"));
+        owner_of(&root, n).map(|(o, why)| (o.role, o.label.clone(), why))
+    };
+    assert_eq!(owner_role("General", sim_a11y::Role::Text), Some((sim_a11y::Role::Button, Some("General".into()), Why::Ancestor)));
+    assert_eq!(owner_role("Search", sim_a11y::Role::Image), Some((sim_a11y::Role::TextField, Some("Search".into()), Why::Ancestor)));
+    // A heading with nothing around it that does anything, and a button, are their own.
+    assert_eq!(owner_role("Settings", sim_a11y::Role::Heading), None);
+    assert_eq!(owner_role("Dictate", sim_a11y::Role::Button), None);
+}

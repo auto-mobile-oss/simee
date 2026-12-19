@@ -65,8 +65,12 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 - **Taps go to the clickable owner.** A tap lands on the center of the nearest clickable ancestor of
   the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
   and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
-  A label with no clickable owner is tapped where it is. `waitFor` and `highlight` use the node
-  itself, not its owner. Where inside the box the tap lands is #4460's: on Android the visible part of the node, off the keyboard and any window over it.
+  On iOS, a label with no clickable owner that AutoMobile gives to a switch, checkbox, radio or slider
+  (the text drawn right before one that has no label of its own, or sits in no labeled node; a text
+  right after it is that control's trailing label and labels no later one) is tapped at that control
+  (#4452). A label with no owner at all is tapped where it is. `waitFor` and `highlight` use the node
+  itself, not its owner. On iOS only the nodes a person can see count: a row scrolled out of the list
+  or scroll view that holds it (its box wholly outside it) is not found, a row partly in it is (#4508). Where inside the box the tap lands is #4460's: on Android the visible part of the node, off the keyboard and any window over it.
 - **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) looks every
   selector up as plans did before: the first node in reading order, topmost window first, whose own
   text or id equals the selector's, case-sensitively and as written (`text` reads label, value and

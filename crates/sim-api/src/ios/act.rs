@@ -118,6 +118,10 @@ fn answer(act: &IosAct, acted: &IosActed, accepted: bool, via: &str) -> Value {
     if let Plan::Link { .. } = act.plan {
         out["link"] = json!(acted.link);
     }
+    // The press went to the control that owns the named node: say which (#4452).
+    if let Some(o) = &acted.owner {
+        out["promoted_to"] = json!({"key": o.key, "role": o.role, "label": o.label, "why": o.why});
+    }
     out
 }
 
@@ -146,5 +150,18 @@ mod tests {
         let act = IosAct::parse(&json!({"window": 3, "key": "k", "action": "custom:Today"})).expect("custom");
         let acted = IosActed { offered: false, ax_error: Some(0), custom_actions: Some(vec!["Edit mode".into()]), ..IosActed::default() };
         assert_eq!(answer(&act, &acted, false, "ax")["custom_actions"], json!(["Edit mode"]));
+    }
+
+    #[test]
+    fn a_press_that_went_to_a_control_says_which() {
+        let act = IosAct::parse(&json!({"window": 3, "key": "text#1", "action": "click"})).expect("click");
+        let owner = sim_a11y::ios_act::Promoted { key: "switch#2".into(), role: "switch", label: None, why: "label" };
+        let acted = IosActed { accepted: true, offered: true, ax_error: Some(0), owner: Some(owner), ..IosActed::default() };
+        let out = answer(&act, &acted, true, "ax");
+        assert_eq!(out["key"], "text#1", "the key asked for");
+        assert_eq!(out["promoted_to"], json!({"key": "switch#2", "role": "switch", "label": null, "why": "label"}));
+        // Nothing promoted, nothing said.
+        let acted = IosActed { accepted: true, offered: true, ax_error: Some(0), ..IosActed::default() };
+        assert!(answer(&act, &acted, true, "ax").get("promoted_to").is_none());
     }
 }
