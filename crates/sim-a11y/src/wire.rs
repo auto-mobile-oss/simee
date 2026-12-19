@@ -364,45 +364,75 @@ impl ObserveFrame {
         ObserveFrame::deserialize(value).map_err(|e| format!("an observe frame this client can't read: {e}"))
     }
 
-    /// The window a `uiautomator dump` of `display` gives as one accessibility tree, the shape
-    /// `uiautomator::parse` gives (#2114), so `a11y_tree` and the readers above it can read through
-    /// the resident reader while it holds the device's one UiAutomation connection.
+    /// `display`'s screen as one accessibility tree in the shape `uiautomator::parse` gives (#2114),
+    /// so `a11y_tree` and the readers above it can read through the resident reader while it holds
+    /// the device's one UiAutomation connection. The nodes kept are AutoMobile's
+    /// ([`super::automobile`], `docs/observe.md` "The tree read through the reader"), for a device
+    /// at `api` (`None`: unknown, the API 30+ rules).
     ///
-    /// A dump reads `getRootInActiveWindow`: the active window only, never the status bar,
-    /// navigation bar, keyboard or an overlay (`docs/observe.md` "Stock"). A dialog in its own
-    /// window (a permission prompt, a system alert) is that window when it is active, and the app
-    /// under it is left out, as in a dump. So this keeps the frame's `active` window on `display`;
-    /// with none marked active (a window changing under the read), the `focused` one, else the
-    /// topmost `app` or `alert` window, where a dump would find the same window or fail.
+    /// The windows are AutoMobile's `windowsForDisplay`: every window on `display` with a root, and
+    /// on display 0 while one of its windows is focused or active, the keyboard and SystemUI
+    /// windows of the other displays too. Each window's tree is [`super::automobile::extract`]ed
+    /// against the display's size and [`super::automobile::optimize_window_root`]ed; with more than
+    /// one window left, [`super::automobile::occlude`] drops the nodes later windows cover. The
+    /// window roots go under a synthetic `application` root bottom window first (layer, then id),
+    /// so the topmost is the last child, as hit-testing reads them.
     ///
-    /// A synthetic `application` root sits over that window's root. Its bounds are the window
-    /// root's and its `native` holds the display's `rotation` and the window's `package`; a window
-    /// root without a `package` takes its window's app. Ids and reading order are numbered anew
-    /// (`finish_windows`): an observe frame's `key`s aren't kept.
-    pub fn a11y_tree(&self, display: i64) -> A11yNode {
+    /// The root's bounds are the windows' union; its `native` holds the display's `rotation` and
+    /// the `package` of AutoMobile's primary window ([`super::automobile::primary_window`], else the
+    /// active window); a window root without a `package` takes its window's app. Ids and reading
+    /// order are numbered anew (`finish_windows`): an observe frame's `key`s aren't kept.
+    pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
+        use super::automobile::{self as am, Captured, Rules, WindowMeta};
+        let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
-        if let Some(d) = self.displays.iter().find(|d| d.id == display) {
+        let shown = self.displays.iter().find(|d| d.id == display);
+        if let Some(d) = shown {
             root.native.insert("rotation".into(), json!(d.rotation.to_string()));
         }
-        // Topmost first, as the frame lists them.
-        let on: Vec<&Window> = self.windows.iter().filter(|w| w.display == display && w.root.is_some()).collect();
-        let dumped = on
+        let screen = shown.map(|d| (d.width, d.height));
+        // Frame order, as the framework listed them.
+        let mut on: Vec<&Window> = self.windows.iter().filter(|w| w.display == display).collect();
+        if display == 0 && on.iter().any(|w| w.focused || w.active) {
+            let overlays = self
+                .windows
+                .iter()
+                .filter(|w| w.display != display && (w.kind == "keyboard" || w.app.as_deref() == Some("com.android.systemui")));
+            on.extend(overlays);
+        }
+        let mut seen = HashSet::new();
+        on.retain(|w| seen.insert(w.id));
+        let meta: Vec<WindowMeta> = on
             .iter()
-            .find(|w| w.active)
-            .or_else(|| on.iter().find(|w| w.focused))
-            .or_else(|| on.iter().find(|w| w.kind == "app" || w.kind == "alert"));
-        root.children = dumped
-            .into_iter()
+            .map(|w| WindowMeta {
+                id: w.id,
+                app: w.kind == "app" || w.kind == "alert",
+                keyboard: w.kind == "keyboard",
+                layer: w.layer,
+                has_root: w.root.is_some(),
+                focused: w.focused,
+                active: w.active,
+            })
+            .collect();
+        let primary = am::primary_window(&meta);
+        let mut captured: Vec<Captured> = on
+            .iter()
             .filter_map(|w| {
                 let mut tree = w.root.as_ref()?.to_a11y();
                 if let Some(app) = &w.app {
                     tree.native.entry("package".to_owned()).or_insert_with(|| json!(app));
                 }
-                Some(tree)
+                let tree = am::optimize_window_root(am::extract(&tree, screen, rules)?, rules)?;
+                Some(Captured { id: w.id, layer: w.layer, keyboard: w.kind == "keyboard", bounds: Some(w.bounds), tree })
             })
             .collect();
+        am::occlude(&mut captured);
+        let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
+        let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
+        captured.sort_by_key(|c| (c.layer, c.id));
+        root.children = captured.into_iter().map(|c| c.tree).collect();
         root.bounds = super::uiautomator::union(&root.children);
-        if let Some(package) = root.children.last().and_then(|c| c.native.get("package")).cloned() {
+        if let Some(package) = package {
             root.native.insert("package".into(), package);
         }
         super::finish_windows(&mut root);

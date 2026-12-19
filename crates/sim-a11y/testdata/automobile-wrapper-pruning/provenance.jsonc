@@ -1,0 +1,9 @@
+{
+  "provenance": "captured",
+  "summary": "AutoMobile's wrapper-pruning captures with pruning forced off (data.hierarchy and the screen size kept), one per API level; ported for #2114",
+  "source": "AutoMobile test/fixtures/android-wrapper-pruning/aNN-off.json at d804bba2ce (#13956), pinned by ViewHierarchyExtractorWrapperPruningFixturesTest.kt",
+  "capturedOn": [
+    { "device": "Android emulator, AutoMobile playground app", "os": "Android API 30 to 36", "formFactor": "phone" },
+  ],
+  "date": "2026-10-31",
+}

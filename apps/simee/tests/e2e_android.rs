@@ -1757,9 +1757,9 @@ fn network_clear_turns_inspection_off_every_time() {
 }
 
 /// `a11y_tree` while `observe` holds UiAutomation (#3188, #2114): a dump can't connect, so the
-/// tree is read through simee's UI server (`source: uiautomation`), the active window a dump gives;
-/// after `observe_stop` the dump reads the screen again, and both reads have the same root package
-/// and one window. Twice, so the two take turns.
+/// tree is read through simee's UI server (`source: uiautomation`), with AutoMobile's rules
+/// (every window AutoMobile keeps, at least the dump's one); after `observe_stop` the dump reads
+/// the screen again, and both reads have the same root package. Twice, so the two take turns.
 ///
 /// `SIMEE_E2E_AVD=<avd> cargo nextest run -p simee --test e2e_android --run-ignored all a11y_tree_reads_through_observe`
 #[test]
@@ -1788,8 +1788,9 @@ fn a11y_tree_reads_through_observe_and_by_dump_once_it_stops() {
         call("observe_stop", serde_json::json!({"device": avd})).unwrap_or_else(|e| panic!("round {round}: observe_stop: {e}"));
         let read = call("a11y_tree", tree.clone()).unwrap_or_else(|e| panic!("round {round}: a11y_tree after observe_stop: {e}"));
         assert!(read["source"] == "uiautomator" && read["nodes"].as_u64() > Some(0), "round {round}: the dump reads the screen: {read}");
-        let shape = |t: &serde_json::Value| (t["tree"]["children"].as_array().map(Vec::len), t["tree"]["native"]["package"].clone());
-        assert_eq!(shape(&held), shape(&read), "round {round}: the same window as a dump");
+        let windows = |t: &serde_json::Value| t["tree"]["children"].as_array().map_or(0, Vec::len);
+        assert_eq!(held["tree"]["native"]["package"], read["tree"]["native"]["package"], "round {round}: the same app as a dump");
+        assert!(windows(&held) >= windows(&read), "round {round}: AutoMobile's windows include the dump's: {held}");
     }
 }
 

@@ -17,6 +17,7 @@ use serde_json::Value;
 pub mod act;
 pub mod audit;
 pub mod audit_baseline;
+pub mod automobile;
 pub mod ax;
 pub mod ios_act;
 pub mod ios_automation;

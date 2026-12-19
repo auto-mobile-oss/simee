@@ -1075,10 +1075,10 @@ fn recorded_android_frames_show_web_links_alerts_the_keyboard_and_text_links() {
 fn an_observe_frame_is_the_tree_a_dump_would_give() {
     let frame: Value = serde_json::from_str(include_str!("../testdata/a11y-observe-android-api36-permission.json")).expect("json");
     let frame = ObserveFrame::from_value(&frame).expect("frame");
-    let tree = frame.a11y_tree(0);
+    let tree = frame.a11y_tree(0, Some(36));
     assert_eq!((tree.role, tree.id.as_str(), tree.order), (Role::Application, "0", 0));
     assert_eq!(tree.children.len(), 1, "one window on display 0");
-    assert_eq!(tree.count(), 19, "the window's 18 nodes under the root");
+    assert_eq!(tree.count(), 16, "the window's 18 nodes less AutoMobile's 3 bounds-only wrappers, under the root");
     assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
     assert_eq!(tree.native["rotation"], "0");
     assert_eq!(tree.bounds, tree.children[0].bounds, "the root is the windows' union");
@@ -1090,11 +1090,11 @@ fn an_observe_frame_is_the_tree_a_dump_would_give() {
     assert_eq!(deny.node.bounds, Some(Bounds { x: 98, y: 981, width: 524, height: 112 }));
     let hit = crate::hit(&tree, 360, 1037).expect("a hit");
     assert_eq!(hit.last().expect("element").identifier, deny.node.identifier, "a hit-test finds what observe shows there");
-    assert!(frame.a11y_tree(1).children.is_empty(), "another display's windows aren't the main one's");
+    assert!(frame.a11y_tree(1, Some(36)).children.is_empty(), "another display's windows aren't the main one's");
 }
 
 /// A frame as the server sends it: windows topmost first, each `(id, kind, app, active, focused)`
-/// with a one-node root whose package is `package` when given.
+/// with a one-node root whose text is its app and whose package is `package` when given.
 type W<'a> = (i64, &'a str, &'a str, bool, bool, Option<&'a str>);
 
 fn frame_of(windows: &[W<'_>]) -> ObserveFrame {
@@ -1102,6 +1102,7 @@ fn frame_of(windows: &[W<'_>]) -> ObserveFrame {
         .iter()
         .map(|&(id, kind, app, active, focused, package)| {
             let mut native = serde_json::Map::new();
+            native.insert("text".into(), json!(app));
             if let Some(p) = package {
                 native.insert("package".into(), json!(p));
             }
@@ -1122,41 +1123,78 @@ fn packages(tree: &A11yNode) -> Vec<&str> {
     tree.children.iter().map(|c| c.native["package"].as_str().expect("package")).collect()
 }
 
-/// #2114 review: a dump on API 36 gives the active window only, so the server's read keeps that one
-/// window and leaves the status bar, navigation bar, keyboard and overlays out, as the dump does.
+/// #2114, owner decision "Match what automobile does": the server-read tree keeps every window
+/// AutoMobile's `extractFromAllWindows` keeps (status bar, keyboard and overlays too), bottom
+/// window first, and its root's package is AutoMobile's primary window's.
 #[test]
-fn the_tree_from_a_frame_with_many_windows_is_the_active_window_a_dump_gives() {
+fn the_tree_from_a_frame_with_many_windows_has_every_window_automobile_keeps() {
     let frame = frame_of(&[
         (6, "overlay", "com.bubbles", false, false, None),
-        (5, "status_bar", "com.android.systemui", false, false, None),
+        (5, "system", "com.android.systemui", false, false, None),
         (4, "system", "com.android.systemui", false, false, Some("com.android.systemui")),
         (3, "keyboard", "com.google.android.inputmethod.latin", false, false, None),
         (2, "app", "com.example", true, true, None),
         (1, "app", "com.launcher", false, false, None),
     ]);
-    let tree = frame.a11y_tree(0);
-    assert_eq!(packages(&tree), ["com.example"], "the active app window, no system bars, keyboard or overlay");
-    assert_eq!(tree.native["package"], "com.example", "a root without a package takes its window's app");
-    assert_eq!(tree.bounds, tree.children[0].bounds);
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(
+        packages(&tree),
+        [
+            "com.launcher",
+            "com.example",
+            "com.google.android.inputmethod.latin",
+            "com.android.systemui",
+            "com.android.systemui",
+            "com.bubbles"
+        ],
+        "every window, by layer: a window root stays whatever it holds (API 30+)"
+    );
+    assert_eq!(tree.native["package"], "com.example", "the focused app window; a root without a package takes its window's app");
     assert!(!tree.native.contains_key("rotation"), "no display listed");
-    // A dialog in its own window, active over the app: the dump gives the dialog, not the app.
+    // A dialog in its own focused application window: the primary window, the app under it stays.
     let frame = frame_of(&[
-        (5, "status_bar", "com.android.systemui", false, false, None),
+        (5, "system", "com.android.systemui", false, false, None),
         (3, "alert", "com.google.android.permissioncontroller", true, true, None),
         (2, "app", "com.example", false, false, None),
     ]);
-    assert_eq!(packages(&frame.a11y_tree(0)), ["com.google.android.permissioncontroller"]);
-    // No window marked active (one changing under the read): the focused one, else the topmost app.
-    let frame = frame_of(&[(5, "status_bar", "com.android.systemui", false, false, None), (2, "app", "com.example", false, true, None)]);
-    assert_eq!(packages(&frame.a11y_tree(0)), ["com.example"]);
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(packages(&tree), ["com.example", "com.google.android.permissioncontroller", "com.android.systemui"]);
+    assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
+    // The keyboard has focus: the active app under it, else the topmost app.
+    let frame = frame_of(&[(3, "keyboard", "com.ime", false, true, Some("com.ime")), (2, "app", "com.example", true, false, None)]);
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.example");
     let frame = frame_of(&[
-        (5, "status_bar", "com.android.systemui", false, false, None),
-        (3, "keyboard", "com.ime", false, false, None),
+        (3, "keyboard", "com.ime", false, true, Some("com.ime")),
         (2, "app", "com.top", false, false, None),
         (1, "app", "com.bottom", false, false, None),
     ]);
-    assert_eq!(packages(&frame.a11y_tree(0)), ["com.top"]);
-    // Nothing a dump would read: an empty root, as a dump's `null root node` is no tree.
-    let frame = frame_of(&[(5, "status_bar", "com.android.systemui", false, false, None)]);
-    assert!(frame.a11y_tree(0).children.is_empty());
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.top");
+    // A system window with focus: the active window's package.
+    let frame = frame_of(&[(5, "system", "com.android.systemui", true, true, None), (2, "app", "com.example", false, false, None)]);
+    assert_eq!(frame.a11y_tree(0, Some(36)).native["package"], "com.android.systemui");
+    // A window whose root holds nothing AutoMobile keeps is left out.
+    let mut frame = frame_of(&[(5, "system", "com.android.systemui", false, false, None), (2, "app", "com.example", true, true, None)]);
+    frame.windows[0].root.as_mut().expect("root").native.remove("text");
+    assert_eq!(packages(&frame.a11y_tree(0, Some(36))), ["com.example"]);
+}
+
+/// #2114: the recorded API 36 frames through AutoMobile's rules. Chrome's address bar with Gboard
+/// up: the keyboard window comes last and covers none of Chrome's nodes (a keyboard never occludes).
+#[test]
+fn recorded_frames_keep_what_automobiles_rules_keep() {
+    let kept: Vec<(usize, usize, usize)> = android_api36()
+        .iter()
+        .map(|(_, frame)| {
+            let tree = frame.a11y_tree(0, Some(36));
+            let raw = frame.windows.iter().filter(|w| w.display == 0).filter_map(|w| w.root.as_ref()).map(|r| r.walk().len()).sum();
+            (tree.children.len(), raw, tree.count() - 1)
+        })
+        .collect();
+    // (windows, the frame's nodes, the nodes kept): the bounds-only wrappers go.
+    assert_eq!(kept, [(1, 46, 30), (1, 18, 15), (2, 196, 156), (1, 46, 30)]);
+    let (_, editing) = &android_api36()[2];
+    let tree = editing.a11y_tree(0, Some(36));
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard");
+    assert_eq!(tree.children[1].native["package"], json!(ime.app), "the keyboard, the top window, last");
+    assert_eq!(tree.native["package"], "com.android.chrome", "the app under the focused keyboard");
 }

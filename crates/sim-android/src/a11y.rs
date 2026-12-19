@@ -64,21 +64,22 @@ impl Adb {
     /// into the dump's shape (`ObserveFrame::a11y_tree`); otherwise [`Adb::a11y_tree`]'s dump. The
     /// server isn't started here. With the source that read it: [`SOURCE_SERVER`] or [`SOURCE_DUMP`].
     pub fn screen_tree(&self) -> Result<(A11yNode, &'static str), String> {
-        shared_tree(|| self.ui_running(), || self.ui_connect()?.observe(), || self.a11y_tree())
+        shared_tree(|| self.ui_running_api(), || self.ui_connect()?.observe(), || self.a11y_tree())
     }
 }
 
 /// [`Adb::screen_tree`] over its three reads. A server that runs but can't be read (it is going
 /// away) leaves the dump to say who holds the connection.
 fn shared_tree(
-    running: impl FnOnce() -> Result<bool, String>,
+    running: impl FnOnce() -> Result<Option<u32>, String>,
     observe: impl FnOnce() -> Result<sim_a11y::wire::ObserveFrame, String>,
     dump: impl FnOnce() -> Result<A11yNode, String>,
 ) -> Result<(A11yNode, &'static str), String> {
-    if running().unwrap_or(false)
+    if let Ok(Some(api)) = running()
         && let Ok(frame) = observe()
     {
-        return Ok((frame.a11y_tree(0), SOURCE_SERVER));
+        // AutoMobile's rules depend on the API level (wrapper pruning from API 30); 0 is unknown.
+        return Ok((frame.a11y_tree(0, (api > 0).then_some(api)), SOURCE_SERVER));
     }
     dump().map(|tree| (tree, SOURCE_DUMP))
 }
@@ -333,12 +334,12 @@ cat "$d/answer-$n"
             dumped.set(dumped.get() + 1);
             uiautomator::parse(FORM)
         };
-        let (tree, source) = shared_tree(|| Ok(true), frame, dump).expect("through the server");
+        let (tree, source) = shared_tree(|| Ok(Some(36)), frame, dump).expect("through the server");
         assert_eq!((source, dumped.get()), (SOURCE_SERVER, 0));
         assert_eq!(tree.native["package"], "com.google.android.permissioncontroller");
-        let (tree, source) = shared_tree(|| Ok(false), || panic!("no server to read"), dump).expect("dumped");
+        let (tree, source) = shared_tree(|| Ok(None), || panic!("no server to read"), dump).expect("dumped");
         assert_eq!((source, tree.count(), dumped.get()), (SOURCE_DUMP, 9, 1));
-        let (_, source) = shared_tree(|| Ok(true), || Err("connection refused".into()), dump).expect("dumped");
+        let (_, source) = shared_tree(|| Ok(Some(36)), || Err("connection refused".into()), dump).expect("dumped");
         assert_eq!((source, dumped.get()), (SOURCE_DUMP, 2), "a server going away leaves the dump to name the holder");
         let (_, source) = shared_tree(|| Err("adb: device offline".into()), || panic!("not probed"), dump).expect("dumped");
         assert_eq!(source, SOURCE_DUMP);

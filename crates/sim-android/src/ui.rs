@@ -545,8 +545,14 @@ impl Adb {
 
     /// Whether a UI server serves now (`ui_stop` would stop one), without starting or touching it.
     pub fn ui_running(&self) -> Result<bool, String> {
+        self.ui_running_api().map(|api| api.is_some())
+    }
+
+    /// [`Adb::ui_running`] with the device's API level: `Some(api)` when the server runs (`api` 0
+    /// when the device didn't say), `None` when it doesn't.
+    pub fn ui_running_api(&self) -> Result<Option<u32>, String> {
         let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
-        Ok(matches!(probe.running, Some((_, _, true))))
+        Ok(matches!(probe.running, Some((_, _, true))).then_some(probe.api))
     }
 
     /// Stops the UI server if one runs: asks it to release UiAutomation and exit, and kills it when it

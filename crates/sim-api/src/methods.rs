@@ -2114,7 +2114,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          enrolled_before, enrolled_count, touches, taps, pin_entries}. Already done is success (#4426): with no finger_id, a device that already \
          counts a fingerprint answers {already: true, enrolled: false, finger_id: null, enrolled_count, note} before Settings is opened; a finger_id \
          Settings refuses after its touches (\"Can't complete fingerprint setup\", what the emulator does for a finger already enrolled) answers \
-         already: true too; another finger_id is enrolled beside the others, up to 5. Clearing the screen lock removes the fingers. unenroll \
+         already: true too, but only when a fingerprint was enrolled before the call and the count didn't change (otherwise the refusal is an error); another finger_id is enrolled beside the others, up to 5. Clearing the screen lock removes the fingers. unenroll \
          and face are iOS's",
     ),
     (
