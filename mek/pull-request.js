@@ -8,7 +8,8 @@
 // of mek's, with no network: a shadow of the `checks` job's three format steps, compared with them
 // while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
 // it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
-const { rust } = await plan({
+// `bazel` is a shadow of `ondevice-android` on a mek machine, which nothing waits for either.
+const { rust, ondevice } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -33,6 +34,20 @@ const { rust } = await plan({
         "xtask/**",
       ],
     },
+    // ci-scope.py's ONDEVICE: what the `ondevice-android` job reads.
+    ondevice: {
+      paths: [
+        ".bazelignore",
+        ".bazelrc",
+        ".bazelversion",
+        "BUILD.bazel",
+        "MODULE.bazel",
+        "bazel/**",
+        "ondevice/**",
+        "scripts/ondevice-bazel-pin.py",
+        "scripts/ondevice-build.sh",
+      ],
+    },
   },
   // The workspace crates the change reaches, from Cargo.lock and the crates' Cargo.toml (one-unit):
   // compared with ci-scope.py's `tests=` while both run.
@@ -50,4 +65,26 @@ await Promise.all([
   // `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files.
   format({ when: rust }),
   format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] }),
+  // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
+  // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads Bazel and the
+  // two SDK packages it pins, fetches with the network and keeps the repository cache in its bucket by
+  // the module files' hash; the build then runs offline, reading grotz through mek job's proxy.
+  bazel({
+    // when: ondevice, (off for this PR's trial run, so the job runs once)
+    command: "test",
+    configs: ["android", "ci"],
+    sdk: ["build-tools;37.0.0", "platforms;android-37.1"],
+    targets: [
+      "//ondevice/android:apks",
+      "//ondevice/android/auto-mobile-sdk:tests",
+      "//ondevice/android/control-proxy:tests",
+      "//ondevice/android/junit-runner:tests",
+      "//ondevice/android/protocol:tests",
+      "//ondevice/android/protoviewer:tests",
+      "//ondevice/android/prototype-app-shell:tests",
+      "//ondevice/android/prototype-compose:tests",
+      "//ondevice/android/prototype-saved:tests",
+      "//ondevice/android/test-plan-validation:tests",
+    ],
+  }),
 ]);
