@@ -1185,3 +1185,21 @@ fn feed_push_poll_bench() {
     times.sort_by(f64::total_cmp);
     println!("FeedState::push x200 + poll, 1500-node frame: median of 200 runs {:.3} ms", times[100]);
 }
+
+#[test]
+fn the_ios_reader_names_the_real_reason_on_a_watch() {
+    let rt = "com.apple.CoreSimulator.SimRuntime";
+    let why = check_ios_reader_runtime(&format!("{rt}.watchOS-27-2")).expect_err("watchOS");
+    assert!(why.starts_with("unsupported: native observation isn't built for watchOS"), "{why}");
+    assert!(!why.contains("network shaping"), "{why}");
+    let vision = check_ios_reader_runtime(&format!("{rt}.xrOS-2-0")).expect_err("xrOS");
+    assert!(vision.contains("xrOS"), "{vision}");
+}
+
+#[test]
+fn the_ios_reader_still_runs_on_ios_and_tvos() {
+    let rt = "com.apple.CoreSimulator.SimRuntime";
+    for name in ["iOS-27-2", "tvOS-26-5"] {
+        assert_eq!(check_ios_reader_runtime(&format!("{rt}.{name}")), Ok(()));
+    }
+}
