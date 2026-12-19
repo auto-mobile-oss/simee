@@ -9,7 +9,13 @@
 // while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
 // it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
 // `bazel` is a shadow of `ondevice-android` on a mek machine, which nothing waits for either.
-const { rust, ondevice } = await plan({
+
+// `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files. Called first,
+// before the plan is awaited: a machine job's machine starts at its call, so it boots while the plan
+// and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
+const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
+
+const { ondevice } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -62,9 +68,8 @@ await Promise.all([
     second: ["desktop/Cargo.lock", "tear/Cargo.lock", "website/Cargo.lock"],
     stale: "desktop/Cargo.lock",
   }),
-  // `checks`: cargo fmt --all --check, then rustfmt on the two other workspaces' entry files.
-  format({ when: rust }),
-  format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] }),
+  formats[0],
+  formats[1],
   // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
   // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads Bazel and the
   // two SDK packages it pins, fetches with the network and keeps the repository cache in its bucket by
