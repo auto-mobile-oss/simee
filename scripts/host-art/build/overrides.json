@@ -42,7 +42,8 @@
       "-D__STDC_CONSTANT_MACROS",
       "-funwind-tables",
       "-fno-omit-frame-pointer",
-      "-DART_TARGET_HOST_BUILD=0", "-ftrivial-auto-var-init=zero"
+      "-DART_TARGET_HOST_BUILD=0",
+      "-ftrivial-auto-var-init=zero"
     ],
     "cppflags": [
       "-std=gnu++20",
@@ -69,13 +70,19 @@
       ]
     },
     "darwin": {
-      "cflags": ["-DART_HEAP_WINDOW=1"],
+      "cflags": [
+        "-DART_HEAP_WINDOW=1",
+        "-DART_USE_READ_BARRIER=1",
+        "-DART_READ_BARRIER_TYPE_IS_BAKER=1",
+        "-DART_FORCE_USE_READ_BARRIER"
+      ],
       "ldflags": [
         "-Wl,-rpath,@loader_path",
         "-Wl,-rpath,@loader_path/../lib",
         "-Wl,-undefined,error",
         "-Wl,-U,___hwasan_handle_longjmp",
-        "-Wl,-U,___hwasan_tag_pointer"
+        "-Wl,-U,___hwasan_tag_pointer",
+        "-Wl,-U,_android_handle_signal"
       ],
       "c_cxx_flags": [
         "-include",
@@ -197,6 +204,11 @@
         "libcore/ojluni/src/main/native/LinuxWatchService.c",
         "libcore/ojluni/src/main/native/LinuxNativeDispatcher.c"
       ]
+    },
+    "libsigchain": {
+      "darwin": [
+        "art/sigchainlib/sigchain_fake.cc"
+      ]
     }
   },
   "extra_srcs": {
@@ -206,6 +218,11 @@
       ],
       "darwin_x86_64": [
         "external/cpu_features/src/impl_x86_macos.c"
+      ]
+    },
+    "libsigchain": {
+      "darwin": [
+        "art/sigchainlib/sigchain.cc"
       ]
     }
   }

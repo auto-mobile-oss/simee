@@ -357,6 +357,7 @@ class Gen:
             f"rule darwin_asm\n  command = python3 -I {shlex.quote(os.path.join(HERE, 'darwin_asm.py'))} --cc $cc --out $out --depfile $out.d -- $flags -c $in\n  depfile = $out.d\n  deps = gcc\n  description = AS $out",
             "rule so\n  command = $cxx -shared -o $out $in $libs $ldflags\n  description = SO $out",
             "rule bin\n  command = $cxx -o $out $in $libs $ldflags\n  description = LINK $out",
+            "rule alias\n  command = ln -sf $$(basename $in) $out\n  description = LN $out",
         ]
         outputs = {}
         for n in self.order:
@@ -489,6 +490,9 @@ class Gen:
                 if rule == "so":
                     ldflags += " " + self.ov["soname"][self.host.os].format(os.path.basename(out))
                 lines.append(f"build {out}: {rule} {' '.join(q(o) for o in objs)} | {implicit}\n  libs = {libs}\n  ldflags = {ldflags}")
+                if rule == "so" and self.host.os == "darwin":
+                    # ART and libcore dlopen "libfoo.so" by name; dyld takes a Mach-O under any name
+                    lines.append(f"build lib/{n}.so: alias {out}")
         os.makedirs(self.out, exist_ok=True)
         with open(os.path.join(self.out, "build.ninja"), "w") as f:
             f.write("\n".join(lines) + "\n")

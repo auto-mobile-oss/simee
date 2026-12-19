@@ -213,6 +213,28 @@ index ca126e6..b47b04f 100644
  #define ART_USE_FUTEXES 1
  #else
  #define ART_USE_FUTEXES 0
+diff --git a/runtime/entrypoints/quick/quick_alloc_entrypoints.cc b/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+index 5b5527c..1b0a733 100644
+--- a/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_alloc_entrypoints.cc
+@@ -194,7 +194,7 @@ void SetQuickAllocEntryPoints##suffix(QuickEntryPoints* qpoints, bool instrument
+ }
+ 
+ // Generate the entrypoint functions.
+-#if !defined(__APPLE__) || !defined(__LP64__)
++#if !defined(__APPLE__) || !defined(__LP64__) || defined(__aarch64__)  // simee: arm64 macOS has the stubs
+ GENERATE_ENTRYPOINTS(_dlmalloc)
+ GENERATE_ENTRYPOINTS(_rosalloc)
+ GENERATE_ENTRYPOINTS(_bump_pointer)
+@@ -215,7 +215,7 @@ void SetQuickAllocEntryPointsInstrumented(bool instrumented) {
+ }
+ 
+ void ResetQuickAllocEntryPoints(QuickEntryPoints* qpoints) {
+-#if !defined(__APPLE__) || !defined(__LP64__)
++#if !defined(__APPLE__) || !defined(__LP64__) || defined(__aarch64__)  // simee: arm64 macOS has the stubs
+   switch (entry_points_allocator) {
+     case gc::kAllocatorTypeDlMalloc: {
+       SetQuickAllocEntryPoints_dlmalloc(qpoints, entry_points_instrumented);
 diff --git a/runtime/fault_handler.cc b/runtime/fault_handler.cc
 index e8414c5..9405bda 100644
 --- a/runtime/fault_handler.cc
@@ -300,7 +322,7 @@ index ceda92d..f2b81d6 100644
  #define sigemptyset64 sigemptyset
  #define sigaddset64 sigaddset
 diff --git a/runtime/thread.cc b/runtime/thread.cc
-index d6e4b6a..b8db98d 100644
+index d6e4b6a..c485e92 100644
 --- a/runtime/thread.cc
 +++ b/runtime/thread.cc
 @@ -2143,7 +2143,11 @@ void Thread::DumpState(std::ostream& os, const Thread* thread, pid_t tid) {
@@ -315,6 +337,28 @@ index d6e4b6a..b8db98d 100644
    const char* sched_name = nullptr;
    if (scheduler == SCHED_FIFO) {
      sched_name = " SCHED_FIFO!";
+@@ -5157,6 +5161,11 @@ int Thread::NicenessToPriority(int niceness) {
+ }
+ 
+ int Thread::SetNativeNiceness(int niceness) {
++#if defined(__APPLE__)
++  // simee: macOS has no per-thread niceness (setpriority takes a process id).
++  (void)niceness;
++  return 0;
++#endif
+   int ret = setpriority(PRIO_PROCESS, static_cast<id_t>(GetTid()), niceness);
+   if (ret == 0) {
+     return 0;
+@@ -5167,6 +5176,9 @@ int Thread::SetNativeNiceness(int niceness) {
+ }
+ 
+ int Thread::GetNativeNiceness() const {
++#if defined(__APPLE__)
++  return 0;  // simee: see SetNativeNiceness
++#endif
+   errno = 0;
+   int niceness = getpriority(PRIO_PROCESS, static_cast<id_t>(GetTid()));
+   CHECK(niceness != -1 || errno == 0) << " " << strerror(errno);
 diff --git a/runtime/thread_linux.cc b/runtime/thread_linux.cc
 index 860d0e5..a2a9865 100644
 --- a/runtime/thread_linux.cc
@@ -330,3 +374,26 @@ index 860d0e5..a2a9865 100644
  
  void Thread::SetUpAlternateSignalStack() {
    // Create and set an alternate signal stack.
+diff --git a/sigchainlib/sigchain.cc b/sigchainlib/sigchain.cc
+index aaaa49f..0920d2c 100644
+--- a/sigchainlib/sigchain.cc
++++ b/sigchainlib/sigchain.cc
+@@ -141,6 +141,9 @@ static void lookup_libc_symbol(T* output, T wrapper, const char* name) {
+   constexpr const char* libc_name = "libc.so.6";
+ #elif defined(ANDROID_HOST_MUSL)
+   constexpr const char* libc_name = "libc_musl.so";
++#elif defined(__APPLE__)
++  // simee: the real sigaction/sigprocmask, behind this executable's own
++  constexpr const char* libc_name = "/usr/lib/libSystem.B.dylib";
+ #else
+ #error unsupported libc: not bionic or glibc?
+ #endif
+@@ -319,7 +322,7 @@ class SignalChain {
+     //
+     // [1] https://github.com/mpe/linux-fullhistory/commit/c0f806c86fc8b07ad426df023f1a4bb0e53c64f6
+     // [2] https://lore.kernel.org/linux-arm-kernel/cover.1605235762.git.pcc@google.com/
+-#if !defined(__BIONIC__)
++#if !defined(__BIONIC__) && !defined(__APPLE__)  // simee: macOS has no sa_restorer
+ #define SA_RESTORER 0x04000000
+ #endif
+     kernel_supported_flags_ = SA_NOCLDSTOP | SA_NOCLDWAIT | SA_SIGINFO | SA_ONSTACK | SA_RESTART |
