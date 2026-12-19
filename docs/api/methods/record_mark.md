@@ -7,4 +7,4 @@
 - **MCP toolsets:** `record`
 - **Parameters:** `id | device, label; iOS: set?`
 
-Append a marker with label to a running recording's events at the recording clock's now (every running recording on the device with `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns
+Append a marker with label to a running recording's events at the recording clock's now (the device's newest running recording with `device`, which also marks the device's ring, so a clip saved later carries it); returns its t_ns

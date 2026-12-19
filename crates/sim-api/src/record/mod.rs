@@ -256,6 +256,12 @@ pub fn set_log_sources(sources: Arc<LogSources>) -> Result<(), String> {
     Ok(())
 }
 
+/// A device's newest take, of either path.
+enum Newest {
+    Native(Arc<Take>),
+    Stock(Arc<stock::StockTake>),
+}
+
 /// What `record_start` asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Options {
@@ -357,6 +363,8 @@ pub(crate) struct Recorders {
     takes: Mutex<HashMap<String, Arc<Take>>>,
     /// The takes of the stock path (`adb shell screenrecord`, #3436), by id.
     stock: Mutex<HashMap<String, Arc<stock::StockTake>>>,
+    /// The stock takes being stopped (out of `stock`, manifest not yet written), by id.
+    stopping: Mutex<HashMap<String, Arc<stock::Stopping>>>,
     /// What finds a device's adb for the stock path: the host's; a test's fake.
     screens: std::sync::RwLock<Arc<stock::Opener>>,
     /// Whether a finished take starts the transcode worker (off under test).
@@ -500,6 +508,7 @@ impl Recorders {
             stop_pair_wait_ms: std::sync::atomic::AtomicU64::new(STOP_PAIR_WAIT.as_millis() as u64),
             takes: Mutex::default(),
             stock: Mutex::default(),
+            stopping: Mutex::default(),
             screens: std::sync::RwLock::new(Arc::new(stock::host_screen)),
             transcode_worker: !cfg!(test),
             lookup,
@@ -628,6 +637,10 @@ impl Recorders {
         self.takes.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn stopping(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::Stopping>>> {
+        self.stopping.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn stock(&self) -> MutexGuard<'_, HashMap<String, Arc<stock::StockTake>>> {
         self.stock.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -697,7 +710,7 @@ impl Recorders {
     fn device_of(&self, method: &str, p: &Value, lookup: &mut Lookup<'_>) -> Option<String> {
         match opt_id(p) {
             Ok(Some(id)) if method != "record_start" => self.store.locate(id).ok().flatten(),
-            // `record_stop {device}` is answered (an error naming the takes) where they run.
+            // `record_stop {device}` is answered (the newest take stopped, or `already`) where they run.
             Ok(None) if method == "record_stop" => lookup(p, false).ok().map(|t| t.udid),
             Ok(_) if !matches!(method, "record_stop" | "recording_delete") => lookup(p, false).ok().map(|t| t.udid),
             _ => None,
@@ -1063,6 +1076,9 @@ impl Recorders {
                 return Ok(status::live(&take, now));
             }
             if let Some(take) = self.stock_take(id) {
+                if let Some(token) = str_param(p, "lease_token") {
+                    self.renew_stock(&take, token)?;
+                }
                 return Ok(self.stock_status(&take));
             }
             let manifest = self.read(id)?.1;
@@ -1093,6 +1109,17 @@ impl Recorders {
         Ok(takes)
     }
 
+    /// The take a `device` names: the newest one running on it, native or stock. With several, a
+    /// call by device acts on the one just started (what a caller who started it means), and the
+    /// older ones are named by `id`; `record_stop` and `record_mark` resolve it the same way.
+    fn newest_on(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Option<Newest>, String> {
+        let names = self.device_names(p, lookup);
+        str_param(p, "device").ok_or("give `id` (a recording) or `device`")?;
+        let native = self.takes_on(p, lookup)?.into_iter().map(|t| (t.started_ns(), Newest::Native(t)));
+        let stock = self.stock_on(&names).into_iter().filter(|t| !t.is_lapsing()).map(|t| (t.started_ns(), Newest::Stock(t)));
+        Ok(native.chain(stock).max_by_key(|(at, _)| *at).map(|(_, n)| n))
+    }
+
     fn mark(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
         let label = need_str(p, "label")?;
         if label.trim().is_empty() || label.len() > MAX_LABEL {
@@ -1106,18 +1133,16 @@ impl Recorders {
                 self.take(id).ok_or_else(|| format!("recording `{id}` isn't running in this process: `recordings` lists what there is"))?;
             return Ok(json!({"t_ns": take.mark(label, "api")?}));
         }
-        let takes = self.takes_on(p, lookup)?;
-        let stock = self.stock_on(&self.device_names(p, lookup));
+        let newest = self.newest_on(p, lookup)?;
         let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid));
-        if takes.is_empty() && stock.is_empty() && ring.is_none() {
+        if newest.is_none() && ring.is_none() {
             return Err("no recording is running and no ring is armed on that device: `record_start` or `record_ring` first".into());
         }
         let mut marked = Vec::new();
-        for take in &takes {
-            marked.push(json!({"id": take.id, "t_ns": take.mark(label, "api")?}));
-        }
-        for take in &stock {
-            marked.push(json!({"id": take.id, "t_ns": self.mark_stock(take, label, "api")?}));
+        match &newest {
+            Some(Newest::Native(take)) => marked.push(json!({"id": take.id, "t_ns": take.mark(label, "api")?})),
+            Some(Newest::Stock(take)) => marked.push(json!({"id": take.id, "t_ns": self.mark_stock(take, label, "api")?})),
+            None => {}
         }
         let mut answer = json!({"t_ns": marked.last().map_or(Value::Null, |m| m["t_ns"].clone()), "marked": marked});
         // The ring keeps the marker too, so a clip saved later carries it (on the ring's clock here).

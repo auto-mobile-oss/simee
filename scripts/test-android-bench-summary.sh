@@ -106,17 +106,21 @@ if command -v perl >/dev/null 2>&1; then
   cp "$here/android-bench.sh" "$here/android-bench-summary.sh" "$work/repo/scripts/"
   cat >"$work/sdk/platform-tools/adb" <<'ADB'
 #!/bin/sh
+# Up only once the emulator has printed its line (WORK/up): on a loaded host adb could answer first.
+[ -e WORK/up ] || exit 1
 case "$*" in *get-state*) echo device ;; *sys.boot_completed*) echo 1 ;; esac
 ADB
   cat >"$work/sdk/emulator/emulator" <<'EMU'
 #!/bin/sh
 echo "emu: at boot completed: vcpu0: run=$(cat WORK/runs)"
+touch WORK/up
 exec sleep 30
 EMU
-  sed -i.bak "s|WORK|$work|" "$work/sdk/emulator/emulator"
+  sed -i.bak "s|WORK|$work|" "$work/sdk/emulator/emulator" "$work/sdk/platform-tools/adb"
   chmod +x "$work/sdk/platform-tools/adb" "$work/sdk/emulator/emulator"
   bench() { # label runs boot  -> the result line
     echo "$2" >"$work/runs"
+    rm -f "$work/up"
     ANDROID_HOME="$work/sdk" STOP_WAIT=0 BENCH_BOOT=$3 BENCH_GROUP=g PORT=5999 \
       "$work/repo/scripts/android-bench.sh" "$1" avd1 stock | tail -1
   }

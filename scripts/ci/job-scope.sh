@@ -14,14 +14,24 @@
 #
 # Usage: bash scripts/ci/job-scope.sh [job]     (from the repository root, after a checkout of depth 2)
 #        bash scripts/ci/job-scope.sh --decide JOB < scopes     (`run=` for the scope lines on stdin: the tests)
-# Env:   GITHUB_EVENT_NAME (pull_request and merge_group skip linux-coverage), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
+# Env:   GITHUB_EVENT_NAME (pull_request and merge_group skip linux-coverage), MEK_JOBS (the jobs mek owns on a
+#        pull request, comma-separated: they don't run), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
 #        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list).
 set -uo pipefail
 
+# Whether mek (tinkworks/mek#161) owns JOB here: on a pull request, the jobs the repository variable
+# MEK_JOBS names (comma-separated, ci.yml's `env`; `all` for every one) skip their steps, and `ci-ok` takes mek's verdict for them.
+# A push, a merge group and a dispatch still run them.
+owned() { [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n $1 && (",${MEK_JOBS:-}," == *",$1,"* || ",${MEK_JOBS:-}," == *",all,"*) ]]; }
+
 # decide JOB SCOPES: `true` or `false`, the scopes each job reads (the rules the jobs' own
-# conditions in ci.yml carried before #4218). An unknown job runs.
+# conditions in ci.yml carried before #4218). An unknown job runs. A job mek owns doesn't.
 decide() {
   local job=$1 scopes=$2 tests
+  if owned "$job"; then
+    echo false
+    return
+  fi
   get() { sed -n "s/^$1=//p" <<<"$scopes" | tail -n 1; }
   is() { [[ $(get "$1") == true ]]; }
   tests=$(get tests)
@@ -82,6 +92,9 @@ if [[ -z $scopes ]]; then
 fi
 
 sha=$(git rev-parse HEAD 2>/dev/null || true)
+if owned "$job"; then
+  echo "::notice::mek owns $job on pull requests (MEK_JOBS): its steps are skipped and ci-ok takes mek's verdict" >&2
+fi
 {
   printf '%s\n' "$scopes"
   echo "sha=$sha"

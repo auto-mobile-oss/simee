@@ -72,6 +72,18 @@ for event in pull_request merge_group; do
 done
 got=$(echo linux=true | GITHUB_EVENT_NAME=push bash "$script" --decide linux-coverage)
 check "a push runs linux-coverage" "$([[ $got == run=true ]] && echo ok || echo "$got")"
+# A job mek owns (MEK_JOBS) skips its steps on a pull request, and only there; a name that only
+# contains another job's doesn't count.
+got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=wasm,linux-lint bash "$script" --decide linux-lint)
+check "a pull request skips a job mek owns" "$([[ $got == run=false ]] && echo ok || echo "$got")"
+for event in push merge_group; do
+  got=$(echo linux=true | GITHUB_EVENT_NAME=$event MEK_JOBS=linux-lint bash "$script" --decide linux-lint)
+  check "a $event still runs a job mek owns" "$([[ $got == run=true ]] && echo ok || echo "$got")"
+done
+got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=linux-lint bash "$script" --decide linux)
+check "mek owning linux-lint leaves linux alone" "$([[ $got == run=true ]] && echo ok || echo "$got")"
+got=$(echo linux=true | GITHUB_EVENT_NAME=pull_request MEK_JOBS=all bash "$script" --decide linux)
+check "MEK_JOBS=all hands every job to mek" "$([[ $got == run=false ]] && echo ok || echo "$got")"
 # The table has to tell jobs apart: some job runs and some is skipped for at least one change.
 runs=$(cat "$work"/scopes.* | grep -c '^linux=true' || true)
 skips=$(cat "$work"/scopes.* | grep -c '^linux=false' || true)
