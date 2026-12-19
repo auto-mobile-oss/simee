@@ -9,6 +9,9 @@ use crate::wire::{DiffFrame, Frame, Node, ObserveFrame, PrimaryWindow};
 const RECORDED: &str = include_str!("../testdata/a11y-observe-android-api36.jsonl");
 const SETTINGS_READ: &str = include_str!("../testdata/a11y-uiautomator-read-api36-settings.txt");
 
+/// AutoMobile's tree of display 0.
+const TREE_OF_0: ViewKey = ViewKey { automobile: true, display: DisplaySel::Id(0) };
+
 fn recorded() -> Vec<Value> {
     RECORDED.lines().map(|l| serde_json::from_str(l).expect("json")).collect()
 }
@@ -269,7 +272,7 @@ fn a_read_the_budget_stopped_says_so() {
 #[test]
 fn a_frame_is_a_view_of_its_receivers_held_frame_too() {
     let raw = Frame::new(&recorded()[2]).expect("frame");
-    let view = view_frame(&raw, 0, Some(36)).expect("a view");
+    let view = view_frame(&raw, TREE_OF_0, Some(36)).expect("a view");
     assert_eq!(view.seq(), raw.seq());
     view.verify().expect("verifies");
     assert_eq!(view.to_value(), Frame::new(&automobile(&raw.to_value(), 0, Some(36)).expect("view")).expect("frame").to_value());
@@ -285,7 +288,7 @@ fn with_seq(mut v: Value, seq: u64) -> Value {
 
 /// The view of `raw` read as `seq`.
 fn view_at(raw: &Value, seq: u64) -> Frame {
-    view_frame(&Frame::new(&with_seq(raw.clone(), seq)).expect("frame"), 0, Some(36)).expect("a view")
+    view_frame(&Frame::new(&with_seq(raw.clone(), seq)).expect("frame"), TREE_OF_0, Some(36)).expect("a view")
 }
 
 /// A diff between views, applied to the view it leads from, gives the view it leads to: a watch's
@@ -599,9 +602,9 @@ fn view_cost_bench() {
         let clone = timed(50, || drop(raw.clone()));
         let view = timed(50, || drop(automobile(&raw, 0, Some(36)).expect("a view")));
         let step = {
-            let mut before = view_frame(&held, 0, Some(36)).expect("view");
+            let mut before = view_frame(&held, TREE_OF_0, Some(36)).expect("view");
             timed(50, || {
-                let next = view_frame(&held, 0, Some(36)).expect("view");
+                let next = view_frame(&held, TREE_OF_0, Some(36)).expect("view");
                 drop(before.diff(&next));
                 before = next;
             })
@@ -712,4 +715,160 @@ fn the_other_displays_overlays_come_after_the_displays_own_windows_by_display_id
     assert_eq!(ids, [1, 2, 7, 8]);
     let refs: Vec<_> = typed(&raw).windows.iter().map(|w| w.as_ref().id).collect();
     assert_eq!(refs, [1, 2, 8, 7]);
+}
+
+// ---- `display` (#4476) ------------------------------------------------------------------------
+
+/// Display 0's app (focus per `focus_on`) and SystemUI bar, display 1's app, keyboard and status bar.
+fn two_displays(focus_on: i64) -> Value {
+    let mut raw = covered();
+    raw["windows"][0]["focused"] = json!(focus_on == 0);
+    raw["windows"][0]["active"] = json!(focus_on == 0);
+    raw["displays"] = json!([
+        {"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0},
+        {"id": 1, "width": 800, "height": 600, "scale": 2.0, "rotation": 0}
+    ]);
+    let other = |id: i64, kind: &str, app: &str, layer: i64| {
+        let here = focus_on == 1 && kind == "app";
+        let mut w = window(
+            id,
+            kind,
+            app,
+            layer,
+            (here, here),
+            (0, 0, 800, 600),
+            Some(node(&format!("n{id}"), Some(app), (0, 0, 800, 600), &["clickable"], vec![])),
+        );
+        w["display"] = json!(1);
+        w
+    };
+    let list = raw["windows"].as_array_mut().expect("windows");
+    list.push(other(3, "app", "com.other", 0));
+    list.push(other(4, "keyboard", "com.ime", 5));
+    list.push(other(5, "status_bar", "com.android.systemui", 6));
+    rehash(&mut raw);
+    raw
+}
+
+fn ids_of(frame: &Value) -> Vec<i64> {
+    typed(frame).windows.iter().map(|w| w.id).collect()
+}
+
+#[test]
+fn a_display_selection_is_an_id_active_or_all() {
+    assert_eq!(DisplaySel::parse(None), Ok(None));
+    assert_eq!(DisplaySel::parse(Some(&Value::Null)), Ok(None));
+    assert_eq!(DisplaySel::parse(Some(&json!(3))), Ok(Some(DisplaySel::Id(3))));
+    assert_eq!(DisplaySel::parse(Some(&json!("active"))), Ok(Some(DisplaySel::Active)));
+    assert_eq!(DisplaySel::parse(Some(&json!("all"))), Ok(Some(DisplaySel::All)));
+    for bad in [json!("main"), json!(1.5), json!(true), json!([0])] {
+        let e = DisplaySel::parse(Some(&bad)).expect_err("not a display");
+        assert!(e.contains("`active` or `all`"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn the_active_display_is_zero_while_it_has_focus_else_the_first_with_focus_else_the_first_active() {
+    // `targetDisplayId`.
+    assert_eq!(target_display(&typed(&two_displays(0))), 0);
+    assert_eq!(target_display(&typed(&two_displays(1))), 1);
+    let mut active_only = two_displays(1);
+    for w in active_only["windows"].as_array_mut().expect("windows") {
+        w["focused"] = json!(false);
+    }
+    assert_eq!(target_display(&typed(&active_only)), 1, "no focused window: the first display with an active one");
+    // A focused window on display 2 wins over an active one on display 1; display 0 with either wins over both.
+    let mut mixed = two_displays(1);
+    for w in mixed["windows"].as_array_mut().expect("windows") {
+        w["focused"] = json!(false);
+        w["active"] = json!(w["id"] == 3);
+    }
+    mixed["windows"][4]["display"] = json!(2);
+    mixed["windows"][4]["focused"] = json!(true);
+    assert_eq!(target_display(&typed(&mixed)), 2);
+    let mut none = two_displays(0);
+    for w in none["windows"].as_array_mut().expect("windows") {
+        (w["focused"], w["active"]) = (json!(false), json!(false));
+    }
+    assert_eq!(target_display(&typed(&none)), 0, "nothing focused or active: display 0");
+    assert_eq!(target_display(&typed(&frame_of(vec![]))), 0);
+}
+
+#[test]
+fn a_display_cut_has_the_windows_the_display_reads_as_the_reader_read_them() {
+    let raw = two_displays(0);
+    // Display 0 is focused: its own windows and display 1's keyboard and SystemUI window, in the frame's order.
+    let zero = on_display(&raw, 0).expect("display 0");
+    assert_eq!(ids_of(&zero), [1, 2, 4, 5]);
+    assert_eq!(zero["view"], json!({"name": "raw", "display": 0, "api": null}));
+    let (whole, cut) = (typed(&raw), typed(&zero));
+    assert_eq!(cut.windows[0], whole.windows[0], "a window is the reader's, nodes and all");
+    assert_eq!(cut.displays.iter().map(|d| d.id).collect::<Vec<_>>(), [0, 1], "the displays the windows are on");
+    assert_eq!(cut.primary_window, Some(PrimaryWindow { window: 1, app: Some("com.example".into()) }));
+    Frame::new(&zero).expect("a frame").verify().expect("its windows hash as written");
+    // Display 1 takes its own windows only, and names its own app.
+    let one = on_display(&raw, 1).expect("display 1");
+    assert_eq!(ids_of(&one), [3, 4, 5]);
+    assert_eq!(typed(&one).primary_window, Some(PrimaryWindow { window: 3, app: Some("com.other".into()) }));
+    // With nothing focused or active on display 0, the overlays aren't pulled in.
+    let mut idle = two_displays(1);
+    idle["windows"][0]["focused"] = json!(false);
+    assert_eq!(ids_of(&on_display(&idle, 0).expect("display 0")), [1, 2]);
+    // A mistyped display, a view that is a view already and iOS's frames are refused.
+    assert!(on_display(&raw, 7).expect_err("no display 7").contains("display 7 isn't one the frame has windows on (0, 1)"));
+    assert!(on_display(&zero, 0).expect_err("a cut frame").contains("already the raw view"));
+    let mut ios = raw.clone();
+    ios["platform"] = json!("ios");
+    assert!(on_display(&ios, 0).is_err());
+}
+
+#[test]
+fn a_view_of_a_display_selection_is_the_cut_the_tree_or_the_frame_as_it_is() {
+    let raw = two_displays(1);
+    let key = |automobile, display| ViewKey { automobile, display };
+    assert_eq!(view_of(&raw, key(false, DisplaySel::All), None), Ok(raw.clone()), "every display, no tree: nothing to do");
+    assert_eq!(ids_of(&view_of(&raw, key(false, DisplaySel::Active), None).expect("a cut")), [3, 4, 5], "display 1 has the focus");
+    assert_eq!(
+        ids_of(&view_of(&raw, key(false, DisplaySel::Id(0)), None).expect("a cut")),
+        [1, 2],
+        "display 0 has none to pull overlays in"
+    );
+    let tree = view_of(&raw, key(true, DisplaySel::Active), Some(36)).expect("a tree");
+    assert_eq!(tree["view"], json!({"name": "automobile", "display": 1, "api": 36}));
+    assert_eq!(tree["primary_window"]["window"], 3);
+    let e = view_of(&raw, key(true, DisplaySel::All), None).expect_err("one display's rules");
+    assert!(e.contains("reads one display"), "{e}");
+}
+
+#[test]
+fn a_cut_frame_diffs_as_a_frame_and_a_receiver_keeps_the_displays_derived_fields() {
+    let (first, mut changed) = (two_displays(0), two_displays(0));
+    changed["windows"][0]["root"]["children"][0]["label"] = json!("Pay now");
+    rehash(&mut changed);
+    let cut = |raw: &Value, seq: u64| Frame::new(&with_seq(on_display(raw, 1).expect("cut"), seq)).expect("frame");
+    // Display 0's window changed: display 1's cut shows nothing new but the read's seq.
+    assert!(cut(&first, 1).diff(&cut(&changed, 2)).is_empty());
+    // A receiver holding the cut of display 1 derives its primary window from display 1, not 0.
+    let held = cut(&first, 1);
+    assert_eq!(held.view_display(), Some(1));
+    assert_eq!(held.to_value()["primary_window"]["window"], 3);
+}
+
+#[test]
+fn what_a_view_leaves_out_of_covered_past_its_cap_is_counted_and_follows_in_its_diffs() {
+    // 70 buttons a SystemUI node covers whole.
+    let buttons = (0..70).map(|i| node(&format!("b{i}"), Some("x"), (i * 10, 1000, 10, 10), &["clickable"], vec![])).collect();
+    let app = node("a", None, SCREEN, &[], buttons);
+    let scrim = node("scrim", Some("Banner"), (0, 1000, 700, 10), &["clickable"], vec![]);
+    let raw = frame_of(vec![
+        window(1, "app", "com.example", 0, (true, true), SCREEN, Some(app)),
+        window(2, "system", "com.android.systemui", 1, (false, false), (0, 1000, 700, 10), Some(scrim)),
+    ]);
+    let view = automobile(&raw, 0, Some(36)).expect("a view");
+    assert_eq!(view["covered"].as_array().map(Vec::len), Some(MAX_COVERED), "the list is capped");
+    assert_eq!(view["covered_omitted"], 70 - MAX_COVERED, "and says what it leaves out");
+    assert!(automobile(&covered(), 0, None).expect("a view").get("covered_omitted").is_none(), "absent when it holds them all");
+    let (more, fewer) = (view_at(&raw, 1), view_at(&covered(), 2));
+    assert_eq!(consistent(&more, &fewer).covered_omitted, Some(0), "it goes in the diff that clears it");
+    assert_eq!(consistent(&fewer, &view_at(&raw, 3)).covered_omitted, Some(70 - MAX_COVERED));
 }

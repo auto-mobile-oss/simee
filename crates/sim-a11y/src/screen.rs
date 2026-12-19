@@ -9,12 +9,19 @@
 //!
 //! Every name and node this produces is *inferred*: a title or tab is what the screen shows, never
 //! the app's own route. [`ScreenName::inferred`] is always true, and [`Names`] lets the user rename.
+//!
+//! A name comes from the first tier that has one (#4475): the user's, then the foreground app
+//! window's accessibility pane title (Android: `View.setAccessibilityPaneTitle`, Compose
+//! `semantics { paneTitle }`, which apps set to announce a screen or pane change; AutoMobile's
+//! `deriveAndroidScreenIdentity` takes it as its medium-confidence key after the SDK's route), then
+//! a heading or title bar, the selected tab and the activity, which are read off the layout.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::wire::{ObserveFrame, Window};
 use crate::{A11yNode, Role};
 
 /// What identifies a screen. Equal `hash` and similar `content` is the same screen: see [`same_screen`].
@@ -33,6 +40,9 @@ pub struct ScreenFingerprint {
 pub enum NameSource {
     /// The user renamed it.
     User,
+    /// The foreground app window's accessibility pane title (`native.pane_title`, Android): text the
+    /// app set to say which screen it is, not one read off the layout.
+    PaneTitle,
     /// A heading or a title bar's text.
     Title,
     /// The selected tab's label.
@@ -42,6 +52,10 @@ pub enum NameSource {
     /// Nothing to name it by.
     None,
 }
+
+/// How likely a pane title is what a person calls the screen: above a title read off the layout
+/// (0.9), as the app declared it.
+pub const PANE_TITLE_CONFIDENCE: f32 = 0.95;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenName {
@@ -176,8 +190,45 @@ pub fn same_screen(a: &ScreenFingerprint, b: &ScreenFingerprint) -> bool {
     a.hash == b.hash && content_similarity(a, b) >= SAME_SCREEN_SIMILARITY
 }
 
-/// Names a screen from its title, else its selected tab, else `activity`. A title is more likely
-/// than a tab to be what a person calls the screen; an activity is a class name, the least.
+/// The first pane title in `n`'s tree in document order (AutoMobile's `firstPaneTitle`), trimmed,
+/// skipping the software keyboard.
+fn first_pane_title(n: &A11yNode) -> Option<&str> {
+    if is_keyboard(n) {
+        return None;
+    }
+    native_str(n, "pane_title").map(str::trim).filter(|t| !t.is_empty()).or_else(|| n.children.iter().find_map(first_pane_title))
+}
+
+/// The app window the user is looking at (AutoMobile's `foregroundAppWindow`): the frame's primary
+/// window when it is an application window, else the focused, the active or the topmost application
+/// window of the primary window's app (any app when it names none). System windows, the keyboard
+/// and dialogs of other kinds never name the app's screen: the status bar's own pane title is on
+/// every capture. `None` without an application window that has a tree.
+pub fn foreground_app_window(frame: &ObserveFrame) -> Option<&Window> {
+    let primary = frame.primary_window.as_ref();
+    let named = primary.and_then(|p| frame.windows.iter().find(|w| w.id == p.window));
+    if let Some(w) = named.filter(|w| w.kind == "app" && w.root.is_some()) {
+        return Some(w);
+    }
+    let package = primary.and_then(|p| p.app.as_deref());
+    let apps: Vec<&Window> = frame
+        .windows
+        .iter()
+        .filter(|w| w.kind == "app" && w.root.is_some() && (package.is_none() || w.app.is_none() || w.app.as_deref() == package))
+        .collect();
+    apps.iter().find(|w| w.focused).or_else(|| apps.iter().find(|w| w.active)).or_else(|| apps.iter().max_by_key(|w| w.layer)).copied()
+}
+
+/// [`name`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
+/// without one.
+pub fn name_frame(frame: &ObserveFrame, activity: Option<&str>) -> Option<ScreenName> {
+    let root = foreground_app_window(frame)?.root.as_ref()?;
+    Some(name(&root.to_a11y(), activity))
+}
+
+/// Names a screen from its pane title, else its title, else its selected tab, else `activity`. A
+/// pane title is what the app says the screen is; a title is more likely than a tab to be what a
+/// person calls the screen; an activity is a class name, the least.
 pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
     type Want<'w> = &'w dyn Fn(&A11yNode, Option<&A11yNode>) -> bool;
     fn first<'a>(n: &'a A11yNode, parent: Option<&A11yNode>, want: Want, in_scroll: bool) -> Option<&'a str> {
@@ -191,6 +242,9 @@ pub fn name(root: &A11yNode, activity: Option<&str>) -> ScreenName {
         n.children.iter().find_map(|c| first(c, Some(n), want, inside))
     }
     let guess = |name: &str, source, confidence| ScreenName { name: name.trim().to_string(), source, confidence, inferred: true };
+    if let Some(t) = first_pane_title(root) {
+        return guess(t, NameSource::PaneTitle, PANE_TITLE_CONFIDENCE);
+    }
     if let Some(t) = first(root, None, &is_title, false) {
         return guess(t, NameSource::Title, 0.9);
     }

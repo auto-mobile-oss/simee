@@ -30,7 +30,7 @@ pub const AUTOMOBILE: &str = "automobile";
 /// node, which has none of its own).
 const BARE_ROOT: &str = "am:root";
 
-/// The most dropped subtrees a view records in `covered`.
+/// The most dropped subtrees a view records in `covered`; the rest are counted in `covered_omitted`.
 pub const MAX_COVERED: usize = 64;
 
 /// The most named nodes of one dropped subtree a record keeps in `nodes`, and the most that all
@@ -38,6 +38,136 @@ pub const MAX_COVERED: usize = 64;
 /// there to be named, not to hold it.
 pub const MAX_COVERED_NODES: usize = 64;
 pub const MAX_COVERED_NODES_TOTAL: usize = 512;
+
+/// The name of the view [`on_display`] makes (`view.name`).
+pub const RAW: &str = "raw";
+
+/// The display a call asks for (`display?` of `observe` and `watch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DisplaySel {
+    /// A display's `id` from observe.
+    Id(i64),
+    /// AutoMobile's `targetDisplayId` ([`target_display`]), taken at each read.
+    Active,
+    /// Every display: the frame as it is.
+    All,
+}
+
+impl DisplaySel {
+    /// `display?`: an integer id, `"active"` or `"all"`; `None` when left out.
+    pub fn parse(v: Option<&Value>) -> Result<Option<DisplaySel>, String> {
+        match v {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s == "active" => Ok(Some(DisplaySel::Active)),
+            Some(Value::String(s)) if s == "all" => Ok(Some(DisplaySel::All)),
+            Some(v) => match v.as_i64() {
+                Some(id) => Ok(Some(DisplaySel::Id(id))),
+                None => Err(format!("`display` is a display's `id` from observe, `active` or `all`, not {v}")),
+            },
+        }
+    }
+
+    /// The display this reads in `frame`; `None` for every display.
+    pub fn resolve(self, frame: &ObserveFrame) -> Option<i64> {
+        match self {
+            DisplaySel::Id(id) => Some(id),
+            DisplaySel::Active => Some(target_display(frame)),
+            DisplaySel::All => None,
+        }
+    }
+}
+
+/// What a call asks of the frame: AutoMobile's tree or the reader's own, of which display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewKey {
+    /// `view: automobile`.
+    pub automobile: bool,
+    pub display: DisplaySel,
+}
+
+/// AutoMobile's `targetDisplayId` with no display asked for: display 0 while one of its windows is
+/// focused or active, else the first display (by id) with a focused window, else the first with an
+/// active one, else 0.
+pub fn target_display(frame: &ObserveFrame) -> i64 {
+    let mut ids: Vec<i64> = frame.windows.iter().map(|w| w.display).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let any = |display: i64, has: fn(&Window) -> bool| frame.windows.iter().any(|w| w.display == display && has(w));
+    if any(0, |w| w.focused || w.active) {
+        return 0;
+    }
+    ids.iter().copied().find(|&d| any(d, |w| w.focused)).or_else(|| ids.iter().copied().find(|&d| any(d, |w| w.active))).unwrap_or(0)
+}
+
+/// The frame must have windows on `display` unless it has none at all (a mistyped id is an error,
+/// not an empty frame).
+fn check_display(frame: &ObserveFrame, display: i64) -> Result<(), String> {
+    if frame.displays.iter().all(|d| d.id != display) && !frame.windows.is_empty() {
+        let shown: Vec<String> = frame.displays.iter().map(|d| d.id.to_string()).collect();
+        return Err(format!("display {display} isn't one the frame has windows on ({})", shown.join(", ")));
+    }
+    Ok(())
+}
+
+/// `observe`, an Android observe frame as JSON, cut to `display`: the windows AutoMobile reads for
+/// it ([`am::windows_for_display`]: the display's own, and on display 0, while one of them is
+/// focused or active, the keyboard and SystemUI windows of the others), each as the reader read it
+/// and in the order the frame has them. `displays`, `focus`, `primary_window`, `a11y_focus`,
+/// `keyboard` and `foreground_activity` are those of what is left, and `view` says `{name: "raw",
+/// display, api: null}`.
+pub fn on_display(observe: &Value, display: i64) -> Result<Value, String> {
+    on_display_of(observe, &typed_android(observe)?, display)
+}
+
+fn typed_android(observe: &Value) -> Result<ObserveFrame, String> {
+    let frame = ObserveFrame::from_value(observe)?;
+    if frame.platform != "android" {
+        return Err(format!("AutoMobile's display rules are Android's: this frame is {}'s", frame.platform));
+    }
+    if let Some(view) = &frame.view {
+        return Err(format!("this frame is already the {} view", view.name));
+    }
+    Ok(frame)
+}
+
+fn on_display_of(observe: &Value, frame: &ObserveFrame, display: i64) -> Result<Value, String> {
+    check_display(frame, display)?;
+    let refs: Vec<am::WindowRef<'_>> = frame.windows.iter().map(Window::as_ref).collect();
+    let chosen: HashSet<usize> = am::windows_for_display(display, &refs).into_iter().collect();
+    let kept: Vec<Window> = frame.windows.iter().enumerate().filter(|(i, _)| chosen.contains(i)).map(|(_, w)| w.clone()).collect();
+    let mut out: Map<String, Value> =
+        observe.as_object().into_iter().flatten().filter(|(k, _)| k.as_str() != "windows").map(|(k, v)| (k.clone(), v.clone())).collect();
+    let shown: HashSet<i64> = kept.iter().map(|w| w.display).chain([display]).collect();
+    let displays: Vec<_> = frame.displays.iter().filter(|d| shown.contains(&d.id)).collect();
+    out.insert("displays".into(), json_of(&displays)?);
+    let focus = frame.focus.clone().filter(|f| holds(&kept, f.window, &f.node));
+    out.insert("focus".into(), json_of(&focus)?);
+    out.insert("view".into(), json!({"name": RAW, "display": display, "api": null}));
+    out.insert("windows".into(), Value::Array(written(&kept)?));
+    let mut out = Value::Object(out);
+    wire::derive_into(&mut out)?;
+    let keyboard = json!(keyboard::of_frame(&out));
+    if let Some(m) = out.as_object_mut() {
+        m.insert("keyboard".into(), keyboard);
+    }
+    Ok(out)
+}
+
+/// `observe` as `key` asks: AutoMobile's tree of one display ([`automobile`]), the reader's frame cut
+/// to one ([`on_display`]), or, with every display and no AutoMobile tree, the frame as it is.
+/// AutoMobile's tree of every display is refused: its rules (the occlusion scope, the primary
+/// window, the budget) are one display's, and a frame has one of each.
+pub fn view_of(observe: &Value, key: ViewKey, api: Option<u32>) -> Result<Value, String> {
+    let frame = typed_android(observe)?;
+    match (key.display.resolve(&frame), key.automobile) {
+        (None, false) => Ok(observe.clone()),
+        (None, true) => Err("`view: automobile` reads one display: AutoMobile's rules are a display's, with one primary window and \
+                             one occlusion scope; give `display` an id or `active`"
+            .to_owned()),
+        (Some(display), true) => automobile_of(observe, &frame, display, api),
+        (Some(display), false) => on_display_of(observe, &frame, display),
+    }
+}
 
 /// What a window with no root says when the reader didn't say why.
 pub const NULL_ROOT: &str = "null_root";
@@ -85,17 +215,11 @@ fn holds(windows: &[Window], window: i64, node: &str) -> bool {
 /// (AutoMobile's reason, [`am::incomplete_reason`]) when the tree is short, and `truncation` when
 /// the budget stopped the read.
 pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Value, String> {
-    let frame = ObserveFrame::from_value(observe)?;
-    if frame.platform != "android" {
-        return Err(format!("AutoMobile's tree is Android's: this frame is {}'s", frame.platform));
-    }
-    if frame.view.is_some() {
-        return Err(format!("this frame is already the {} view", frame.view.map_or_else(String::new, |v| v.name)));
-    }
-    if frame.displays.iter().all(|d| d.id != display) && !frame.windows.is_empty() {
-        let shown: Vec<String> = frame.displays.iter().map(|d| d.id.to_string()).collect();
-        return Err(format!("display {display} isn't one the frame has windows on ({})", shown.join(", ")));
-    }
+    automobile_of(observe, &typed_android(observe)?, display, api)
+}
+
+fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Option<u32>) -> Result<Value, String> {
+    check_display(frame, display)?;
     let rules = Rules::for_api(api);
     let screen = frame.displays.iter().find(|d| d.id == display).map(|d| (d.width, d.height));
     let (on, meta) = frame.display_windows(display);
@@ -165,6 +289,8 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
         })
         .collect();
     set_or_remove(&mut out, "covered", (!covered.is_empty()).then_some(Value::Array(covered)));
+    let omitted = dropped.len().saturating_sub(MAX_COVERED);
+    set_or_remove(&mut out, "covered_omitted", (omitted > 0).then(|| json!(omitted)));
     set_or_remove(&mut out, "incomplete", incomplete.map(Value::from));
     let reasons = budget.reasons();
     set_or_remove(&mut out, "truncation", (!reasons.is_empty()).then(|| json!(reasons)));
@@ -195,11 +321,11 @@ fn set_or_remove(out: &mut Map<String, Value>, name: &str, value: Option<Value>)
     };
 }
 
-/// [`automobile`] of the frame a receiver holds, as a receiver's frame: what a feed keeps and
-/// diffs with [`Frame::diff`]. Its `seq` and `epoch` are the read's, so a diff between two of
-/// these names the reads it leads between.
-pub fn view_frame(raw: &Frame, display: i64, api: Option<u32>) -> Result<Frame, String> {
-    Frame::new(&automobile(&raw.to_value(), display, api)?)
+/// [`view_of`] the frame a receiver holds, as a receiver's frame: what a feed keeps and diffs with
+/// [`Frame::diff`]. Its `seq` and `epoch` are the read's, so a diff between two of these names the
+/// reads it leads between.
+pub fn view_frame(raw: &Frame, key: ViewKey, api: Option<u32>) -> Result<Frame, String> {
+    Frame::new(&view_of(&raw.to_value(), key, api)?)
 }
 
 // ---- Supplementing from uiautomator ---------------------------------------------------------

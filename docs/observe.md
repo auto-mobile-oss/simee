@@ -21,7 +21,8 @@ method table (#2121).
 
 - `observe {device, automation?, backend?, view?, display?, supplement?}`: one read of every window,
   answered as an observe frame ([The envelope](#the-envelope)) with `backend_used`. On Android,
-  `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of `display` instead
+  `display` (an id, `active` or `all`) cuts the frame to [one display's windows](#one-display-android),
+  `view: automobile` answers [AutoMobile's view](#automobiles-view-android) of one display instead
   of every window as read, and `supplement: true` merges a `uiautomator dump`'s nodes into a window the reader
   couldn't read ([Supplementing from uiautomator](#supplementing-from-uiautomator)). `backend: native` is the resident reader and
   `auto` runs it first. Android's `backend: stock` is `uiautomator dump`, converted to the same
@@ -404,9 +405,9 @@ which nodes, windows and window order they get. It is a parameter, not the defau
 What it does, with the rules of [The tree read through the reader](#the-tree-read-through-the-reader)
 (`sim_a11y::observe_view`, over `sim_a11y::automobile`):
 
-- `display` (0 by default): AutoMobile's `windowsForDisplay`: the windows on that display and, on
-  display 0 while one of its windows is focused or active, the keyboard and SystemUI windows of the
-  other displays. `displays` lists the ones the windows are on and `display`.
+- `display` (`active` by default, [below](#one-display-android)): AutoMobile's `windowsForDisplay`: the windows on
+  that display and, on display 0 while one of its windows is focused or active, the keyboard and
+  SystemUI windows of the other displays. `displays` lists the ones the windows are on and `display`.
 - Per window: extraction, wrapper pruning and the node and depth budget, as [there](#the-tree-read-through-the-reader).
   A window whose tree comes to nothing is left out, as AutoMobile leaves it. With more than one window,
   occlusion: a node 95% covered by later windows' nodes goes with its subtree; **a node covered in part
@@ -440,6 +441,36 @@ the rules prune moved, a hidden node changed) is no diff and takes no cursor pos
 diff's `base_seq` is the last read sent. Pass the same `view` and `display` with every poll: a cursor
 of another view's feed resets to this one's.
 
+### One display (Android)
+
+`display` (#4476) picks the display a call reads, as AutoMobile's capture does (`ViewHierarchyExtractor.selectDisplayWindows`,
+`targetDisplayId`; its `display` parameter is `active`, `all` or a panel). It is an id from `displays`, or:
+
+- `active`: AutoMobile's `targetDisplayId`, taken at each read: display 0 while one of its windows is focused
+  or active, else the first display (by id) with a focused window, else the first with an active one, else 0.
+- `all`: every display, which is the frame as the reader read it.
+
+**Which windows a display takes** (`sim_a11y::automobile::windows_for_display`, AutoMobile's `windowsForDisplay`): every
+window on the display, and, for display 0 while one of its windows is focused or active, the keyboard
+(`kind: keyboard`) and SystemUI (`app: com.android.systemui`) windows of the other displays, each window once. Any other
+display takes only its own. This is the rule `view: automobile` has always used for its windows; `display`
+without a view applies the same rule to the reader's frame.
+
+- Without `view` (or `view: raw`), `display` cuts the frame to those windows, as the reader read them (nodes unpruned, topmost
+  first, the reader's order). The frame says `view: {name: "raw", display, api: null}`, and `displays`, `focus`,
+  `a11y_focus`, `primary_window`, `keyboard` and `foreground_activity` are those of the windows left (`primary_window`
+  is the display's: AutoMobile's pick among them).
+- With `view: automobile`, `display` is the display of the tree, `active` when left out (this was display 0; the two
+  differ only while display 0 has no focused or active window and another display has). `all` is refused there: the
+  view's rules (one primary window, one occlusion scope, one node budget) are a display's.
+- Without `display`, `observe` and `watch` read every display as they did before the parameter: callers that name none
+  (`act`, `tap`, `plan_run`, `screen_compare`, recordings, the desktop) are unchanged. A display the frame has no window on
+  is a bad parameter, not an empty frame.
+- `watch` honors it: a feed is one view and display (`stop` and `observe_stop` name the device, as for a view), and
+  a change in a window the display doesn't read is no diff. A feed of `active` whose display moved (a window on another
+  display took focus) answers `reset: true` with the frame of the new display, since `view.display` isn't a diff's to change.
+- iOS has one display here: `display` is refused there.
+
 A frame that is already a view is refused, as is `view: automobile` on iOS, whose accessibility tree isn't Android's (the
 rules read `native.flags`, window kinds and layers); a `display` the frame has no window on is a bad
 parameter.
@@ -468,6 +499,21 @@ that changes them:
   and says it in the diff, so a diff that removes the node it named (TalkBack's focus leaving with its screen)
   applies, and the diff says `a11y_focus: null`.
 
+### Naming the screen (Android)
+
+`sim_a11y::screen::name` and `name_frame` (#4475) name a screen from the first of these that has one, with the
+confidence the name carries (all are `inferred`: none is the app's own route):
+
+| Tier (`source`) | Confidence | What it is |
+| --- | --- | --- |
+| `user` | 1.0 | The user's rename. |
+| `pane_title` | 0.95 | `native.pane_title` of the foreground app window ([`foreground_app_window`](#the-frames-own-fields-android): the primary window when it is an application window, else the focused, active or topmost application window of that app): the first non-blank one in document order, the keyboard's skipped. Apps set it (`setAccessibilityPaneTitle`, Compose `paneTitle`) to announce a screen or pane change; it is AutoMobile's `deriveAndroidScreenIdentity` second tier (`[package, paneTitle]`, medium confidence), after the SDK's route. A system window's (the status bar's "Status bar") never names the app's screen. |
+| `title` | 0.9 | A heading or title bar's text outside scrolling containers. |
+| `tab` | 0.6 | The selected tab's label. |
+| `activity` | 0.4 | The foreground activity's class name. |
+
+The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it.
+
 ### Supplementing from uiautomator
 
 `supplement: true` on `observe` (#4468, Android, not `backend: stock`; a watch can't, as a dump takes seconds
@@ -488,7 +534,7 @@ For `no_app_window_root` no window is there to take the nodes and nothing is mer
   `actions`, and the dump's key prefixed `uia:`, which no reader knows, so `act` answers `stale` and
   `tap` at its `bounds` is how to use it.
 - The frame says `sources: ["uiautomation", "uiautomator"]` and `supplement: {merged: true, source, reason,
-  window, nodes}`; a frame it didn't change says `supplement: {merged: false, why}` (the frame isn't short, nothing
+  window, nodes, package}` (`package`: the app in front the nodes were taken for); a frame it didn't change says `supplement: {merged: false, why}` (the frame isn't short, nothing
   to merge, the dump couldn't be read). `incomplete` stays: the frame is the reader's plus a dump.
 - The dump follows the reader's read by a second or two: a screen of the same app that changed between them merges
   nodes of the newer one.
@@ -519,9 +565,10 @@ Every observe frame is one envelope:
 | `primary_window` | object or null | Android: `{window, app}`, the window AutoMobile takes for the app in front (`pickPrimaryAppWindowId`, [below](#the-frames-own-fields-android)), else the active window; `app` is its package. Null with no window. Derived on the host. |
 | `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
 | `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
-| `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was; absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
+| `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was (`name`: `automobile`, or `raw` for the reader's frame cut to a [display](#one-display-android)); absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
-| `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. |
+| `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
+| `covered_omitted` | integer | How many dropped subtrees `covered` leaves out past its cap of 64 (#4539); absent when it holds them all. |
 | `truncation` | array | A view's reasons a read stopped short (`max_children`, `max_depth`, `max_nodes`). Absent when it didn't. |
 | `sources` | array | `["uiautomation", "uiautomator"]` when `supplement` merged a dump's nodes. |
 | `supplement` | object | What `supplement: true` did ([below](#supplementing-from-uiautomator)). |
@@ -940,8 +987,8 @@ A diff frame:
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
   focus now. Android's `a11y_focus`, `primary_window`, `window_state`, `foreground_activity` and a
-  view's `incomplete`, `truncation` and `covered` follow the same rule: present when they changed, null (an
-  empty list for `truncation`) when there is none now. The reader sends `window_state`; the client
+  view's `incomplete`, `truncation`, `covered` and `covered_omitted` follow the same rule: present when they changed, null (an
+  empty list for `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
   adds the others from what it holds, as it does `keyboard`.
   `order` must be present whenever a window is added or removed.
 

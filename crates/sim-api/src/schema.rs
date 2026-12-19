@@ -93,10 +93,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Android's alias of `bundle_id` (#802), added by `input_schema` where Android reads one.
         "package" => Str,
         // act (#2115): a window id and the action's arguments; hit_test's display is an observe display id,
-        // and observe's and watch's (#4462) the display of `view: automobile`.
+        // and observe's and watch's (#4476) an id too, or `active` or `all`.
         "window" if method == "act" => Int,
         "args" | "expect" if method == "act" => Obj,
-        "display" if method == "hit_test" || method == "observe" || method == "watch" => Int,
+        "display" if method == "observe" || method == "watch" => Doc,
+        "display" if method == "hit_test" => Int,
         // observe (#4468): merge a `uiautomator dump`'s nodes into a window the reader couldn't read.
         "supplement" if method == "observe" => Bool,
         "devices" | "args" | "commands" => Strings,
@@ -1003,6 +1004,8 @@ fn property(method: &str, param: &Param) -> Value {
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
         Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
+        // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
+        Some(Ty::Doc) if param.name == "display" => json!({"type": ["integer", "string"], "examples": [0, "active", "all"]}),
         // An example a client can copy: a budget as a list of rule lines.
         Some(Ty::Doc) => json!({"type": ["string", "object", "array"], "examples": [["frames.fps p50 >= 55 error", "cpu.pct mean <= 80"]]}),
         None => json!({}),
