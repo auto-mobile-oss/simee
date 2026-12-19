@@ -1,6 +1,6 @@
 # Host ART: an Android test tier with no emulator and no KVM
 
-Research for the epic linked at the end: run an app's own dex, and the tests that drive it, on
+Research for [#4483](https://github.com/auto-mobile-oss/simee/issues/4483): run an app's own dex, and the tests that drive it, on
 Android's runtime (ART) built for a plain Linux host, with no kernel, no boot and no hypervisor. The
 goal is a test tier that sits between JVM unit tests (Robolectric) and a booted device (`emu` on
 KVM or Hypervisor.framework), runs on CI machines with no `/dev/kvm` (mek's Fly machines), and
@@ -171,24 +171,24 @@ claim until then.
 Each milestone ends with a number in `docs/benchmarks.md` or a decision, and stops the work if
 the answer is bad.
 
-- **M0, measure (size S).** Pin R8's Android 15 host ART. Measure on a Fly-class Linux machine:
+- **M0, measure (size S, #4484).** Pin R8's Android 15 host ART. Measure on a Fly-class Linux machine:
   `dalvikvm64` start to `main`, hello world end to end, and loading every class of a real release
   APK (the `playground` fixture in `ondevice/android`) with no framework on the boot classpath (count
   `NoClassDefFoundError` by package). Check whether ART builds for `linux_bionic` today. Decide:
   continue if start is well under a second.
-- **M1, framework on the boot classpath (size M).** Extract the framework jars from an API 36
+- **M1, framework on the boot classpath (size M, #4485).** Extract the framework jars from an API 36
   x86_64 system image with `emu-ext4`, put them on host ART's boot classpath, initialize
   `android.*` classes and list each missing JNI method. Then load the host `libandroid_runtime`
   (Robolectric's native runtime or layoutlib's build) under ART's JNI and recount. Output: a table
   of what works by package, and the release-dex smoke test (section 5, item 1) as a script.
-- **M2, `host_test` (size M).** The API method and CLI subcommand, a JUnit runner in dex, results
+- **M2, `host_test` (size M, #4486).** The API method and CLI subcommand, a JUnit runner in dex, results
   in instrumentation's shape, pinned runtime provisioning, Linux only. Run the
   `playground` fixture's unit tests through it and compare wall time with Gradle's Robolectric run on the same
   machine, median of 3, under the quiet-host protocol.
-- **M3, Activities (size L, needs a decision).** In-process fake services, `ActivityThread` bring-up
+- **M3, Activities (size L, needs a decision, #4487).** In-process fake services, `ActivityThread` bring-up
   without zygote, an Activity laid out and drawn to a bitmap with CPU Skia, observe and gestures
   over it. Decision before starting: is this worth it next to snapshot-restored `emu`?
-- **M4, mek (size S).** A mek function that runs `host_test` on Fly machines, the runtime cached in
+- **M4, mek (size S, #4488).** A mek function that runs `host_test` on Fly machines, the runtime cached in
   the fetch phase.
 
 ## 8. Not done in this pass
