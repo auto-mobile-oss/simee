@@ -232,6 +232,11 @@ impl Take {
     }
 
     /// The token `record_start` answers with, once.
+    /// When the take began, on the host's monotonic clock: what orders takes of one device.
+    pub fn started_ns(&self) -> u64 {
+        self.origin_mono_ns
+    }
+
     pub fn lease_token(&self) -> &str {
         &self.token
     }

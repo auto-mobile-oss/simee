@@ -331,13 +331,15 @@ fn saves_while_the_ring_is_written_are_each_consistent() {
 }
 
 #[test]
-fn record_stop_by_device_names_the_takes_and_the_ring() {
+fn record_stop_by_device_stops_the_take_and_leaves_the_ring() {
     let rig = Rig::new();
     rig.arm(10);
     let id = rig.call("record_start", json!({"device": "pixel"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let stopped = rig.call("record_stop", json!({"device": "pixel"})).unwrap();
+    assert_eq!((stopped["id"].as_str(), stopped["state"].as_str()), (Some(id.as_str()), Some("complete")), "{stopped}");
+    // With no take left, the error says how to disarm the ring.
     let err = rig.call("record_stop", json!({"device": "pixel"})).unwrap_err();
-    assert!(err.contains(&id) && err.contains("seconds: 0"), "{err}");
-    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+    assert!(err.contains("no take is running") && err.contains("seconds: 0"), "{err}");
     assert!(rig.rec.owned().contains_key("pixel"), "the ring still holds the device after its take ends");
     assert!(rig.rec.ring_of("pixel").is_some());
 }

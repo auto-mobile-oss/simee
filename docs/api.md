@@ -2646,8 +2646,8 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   `{id, device, dir, origin, keep, span, segments, bytes, tfdt_base_ns, markers}` and queues the
   transcode as a stopped take does; its WebM starts at the saved clock's 0, as a take's does. A save is refused over the quota or the transcode backlog, as
   `record_start` is, and a device with no ring or an empty one says so. A device can have a ring
-  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` is
-  an error that names the device's takes.
+  and takes at once: takes are named by `id`, the ring by `device`, and `record_stop {device}` and
+  `record_mark {device}` act on the device's newest running take (older ones by `id`).
 - **Transcode (#1048).** When a take ends, a worker thread of that process turns `video/` into
   `video.webm` (VP9) with the host's ffmpeg (`SIMEE_FFMPEG`, else `PATH`), at low priority (`nice -n
   19`, plus `taskpolicy -b` on macOS and `ionice -c3` on Linux when present), one job at a time per

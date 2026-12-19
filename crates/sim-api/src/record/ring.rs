@@ -41,7 +41,7 @@ use sim_recording::recording::{
 
 use super::logs::{self, LogSource, Tap};
 use super::segments::{Cutter, write_saved};
-use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Options, Recorders, TAKE_QUEUE, encoder_config, take};
+use super::{BITRATE_FLOOR, CANCEL_POLL, CLOCK_SOURCE, MAX_LABEL, Newest, Options, Recorders, TAKE_QUEUE, encoder_config, take};
 use crate::params::{opt_bool, str_param};
 use crate::stream::{Lookup, hub_opener, opt_int};
 use crate::transcode::Preset;
@@ -761,21 +761,23 @@ impl Recorders {
         }
     }
 
-    /// `record_stop {device}` (no `id`): a ring isn't stopped this way, and a take is named.
+    /// `record_stop {device}` (no `id`): the device's newest take (the one `record_mark {device}`
+    /// marks); a ring isn't stopped this way.
     pub(super) fn stop_by_device(&self, p: &Value, lookup: &mut Lookup<'_>) -> Result<Value, String> {
-        let takes = self.takes_on(p, lookup)?;
-        let device = lookup(p, false).ok().map(|t| t.udid);
-        let stock = device.as_deref().map(|d| self.stock_ids_on(d)).unwrap_or_default();
-        let ids: Vec<&str> = takes.iter().map(|t| t.id.as_str()).chain(stock.iter().map(String::as_str)).collect();
-        let ring = lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).is_some();
-        let mut why = match ids.as_slice() {
-            [] => "record_stop takes a recording `id`, and no take is running on that device".to_owned(),
-            ids => format!("record_stop takes a recording `id`: the device's takes are {}", ids.join(", ")),
+        let id = match self.newest_on(p, lookup)? {
+            Some(Newest::Native(take)) => take.id.clone(),
+            Some(Newest::Stock(take)) => take.id.clone(),
+            None => {
+                let mut why = "record_stop takes a recording `id`, and no take is running on that device".to_owned();
+                if lookup(p, false).ok().and_then(|t| self.ring_of(&t.udid)).is_some() {
+                    why.push_str("; its ring is disarmed with `record_ring {device, seconds: 0}`");
+                }
+                return Err(why);
+            }
         };
-        if ring {
-            why.push_str("; its ring is disarmed with `record_ring {device, seconds: 0}`");
-        }
-        Err(why)
+        let mut by_id = p.clone();
+        by_id["id"] = json!(id);
+        self.stop_by_id(&by_id, &id)
     }
 
     /// Tests: a ring on `device` that has taken no unit yet.

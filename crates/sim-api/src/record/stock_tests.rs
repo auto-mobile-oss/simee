@@ -189,7 +189,7 @@ fn record_stock_runs_screenrecord_with_the_bitrate_size_and_limit() {
 #[test]
 fn record_stock_chains_the_next_file_when_one_reaches_the_time_limit() {
     let rig = Rig::new();
-    let (started, from) = rig.start(json!({"backend": "stock"}));
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
     let id = started["id"].as_str().unwrap().to_owned();
     rig.at(179, from);
     assert_eq!(rig.adb.log().len(), 1, "nothing before the limit: {:?}", rig.adb.log());
@@ -356,8 +356,6 @@ fn record_stock_takes_answer_mark_status_and_stop_by_device() {
     // A tap on the device reaches the take's events track.
     let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"track": "input", "type": "tap", "args": {"x": 1}}));
     assert!(matches!(fed, super::super::Fed::Local(1)), "{fed:?}");
-    let e = rig.call("record_stop", json!({"device": "pixel"})).unwrap_err();
-    assert!(e.contains(&id), "stop by device names the stock take: {e}");
     let events = std::fs::read_to_string(rig.rec.store.dir("emulator-5554", &id).unwrap().join("events.jsonl")).unwrap();
     let kinds: Vec<String> =
         events.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_owned()).collect();
@@ -377,4 +375,115 @@ fn record_stock_stop_counts_its_events_and_markers() {
     // Fed after the stop: dropped, not an error.
     let fed = rig.rec.feed("emulator-5554", "events", sim_hostclock::mono_ns(), json!({"type": "tap"}));
     assert!(matches!(fed, super::super::Fed::Local(0) | super::super::Fed::NoRecorder), "{fed:?}");
+}
+
+fn ids_of(status: &Value) -> Vec<String> {
+    status["takes"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_owned()).collect()
+}
+
+/// A stock take has the lease a native one has (#4189): `lease_s` (default 120) and a token that
+/// only `record_status {id, lease_token}` renews; when it lapses the take is stopped and says why.
+#[test]
+fn record_stock_take_ends_when_its_lease_lapses() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert_eq!(started["lease_s"], 30, "{started}");
+    assert!(started["lease_token"].as_str().is_some_and(|t| !t.is_empty()), "{started}");
+    let status = rig.call("record_status", json!({"id": id})).unwrap();
+    assert_eq!(status["lease_s"], 30, "{status}");
+    rig.at(29, from);
+    assert!(rig.rec.is_stock_take(&id), "still inside its lease");
+    rig.at(31, from);
+    assert!(!rig.rec.is_stock_take(&id), "its lease lapsed: the take ended");
+    assert!(rig.adb.log().contains(&format!("interrupt {}", remote(&id, 0))), "{:?}", rig.adb.log());
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.warnings.iter().any(|w| w.starts_with("lease_lapsed:")), "{:?}", m.warnings);
+}
+
+#[test]
+fn record_stock_status_with_its_token_renews_the_lease_and_without_it_does_not() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (id, token) = (started["id"].as_str().unwrap().to_owned(), started["lease_token"].as_str().unwrap().to_owned());
+    rig.at(20, from);
+    let e = rig.call("record_status", json!({"id": id, "lease_token": "nope"})).unwrap_err();
+    assert!(e.contains("lease_token"), "{e}");
+    // A poller without the token reads and renews nothing.
+    rig.call("record_status", json!({"id": id})).unwrap();
+    rig.at(31, from);
+    assert!(!rig.rec.is_stock_take(&id), "no renewal: lapsed at 30 s");
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (id, token2) = (started["id"].as_str().unwrap().to_owned(), started["lease_token"].as_str().unwrap().to_owned());
+    assert_ne!(token, token2, "a token per take");
+    rig.at(20, from);
+    rig.call("record_status", json!({"id": id, "lease_token": token2})).unwrap();
+    rig.at(40, from);
+    assert!(rig.rec.is_stock_take(&id), "renewed at 20 s: lives to 50 s");
+    rig.at(51, from);
+    assert!(!rig.rec.is_stock_take(&id));
+}
+
+/// Neighbors that don't change: the default lease is the native one's, and 0 is no lease.
+#[test]
+fn record_stock_default_lease_is_the_native_one_and_zero_is_none() {
+    let rig = Rig::new();
+    let (started, _) = rig.start(json!({"backend": "stock"}));
+    assert_eq!(started["lease_s"], 120, "{started}");
+    let (none, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    assert!(none["lease_s"].is_null(), "{none}");
+    let id = none["id"].as_str().unwrap();
+    rig.at(100_000, from);
+    assert!(rig.rec.is_stock_take(id), "no lease, no lapse");
+}
+
+/// A device names its newest take, in `record_mark` and `record_stop` alike (#4189).
+#[test]
+fn record_stock_by_device_marks_and_stops_the_newest_take() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (first, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    std::thread::sleep(Duration::from_millis(5));
+    let (second, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (old, new) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
+    let marked = rig.call("record_mark", json!({"device": "pixel", "label": "now"})).unwrap();
+    let ids: Vec<&str> = marked["marked"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [new.as_str()], "{marked}");
+    assert_eq!(rig.rec.read(&old).unwrap().1.markers, 0);
+    // Both are listed by a status by device.
+    assert_eq!(ids_of(&rig.call("record_status", json!({"device": "pixel"})).unwrap()).len(), 2);
+    rig.at(5, from);
+    let stopped = rig.call("record_stop", json!({"device": "pixel"})).unwrap();
+    assert_eq!(stopped["id"], json!(new), "{stopped}");
+    assert!(rig.rec.is_stock_take(&old) && !rig.rec.is_stock_take(&new), "only the newest stopped");
+}
+
+/// A stock take reads the device's logs as a native take does (#4189).
+#[cfg(unix)]
+#[test]
+fn record_stock_take_has_the_logs_track() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let (started, fake) = super::super::tests::fake_sources(&rig.rec);
+    let (take, from) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let id = take["id"].as_str().unwrap().to_owned();
+    assert_eq!(started.load(Ordering::SeqCst), 1, "logs are on by default");
+    assert_eq!(rig.rec.read(&id).unwrap().1.tracks.logs.len(), 1, "the track is named while it runs");
+    {
+        let guard = fake.lock().unwrap();
+        guard.as_ref().unwrap().write(&format!("{}  10  11 E Crash: boom", super::super::tests::epoch_now()));
+    }
+    rig.at(5, from);
+    let m: Manifest = serde_json::from_value(rig.call("record_stop", json!({"id": id})).unwrap()).unwrap();
+    assert_eq!((m.tracks.logs.len(), m.tracks.logs[0].source.as_str(), m.tracks.logs[0].count), (1, "logcat", 1), "{:?}", m.tracks);
+    assert!(fake.lock().unwrap().as_ref().unwrap().stopped.load(Ordering::SeqCst), "the stop ended the source");
+    let raw = fs::read_to_string(rig.rec.store.dir("emulator-5554", &id).unwrap().join("logs/logcat.jsonl")).unwrap();
+    assert!(raw.starts_with("{\"t\":") && raw.contains("boom"), "{raw}");
+}
+
+#[test]
+fn record_stock_without_logs_has_no_logs_track() {
+    let rig = Rig::new();
+    let (started, _) = super::super::tests::fake_sources(&rig.rec);
+    let (take, _) = rig.start(json!({"backend": "stock", "logs": false}));
+    assert_eq!(started.load(Ordering::SeqCst), 0);
+    assert!(rig.rec.read(take["id"].as_str().unwrap()).unwrap().1.tracks.logs.is_empty());
 }
