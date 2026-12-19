@@ -36,6 +36,7 @@ on:
       - "crates/emu-sparse/**"
       - "crates/emu-virtq/**"
       - "crates/emu-adbframe/**"
+      - "crates/emu-blockmath/**"
       - "crates/emu-diskmath/**"
       - "crates/emu-gpumath/**"
       - "crates/emu-guestclock/**"

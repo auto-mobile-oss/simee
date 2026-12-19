@@ -357,6 +357,9 @@ impl Adb {
                 let mut clean = Vec::new();
                 let input = fs::File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?;
                 let done = app::filter(input, &mut clean, &policy).map_err(|e| e.to_string())?;
+                // An archive with no entry is only end blocks, which the guest's toybox `tar` calls
+                // "Not tar" (#4523): there is nothing to unpack, so the part is only cleared.
+                let empty = done.files + done.dirs + done.symlinks == 0;
                 skipped.extend(done.dropped.iter().map(|d| format!("{:?}: {d}", part.kind)));
                 let name = format!("{:?}", part.kind).to_lowercase();
                 if loc.kind == Kind::External && self.shell(&format!("[ -d {} ]", shell_quote(&loc.root)), self.deadlines.query).is_err() {
@@ -367,6 +370,10 @@ impl Adb {
                 }
                 if replace {
                     self.clear_container(&loc.root, allow)?;
+                }
+                if empty {
+                    applied.push(name);
+                    continue;
                 }
                 let upload = format!("{}/{UPLOAD}", loc.root.trim_start_matches('/'));
                 self.write_file(&upload, &clean, allow)?;
@@ -576,6 +583,26 @@ mod tests {
         fs::remove_dir_all(f.fake.on_device("data/user/0/com.example.release/shared_prefs")).expect("wipe");
         let to = f.root.join("noprefs.tar");
         f.adb.app_export(source(), RELEASE, incl(&["prefs"]), NONE, &to, &Options::default()).expect("no shared_prefs is an empty part");
+    }
+
+    #[test]
+    fn an_app_whose_data_is_only_empty_dirs_exports_and_imports() {
+        // A never-launched app: its data dir holds `cache` and `code_cache`, both left out (#4523).
+        let f = fixture("emptydata", Root::Su);
+        let data = f.fake.on_device("data/user/0/com.example.release");
+        fs::remove_dir_all(&data).expect("wipe");
+        fs::create_dir_all(data.join("cache")).expect("cache");
+        fs::create_dir_all(data.join("code_cache")).expect("code_cache");
+        let to = f.root.join("empty.tar");
+        f.adb.app_export(source(), RELEASE, incl(&["binary", "data"]), NONE, &to, &Options::default()).expect("export");
+        let stage = Stage::new("empty-check").expect("stage");
+        files_of(&to).extract(&stage.0).expect("extract");
+        assert_eq!(fs::read(stage.0.join(DATA_TAR)).expect("data tar").len(), 1024, "a valid archive of nothing");
+
+        fs::remove_dir_all(f.fake.on_device("data/app/~~Ef==")).expect("uninstall");
+        f.fake.install_as(RELEASE);
+        let done = f.adb.app_import(files_of(&to), NONE).expect("import of an empty data part");
+        assert_eq!(done.applied, vec!["binary", "data"]);
     }
 
     #[test]
