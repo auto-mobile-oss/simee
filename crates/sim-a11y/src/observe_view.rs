@@ -33,6 +33,12 @@ const BARE_ROOT: &str = "am:root";
 /// The most dropped subtrees a view records in `covered`.
 pub const MAX_COVERED: usize = 64;
 
+/// The most named nodes of one dropped subtree a record keeps in `nodes`, and the most that all
+/// the records of a view keep: a dialog over a whole screen drops a big tree, and the record is
+/// there to be named, not to hold it.
+pub const MAX_COVERED_NODES: usize = 64;
+pub const MAX_COVERED_NODES_TOTAL: usize = 512;
+
 /// What a window with no root says when the reader didn't say why.
 pub const NULL_ROOT: &str = "null_root";
 
@@ -144,10 +150,19 @@ pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Val
     out.insert("view".into(), json!({"name": AUTOMOBILE, "display": display, "api": api}));
     // What the view dropped for being covered, so a call that names such a node can say what
     // covers it (#4527): the top of each dropped subtree, at most `MAX_COVERED`.
+    // `nodes` are the dropped subtree's named nodes, as the frame writes nodes, so a selector reads
+    // them as it reads the tree.
+    let mut room = MAX_COVERED_NODES_TOTAL;
     let covered: Vec<Value> = dropped
         .iter()
         .take(MAX_COVERED)
-        .map(|d| json!({"window": d.window, "node": d.key, "label": d.label, "bounds": d.bounds, "by": {"window": d.by_window, "node": d.by_key, "label": d.by}}))
+        .map(|d| {
+            let keep = d.inside.len().min(MAX_COVERED_NODES).min(room);
+            room -= keep;
+            let nodes: Vec<Node> = d.inside.iter().take(keep).map(|n| Node::from_a11y_keyed(n, BARE_ROOT)).collect();
+            json!({"window": d.window, "node": d.key, "label": d.label, "bounds": d.bounds, "by": {"window": d.by_window, "node": d.by_key, "label": d.by},
+                   "nodes": nodes})
+        })
         .collect();
     set_or_remove(&mut out, "covered", (!covered.is_empty()).then_some(Value::Array(covered)));
     set_or_remove(&mut out, "incomplete", incomplete.map(Value::from));

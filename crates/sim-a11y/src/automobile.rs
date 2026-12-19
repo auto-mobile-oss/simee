@@ -446,7 +446,7 @@ pub fn occlude(windows: &mut [Captured]) {
 /// A subtree [`occlude_marked`] dropped for being covered: its top node, and the node that covers
 /// it most. What an `act` or a `tap` that names it can say, instead of "no element matches"
 /// (#4527).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dropped {
     pub window: i64,
     pub key: String,
@@ -456,6 +456,27 @@ pub struct Dropped {
     pub by_window: i64,
     pub by_key: String,
     pub by: String,
+    /// The nodes of the dropped subtree, itself first, in pre-order, each without its children:
+    /// what a selector can name that was dropped (its text, description, resource id, test tag).
+    /// Only [`occlude_marked`] with `mark` fills it, and only with nodes that have a name.
+    pub inside: Vec<A11yNode>,
+}
+
+/// The nodes of `node`'s subtree that have a name a selector can use, pre-order, each without its children.
+fn named(node: &A11yNode, out: &mut Vec<A11yNode>) {
+    let text = |name: &str| node.native.get(name).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    let some = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.is_empty());
+    if some(&node.label)
+        || some(&node.value)
+        || some(&node.hint)
+        || some(&node.identifier)
+        || ["text", "desc", "resource-id", "test-tag"].iter().any(|n| text(n))
+    {
+        out.push(A11yNode { children: Vec::new(), ..node.clone() });
+    }
+    for c in &node.children {
+        named(c, out);
+    }
 }
 
 /// [`occlude`], and with `mark`, what `filterOccludedHierarchy` also does: a node covered in part
@@ -517,6 +538,7 @@ pub fn occlude_marked(windows: &mut [Captured], mark: bool) -> Vec<Dropped> {
                         by_window,
                         by_key: by.key.clone(),
                         by: by.label.clone(),
+                        inside: Vec::new(),
                     },
                 );
             }
@@ -555,8 +577,12 @@ fn unhide(
     let order = *next;
     *next += 1;
     let is_hidden = hidden.contains(&(window, order));
-    if is_hidden && !inside {
-        dropped.extend(gone.get(&(window, order)).cloned());
+    if is_hidden
+        && !inside
+        && let Some(mut d) = gone.get(&(window, order)).cloned()
+    {
+        named(&node, &mut d.inside);
+        dropped.push(d);
     }
     let mut node = node;
     let children = std::mem::take(&mut node.children);
