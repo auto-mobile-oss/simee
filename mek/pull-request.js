@@ -18,7 +18,7 @@
 // and the rules are answered. On every pull request, as ci.yml's `checks` runs them.
 const formats = [format(), format({ files: ["desktop/src/main.rs", "tear/src/main.rs"] })];
 
-const { rust, ondevice, reach } = await plan({
+const { rust, ondevice, desktop, windows, reach } = await plan({
   // Paths no build or test of the root workspace reads. Not `docs/api.md` or `docs/mcp.md`
   // (xtask's tests check them), nor `desktop/` (a CLI test reads its sources, ci-scope.py #3951).
   nothing: [
@@ -42,6 +42,15 @@ const { rust, ondevice, reach } = await plan({
         "rust-toolchain.toml",
         "xtask/**",
       ],
+    },
+    // The desktop workspace and the root crates it links: mac-cross-lint's desktop clippy.
+    desktop: {
+      paths: [".cargo/**", "Cargo.lock", "Cargo.toml", "crates/**", "desktop/**", "rust-toolchain.toml"],
+    },
+    // scripts/ci/windows-scope.sh: the Windows test jobs run for a Windows-only file (sim-winpipe, emu-whpx, or a
+    // path naming windows outside docs, website and desktop). The `ci:windows` label is read below.
+    windows: {
+      paths: ["crates/sim-winpipe/**", "crates/emu-whpx/**", "**/*windows*", "**/*Windows*"],
     },
     // ci-scope.py's ONDEVICE: what the `ondevice-android` job reads.
     ondevice: {
@@ -123,9 +132,42 @@ const jobs = [
   }),
   // wasm
   check({ when: rust && (has("simee-core") || has("simee-body")), target: "wasm32-unknown-unknown", packages: ["simee-core", "simee-body"] }),
-  // mac-cross-lint (root workspace)
+  // mac-cross-lint (root workspace, then the desktop's)
   lint({ when: rust, ...mac }),
   docs({ when: rust, ...mac }),
+  lint({
+    when: desktop,
+    workspace: "desktop",
+    target: "aarch64-apple-darwin",
+    cfg: ["simee_no_apple_sdk"],
+    env: { CC_aarch64_apple_darwin: "clang", LIBSQLITE3_SYS_USE_PKG_CONFIG: "1" },
+    profile: "ci",
+  }),
+  // windows-cross-lint: the workspace's clippy for Windows through cargo-xwin.
+  lint({ when: rust, target: "x86_64-pc-windows-msvc", noDefaultFeatures: true, profile: "ci" }),
+  // kvm-arm64-smoke's clippy; its smoke boot needs KVM and runs on GitHub (below).
+  lint({ when: rust, target: "aarch64-unknown-linux-gnu", profile: "ci" }),
+  // checks: spelling and in-repository links, and every scripts/**/test-*.sh but those another workflow runs
+  // (scripts/script-tests-exceptions.txt).
+  textLint({ tools: ["typos", "lychee"] }),
+  shellTest({
+    paths: ["scripts/test-*.sh", "scripts/*/test-*.sh"],
+    exclude: [
+      "scripts/test-windows-matrix-summary.sh",
+      "scripts/test-x86-boot-stage.sh",
+      "scripts/bench/test-renderer-compare.sh",
+      "scripts/bench/test-linux-history.sh",
+    ],
+  }),
+  // What mek's machines can't run (no Windows, no /dev/kvm) runs on GitHub's runners, started by mek at the merge
+  // through scripts/ci-dispatch's workflows, with its conclusion in mek's verdict (owner's choice, 2026-12-19).
+  actions({
+    when: windows || (change.labels || []).includes("ci:windows"),
+    workflow: "ci-dispatch.yml",
+    inputs: { workflow: "ci", jobs: "windows,windows-openh264" },
+  }),
+  actions({ when: rust && has("simee-emu-vmm"), workflow: "ci-dispatch.yml", inputs: { workflow: "ci", jobs: "kvm-arm64-smoke" } }),
+  actions({ when: rust && has("simee-emu-kvm"), workflow: "mek-kvm.yml" }),
 ];
 
 await Promise.all([

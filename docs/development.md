@@ -1721,14 +1721,13 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   (`scripts/ci/mek-check.sh`). When mek posts no finished check within a minute, `ci-ok` runs
   lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
 
-The pipeline also runs the rest of `ci.yml`'s pull request jobs as shadows on mek's machines, so
-each job's `MEK_JOBS` switch can hand it over. What mek can't run yet, so a job keeps it in `ci.yml`:
-
-- `checks`: the script tests (`test-repo-rules.sh` among them), typos and lychee.
-- `linux`: the `simee-emu-kvm` tests that need `/dev/kvm` (Fly Machines have none).
-- `kvm-arm64-smoke`, `windows-cross-lint`, `windows` and `windows-openh264`.
-- `mac-cross-lint`: the desktop workspace's clippy.
-- `lint-test` and `ondevice-android`, which other pipelines' trials cover.
+The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
+hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
+`actions()` at the merge, and takes the run's conclusion (owner's choice, 2026-12-19): `windows` and
+`windows-openh264` through `ci-dispatch.yml` when a Windows file changes or the `ci:windows` label is on,
+`kvm-arm64-smoke` the same way when `simee-emu-vmm` is reached, and `simee-emu-kvm`'s KVM tests through
+`mek-kvm.yml`. That needs the mek App's Actions write permission on this repository. `lint-test` (the
+Mac) and `ondevice-android` are their own pipelines' trials.
 
 ## Fly runners
 
