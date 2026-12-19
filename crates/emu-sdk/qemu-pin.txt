@@ -2,15 +2,17 @@
 # `scripts/qemu-build.sh` builds, published as one archive per host and pinned by size and SHA-256.
 # crates/emu-sdk/src/qemu.rs reads this file; a new release edits it and nothing else.
 #
-# Nothing is published yet: where the archives are hosted and who builds them is the owner's call
-# (#4397), so `base` and `asset` are empty and a fetch says so. Until then, build with
-# scripts/qemu-build.sh (scripts/qemu-deps.sh checks the host first).
+# The archives are the releases of https://github.com/auto-mobile-oss/qemu (built by its CI from
+# scripts/qemu-build.sh's patches; SIMEE_QEMU_BASE_URL points at a mirror). No release exists yet:
+# `commit` and `asset` are empty and a fetch says so. Until then, build with scripts/qemu-build.sh
+# (scripts/qemu-deps.sh checks the host first).
 #
-# release: the tag the archives are published under (letters, digits, `.`, `_`, `-`).
+# release: the repository's tag (simee-YYYY.MM.DD); the archives are its release assets.
 # qemu: the upstream QEMU version inside (the one scripts/qemu-build.sh pins).
-# base: the URL the archives are served from, ending in `/`.
-# asset: `<host> <file> <size> <sha256>`, one per host (linux-x86_64, linux-arm64). Each archive
-#   is a .tar.gz holding `bin/qemu-system-x86_64`, as scripts/qemu-build.sh installs it.
+# commit: the qemu repository's commit the tag builds.
+# asset: `<host> <file> <size> <sha256>`, one per host (linux-x86_64, linux-arm64), from the
+#   release's SHA256SUMS and each asset's size. File: qemu-<qemu>-<release>-<host>.tar.gz, holding
+#   `bin/qemu-system-x86_64`, `lib/` (RUNPATH $ORIGIN/../lib), `share/qemu/`, COPYING, BUILD-INFO.json.
 release=unpublished
 qemu=11.1.3
-base=
+commit=

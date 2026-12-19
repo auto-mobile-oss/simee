@@ -182,7 +182,10 @@ guest), so build one with the script in the simee source tree: it downloads the 
 (SHA-256 checked), applies simee's patches and prints the binary's path. `scripts/qemu-deps.sh`
 checks the build's tools and libraries in a second and prints the exact `apt-get` line for what is
 missing; `scripts/bench/cloud-host.sh` runs it before its build rounds and exits 2, not 0, when QEMU
-can't be had. There is no prebuilt QEMU to download yet (#4397); `emu -accel-check` says how to build one.
+can't be had. `emu -provision` also fetches a prebuilt, patched QEMU (SHA-256 checked) from
+auto-mobile-oss/qemu's releases into `<sdk>/simee/qemu/` once the pin in `crates/emu-sdk/qemu-pin.txt`
+names a release (none yet: it says so and the build above stays the way); `SIMEE_QEMU_BASE_URL`
+mirrors the download. `emu -accel-check` points at both.
 
 This is the whole path on a fresh Ubuntu 24.04 x86_64 host (4 vCPUs, 4 GB of RAM, no `/dev/kvm`),
 as run on 2026-12-15 in a clean Ubuntu 24.04 chroot on a 4-vCPU VM (a different machine from the

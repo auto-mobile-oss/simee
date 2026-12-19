@@ -1,18 +1,25 @@
 //! A prebuilt, patched `qemu-system-x86_64` for software mode (#4397), fetched instead of built
-//! with `scripts/qemu-build.sh`.
+//! with `scripts/qemu-build.sh`, from simee's QEMU repository (auto-mobile-oss/qemu) the way
+//! [`crate::fork`] fetches the gfxstream renderer.
 //!
-//! `qemu-pin.txt` names a release, where its archives are served from and, per host, an archive
-//! pinned by size and SHA-256. [`Sdk::install_qemu`] downloads it through the resumable download,
-//! deletes it if the size or SHA-256 differs from the pin (it is never unpacked then), unpacks it
-//! beside the SDK in `<sdk>/simee/qemu/<release>` and checks the binary is there. While the pin
-//! names no archive for the host (nothing is published yet), the error says so and names the build
-//! script: [`Error::Command`] with [`UNAVAILABLE`].
+//! `qemu-pin.txt` names one release tag and, per host, an archive pinned by size and SHA-256.
+//! [`Sdk::install_qemu`] takes the package lock, downloads the archive through the resumable
+//! download (the partial file is named by the pin's hash), deletes it if its size or SHA-256
+//! differs from the pin (it is never unpacked then), unpacks it and renames the tree into
+//! `<sdk>/simee/qemu/<release>` whole. An archive holds `bin/qemu-system-x86_64`, `lib/` (bundled
+//! shared libraries, RUNPATH `$ORIGIN/../lib`), `share/qemu/`, `COPYING` and `BUILD-INFO.json`.
+//! While the pin names no archive for the host (nothing is released yet), the error says so and
+//! names the build script: [`Error::Command`] with [`UNAVAILABLE`].
 use std::path::{Path, PathBuf};
 
 use crate::{Download, Error, Host, Result, Revision, Sdk, io, stage};
 
 /// The text of `qemu-pin.txt`.
 const PIN: &str = include_str!("../qemu-pin.txt");
+/// Where the QEMU releases are served from.
+pub const RELEASES_URL: &str = "https://github.com/auto-mobile-oss/qemu/releases/download/";
+/// A mirror (or `file://` directory) of [`RELEASES_URL`]; archives are checked against the pin either way.
+pub const BASE_URL_ENV: &str = "SIMEE_QEMU_BASE_URL";
 /// The package name installs lock and are recorded under.
 pub const PACKAGE: &str = "simee;qemu";
 /// The binary an archive holds, relative to its root.
@@ -30,12 +37,12 @@ pub struct Asset {
     pub sha256: String,
 }
 
-/// What `qemu-pin.txt` names; `base` and `assets` are empty while nothing is published.
+/// What `qemu-pin.txt` names; `commit` and `assets` are empty while nothing is released.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
     pub release: String,
     pub qemu: String,
-    pub base: String,
+    pub commit: String,
     pub assets: Vec<Asset>,
 }
 
@@ -64,8 +71,9 @@ fn one_component(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Parses a pin file: `release` and `qemu` are required; `base` (ending in `/`) and `asset`s come
-/// together or not at all; every digest is 64 lowercase hex digits; no host appears twice.
+/// Parses a pin file: `release` and `qemu` are required; `commit` (40 lowercase hex digits) and
+/// `asset`s come together or not at all; every digest is 64 lowercase hex digits; no host
+/// appears twice.
 pub fn parse_pin(text: &str) -> Result<Pin> {
     let bad = |what: String| Error::Manifest(format!("qemu-pin.txt: {what}"));
     let lines: Vec<(&str, &str)> = text
@@ -80,7 +88,7 @@ pub fn parse_pin(text: &str) -> Result<Pin> {
         return Err(bad(format!("release {release:?} is not a tag name")));
     }
     let qemu = get("qemu").filter(|v| !v.is_empty()).ok_or_else(|| bad("no qemu version".into()))?;
-    let base = get("base").unwrap_or_default();
+    let commit = get("commit").unwrap_or_default();
     let mut assets: Vec<Asset> = Vec::new();
     for (_, v) in lines.iter().filter(|(k, _)| *k == "asset") {
         let f: Vec<&str> = v.split_whitespace().collect();
@@ -99,18 +107,58 @@ pub fn parse_pin(text: &str) -> Result<Pin> {
         }
         assets.push(Asset { host: (*host).to_owned(), file: (*file).to_owned(), size, sha256: (*sha256).to_owned() });
     }
-    if assets.is_empty() != base.is_empty() {
-        return Err(bad("base and asset go together: both or neither".into()));
+    if assets.is_empty() != commit.is_empty() {
+        return Err(bad("commit and asset go together: both or neither".into()));
     }
-    if !base.is_empty() && !base.ends_with('/') {
-        return Err(bad("base ends in /".into()));
+    if !commit.is_empty() && !(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+        return Err(bad("commit is 40 lowercase hex digits".into()));
     }
-    Ok(Pin { release, qemu, base, assets })
+    Ok(Pin { release, qemu, commit, assets })
 }
 
 /// The pin compiled in.
 pub fn pin() -> Result<Pin> {
     parse_pin(PIN)
+}
+
+/// The release server: [`BASE_URL_ENV`], else [`RELEASES_URL`]; ends in `/`.
+pub fn base_url() -> String {
+    match std::env::var(BASE_URL_ENV) {
+        Ok(b) if !b.is_empty() => {
+            if b.ends_with('/') {
+                b
+            } else {
+                b + "/"
+            }
+        }
+        _ => RELEASES_URL.to_owned(),
+    }
+}
+
+/// The download of `asset` from `pin`'s release under `base` (ending in `/`).
+pub fn download(pin: &Pin, asset: &Asset, base: &str) -> Download {
+    Download {
+        path: asset.file.clone(),
+        revision: Revision::default(),
+        api_level: None,
+        tags: Vec::new(),
+        channel: "stable".into(),
+        url: format!("{base}{}/{}", pin.release, asset.file),
+        size: asset.size,
+        sha1: String::new(),
+    }
+}
+
+/// The newest installed prebuilt QEMU under `sdk_root` (tags sort by date), if any.
+pub fn installed(sdk_root: &Path) -> Option<PathBuf> {
+    let mut tags: Vec<String> = std::fs::read_dir(sdk_root.join("simee/qemu"))
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && sdk_root.join("simee/qemu").join(n).join(BINARY).is_file())
+        .collect();
+    tags.sort();
+    tags.pop().map(|t| dir(sdk_root, &t).join(BINARY))
 }
 
 /// `<sdk>/simee/qemu/<release>`.
@@ -129,24 +177,14 @@ impl Sdk {
     /// checked against the pin's size and SHA-256, unpacked and moved into
     /// `<sdk>/simee/qemu/<release>` whole. Returns the binary's path; an install already there is
     /// kept.
-    pub fn install_qemu(&self, pin: &Pin, host: Host) -> Result<PathBuf> {
+    pub fn install_qemu(&self, pin: &Pin, host: Host, base: &str) -> Result<PathBuf> {
         let asset = pin.asset_for(host).ok_or_else(|| Error::Command(UNAVAILABLE.to_owned()))?;
         // One install at a time: the partial download and the unpack directory are shared state.
         let _lock = self.lock_package(PACKAGE)?;
         if let Some(bin) = self.installed_qemu(pin) {
             return Ok(bin);
         }
-        let url = format!("{}{}", pin.base, asset.file);
-        let d = Download {
-            path: asset.file.clone(),
-            revision: Revision::default(),
-            api_level: None,
-            tags: Vec::new(),
-            channel: "stable".into(),
-            url,
-            size: asset.size,
-            sha1: String::new(),
-        };
+        let d = download(pin, asset, base);
         let dl = self.downloads();
         std::fs::create_dir_all(&dl).map_err(io(&dl))?;
         // The hash keeps two pins of the same file name apart.
@@ -165,12 +203,23 @@ impl Sdk {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(Error::Command(format!("tar of {} failed ({status})", asset.file)));
         }
-        if !tmp.join(BINARY).is_file() {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return Err(Error::Command(format!("{} holds no {BINARY}", asset.file)));
-        }
+        // The tree sits at the archive's root, or under one top directory.
+        let tree = if tmp.join(BINARY).is_file() {
+            tmp.clone()
+        } else {
+            let mut dirs = std::fs::read_dir(&tmp).map_err(io(&tmp))?.flatten().map(|e| e.path()).filter(|p| p.is_dir());
+            match (dirs.next(), dirs.next()) {
+                (Some(d), None) if d.join(BINARY).is_file() => d,
+                _ => {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(Error::Command(format!("{} holds no {BINARY}", asset.file)));
+                }
+            }
+        };
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::rename(&tmp, &root).map_err(io(&root))?;
+        let moved = std::fs::rename(&tree, &root).map_err(io(&root));
+        let _ = std::fs::remove_dir_all(&tmp);
+        moved?;
         Ok(root.join(BINARY))
     }
 }
@@ -179,23 +228,24 @@ impl Sdk {
 mod tests {
     use super::*;
 
+    const COMMIT: &str = "93bd3103388cd6b896238a69387d6342759b4116";
     const SHA: &str = "5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22";
     const LINUX: Host = Host { os: "linux", arch: "x64" };
 
     fn text(extra: &str) -> String {
-        format!("release=qemu-11.1.3-1\nqemu=11.1.3\n{extra}")
+        format!("release=simee-2026.12.20\nqemu=11.1.3\n{extra}")
     }
 
     #[test]
     fn the_pin_in_the_tree_parses_and_publishes_nothing_yet() {
         let p = pin().expect("qemu-pin.txt parses");
-        assert!(p.assets.is_empty() && p.base.is_empty(), "{p:?}: fill in base and asset together");
+        assert!(p.assets.is_empty() && p.commit.is_empty(), "{p:?}: fill in commit and asset together");
         assert_eq!(p.qemu, "11.1.3");
     }
 
     #[test]
     fn a_pin_with_archives_parses() {
-        let p = parse_pin(&text(&format!("base=https://example.test/dl/\nasset=linux-x86_64 q.tar.gz 12 {SHA}\n"))).expect("parses");
+        let p = parse_pin(&text(&format!("commit={COMMIT}\nasset=linux-x86_64 q.tar.gz 12 {SHA}\n"))).expect("parses");
         assert_eq!(p.asset_for(LINUX).map(|a| a.size), Some(12));
         assert!(p.asset_for(Host { os: "macosx", arch: "aarch64" }).is_none(), "software mode is Linux");
         assert!(p.asset_for(Host { os: "linux", arch: "aarch64" }).is_none(), "no arm64 archive in this pin");
@@ -203,21 +253,21 @@ mod tests {
 
     #[test]
     fn a_malformed_pin_is_refused() {
-        let a = |s: &str| format!("base=https://x/\nasset={s}\n");
+        let a = |s: &str| format!("commit={COMMIT}\nasset={s}\n");
         for (what, t) in [
             ("no release", "qemu=11.1.3\n".to_owned()),
             ("no qemu", "release=r\n".to_owned()),
             ("path in the tag", "release=../r\nqemu=1\n".to_owned()),
-            ("assets without base", text(&format!("asset=linux-x86_64 q.tar.gz 1 {SHA}\n"))),
-            ("base without assets", text("base=https://x/\n")),
-            ("base without a slash", text(&format!("base=https://x\nasset=linux-x86_64 q.tar.gz 1 {SHA}\n"))),
+            ("assets without commit", text(&format!("asset=linux-x86_64 q.tar.gz 1 {SHA}\n"))),
+            ("commit without assets", text(&format!("commit={COMMIT}\n"))),
+            ("short commit", text(&format!("commit=abc\nasset=linux-x86_64 q.tar.gz 1 {SHA}\n"))),
             ("short sha", text(&a("linux-x86_64 q.tar.gz 1 abc"))),
             ("uppercase sha", text(&a(&format!("linux-x86_64 q.tar.gz 1 {}", SHA.to_uppercase())))),
             ("path in the file", text(&a(&format!("linux-x86_64 ../q.tar.gz 1 {SHA}")))),
             ("size not a number", text(&a(&format!("linux-x86_64 q.tar.gz big {SHA}")))),
             (
                 "same host twice",
-                text(&format!("base=https://x/\nasset=linux-x86_64 a.tar.gz 1 {SHA}\nasset=linux-x86_64 b.tar.gz 1 {SHA}\n")),
+                text(&format!("commit={COMMIT}\nasset=linux-x86_64 a.tar.gz 1 {SHA}\nasset=linux-x86_64 b.tar.gz 1 {SHA}\n")),
             ),
         ] {
             assert!(parse_pin(&t).is_err(), "{what} should be refused");
@@ -228,7 +278,7 @@ mod tests {
     fn an_unpublished_pin_says_it_is_unavailable_and_names_the_build_script() {
         let dir = std::env::temp_dir().join(format!("emu-sdk-qemu-none-{}", std::process::id()));
         let sdk = Sdk::new(&dir).expect("sdk");
-        let err = sdk.install_qemu(&pin().expect("pin"), LINUX).expect_err("nothing is published");
+        let err = sdk.install_qemu(&pin().expect("pin"), LINUX, "file:///none/").expect_err("nothing is published");
         let msg = err.to_string();
         assert!(msg.contains("no prebuilt QEMU") && msg.contains("scripts/qemu-build.sh"), "{msg}");
         assert!(!dir.join("simee").exists(), "nothing is created");
@@ -238,55 +288,75 @@ mod tests {
     mod install {
         use super::*;
 
-        /// A pin served from `file://` with one archive holding the binary; returns it and the SDK.
-        fn served(tag: &str, corrupt_sha: bool) -> (Pin, Sdk, PathBuf) {
+        /// A release served from `file://<work>/web/<release>/`: one archive holding the tree
+        /// (bin, lib, share), at its root or under `top`. Returns the pin, the SDK, the work
+        /// directory and the base URL.
+        fn served(tag: &str, corrupt_sha: bool, top: Option<&str>) -> (Pin, Sdk, PathBuf, String) {
             let work = std::env::temp_dir().join(format!("emu-sdk-qemu-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&work);
-            let web = work.join("web");
-            let tree = work.join("tree/bin");
+            let release = "simee-2026.12.20";
+            let web = work.join("web").join(release);
+            let tree = work.join("tree");
+            let root = top.map_or(tree.clone(), |t| tree.join(t));
             std::fs::create_dir_all(&web).expect("web");
-            std::fs::create_dir_all(&tree).expect("tree");
-            std::fs::write(tree.join("qemu-system-x86_64"), "#!/bin/sh\n").expect("binary");
+            for d in ["bin", "lib", "share/qemu"] {
+                std::fs::create_dir_all(root.join(d)).expect("tree");
+            }
+            std::fs::write(root.join("bin/qemu-system-x86_64"), "#!/bin/sh\n").expect("binary");
+            std::fs::write(root.join("lib/libx.so"), "x").expect("lib");
             let archive = web.join("q.tar.gz");
-            let ok = std::process::Command::new("tar")
-                .arg("-czf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(work.join("tree"))
-                .arg("bin")
-                .status()
-                .expect("tar")
-                .success();
+            let ok =
+                std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&tree).arg(".").status().expect("tar").success();
             assert!(ok);
             let size = std::fs::metadata(&archive).expect("meta").len();
             let sha = crate::tracing::sha256_file(&archive).expect("sha");
             let sha = if corrupt_sha { SHA.to_owned() } else { sha };
-            let pin =
-                parse_pin(&text(&format!("base=file://{}/\nasset=linux-x86_64 q.tar.gz {size} {sha}\n", web.display()))).expect("pin");
+            let pin = parse_pin(&text(&format!("commit={COMMIT}\nasset=linux-x86_64 q.tar.gz {size} {sha}\n"))).expect("pin");
             let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
             sdk.quiet = true;
-            (pin, sdk, work)
+            let base = format!("file://{}/", work.join("web").display());
+            (pin, sdk, work, base)
         }
 
         #[test]
         fn a_verified_archive_installs_the_binary() {
-            let (pin, sdk, work) = served("ok", false);
-            let bin = sdk.install_qemu(&pin, LINUX).expect("installs");
+            let (pin, sdk, work, base) = served("ok", false, None);
+            let bin = sdk.install_qemu(&pin, LINUX, &base).expect("installs");
             assert_eq!(bin, dir(sdk.root(), &pin.release).join(BINARY));
             assert!(bin.is_file());
+            let root = dir(sdk.root(), &pin.release);
+            assert!(root.join("lib/libx.so").is_file() && root.join("share/qemu").is_dir(), "the whole tree is installed");
             assert_eq!(sdk.installed_qemu(&pin), Some(bin.clone()));
-            assert_eq!(sdk.install_qemu(&pin, LINUX).expect("again"), bin, "an install is kept");
+            assert_eq!(installed(sdk.root()), Some(bin.clone()), "emu finds it without the pin");
+            assert_eq!(sdk.install_qemu(&pin, LINUX, &base).expect("again"), bin, "an install is kept");
+            let _ = std::fs::remove_dir_all(work);
+        }
+
+        #[test]
+        fn an_archive_with_one_top_directory_installs_too() {
+            let (pin, sdk, work, base) = served("top", false, Some("qemu-11.1.3"));
+            let bin = sdk.install_qemu(&pin, LINUX, &base).expect("installs");
+            assert!(bin.is_file());
+            let _ = std::fs::remove_dir_all(work);
+        }
+
+        #[test]
+        fn the_download_url_is_base_release_file() {
+            let (pin, _sdk, work, _) = served("url", false, None);
+            let d = download(&pin, &pin.assets[0], "https://mirror.test/dl/");
+            assert_eq!(d.url, "https://mirror.test/dl/simee-2026.12.20/q.tar.gz");
+            assert!(RELEASES_URL.starts_with("https://github.com/auto-mobile-oss/qemu/releases/download/"));
             let _ = std::fs::remove_dir_all(work);
         }
 
         #[test]
         fn two_concurrent_installs_both_end_with_the_binary() {
-            let (pin, sdk, work) = served("race", false);
-            let (pin, sdk) = (std::sync::Arc::new(pin), std::sync::Arc::new(sdk));
+            let (pin, sdk, work, base) = served("race", false, None);
+            let (pin, sdk, base) = (std::sync::Arc::new(pin), std::sync::Arc::new(sdk), std::sync::Arc::new(base));
             let bins: Vec<PathBuf> = (0..2)
                 .map(|_| {
-                    let (pin, sdk) = (pin.clone(), sdk.clone());
-                    std::thread::spawn(move || sdk.install_qemu(&pin, LINUX).expect("installs"))
+                    let (pin, sdk, base) = (pin.clone(), sdk.clone(), base.clone());
+                    std::thread::spawn(move || sdk.install_qemu(&pin, LINUX, &base).expect("installs"))
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -301,8 +371,8 @@ mod tests {
 
         #[test]
         fn an_archive_off_the_pin_is_deleted_and_never_unpacked() {
-            let (pin, sdk, work) = served("bad", true);
-            let err = sdk.install_qemu(&pin, LINUX).expect_err("sha mismatch");
+            let (pin, sdk, work, base) = served("bad", true, None);
+            let err = sdk.install_qemu(&pin, LINUX, &base).expect_err("sha mismatch");
             assert!(matches!(err, Error::Verify { what: "sha256", .. }), "{err}");
             assert!(sdk.installed_qemu(&pin).is_none());
             assert!(!sdk.downloads().join(format!("{}-q.tar.gz.part", &SHA[..16])).exists(), "the bad download is deleted");
