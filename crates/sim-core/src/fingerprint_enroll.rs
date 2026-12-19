@@ -108,10 +108,31 @@ fn has_id(n: &A11yNode, name: &str) -> bool {
     n.identifier.as_deref().and_then(|id| id.rsplit_once(":id/")).is_some_and(|(_, tail)| tail == name)
 }
 
+/// The windows the flow reads: Settings' own when it has one on screen, else every window but
+/// the software keyboard's. A read through simee's UI server holds every window (#2114), and a
+/// keyboard's "Next" key or a status bar text mustn't be taken for Settings' button. AutoMobile's
+/// lookups prefer the app the same way: the active window first, and no keyboard key for a text.
+fn settings_windows(root: &A11yNode) -> std::borrow::Cow<'_, A11yNode> {
+    let package = |w: &A11yNode| w.native.get("package").and_then(serde_json::Value::as_str) == Some(SETTINGS_PACKAGE);
+    let keep: Vec<&A11yNode> = if root.children.iter().any(package) {
+        root.children.iter().filter(|w| package(w)).collect()
+    } else {
+        root.children.iter().filter(|w| !sim_a11y::is_keyboard_window(w)).collect()
+    };
+    if keep.len() == root.children.len() {
+        return std::borrow::Cow::Borrowed(root);
+    }
+    let mut scoped = root.without_children();
+    scoped.children = keep.into_iter().cloned().collect();
+    std::borrow::Cow::Owned(scoped)
+}
+
 /// What the screen `root` asks for: the PIN, nothing (Settings gave up), a sensor touch, a button
-/// that moves on (the first of `ADVANCE` on screen with a box), or nothing known.
+/// that moves on (the first of `ADVANCE` on screen with a box), or nothing known. Read in
+/// Settings' windows when it has any on screen ([`settings_windows`]).
 pub fn classify(root: &A11yNode) -> Screen {
-    let all = nodes(root);
+    let root = settings_windows(root);
+    let all = nodes(&root);
     if all.iter().any(|n| has_id(n, CREDENTIAL_ID)) {
         return Screen::Credential;
     }

@@ -1373,18 +1373,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          one application node) through observe's in-device helper (native: about 0.5 to 1 s to start the helper, 50 to 100 ms a read after), or with \
          backend stock through the host's accessibility translator (1 to 3 s the first time on a host after a boot, about 0.1 s in a later process, 50 to 150 ms a read after; source ax); auto falls back to it; Android runs `uiautomator dump --compressed` over adb (about 2 s per call, and a \
          running TalkBack may lose its focus ring; source uiautomator), or, while observe or watch holds the device's one UiAutomation connection, \
-         reads through simee's UI server instead (source uiautomation, #2114), and app narrows it to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
+         reads through simee's UI server instead (source uiautomation, #2114): that read holds every window on the display (status bar, navigation bar, keyboard; each window root's native.window_kind says which) \
+         and keeps the nodes AutoMobile's CtrlProxy keeps (its extractor's pruning and occlusion, at most 10000 nodes and depth 100; native.truncation on the root says when a read stopped short), so its nodes and total differ from a dump's both ways (docs/observe.md \
+         \"The tree read through the reader\"). app narrows either read to that package's windows. Answers {source, read_ms, nodes, total, truncated, scale?, tree | elements}",
     ),
     (
         "a11y_element",
         "device, x, y, display?(main), app?; iOS: set?, backend?(auto|native|stock)",
         "The deepest accessibility element at a screen pixel (the space tap takes), with its ancestors outermost first (#671): {element, ancestors, center} where \
          element and ancestors are the a11y_tree nodes without children, and center is the pixel at the middle of the element's bounds, which tap activates. \
-         element is null when the pixel is outside every element. Reads the whole tree to answer, so it costs what a11y_tree does",
+         element is null when the pixel is outside every element. The topmost window at the pixel answers: on Android read through simee's UI server, each window's elements are clipped to its window, so the keyboard answers only over the keyboard. \
+         Reads the whole tree to answer, so it costs what a11y_tree does",
     ),
     (
         "a11y_audit",
-        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); iOS: set?, backend?(auto|native|stock)",
+        "device, app?, rules?, level?(aa|aaa), region?, baseline?, mode?(compare|record), fail_on?(error|warning|never), display?(main); Android: include_keyboard?(false); iOS: set?, backend?(auto|native|stock)",
         "WCAG rules over the screen's accessibility tree and the screenshot taken with it (#672), the same rules, thresholds and result shape on both platforms. Seven rules, with their default severities: \
          missing-content-description (1.1.1, error), touch-target-too-small (2.5.5, warning; 44 dp or pt, from the device's own scale), unlabeled-form-input (3.3.2, error), \
          insufficient-contrast (1.4.3, error; `contrast_check`'s estimator run inside each text element's bounds), duplicate-label (2.4.6, warning), missing-heading (1.3.1 and 2.4.6, info; not evaluated on Android, whose tree has no headings) \
@@ -1397,6 +1400,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          baseline names a baseline kept in simee's state directory: mode record saves the run's findings and passes; mode compare (the default with a baseline) adds baseline_diff {new, fixed, unchanged} and fails on new findings only. \
          passed is false when a finding at fail_on (error by default; warning also fails on warnings; never) is present, or new against the baseline. Not yet: Dynamic Type or font-scale sweeps (text_sizes), appearance both, \
          1.4.11, and the findings boxed on a screenshot. Reads like a11y_tree (iOS: through observe's helper, or with backend stock the host's accessibility translator; Android: `uiautomator dump` over adb, about 2 s, or simee's UI server while observe or watch holds UiAutomation, #2114; it refuses backend) and takes one screenshot. \
+         On Android the software keyboard's window is left out, as AutoMobile's audit leaves out input-method nodes; include_keyboard true audits it too (only a read through simee's UI server holds it). \
          summary lists the rules that ran; a compare judges only the rules that ran now and when the baseline was recorded (baseline.rules), so a narrowed run never reports the others fixed. \
          Answers {source, passed, level, region?, fail_on, findings, summary, truncated?, not_evaluated, scale?, baseline?, baseline_diff?}",
     ),

@@ -373,15 +373,20 @@ impl ObserveFrame {
     /// The windows are AutoMobile's `windowsForDisplay`: every window on `display` with a root, and
     /// on display 0 while one of its windows is focused or active, the keyboard and SystemUI
     /// windows of the other displays too. Each window's tree is [`super::automobile::extract`]ed
-    /// against the display's size and [`super::automobile::optimize_window_root`]ed; with more than
-    /// one window left, [`super::automobile::occlude`] drops the nodes later windows cover. The
-    /// window roots go under a synthetic `application` root bottom window first (layer, then id),
-    /// so the topmost is the last child, as hit-testing reads them.
+    /// against the display's size within one [`super::automobile::Budget`] and
+    /// [`super::automobile::optimize_window_root`]ed; with more than one window left,
+    /// [`super::automobile::occlude`] drops the nodes later windows cover. Then each window's tree
+    /// is [`super::automobile::clip_to_window`]ped to its window, which AutoMobile doesn't do, so a
+    /// root that overstates its window can't take the pixels of the windows below. The window
+    /// roots go under a synthetic `application` root bottom window first (layer, then id), so the
+    /// topmost is the last child, as hit-testing reads them.
     ///
-    /// The root's bounds are the windows' union; its `native` holds the display's `rotation` and
-    /// the `package` of AutoMobile's primary window ([`super::automobile::primary_window`], else the
-    /// active window); a window root without a `package` takes its window's app. Ids and reading
-    /// order are numbered anew (`finish_windows`): an observe frame's `key`s aren't kept.
+    /// The root's bounds are the windows' union; its `native` holds the display's `rotation`, the
+    /// `package` of AutoMobile's primary window ([`super::automobile::primary_window`], else the
+    /// active window) and, when the budget stopped the read, its `truncation` reasons. Each window
+    /// root's `native` holds its window's `window_kind` (`app`, `keyboard`, `system`...) and, when
+    /// it has none, its window's app as `package`. Ids and reading order are numbered anew
+    /// (`finish_windows`): an observe frame's `key`s aren't kept.
     pub fn a11y_tree(&self, display: i64, api: Option<u32>) -> A11yNode {
         use super::automobile::{self as am, Captured, Rules, WindowMeta};
         let rules = Rules::for_api(api);
@@ -415,18 +420,32 @@ impl ObserveFrame {
             })
             .collect();
         let primary = am::primary_window(&meta);
+        // One budget for the read, a slot per window and one for the active window's fallback
+        // read (`reserveFallback`), which simee never makes: its reservation only holds nodes back
+        // from the windows before it, as in AutoMobile.
+        let fallback = on.iter().any(|w| w.active && w.root.is_some()) && !(on.len() == 1 && Some(on[0].id) == primary);
+        let mut budget = am::Budget::new(on.len() + usize::from(fallback));
         let mut captured: Vec<Captured> = on
             .iter()
             .filter_map(|w| {
-                let mut tree = w.root.as_ref()?.to_a11y();
+                budget.open_scope(true);
+                let tree = w.root.as_ref()?.to_a11y();
+                let mut tree = am::optimize_window_root(am::extract_within(&tree, screen, rules, &mut budget, 0)?, rules)?;
+                // After pruning, so a root that gave way (below API 30) or a bare wrapper over
+                // several still names its window's app and kind.
                 if let Some(app) = &w.app {
                     tree.native.entry("package".to_owned()).or_insert_with(|| json!(app));
                 }
-                let tree = am::optimize_window_root(am::extract(&tree, screen, rules)?, rules)?;
+                tree.native.insert("window_kind".into(), json!(w.kind));
                 Some(Captured { id: w.id, layer: w.layer, keyboard: w.kind == "keyboard", bounds: Some(w.bounds), tree })
             })
             .collect();
         am::occlude(&mut captured);
+        for c in &mut captured {
+            if let Some(bounds) = c.bounds {
+                am::clip_to_window(&mut c.tree, bounds);
+            }
+        }
         let main = |id: Option<i64>| captured.iter().find(|c| Some(c.id) == id).and_then(|c| c.tree.native.get("package").cloned());
         let package = main(primary).or_else(|| main(on.iter().find(|w| w.active).map(|w| w.id)));
         captured.sort_by_key(|c| (c.layer, c.id));
@@ -434,6 +453,10 @@ impl ObserveFrame {
         root.bounds = super::uiautomator::union(&root.children);
         if let Some(package) = package {
             root.native.insert("package".into(), package);
+        }
+        let reasons = budget.reasons();
+        if !reasons.is_empty() {
+            root.native.insert("truncation".into(), json!(reasons));
         }
         super::finish_windows(&mut root);
         root

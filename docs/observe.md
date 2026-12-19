@@ -317,11 +317,56 @@ and `OcclusionCalculator.kt`, with `HierarchyController.kt`'s defaults: no text 
    `package` is AutoMobile's primary window's (`pickPrimaryAppWindowId`: the focused application
    window, or with the keyboard focused the active or topmost one; else the active window).
 
+One read visits at most 10 000 nodes, none deeper than 100 below its window root, and at most 256
+children of a node (`HierarchySnapshotOptions`' defaults and `MAX_CHILDREN`). The node budget is
+shared across the windows in the order the framework lists them, each window not yet read keeping
+`10000 / (2 x slots)` nodes for itself (`HierarchySnapshotBudget`, with AutoMobile's extra slot for
+the active window's fallback read). A read that stopped short says why in the root's
+`native.truncation` (`max_children`, `max_depth`, `max_nodes`).
+
+Each window root's `native` says its window's `window_kind` (`app`, `keyboard`, `system`, `alert`,
+`status_bar`, `overlay`) and, when the root has none, carries its window's app as `package`, also
+when pruning below API 30 put the window's nodes under one bare wrapper or let the root give way to
+its child.
+
+simee's own rules, past AutoMobile's:
+
+- Each window's tree is clipped to its window's bounds after occlusion: a box becomes its part
+  inside the window, and a node wholly outside goes unless a child stays (the window root always
+  stays). AutoMobile doesn't clip. Gboard's window root overstates its window (on API 36 it spans
+  y 48 to 1280 for a keyboard window at y 674 to 1280), and unclipped it would answer
+  `a11y_element` for nearly every pixel of the app under it.
+- `a11y_element` answers with the topmost window at the pixel (the last root child whose clipped box
+  holds it), so the keyboard answers only over the keys.
+- `a11y_audit` leaves the keyboard's window out, as AutoMobile's audit leaves out input-method nodes
+  (`WcagAudit.ts`, `isInputMethodElement`); `include_keyboard: true` audits it too. The status bar
+  and navigation bar are audited, as AutoMobile audits them, so a server-read audit can find more
+  than a dump's, which reads only the active window.
+- `biometric enroll` reads Settings' windows when it has one on screen, else every window but the
+  keyboard's, so a keyboard key or a status bar text isn't taken for Settings' button (AutoMobile's
+  lookups prefer the active window first, and leave keyboard keys out of a text match).
+- A UI server another simee build started (another source version) isn't read: an older one sends
+  no `extras` flag, so nodes kept only for their extras would go without a word. The read is
+  refused and names `observe_stop` and `ui_stop`.
+
 What simee's reader can't give AutoMobile's rules: a node's `containerTitle` (API 34) isn't read, a
 node's extras are one flag (so below API 30 an all-false androidx bitmask doesn't keep a node as it
-would there), and inverted bounds read as zero-area rather than off-screen. On Settings' home screen
-on API 36 this keeps about as many nodes as AutoMobile's capture and more than a dump, which leaves
-out the system windows and lists only the views important for accessibility.
+would there), and inverted bounds read as zero-area rather than off-screen. Where the port differs
+otherwise:
+
+- The primary window counts an `alert` window as an application window. The reader turns a
+  `TYPE_SYSTEM` window holding `android:id/button1` or `alertTitle` into `alert`, so a focused or
+  topmost system dialog of that shape becomes the primary window, where AutoMobile answers no
+  primary window and takes the active window.
+- The root's `package` falls back only to windows whose tree survived extraction. AutoMobile takes
+  the primary or active window's root package even when its processed tree is empty, and then
+  recovers the active window's tree through `rootInActiveWindow`, which simee doesn't read.
+- The other displays' keyboard and SystemUI windows join display 0 on every API level. Below API 30
+  AutoMobile reads `service.windows`, the default display only.
+
+On Settings' home screen on API 36 this keeps about as many nodes as AutoMobile's capture and more
+than a dump, which leaves out the system windows and lists only the views important for
+accessibility.
 
 ## The envelope
 

@@ -463,3 +463,70 @@ fn the_primary_window_is_automobiles() {
     // A status bar alone.
     assert_eq!(primary_window(&[meta(5, "system", 9, true, true, true)]), None);
 }
+
+/// #2114 review: a malformed box near `i32::MAX` (only a hand-made or foreign frame has one) is
+/// read without overflowing: extraction's off-screen test and occlusion's boxes saturate.
+#[test]
+fn a_box_near_i32_max_does_not_overflow() {
+    let huge = Some(Bounds { x: i32::MAX - 5, y: i32::MAX - 5, width: i32::MAX, height: i32::MAX });
+    let node = id("huge", huge, vec![]);
+    assert_eq!(extract(&node, Some((720, 1280)), ON), None, "it starts past the screen");
+    assert_eq!(extract(&node, None, ON).map(|n| ids(&n)), Some(vec!["huge".to_owned()]));
+    let under = bare(b(0, 0, 100, 100), vec![id("under", huge, vec![])]);
+    let over = bare(huge, vec![id("over", huge, vec![])]);
+    let mut windows = [window(1, 0, under.clone(), b(0, 0, 100, 100)), window(2, 1, over, huge)];
+    occlude(&mut windows);
+    assert_eq!(windows[0].tree, bare(b(0, 0, 100, 100), vec![]), "covered wholly by the box above it");
+    assert_eq!(union_area(&[(i32::MAX - 1, 0, i32::MAX, 1), (i32::MIN, 0, i32::MIN + 1, 1)], None), 2);
+}
+
+/// `HierarchySnapshotBudget`: a node deeper than `maxDepth` isn't read; past `maxNodes` nothing
+/// more is; each window not yet read keeps `maxNodes / (2 x slots)` nodes for itself.
+#[test]
+fn the_snapshot_budget_bounds_depth_nodes_and_keeps_a_share_for_later_windows() {
+    let leaves = |n: usize| bare(b(0, 0, 10, 10), (0..n).map(|i| id(&format!("l{i}"), b(0, 0, 10, 10), vec![])).collect());
+    // Depth: the root is 0, its children 1.
+    let mut budget = Budget::with_limits(1, 100, 1);
+    budget.open_scope(true);
+    let deep = bare(b(0, 0, 10, 10), vec![bare(b(0, 0, 10, 10), vec![id("too deep", b(0, 0, 10, 10), vec![])])]);
+    let kept = extract_within(&deep, None, ON, &mut budget, 0).expect("root");
+    assert_eq!(kept.count(), 2, "depth 1 stays (it has a child, so the leaf test isn't asked), depth 2 isn't read");
+    assert_eq!(budget.reasons(), ["max_depth"]);
+    // Nodes, two windows of 10 nodes: the first gets 10 - 10 / 4 = 8, leaving the second its 2.
+    let mut budget = Budget::with_limits(100, 10, 2);
+    budget.open_scope(true);
+    let first = extract_within(&leaves(20), None, ON, &mut budget, 0).expect("first");
+    assert_eq!(first.count(), 8, "the root and 7 leaves");
+    budget.open_scope(true);
+    let second = extract_within(&leaves(20), None, ON, &mut budget, 0).expect("second");
+    assert_eq!(second.count(), 2, "the reservation, and what the first left");
+    assert_eq!(budget.reasons(), ["max_nodes"]);
+    // More than MAX_CHILDREN children: the rest aren't read, and the read says so.
+    let mut budget = Budget::new(1);
+    budget.open_scope(true);
+    let wide = extract_within(&leaves(MAX_CHILDREN + 3), None, ON, &mut budget, 0).expect("wide");
+    assert_eq!(wide.children.len(), MAX_CHILDREN);
+    assert_eq!(budget.reasons(), ["max_children"]);
+}
+
+/// simee's own rule, not AutoMobile's: a window's tree clipped to its window, so a root that
+/// overstates its window (Gboard's) takes no pixel outside it; a node wholly outside goes unless a
+/// child stays, the root always stays.
+#[test]
+fn a_window_tree_is_clipped_to_its_window() {
+    let mut tree = bare(
+        b(0, 48, 720, 1280),
+        vec![id("spans", b(0, 48, 720, 1280), vec![]), id("above", b(0, 48, 720, 600), vec![]), id("key", b(10, 700, 60, 760), vec![])],
+    );
+    clip_to_window(&mut tree, Bounds { x: 0, y: 674, width: 720, height: 606 });
+    assert_eq!(tree.bounds, b(0, 674, 720, 1280));
+    assert_eq!(ids(&tree), ["spans", "key"], "the node wholly above the window goes");
+    assert_eq!(tree.children[0].bounds, b(0, 674, 720, 1280));
+    assert_eq!(tree.children[1].bounds, b(10, 700, 60, 760), "a node inside is unchanged");
+    let mut outside = bare(b(0, 0, 10, 10), vec![]);
+    clip_to_window(&mut outside, Bounds { x: 0, y: 674, width: 720, height: 606 });
+    assert_eq!(outside.bounds.map(|b| b.area()), Some(0), "the root stays, with nothing to hit");
+    let mut kept = bare(b(0, 48, 720, 1280), vec![]);
+    clip_to_window(&mut kept, Bounds { x: 0, y: 0, width: 0, height: 0 });
+    assert_eq!(kept.bounds, b(0, 48, 720, 1280), "an empty window clips nothing");
+}

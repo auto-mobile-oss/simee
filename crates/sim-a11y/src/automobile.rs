@@ -13,9 +13,10 @@
 //! operated give way to their children); across windows, [`occlude`] (a node 95% covered by later
 //! windows' nodes goes, with its subtree). Nodes aren't dropped for `visible_to_user` or for not
 //! being important for accessibility: AutoMobile reads with `flagIncludeNotImportantViews` and
-//! never reads `isVisibleToUser` to filter.
+//! never reads `isVisibleToUser` to filter. A read stops at [`MAX_DEPTH`] and [`MAX_NODES`]
+//! (`HierarchySnapshotOptions`' defaults, [`Budget`]).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use serde_json::Value;
 
@@ -23,6 +24,10 @@ use super::{A11yNode, Bounds};
 
 /// `ViewHierarchyExtractor.MAX_CHILDREN`: children past it aren't read.
 pub const MAX_CHILDREN: usize = 256;
+/// `HierarchySnapshotOptions.maxDepth`: nodes deeper than this (a window root is depth 0) aren't read.
+pub const MAX_DEPTH: usize = 100;
+/// `HierarchySnapshotOptions.maxNodes`: one read visits at most this many nodes, across its windows.
+pub const MAX_NODES: usize = 10_000;
 /// `OcclusionCalculator.OCCLUSION_THRESHOLD`: covered this much, a node is hidden.
 pub const OCCLUSION_THRESHOLD: f64 = 0.95;
 /// `BASELINE_WRAPPER_PRUNING_MIN_SDK`: wrapper pruning is on from this API level.
@@ -135,27 +140,123 @@ fn offscreen(b: Option<Bounds>, screen: Option<(i32, i32)>) -> bool {
     if w <= 0 || h <= 0 {
         return false;
     }
-    b.x + b.width < 0 || b.x > w || b.y + b.height < 0 || b.y > h
+    // Wide, so a malformed box near `i32::MAX` can't overflow.
+    let (x, y) = (i64::from(b.x), i64::from(b.y));
+    x + i64::from(b.width) < 0 || x > i64::from(w) || y + i64::from(b.height) < 0 || y > i64::from(h)
+}
+
+/// `HierarchySnapshotBudget`: one read's node and depth limits, shared by its windows in turn
+/// ([`Budget::open_scope`] per window). Each window not yet read keeps a reservation of
+/// `max_nodes / (2 x slots)` nodes, so a large window early in the list can't starve the later ones.
+#[derive(Clone, Debug)]
+pub struct Budget {
+    max_depth: usize,
+    max_nodes: usize,
+    reservation: usize,
+    remaining_slots: usize,
+    nodes: usize,
+    /// The node count the open scope may reach.
+    limit: usize,
+    reasons: BTreeSet<&'static str>,
+}
+
+impl Budget {
+    /// AutoMobile's defaults ([`MAX_DEPTH`], [`MAX_NODES`]) over `slots` windows.
+    pub fn new(slots: usize) -> Budget {
+        Budget::with_limits(MAX_DEPTH, MAX_NODES, slots)
+    }
+
+    pub fn with_limits(max_depth: usize, max_nodes: usize, slots: usize) -> Budget {
+        let (max_nodes, slots) = (max_nodes.max(1), slots.max(1));
+        Budget {
+            max_depth,
+            max_nodes,
+            reservation: (max_nodes / (2 * slots)).max(1),
+            remaining_slots: slots,
+            nodes: 0,
+            limit: max_nodes,
+            reasons: BTreeSet::new(),
+        }
+    }
+
+    /// `openScope`: the next window's share. `reserved`: it takes one of the slots.
+    pub fn open_scope(&mut self, reserved: bool) {
+        if reserved {
+            self.remaining_slots = self.remaining_slots.saturating_sub(1);
+        }
+        let held = self.max_nodes.min(self.remaining_slots.saturating_mul(self.reservation));
+        self.limit = self.max_nodes - held;
+    }
+
+    /// `enter`: whether a node at `depth` may be read (and counts it if so).
+    fn enter(&mut self, depth: usize) -> bool {
+        let reason = if depth > self.max_depth {
+            "max_depth"
+        } else if self.nodes >= self.limit {
+            "max_nodes"
+        } else {
+            self.nodes += 1;
+            return true;
+        };
+        self.reasons.insert(reason);
+        false
+    }
+
+    /// Why the read stopped short (`max_children`, `max_depth`, `max_nodes`), empty when it didn't.
+    pub fn reasons(&self) -> Vec<&'static str> {
+        self.reasons.iter().copied().collect()
+    }
 }
 
 /// `extractNodeInfo`: `node` as AutoMobile reads it, `None` when it keeps nothing of it. A node
 /// wholly off `screen` goes with its subtree; a zero-area one goes unless a child stays; a node
-/// with no children (of the first [`MAX_CHILDREN`]) goes unless it meets the criteria.
+/// with no children (of the first [`MAX_CHILDREN`]) goes unless it meets the criteria. One window
+/// read alone, within AutoMobile's default [`Budget`].
 pub fn extract(node: &A11yNode, screen: Option<(i32, i32)>, rules: Rules) -> Option<A11yNode> {
-    if offscreen(node.bounds, screen) {
+    let mut budget = Budget::new(1);
+    budget.open_scope(true);
+    extract_within(node, screen, rules, &mut budget, 0)
+}
+
+/// [`extract`] of a node at `depth` within `budget`'s open scope: a node past the budget isn't
+/// read, as if it weren't there.
+pub fn extract_within(node: &A11yNode, screen: Option<(i32, i32)>, rules: Rules, budget: &mut Budget, depth: usize) -> Option<A11yNode> {
+    if !budget.enter(depth) || offscreen(node.bounds, screen) {
         return None;
     }
+    if node.children.len() > MAX_CHILDREN {
+        budget.reasons.insert("max_children");
+    }
     let read = &node.children[..node.children.len().min(MAX_CHILDREN)];
-    let children: Vec<A11yNode> = read.iter().filter_map(|c| extract(c, screen, rules)).collect();
+    let children: Vec<A11yNode> = read.iter().filter_map(|c| extract_within(c, screen, rules, budget, depth + 1)).collect();
     if zero_area(node.bounds) && children.is_empty() {
         return None;
     }
     if read.is_empty() && !meets_criteria(node, rules) {
         return None;
     }
-    let mut kept = A11yNode { children: Vec::new(), ..node.clone() };
+    let mut kept = node.without_children();
     kept.children = children;
     Some(kept)
+}
+
+/// `tree` (a window root and its subtree) clipped to its window's `bounds`: each box becomes its
+/// part inside the window, and a node with nothing inside and no child left goes. The root stays.
+/// A window whose bounds are empty clips nothing. AutoMobile doesn't clip; simee does so a
+/// window root that overstates its window (Gboard's spans the screen above the keyboard) can't
+/// claim pixels of the windows below it (`hit`) or be audited where it isn't drawn.
+pub fn clip_to_window(tree: &mut A11yNode, window: Bounds) {
+    fn clip_node(node: &mut A11yNode, window: &Bounds) -> bool {
+        node.children.retain_mut(|c| clip_node(c, window));
+        let Some(b) = node.bounds else { return true };
+        let inside = b.intersection(window);
+        node.bounds = Some(inside);
+        !zero_area(Some(inside)) || !node.children.is_empty() || zero_area(Some(b))
+    }
+    if zero_area(Some(window)) {
+        return;
+    }
+    clip_node(tree, &window);
 }
 
 /// `optimizeHierarchy`: a node that meets no criterion and can't be operated (clicked, focused,
@@ -209,7 +310,8 @@ pub struct Captured {
 type Rect = (i32, i32, i32, i32);
 
 fn rect(b: Bounds) -> Rect {
-    (b.x, b.y, b.x + b.width, b.y + b.height)
+    // Saturating, so a malformed box near `i32::MAX` can't overflow.
+    (b.x, b.y, b.x.saturating_add(b.width), b.y.saturating_add(b.height))
 }
 
 /// `OcclusionGeometry.intersectBounds`.
@@ -236,20 +338,20 @@ pub fn union_area(rects: &[Rect], max_area: Option<i64>) -> i64 {
     let mut previous = first.0;
     let mut area = 0i64;
     for (x, y1, y2, open) in events {
-        let dx = i64::from(x - previous);
+        let dx = i64::from(x) - i64::from(previous);
         if dx > 0 && !active.is_empty() {
             let mut sorted = active.clone();
             sorted.sort_by_key(|i| i.0);
             let (mut length, mut start, mut end) = (0i64, sorted[0].0, sorted[0].1);
             for &(s, e) in &sorted[1..] {
                 if s > end {
-                    length += i64::from(end - start);
+                    length += i64::from(end) - i64::from(start);
                     (start, end) = (s, e);
                 } else {
                     end = end.max(e);
                 }
             }
-            length += i64::from(end - start);
+            length += i64::from(end) - i64::from(start);
             area += length * dx;
             if max_area.is_some_and(|m| area >= m) {
                 return area;
@@ -306,7 +408,7 @@ pub fn occlude(windows: &mut [Captured]) {
     let mut hidden: HashSet<(usize, usize)> = HashSet::new();
     for (i, node) in placed.iter().enumerate() {
         let (l, t, r, b) = node.bounds;
-        let total = i64::from(r - l) * i64::from(b - t);
+        let total = (i64::from(r) - i64::from(l)) * (i64::from(b) - i64::from(t));
         if total <= 0 {
             continue;
         }

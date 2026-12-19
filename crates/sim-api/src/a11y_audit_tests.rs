@@ -422,3 +422,25 @@ fn a_baseline_recorded_at_aaa_is_not_compared_for_contrast_at_aa() {
     let r = run(&mut d, &p("aaa", None), &base).expect("compare at aaa");
     assert_eq!(r["baseline_diff"]["unchanged"], 1, "{r}");
 }
+
+/// #2114 review: a read through simee's UI server holds every window. Chrome's address bar with
+/// Gboard up (recorded on API 36): the keyboard's keys are left out, as AutoMobile's audit leaves
+/// out input-method nodes, unless `include_keyboard` asks for them.
+#[test]
+fn the_keyboard_is_left_out_of_an_audit_unless_asked_for() {
+    let line = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl").lines().nth(2).expect("the editing frame");
+    let frame = sim_a11y::wire::ObserveFrame::from_value(&serde_json::from_str(line).expect("json")).expect("frame");
+    let tree = frame.a11y_tree(0, Some(36));
+    let keyboard = tree.children.iter().position(sim_a11y::is_keyboard_window).expect("Gboard's window");
+    let in_keyboard = |r: &Value| nodes(r, "findings").iter().filter(|n| n.starts_with(&format!("0.{keyboard}"))).count();
+    let fake = || Fake { tree: tree.clone(), scale: Some(2.0), frame: white(720, 1280), reads: 0, captures: 0 };
+    let p = json!({"rules": ["touch-target-too-small"], "fail_on": "never"});
+    let left_out = run(&mut fake(), &p, &dir("kb")).expect("audit");
+    assert_eq!(in_keyboard(&left_out), 0, "{left_out}");
+    assert!(left_out["summary"]["touch-target-too-small"].as_u64().expect("count") > 0, "Chrome's own small targets stay");
+    let mut p = p;
+    p["include_keyboard"] = json!(true);
+    let all = run(&mut fake(), &p, &dir("kb")).expect("audit");
+    assert!(in_keyboard(&all) > 20, "Gboard's keys: {all}");
+    assert!(options(&json!({"include_keyboard": "yes"})).is_err());
+}

@@ -1198,3 +1198,72 @@ fn recorded_frames_keep_what_automobiles_rules_keep() {
     assert_eq!(tree.children[1].native["package"], json!(ime.app), "the keyboard, the top window, last");
     assert_eq!(tree.native["package"], "com.android.chrome", "the app under the focused keyboard");
 }
+
+/// #2114 review: Gboard's window root overstates its window (y 48..1280 against a window of
+/// y 674..1280). Clipped to its window, the keyboard answers a hit only over the keyboard, and
+/// Chrome's page answers above it: the topmost window at the pixel, as drawn.
+#[test]
+fn with_the_keyboard_up_a_hit_over_the_app_finds_the_app() {
+    let (_, editing) = &android_api36()[2];
+    let ime = editing.windows.iter().find(|w| w.kind == "keyboard").expect("Gboard");
+    let raw = ime.root.as_ref().expect("root").bounds.expect("a box");
+    assert!(raw.y < ime.bounds.y, "the recorded root overstates its window: {raw:?} against {:?}", ime.bounds);
+    let tree = editing.a11y_tree(0, Some(36));
+    let keyboard = tree.children.iter().find(|w| crate::is_keyboard_window(w)).expect("the keyboard's window");
+    assert_eq!(keyboard.bounds, Some(ime.bounds), "the root is clipped to its window");
+    for n in crate::flatten(keyboard) {
+        let b = n.node.bounds.expect("a box");
+        assert!(b.area() == 0 || ime.bounds.intersection(&b) == b, "{} lies outside the keyboard: {b:?}", n.node.id);
+    }
+    let package = |path: &[&A11yNode]| {
+        path.iter().rev().find_map(|n| n.native.get("package").and_then(Value::as_str).map(str::to_owned)).expect("a window's package")
+    };
+    for y in [300, 600] {
+        let path = crate::hit(&tree, 360, y).expect("a hit");
+        assert_eq!(package(&path), "com.android.chrome", "a pixel of Chrome's page at y {y}");
+    }
+    let path = crate::hit(&tree, 360, 1100).expect("a hit");
+    assert_eq!(package(&path), "com.google.android.inputmethod.latin", "over the keys, the keyboard is on top");
+    assert_eq!(tree.children.iter().map(|w| w.native["window_kind"].as_str().expect("kind")).collect::<Vec<_>>(), ["app", "keyboard"]);
+}
+
+/// #2114 review: below API 30 a window whose top-level nodes are wrapped under one bare node, or
+/// whose root gave way to its only child, still names its window's app and kind.
+#[test]
+fn below_api_30_a_wrapped_window_root_keeps_its_package() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None)]);
+    let root = frame.windows[0].root.as_mut().expect("root");
+    root.native.remove("text");
+    let leaf = |key: &str, y: i32| -> Node {
+        serde_json::from_value(json!({"key": key, "role": "text", "bounds": {"x": 0, "y": y, "width": 10, "height": 5},
+                                      "native": {"text": key}, "children": []}))
+        .expect("node")
+    };
+    root.children = vec![leaf("a", 2), leaf("b", 7)];
+    let tree = frame.a11y_tree(0, Some(29));
+    assert_eq!(tree.children.len(), 1);
+    let window = &tree.children[0];
+    assert_eq!((window.role, window.children.len()), (Role::Group, 2), "the bare wrapper over the two kept nodes");
+    assert_eq!((window.native["package"].as_str(), window.native["window_kind"].as_str()), (Some("com.example"), Some("app")));
+    assert_eq!(tree.native["package"], "com.example");
+    let mut narrowed = tree.clone();
+    crate::retain_package(&mut narrowed, "com.example").expect("`app` finds the window");
+}
+
+/// #2114 review: AutoMobile's snapshot budget, 10 000 nodes and depth 100 for one read; a read that
+/// stops short says why on the root.
+#[test]
+fn a_read_past_automobiles_budget_stops_and_says_why() {
+    let mut frame = frame_of(&[(2, "app", "com.example", true, true, None)]);
+    let deep = (0..150).fold(None::<Value>, |child, i| {
+        Some(json!({"key": format!("d{i}"), "role": "text", "bounds": {"x": 0, "y": 0, "width": 10, "height": 10},
+                    "native": {"text": format!("d{i}")}, "children": child.into_iter().collect::<Vec<_>>()}))
+    });
+    let deep: Node = serde_json::from_value(deep.expect("a chain")).expect("node");
+    frame.windows[0].root.as_mut().expect("root").children = vec![deep];
+    let tree = frame.a11y_tree(0, Some(36));
+    assert_eq!(tree.count(), 1 + 101, "the window root (depth 0) and nodes down to depth 100");
+    assert_eq!(tree.native["truncation"], json!(["max_depth"]));
+    let whole = frame_of(&[(2, "app", "com.example", true, true, None)]).a11y_tree(0, Some(36));
+    assert!(!whole.native.contains_key("truncation"), "a read within the budget says nothing");
+}

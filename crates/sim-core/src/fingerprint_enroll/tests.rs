@@ -378,3 +378,27 @@ fn the_walk_reads_the_locale_and_front_app_where_it_stops() {
     let err = run(&mut f, &plan("4821")).expect_err("unknown");
     assert!(err.contains("nexuslauncher") && err.contains("At a glance") && !err.contains("English"), "{err}");
 }
+
+/// #2114 review: a read through simee's UI server holds every window. Settings' own windows are
+/// read when it has any, so the keyboard's "Next" key or a status bar text doesn't stand in for
+/// Settings' button; without Settings on screen, every window but the keyboard's.
+#[test]
+fn settings_windows_are_read_before_the_keyboard_and_the_status_bar() {
+    let window = |package: &str, kind: &str, children: Vec<A11yNode>| {
+        let mut w = screen(children);
+        w.native.insert("package".into(), serde_json::json!(package));
+        w.native.insert("window_kind".into(), serde_json::json!(kind));
+        w
+    };
+    let settings = window(SETTINGS_PACKAGE, "app", vec![node(Role::Button, "Continue", None, Some((880, 1100)))]);
+    let keyboard = window("com.google.android.inputmethod.latin", "keyboard", vec![node(Role::Button, "Next", None, Some((660, 2300)))]);
+    let status = window("com.android.systemui", "system", vec![node(Role::Text, "Touch & hold to edit", None, Some((300, 20)))]);
+    let read = screen(vec![settings.clone(), keyboard.clone(), status.clone()]);
+    assert_eq!(classify(&read), Screen::Advance { label: "Continue", x: 880, y: 1100 }, "not the keyboard's Next, not the bar's text");
+    let elsewhere = window("com.example", "app", vec![node(Role::Text, "Hello", None, Some((300, 600)))]);
+    assert_eq!(
+        classify(&screen(vec![elsewhere, keyboard])),
+        Screen::Unknown { summary: "Hello".into() },
+        "the keyboard's key is no button"
+    );
+}
