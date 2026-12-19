@@ -1341,7 +1341,7 @@ class Methods:
         return self.call("containers", {k: v for k, v in params.items() if v is not None})
 
     def ls(self, *, device: str, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, root: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """List a directory under the device data dir (Android: in an app's container) Platforms: Android, iOS."""
+        """List a directory under the device data dir (Android: in an app's container; no path lists the app data dirs it can read) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "path": path, "platform": platform, "root": root, "set": set}
         params.update(extra)
         return self.call("ls", {k: v for k, v in params.items() if v is not None})
@@ -1365,7 +1365,7 @@ class Methods:
         return self.call("rm", {k: v for k, v in params.items() if v is not None})
 
     def du(self, *, device: str, path: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, root: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Size in bytes (Android: of a path in an app's container) Platforms: Android, iOS."""
+        """Size in bytes (Android: of a path in an app's container; no path sums the app data dirs it can read) Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "path": path, "platform": platform, "root": root, "set": set}
         params.update(extra)
         return self.call("du", {k: v for k, v in params.items() if v is not None})
@@ -1383,7 +1383,7 @@ class Methods:
         return self.call("defaults_read", {k: v for k, v in params.items() if v is not None})
 
     def defaults_write(self, *, device: str, domain: str, key: str, value: Any, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, type: Optional[str] = None, **extra: Any) -> Any:
-        """Deprecated, removed next release: use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`). Write a preference (type: string|int|float|bool) Platforms: iOS. Deprecated: `defaults_write` is deprecated and will be removed in the next release: use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required)."""
+        """Deprecated, removed next release: for an app's own defaults use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`); it writes inside that app's container, so it doesn't reach the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this does. Write a preference (type: string|int|float|bool) Platforms: iOS. Deprecated: `defaults_write` is deprecated and will be removed in the next release: for an app's own defaults use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required); `prefs_write` writes inside that app's container, not the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this method writes."""
         params: Dict[str, Any] = {"device": device, "domain": domain, "key": key, "value": value, "platform": platform, "set": set, "type": type}
         params.update(extra)
         return self.call("defaults_write", {k: v for k, v in params.items() if v is not None})

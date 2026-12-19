@@ -2049,7 +2049,9 @@ with no SDK in the app (`crates/sim-prefs-links/src/prefs.rs`). Both backends ar
 (`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
 below and [docs/android.md "App preferences"](android.md#app-preferences)).
 `defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
-`prefs_read` and `prefs_write`.
+`prefs_read` and `prefs_write` for an app's own defaults. The `prefs_*` methods work inside one app's
+container (`bundle_id` is required), while `defaults_write` goes to the device's own `defaults`, so
+the device-wide domains (`NSGlobalDomain`, `com.apple.*`) are only reachable through it (#4202).
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
