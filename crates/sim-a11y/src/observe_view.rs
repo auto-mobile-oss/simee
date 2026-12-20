@@ -211,7 +211,7 @@ fn holds(windows: &[Window], window: i64, node: &str) -> bool {
 ///
 /// The envelope keeps every member it had but `windows`, and says what it is: `view`, `displays`
 /// (those the windows are on, and `display`), `focus` (null when the node it names went),
-/// `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` of what is left, `incomplete`
+/// `primary_window`, `a11y_focus`, `keyboard`, `foreground_activity` and `screen_identity` of what is left, `incomplete`
 /// (AutoMobile's reason, [`am::incomplete_reason`]) when the tree is short, and `truncation` when
 /// the budget stopped the read or the reader cut part of a window out (as `a11y_tree`'s).
 pub fn automobile(observe: &Value, display: i64, api: Option<u32>) -> Result<Value, String> {
@@ -320,6 +320,8 @@ fn automobile_of(observe: &Value, frame: &ObserveFrame, display: i64, api: Optio
         m.insert("foreground_activity".into(), json!(activity));
         m.insert("keyboard".into(), keyboard);
     }
+    // The identity of the primary window the view says, which `derive_into` took from what is left.
+    wire::stamp_screen_identity(&mut out);
     Ok(out)
 }
 
