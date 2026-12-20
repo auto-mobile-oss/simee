@@ -1377,7 +1377,7 @@ class Methods:
         return self.call("clear_container", {k: v for k, v in params.items() if v is not None})
 
     def defaults_read(self, *, device: str, domain: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Deprecated, removed next release: use `prefs_read`. Read a preferences domain Platforms: iOS. Deprecated: `defaults_read` is deprecated and will be removed in the next release: use `prefs_read`."""
+        """Read any preferences domain on the device (`NSGlobalDomain`, `com.apple.*`, an app's); `prefs_read` is for one app's own preferences Platforms: iOS."""
         params: Dict[str, Any] = {"device": device, "domain": domain, "platform": platform, "set": set}
         params.update(extra)
         return self.call("defaults_read", {k: v for k, v in params.items() if v is not None})

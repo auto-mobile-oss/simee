@@ -1244,7 +1244,7 @@ or in a caller changed. What reached back up became a seam:
   connection opener. The crate takes the set and the opener (`Session::backend_in_set`);
   `sim-api`'s `SessionExt::backend_on` reads them off its iOS session. `PerSet`, `MAX_SETS` and
   `Opener` moved with it.
-- Tests that call the method table (`help`, `defaults_read`'s deprecation warning, the schemas, a
+- Tests that call the method table (`help`, the deprecation warning's wire reply, the schemas, a
   session with the fake backend) stay in `sim-api` (`prefs_tests.rs`, `links.rs`'s two registry
   tests); the fake backend reaches them through the crate's `testing` feature. The rest moved with
   their modules.

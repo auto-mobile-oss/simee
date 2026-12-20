@@ -11174,8 +11174,8 @@
       ]
     },
     {
-      "deprecated": "`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`",
-      "description": "Deprecated, removed next release: use `prefs_read`. Read a preferences domain",
+      "deprecated": null,
+      "description": "Read any preferences domain on the device (`NSGlobalDomain`, `com.apple.*`, an app's); `prefs_read` is for one app's own preferences",
       "input_schema": {
         "properties": {
           "device": {

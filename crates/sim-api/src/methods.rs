@@ -2361,7 +2361,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          whole data dir with `pm clear --user <n>` instead, which reaches a release app without root but also stops the app, \
          wipes its external dir and resets its runtime permissions)",
     ),
-    ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain"),
+    (
+        "defaults_read",
+        "device, domain, set?",
+        "Read any preferences domain on the device (`NSGlobalDomain`, `com.apple.*`, an app's); `prefs_read` is for one app's own preferences",
+    ),
     (
         "defaults_write",
         "device, domain, key, value, type?, set?",
@@ -3939,13 +3943,18 @@ const ANDROID_ONLY: &[&str] = &[
     "tooling_sdk",
 ];
 
-/// The notice a deprecated method's replies carry (the `warning` field), for one release before it
-/// goes. The CLI prints it on stderr.
+/// Methods on their way out and the notice their replies carry (the `warning` field), for one
+/// release before they go. None is deprecated now (#4641); the mechanism stays covered by tests.
+const DEPRECATED: &[(&str, &str)] = &[];
+
+/// The notice a deprecated method's replies carry. The CLI prints it on stderr.
 pub fn deprecation(method: &str) -> Option<&'static str> {
-    match method {
-        "defaults_read" => Some("`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`"),
-        _ => None,
-    }
+    deprecation_in(DEPRECATED, method)
+}
+
+/// [`deprecation`] over `table`, so a test can give it an entry.
+pub(crate) fn deprecation_in(table: &[(&'static str, &'static str)], method: &str) -> Option<&'static str> {
+    table.iter().find(|(name, _)| *name == method).map(|(_, notice)| *notice)
 }
 
 /// The platforms whose devices `method` works on.

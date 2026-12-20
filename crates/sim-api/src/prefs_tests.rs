@@ -423,32 +423,35 @@ fn parameters_are_checked_before_a_backend_runs() {
 }
 
 #[test]
-fn defaults_read_warns_it_is_deprecated_and_defaults_write_stays() {
+fn defaults_read_and_write_stay_and_tell_themselves_from_prefs() {
     let row = |m: &str| METHODS.iter().find(|(name, ..)| *name == m).copied().unwrap_or_else(|| panic!("{m}"));
-    // The same parameters (and the device set every iOS method takes, #409); the description says it's going (#177).
-    assert_eq!(
-        row("defaults_read"),
-        ("defaults_read", "device, domain, set?", "Deprecated, removed next release: use `prefs_read`. Read a preferences domain")
-    );
-    // `defaults_write` stays: the only writer of device-wide domains (#4444), so it carries no removal notice
-    // and its help tells it from `prefs_write`.
-    let (_, params, help) = row("defaults_write");
-    assert_eq!(params, "device, domain, key, value, type?, set?");
-    assert!(
-        help.contains("device-wide") && help.contains("NSGlobalDomain") && help.contains("`prefs_write` is for an app's own"),
-        "{help}"
-    );
-    assert!(!help.contains("Deprecated") && !help.contains("removed"), "{help}");
-    assert_eq!(crate::deprecation("defaults_write"), None);
-    let warning = crate::deprecation("defaults_read").expect("deprecated");
-    assert!(warning.contains("deprecated") && warning.contains("prefs_read"), "{warning}");
+    // Both stay (#4444, #4641): the only readers and writers of device-wide domains, so neither carries a removal notice
+    // and each help tells it from the `prefs_*` method for an app's own preferences.
+    for (m, params, prefs) in [
+        ("defaults_read", "device, domain, set?", "`prefs_read` is for one app's own"),
+        ("defaults_write", "device, domain, key, value, type?, set?", "`prefs_write` is for an app's own"),
+    ] {
+        let (_, p, help) = row(m);
+        assert_eq!(p, params);
+        assert!(help.contains("NSGlobalDomain") && help.contains(prefs), "{help}");
+        assert!(!help.contains("Deprecated") && !help.contains("removed"), "{help}");
+        assert_eq!(crate::deprecation(m), None);
+    }
     assert_eq!(crate::deprecation("prefs_read"), None);
-    // The wire reply carries it beside the result, and only for these methods.
+    // The wire reply carries a notice beside the result (a test entry: nothing is deprecated now), and only for that method.
+    let table = [("old_method", "`old_method` is deprecated: use `new_method`")];
+    assert_eq!(methods::deprecation_in(&table, "old_method"), Some(table[0].1));
+    assert_eq!(methods::deprecation_in(&table, "new_method"), None);
     let mut out = Vec::new();
+    crate::respond_warning(&json!(1), &Ok(json!({})), None, methods::deprecation_in(&table, "old_method"), None, &mut out);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out).expect("json")["warning"], table[0].1);
+    out.clear();
+    crate::respond_warning(&json!(2), &Err("boom".into()), None, methods::deprecation_in(&table, "old_method"), None, &mut out);
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out).expect("json")["warning"], table[0].1, "a failure warns too");
     let mut wire = methods::Session::default();
+    out.clear();
     crate::handle_line_into(&mut wire, r#"{"id":1,"method":"defaults_read","params":{}}"#, &mut out);
-    let reply: serde_json::Value = serde_json::from_slice(&out).expect("json");
-    assert_eq!(reply["warning"], crate::deprecation("defaults_read").expect("warning"));
+    assert!(serde_json::from_slice::<serde_json::Value>(&out).expect("json").get("warning").is_none());
     out.clear();
     crate::handle_line_into(&mut wire, r#"{"id":2,"method":"help","params":{}}"#, &mut out);
     assert!(serde_json::from_slice::<serde_json::Value>(&out).expect("json").get("warning").is_none());
