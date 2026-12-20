@@ -405,3 +405,104 @@ fn an_apps_alert_window_is_read_after_its_other_windows() {
     let back = window("com.example.app", "app", 2, false, vec![bar("Back")]);
     assert_eq!(who(&frame_of(vec![front, back])).components.navigation_title.as_deref(), Some("Front"));
 }
+
+/// A captured tree written as an outline (one node per line, two spaces a level: role, class, `type=N`,
+/// `[bounds]`, then `label="…"`, `identifier="…"` and `selected=true`), as a frame's root node.
+fn outline(text: &str) -> Value {
+    fn member<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+        let rest = line.split_once(&format!(" {name}=\""))?.1;
+        Some(&rest[..rest.find('"')?])
+    }
+    let mut stack: Vec<(usize, Value)> = Vec::new();
+    // Attach every open node of depth `depth` or deeper to its parent; the root stays.
+    let close = |stack: &mut Vec<(usize, Value)>, depth: usize| {
+        while stack.len() > 1 && stack.last().is_some_and(|(d, _)| *d >= depth) {
+            let (_, done) = stack.pop().expect("a node");
+            stack.last_mut().expect("a parent").1["children"].as_array_mut().expect("children").push(done);
+        }
+    };
+    for line in text.lines() {
+        let depth = line.len() - line.trim_start().len();
+        close(&mut stack, depth);
+        let mut words = line.split_whitespace();
+        let (role, class) = (words.next().expect("role"), words.next().expect("class"));
+        let kind: i64 = line.split_once(" type=").and_then(|(_, t)| t.split(' ').next()?.parse().ok()).expect("type");
+        let mut n = json!({"role": role, "native": {"class": class, "automation_type": kind}, "children": []});
+        for name in ["label", "identifier"] {
+            if let Some(v) = member(line, name) {
+                n[name] = json!(v);
+            }
+        }
+        if line.ends_with(" selected=true") {
+            n["selected"] = json!(true);
+        }
+        stack.push((depth, n));
+    }
+    close(&mut stack, 1);
+    stack.pop().expect("a root").1
+}
+
+const IPAD_TABS: &str = include_str!("../testdata/ios27.2-ipad-floating-tab-bar.outline");
+const ACTION_SHEET: &str = include_str!("../testdata/ios27.2-action-sheet.outline");
+
+/// The iPad frame with `tab` the selected one of its two floating tab items.
+fn ipad_tabs(tab: &str) -> String {
+    IPAD_TABS
+        .lines()
+        .map(|l| match (l.contains("_UIFloatingTabBarItem"), l.contains(&format!("label=\"{tab}\""))) {
+            (true, true) if !l.ends_with(" selected=true") => format!("{l} selected=true"),
+            (true, false) => l.trim_end_matches(" selected=true").to_owned(),
+            _ => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_selected_item_of_the_ipads_floating_tab_bar_is_the_tab_and_a_bare_identifier_is_no_title() {
+    // The navigation bar has only `identifier: "Home"`: AutoMobile reads a bar's text, never its resource id
+    // (`textOf`, IosScreenIdentity.ts:72-74), so there is no title and the tab alone is the identity.
+    for tab in ["Home", "Second"] {
+        let id = who(&app_frame(vec![outline(&ipad_tabs(tab))]));
+        assert_eq!(id.components.navigation_title, None, "{tab}");
+        assert_eq!(id.components.selected_tab.as_deref(), Some(tab));
+        assert_eq!(id.confidence, IdentityConfidence::Medium, "the existing rule for a selected tab");
+        assert_eq!(id.key, format!(r#"[["bundle","com.example.app"],["tab","{tab}"]]"#));
+    }
+    // Neighbor: with no item selected there is no signal.
+    assert_eq!(identity(&app_frame(vec![outline(&ipad_tabs("None"))])), None);
+}
+
+#[test]
+fn a_selected_list_row_beside_the_floating_tab_bar_is_not_the_tab() {
+    let row = "list_item UITableViewCell type=75 [0,300 1668x60] label=\"Row\" selected=true";
+    let with_row = IPAD_TABS.replacen(
+        "              group _UIFloatingBarContainerView",
+        &format!("              {row}\n              group _UIFloatingBarContainerView"),
+        1,
+    );
+    assert!(with_row.contains(row));
+    // The row comes before the bar in the tree, and the bar's selection is still the tab.
+    assert_eq!(who(&app_frame(vec![outline(&with_row)])).components.selected_tab.as_deref(), Some("Home"));
+    // With nothing selected in the bar, the row alone is no tab and the frame has no identity.
+    let only_row = ipad_tabs("None").replacen(
+        "              group _UIFloatingBarContainerView",
+        &format!("              {row}\n              group _UIFloatingBarContainerView"),
+        1,
+    );
+    assert_eq!(identity(&app_frame(vec![outline(&only_row)])), None, "a row is no tab");
+}
+
+#[test]
+fn a_real_action_sheet_is_named_as_the_alert_the_data_makes_it() {
+    // iOS 27.2: `_UIAlertControllerPhoneTVMacView`, element type 3, as an alert's is; nothing in the tree
+    // (class, type, layout, action views) tells them apart, so the name stays the alert's (#4617).
+    let sheet = who(&app_frame(vec![outline(ACTION_SHEET)]));
+    assert_eq!(sheet.components.modal_class.as_deref(), Some("UIAlertController"));
+    assert_eq!(sheet.components.modal_title.as_deref(), Some("Fixture Sheet"));
+    assert_eq!(sheet.confidence, IdentityConfidence::High);
+    assert_eq!(sheet.key, r#"[["bundle","com.example.app"],["modalClass","UIAlertController"],["modalTitle","Fixture Sheet"]]"#);
+    // The recorded alert's view has the same class and type.
+    let alert = who(&captured(ALERT));
+    assert_eq!(alert.components.modal_class, sheet.components.modal_class);
+}
