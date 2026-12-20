@@ -18,6 +18,32 @@ use super::*;
 const PEM: &str = include_str!("../../testdata/adb-testkey.pem");
 const LIMIT: Duration = Duration::from_secs(10);
 
+/// A loopback port that refuses every connection for as long as the returned sockets live: its
+/// listener is gone and a connection that used it stays open. No socket listens on it, so a connect
+/// is reset on every OS, and while the connection holds the number a `bind(0)` in another test or
+/// process is never given it (a port freed by dropping a listener could be, #4534). Hold the sockets
+/// to the end of the test. It returns once a connect to the port has been refused. (A socket bound and never listening isn't one: macOS drops the SYN, so
+/// a connect times out.)
+fn refusing_port() -> ((TcpStream, TcpStream), u16) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    drop(listener);
+    // Tests that are threads of one process fork children (a fake adb binary, say), and a child holds
+    // a copy of the listener until it execs: a connect in that gap succeeds. Wait for a refusal.
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tried = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3));
+        match tried {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+            other => assert!(Instant::now() < give_up, "port {port} wasn't refused 10 s after its listener was dropped: {other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ((client, server), port)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Opts {
     /// Payloads the fake takes, which the client must split its writes to.
@@ -670,7 +696,7 @@ fn a_device_that_asks_for_no_signature_never_reads_or_makes_the_host_key() {
     assert_eq!(adb.shell_output("echo hi", LIMIT).expect("shell").stdout, b"hi\n");
     assert!(!android.exists(), "no key read or made");
 
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+    let (_held, port) = refusing_port();
     let nobody = NativeAdb { key_dir: Some(android.clone()), ..NativeAdb::new(port, "emulator-x", true) };
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
     assert!(!android.exists(), "a refused connect touches no key either");
@@ -690,9 +716,28 @@ fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused at
+/// once (not dropped until a timeout, as a bound socket that never listens is on macOS), and no
+/// `bind(0)` listener is given the held number.
+#[test]
+fn a_refusing_port_refuses_at_once_and_is_never_handed_out() {
+    let (_held, port) = refusing_port();
+    let started = Instant::now();
+    let refused = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).expect_err("refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
+    // Windows retries a refused connect for about two seconds.
+    let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(500) };
+    assert!(started.elapsed() < bound, "refused after {:?}", started.elapsed());
+    // One at a time: a held listener is a descriptor, and a default macOS shell allows 256.
+    for _ in 0..2000 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        assert_ne!(listener.local_addr().expect("addr").port(), port, "handed the held port");
+    }
+}
+
 #[test]
 fn nothing_listening_is_not_run_and_a_refused_service_too() {
-    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+    let (_held, port) = refusing_port();
     let nobody = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-x", true) };
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
 
@@ -763,7 +808,7 @@ mod via {
         let native = Adb { native: Some(adbd.client()), ..Adb::bound(fake_binary(&dir), "emulator-test".into()) };
         assert_eq!(native.run(&["shell", "echo native"], LIMIT), Ok((true, "native\n".into())));
 
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let fallback = Adb { native: Some(dead.clone()), ..Adb::bound(fake_binary(&dir), "emulator-test".into()) };
         assert_eq!(fallback.run(&["shell", "echo x"], LIMIT), Ok((true, "binary: echo x\n".into())));
@@ -801,7 +846,7 @@ mod via {
         assert!(!calls.exists(), "no binary after the read started");
 
         // Nothing listening: the command never ran, so the binary does.
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let fallback = Adb { native: Some(dead.clone()), ..Adb::bound(fake_exec_binary(&dir), "emulator-test".into()) };
         assert_eq!(fallback.exec_out("cat x", 64), Ok(b"binary: cat x\n".to_vec()));
@@ -840,7 +885,7 @@ mod via {
     fn exec_with_the_native_client_unreachable_runs_the_binary_only_when_it_may_fall_back() {
         let dir = scratch("execbin");
         let calls = dir.join("calls");
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind").local_addr().expect("addr").port();
+        let (_held, port) = refusing_port();
         let dead = NativeAdb { key: Some(Arc::new(AdbKey::from_pem(PEM).expect("key"))), ..NativeAdb::new(port, "emulator-test", true) };
         let limits = crate::procs::ExecLimits::default();
         let alone = Adb {
