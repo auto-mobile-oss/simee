@@ -572,7 +572,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
 /// The `confirm` field of a tool that asks for the user's confirmation.
 fn confirm_property() -> Value {
     json!({"type": "boolean",
-        "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise"})
+        "description": "true only once the user agreed (clients that can't ask)"})
 }
 
 /// Says in a listed tool that this client's policy makes it confirm, as the tools that always do

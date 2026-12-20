@@ -71,7 +71,21 @@ pub fn provision_command(sysdir: &str) -> Option<String> {
     let parts: Vec<&str> = sysdir.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).take(4).collect();
     let [abi, tag, platform, "system-images"] = parts.as_slice() else { return None };
     let api = platform.strip_prefix("android-").unwrap_or(platform);
-    Some(format!("emu -provision {api} -tag {tag} -abi {abi}"))
+    Some(provision_line(api, tag, abi))
+}
+
+/// `emu -provision <api> -tag <tag> -abi <abi>`: the whole command, so that running it again picks the
+/// same system image, not the default one.
+fn provision_line(api: &str, tag: &str, abi: &str) -> String {
+    format!("emu -provision {api} -tag {tag} -abi {abi}")
+}
+
+/// What a failed QEMU download tells the user to do (#4507).
+fn qemu_retry_warning(e: &dyn std::fmt::Display, api: &str, tag: &str, abi: &str) -> String {
+    format!(
+        "emu: warning: QEMU wasn't installed: {e}\nemu: software mode needs one to boot: run `{}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))",
+        provision_line(api, tag, abi)
+    )
 }
 
 /// The warning `-provision` gives when `abi` isn't the one this host boots (`host_abi`, `None`
@@ -166,9 +180,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
     // fetched now is fetched by running this again, and a boot says what is missing.
     if let Err(e) = qemu(&sdk, opts) {
-        eprintln!(
-            "emu: warning: QEMU wasn't installed: {e:#}\nemu: software mode needs one to boot: run `emu -provision {api}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
-        );
+        eprintln!("{}", qemu_retry_warning(&format!("{e:#}"), api, tag, abi));
     }
     if !opts.no_renderer {
         if BOOTS {
@@ -580,6 +592,13 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_qemu_retry_hint_names_the_tag_and_abi() {
+        let hint = super::qemu_retry_warning(&"offline", "34", "google_apis_playstore", "x86_64");
+        assert!(hint.contains("`emu -provision 34 -tag google_apis_playstore -abi x86_64`"), "{hint}");
+        assert!(hint.contains("QEMU wasn't installed: offline"), "{hint}");
+    }
+
     #[test]
     fn the_fix_for_a_missing_image_fills_in_api_tag_and_abi() {
         assert_eq!(

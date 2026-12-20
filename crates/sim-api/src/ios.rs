@@ -4037,6 +4037,21 @@ fn keep_vision(key: VisionKey, state: VisionState) {
     VISION.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_default().insert(key, state);
 }
 
+/// What goes with a device that has stopped: its camera feed and `vision`'s state.
+fn after_stop(udid: &str) {
+    crate::camera::ios_stopped(udid);
+    forget_vision(udid);
+}
+
+/// The answer to `shutdown` of a device that is off already (#4205): `{already: true}` after the
+/// same cleanups a shutdown runs (the hinge, the camera feed, `vision`'s state), so a device that
+/// stopped some other way doesn't keep them (#4446).
+fn already_off(udid: &str) -> Value {
+    end_hinge(udid);
+    after_stop(udid);
+    sim_core::already::answer()
+}
+
 /// Forgets `vision`'s state for a device that shut down, was erased or deleted (in any device set:
 /// a UDID names one device), so the map holds only devices that may still be looked through.
 fn forget_vision(udid: &str) {
@@ -5897,8 +5912,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "shutdown" | "erase" => {
             let d = s.device(p)?;
             // A device that is off is already shut down (#4205): nothing to stop, nothing to journal.
+            // The cleanups still run: a device stopped behind simee's back (or by a failed call) can
+            // have left a hinge, camera feed or vision head behind.
             if method == "shutdown" && d.state() == DeviceState::Shutdown {
-                return Ok(sim_core::already::answer());
+                return Ok(already_off(&d.info().udid));
             }
             // Erasing wipes `<data>/`, the device's `links.json` with it: keep the links
             // (docs/design/device-links.md, "Persistence").
@@ -5922,8 +5939,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                     .map_err(|e| format!("{} was erased but its links weren't kept: {e}", d.info().name))?;
             }
             let done = done?;
-            crate::camera::ios_stopped(&d.info().udid);
-            forget_vision(&d.info().udid);
+            after_stop(&d.info().udid);
             Ok(done)
         }
         "screen" => {
@@ -6992,6 +7008,17 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shutting_down_a_device_that_is_off_still_forgets_what_it_kept() {
+        let key = (None, "00000000-0000-0000-0000-4446".to_owned());
+        let mut state = sim_core::vision::VisionState::default();
+        state.pinch = Some(sim_core::geometry::Point::new(0.5, 0.5));
+        super::keep_vision(key.clone(), state);
+        assert_eq!(super::vision_state(&key), state);
+        assert_eq!(super::already_off(&key.1), sim_core::already::answer());
+        assert_eq!(super::vision_state(&key), sim_core::vision::VisionState::default(), "vision's state is forgotten");
+    }
+
     #[test]
     fn a_timed_start_launches_without_the_liveness_watch() {
         // The watch sleeps inside `launch`, before the first sample: it would be in every timed start.

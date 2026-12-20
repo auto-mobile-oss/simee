@@ -360,15 +360,19 @@ impl Adb {
     pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
         match self.uninstall_for(package, user) {
             Ok(()) => Ok(true),
-            Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed(package)? => Ok(false),
+            Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed(package, user)? => Ok(false),
             Err(e) => Err(e),
         }
     }
 
-    /// Whether `pm path` knows `package` (for any user). It prints nothing, and exits 1, for one it
-    /// doesn't.
-    pub fn is_installed(&self, package: &str) -> Result<bool, String> {
-        let command = format!("pm path {}", package_name(package)?);
+    /// Whether `pm path` knows `package` for `user` (`pm path --user id`; without one, the user `pm`
+    /// defaults to). It prints nothing, and exits 1, for one it doesn't.
+    pub fn is_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+        let flag = match user {
+            Some(sim_core::intent::User::Id(id)) => format!("--user {id} "),
+            _ => String::new(),
+        };
+        let command = format!("pm path {flag}{}", package_name(package)?);
         match self.run(&["shell", &command], self.deadlines.query)? {
             (true, text) => Ok(!text.trim().is_empty()),
             (false, text) if text.trim().is_empty() => Ok(false),
@@ -1437,6 +1441,19 @@ mod tests {
             "the stop runs either way"
         );
         assert!(f.adb.terminate_reporting("bad name", None).is_err(), "a package name is checked first");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    /// `uninstall --user 10` asks `pm path` about user 10, not the default user (#4446): an app
+    /// that only the work profile has is not "already uninstalled".
+    #[test]
+    fn the_already_uninstalled_check_asks_about_the_users_it_was_given() {
+        let f = fixture("already-user");
+        let work = sim_core::intent::User::Id(10);
+        let err = f.adb.uninstall_if_installed("com.work.app", Some(&work)).expect_err("installed for user 10: a real failure");
+        assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
+        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work)), Ok(false));
+        assert_eq!(f.calls.calls()[1], "shell pm path --user 10 com.work.app");
         std::fs::remove_dir_all(&f.root).ok();
     }
 
