@@ -298,6 +298,35 @@ fn typed_text_and_secret_values_are_redacted_in_the_record() {
 }
 
 #[test]
+fn every_content_argument_is_redacted_from_the_record_by_the_shared_list() {
+    // `inputText` with an IME action is a `type` call and a `key` call: the key's usage is a
+    // character of typed text when a PIN is pressed key by key (#4625).
+    let s = steps("  - tool: inputText\n    text: plain words\n    imeAction: go\n");
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let rec = exec(&s, &RunOptions::default(), &mut port, &clock);
+    let calls = &rec.steps[0].calls;
+    let key = calls.iter().find(|c| c.method == "key").expect("the IME action's key call");
+    assert_eq!(key.args["usage"], REDACTED);
+    let sent = log.borrow().iter().find(|(m, _)| m == "key").map(|(_, a)| a["usage"].clone()).expect("sent");
+    assert!(sent.is_number(), "the port got the real usage: {sent}");
+    // The record's arguments are the shared list's, so a method it names loses the same fields.
+    let redactor = Redactor::new(&RunOptions::default());
+    for (method, field) in [
+        ("notification_post", "title"),
+        ("notification_post", "text"),
+        ("settings", "value"),
+        ("intent", "extras"),
+        ("audio_synthesize", "text"),
+    ] {
+        let args = json!({"device": "d", field: {"k": "hunter2-made-up"}});
+        let out = redactor.call_args(method, &args);
+        assert_eq!(out[field], REDACTED, "{method}.{field}");
+        assert_eq!(out["device"], "d", "{method}: the rest stays");
+    }
+}
+
+#[test]
 fn typed_text_is_redacted_without_any_secret_parameter() {
     let s = steps("  - tool: inputText\n    text: plain words\n");
     let (clock, log) = fixtures();

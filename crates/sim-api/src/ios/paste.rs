@@ -110,7 +110,7 @@ pub(super) fn type_text(
 ) -> Result<Option<Restore>, String> {
     let runs = split_runs_by_word(text);
     if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
-        let events = key_events(text).map_err(|c| format!("no key for {c:?} on the US layout; nothing was typed"))?;
+        let events = key_events(text).map_err(|i| format!("{}; nothing was typed", sim_core::hid::no_key_message(i)))?;
         keys(&events)?;
         return Ok(None);
     }
@@ -149,13 +149,20 @@ fn paste_runs(
     // too (a `key` or `type` call can follow this one), is followed by `settle`, even when a later
     // step fails.
     let mut pending = false;
+    // Characters in the runs before this one, so an error names a position in the whole text.
+    let mut before = 0;
     let mut run_one = |run: &Run| -> Result<(), String> {
         if std::mem::take(&mut pending) {
             settle();
         }
         match run {
-            Run::Typed(s) => keys(&key_events(s).map_err(|c| format!("no key for {c:?} on the US layout"))?),
+            Run::Typed(s) => {
+                let events = key_events(s).map_err(|i| sim_core::hid::no_key_message(before + i))?;
+                before += s.chars().count();
+                keys(&events)
+            }
             Run::Pasted(s) => {
+                before += s.chars().count();
                 board.set(s)?;
                 check_readback(s, &board.get()?).map_err(|e| format!("{e}; the text wasn't pasted"))?;
                 // Count the paste as sent before the keys go: a failed report may still have landed.
@@ -268,6 +275,20 @@ mod tests {
         // A typed run after the paste waits for it, and nothing is left to wait for at the end.
         let (_, log, _) = run("\u{e9} ok", false, None);
         assert_eq!(log, ["set \u{e9}", "get", "cmd-v", "settle", "keys 6"]);
+    }
+
+    #[test]
+    fn a_typed_run_with_no_key_names_its_position_not_its_character() {
+        // A made-up password: the error must carry neither the character with no key nor any
+        // other text of the run, and counts from the start of the whole text.
+        let log = RefCell::new(Vec::new());
+        let board = Fake { text: RefCell::new("old".into()), log: &log, refuse: None, lost: Ok(vec![]), unreadable: None };
+        let runs = [Run::Typed("hunter2".into()), Run::Pasted("\u{e9}".into()), Run::Typed("pw\u{fc}secret".into())];
+        let err = paste_runs(&runs, &mut || {}, &board, &mut |_| Ok(())).expect_err("no key");
+        assert_eq!(err, "character 11 has no key on the US layout");
+        for leak in ["\u{fc}", "fc", "secret", "pw", "hunter"] {
+            assert!(!err.contains(leak), "the error repeats typed text");
+        }
     }
 
     #[test]

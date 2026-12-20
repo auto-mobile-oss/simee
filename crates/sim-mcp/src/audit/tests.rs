@@ -321,3 +321,24 @@ fn the_audit_log_writes_what_sim_core_redacts() {
     assert_eq!(line["args"], json!({"device": "d", "text": "[redacted] (7 bytes)", "password": REDACTED, "note": "token=[redacted]"}));
     assert_eq!(line["detail"], "password=[redacted]");
 }
+
+#[test]
+fn an_audit_line_never_holds_a_notification_a_setting_or_a_key_press() {
+    // Made-up secrets in parameters the log used to keep whole (#4625); the whole line is searched.
+    for (tool, args) in [
+        ("notification_post", json!({"device": "d", "title": "code hunter2-made-up", "text": "your code is hunter2-made-up"})),
+        ("settings", json!({"device": "d", "action": "put", "key": "k", "value": "hunter2-made-up"})),
+        ("intent", json!({"device": "d", "action": "SEND", "extras": {"android.intent.extra.TEXT": "hunter2-made-up"}})),
+        ("db_exec", json!({"device": "d", "sql": "insert into t values (?1)", "params": ["hunter2-made-up"]})),
+        ("plan_run", json!({"device": "d", "params": {"PIN": "hunter2-made-up"}})),
+    ] {
+        let mut e = entry(tool, status::OK);
+        e.args = args;
+        let line = e.to_json(1).to_string();
+        assert!(!line.contains("hunter2"), "{tool}: the audit line repeats typed text");
+        assert!(line.contains(&format!("\"tool\":\"{tool}\"")), "{tool}: still says what ran");
+    }
+    let mut key = entry("key", status::OK);
+    key.args = json!({"device": "d", "usage": 4242});
+    assert!(!key.to_json(1).to_string().contains("4242"), "a key press is a character of typed text");
+}

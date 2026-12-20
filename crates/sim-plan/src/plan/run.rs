@@ -31,7 +31,8 @@
 //!   device: a false one records the step `skipped` with a `skip_reason`, and no call goes out. A
 //!   plan whose `requires:` ([`RunOptions::requires`]) the device doesn't satisfy ends the run
 //!   `skipped` with no steps.
-//! - The record never holds typed text (a `type` call's `text` reads `[redacted]`) or the value of a
+//! - The record never holds typed text (a call's content arguments, the list of `sim_core::redact`, read
+//!   like `[redacted] (7 bytes)`) or the value of a
 //!   secret parameter, in an argument or an error. A secret named by a placeholder (`${KEY}`) that
 //!   no parameter answers redacts every parameter value, so a name that can't be read fails safe.
 
@@ -887,11 +888,15 @@ impl Redactor {
     }
 
     fn call_args(&self, method: &str, args: &Value) -> Value {
+        // The same list as the audit log's and a recording's export, so a method's typed or
+        // delivered text stays out of the record whichever step made the call.
         let mut v = self.value(args);
-        if method == "type"
-            && let Some(t) = v.get_mut("text")
-        {
-            *t = Value::String(REDACTED.to_string());
+        if let Some(fields) = v.as_object_mut() {
+            for name in sim_core::redact::content_fields(method) {
+                if let Some(field) = fields.get_mut(*name).filter(|f| !f.is_null()) {
+                    *field = Value::String(REDACTED.to_string());
+                }
+            }
         }
         v
     }

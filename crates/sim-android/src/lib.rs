@@ -2675,7 +2675,8 @@ impl Device {
     fn type_keys(&self, text: &str) -> Result<(), String> {
         let strokes = text
             .chars()
-            .map(|c| keystroke(c).ok_or_else(|| format!("no key for {c:?} on the US layout")))
+            .enumerate()
+            .map(|(i, c)| keystroke(c).ok_or_else(|| sim_core::hid::no_key_message(i + 1)))
             .collect::<Result<Vec<_>, _>>()?;
         self.strokes(&strokes)
     }
@@ -4190,8 +4191,10 @@ mod tests {
         let fake = fake_emulator(&f.android, "fold");
         let d = f.android.device("booted").expect("the running device is `booted`");
         // keys: a character with no key fails before anything is sent.
-        let err = d.type_text_as(&f.android, "a\u{e9}", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
-        assert!(err.contains("no key for"), "{err}");
+        // A made-up password: the error names the position, never what was typed.
+        let err = d.type_text_as(&f.android, "pw\u{e9}secret", TypeMode::Keys, false, Duration::ZERO).expect_err("no key");
+        assert_eq!(err, "character 3 has no key on the US layout");
+        assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !err.contains(leak)), "the error repeats typed text");
         assert!(fake.console.lock().expect("log").is_empty());
         // paste: ASCII goes through the clipboard too.
         assert_eq!(d.type_text_as(&f.android, "hi", TypeMode::Paste, false, Duration::ZERO), Ok(false));

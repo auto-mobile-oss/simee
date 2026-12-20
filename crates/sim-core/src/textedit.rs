@@ -54,8 +54,8 @@ impl TypeMode {
     /// Whether `text` can be entered this way at all: `keys` needs a US key for every character.
     /// Callers check before an action that must not run when the text then fails (a clear).
     pub fn check(self, text: &str) -> Result<(), String> {
-        match (self, text.chars().find(|&c| crate::hid::keystroke(c).is_none())) {
-            (Self::Keys, Some(c)) => Err(format!("no key for {c:?} on the US layout")),
+        match (self, text.chars().position(|c| crate::hid::keystroke(c).is_none())) {
+            (Self::Keys, Some(i)) => Err(crate::hid::no_key_message(i + 1)),
             _ => Ok(()),
         }
     }
@@ -535,9 +535,19 @@ mod tests {
     }
 
     #[test]
+    fn a_character_with_no_key_is_named_by_position_never_by_value() {
+        // A made-up password with one character the US layout lacks.
+        let err = TypeMode::Keys.check("hunter2\u{fc}-SECRET").expect_err("no key");
+        assert_eq!(err, "character 8 has no key on the US layout");
+        for leak in ["\u{fc}", "fc", "252", "U+", "SECRET", "hunter"] {
+            assert!(!err.contains(leak), "the error repeats typed text");
+        }
+    }
+
+    #[test]
     fn keys_mode_checks_for_a_key_per_character() {
         assert_eq!(TypeMode::Keys.check("Hi!\n"), Ok(()));
-        assert!(TypeMode::Keys.check("a\u{e9}").expect_err("no key").contains("no key for"));
+        assert!(TypeMode::Keys.check("a\u{e9}").expect_err("no key").contains("has no key on the US layout"));
         assert_eq!(TypeMode::Paste.check("a\u{e9}"), Ok(()));
         assert_eq!(TypeMode::Auto.check("a\u{e9}"), Ok(()));
     }

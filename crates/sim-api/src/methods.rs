@@ -7535,8 +7535,10 @@ pub(crate) mod tests {
         let err = |s: &mut Session, method: &str, params: Value| call(s, method, &params).expect_err(method);
         // `type` with `mode: keys` on text with no US key fails before `clear` empties the field (#1120).
         let before = fake.console.lock().expect("console").clone();
-        let refused = err(&mut s, "type", json!({"device": FOLD, "text": "a\u{e9}", "mode": "keys", "clear": true}));
-        assert!(refused.contains("no key for"), "{refused}");
+        let refused = err(&mut s, "type", json!({"device": FOLD, "text": "pw\u{e9}secret", "mode": "keys", "clear": true}));
+        assert!(refused.contains("character 3 has no key on the US layout"), "{refused}");
+        // What the caller typed is a password to the log: the refusal says where, not what.
+        assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !refused.contains(leak)), "the refusal repeats typed text");
         assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
         for (method, params) in

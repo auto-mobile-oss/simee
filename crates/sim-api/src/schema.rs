@@ -1404,6 +1404,87 @@ mod tests {
         p
     }
 
+    /// Parameter names that read as text a person typed or a message's content. A method's
+    /// parameter with one of these names is either removed from the audit log, a recording's
+    /// export and a plan's record ([`sim_core::redact::content_fields`]) or listed with its reason in
+    /// [`sim_core::redact::REVIEWED`], so a new one can't ship unredacted by accident (#4625).
+    const TEXTY: &[&str] = &[
+        "text",
+        "title",
+        "body",
+        "value",
+        "values",
+        "message",
+        "phrase",
+        "content",
+        "payload",
+        "extras",
+        "args",
+        "params",
+        "command",
+        "commands",
+        "answer",
+        "query",
+        "q",
+        "note",
+        "data",
+        "input",
+        "sql",
+        "expect",
+        "edit",
+        "ops",
+        "usage",
+        "android_keycode",
+        "pin",
+        "password",
+        "old",
+        "number",
+        "url",
+        "uri",
+        "where",
+        "arg",
+        "spec",
+        "patch",
+        "rules",
+        "script",
+        "predicate",
+        "label",
+        "base64",
+        "plan",
+    ];
+
+    #[test]
+    fn every_text_like_parameter_is_redacted_or_reviewed() {
+        use sim_core::redact::{REVIEWED, is_content_field};
+        let mut loose = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            for name in s["properties"].as_object().expect("properties").keys() {
+                if !TEXTY.contains(&name.as_str()) || is_content_field(method, name) {
+                    continue;
+                }
+                match REVIEWED.iter().position(|(m, p, _)| m == method && p == name) {
+                    Some(i) => {
+                        used.insert(i);
+                    }
+                    None => loose.push(format!("{method}.{name}")),
+                }
+            }
+        }
+        assert!(
+            loose.is_empty(),
+            "text-like parameters neither redacted nor reviewed: {loose:?}. Add each to `content_fields` in crates/sim-core/src/redact.rs \
+             (bump RULES), or to `REVIEWED` there with the reason it stays in the log"
+        );
+        let stale: Vec<_> =
+            REVIEWED.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, (m, p, _))| format!("{m}.{p}")).collect();
+        assert!(stale.is_empty(), "REVIEWED names parameters that are redacted now or no longer exist: {stale:?}");
+        for (m, p, why) in REVIEWED {
+            assert!(!why.is_empty(), "{m}.{p} needs a reason");
+        }
+    }
+
     /// Every `default` a schema advertises is what the server does when the key is left out (#223:
     /// `boot`'s `profile` said "slim" while the server applied none; #221: `contrast_check`'s
     /// `appearance` said "both"). Driven by the table: each method's schema defaults, on each
