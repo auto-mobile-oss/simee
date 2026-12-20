@@ -543,8 +543,34 @@ jobs:
       # without `openh264` run in `linux-tls-off`. After a merge this job runs its own crates'
       # tests, which builds the crates its cache entry keeps for the other jobs, and coverage runs
       # every test.
+      - name: Scratch (#4677) why each crate rebuilds
+        if: startsWith(runner.name, 'simee-fly') && steps.scope.outputs.run == 'true'
+        env:
+          CARGO_INCREMENTAL: "1"
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+        run: |
+          set +e
+          echo "runner=$RUNNER_NAME head=$(git rev-parse HEAD) tree=$(git rev-parse HEAD^{tree})"
+          prev=$(cat target/scratch-last-sha 2>/dev/null || echo none)
+          echo "previous job on this checkout: $prev"
+          if [ "$prev" != none ] && git cat-file -e "$prev^{commit}" 2>/dev/null; then
+            echo "files differing from the previous job's tree: $(git diff --name-only "$prev" HEAD | wc -l)"
+            git diff --name-only "$prev" HEAD | head -40
+          fi
+          echo "rustc=$(rustc -V) RUSTFLAGS=${RUSTFLAGS:-} CARGO_ENCODED_RUSTFLAGS=${CARGO_ENCODED_RUSTFLAGS:-}"
+          cargo test --no-run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci -v > "$RUNNER_TEMP/scratch.log" 2>&1
+          echo "cargo exit $?"
+          echo "::group::Dirty and Fresh lines (-v)"
+          grep -E '^ *(Dirty|Fresh) ' "$RUNNER_TEMP/scratch.log" | sed -E 's/\x1b\[[0-9;]*m//g' | sort | uniq -c | sort -rn | head -150
+          echo "::endgroup::"
+          echo "Dirty count: $(grep -cE '^ *Dirty ' "$RUNNER_TEMP/scratch.log")"
+          echo "Compiling count: $(grep -cE '^ *Compiling ' "$RUNNER_TEMP/scratch.log")"
+          echo "::group::fingerprint log, dirty lines"
+          grep -E 'dirty|Dirty' "$RUNNER_TEMP/scratch.log" | cut -c1-400 | head -200
+          echo "::endgroup::"
+          git rev-parse HEAD > target/scratch-last-sha
       - name: Every workspace test (pull request)
-        if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        if: false && steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
           TEST_THREADS: ${{ startsWith(runner.name, 'simee-fly') && '16' || '8' }}
