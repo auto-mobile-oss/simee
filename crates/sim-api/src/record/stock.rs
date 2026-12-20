@@ -903,8 +903,10 @@ impl Recorders {
         for id in ids {
             let done = pending.clone();
             let stop = move |rec: &Recorders, id: &str| {
+                // Lowered however the stop ends, a panic included: a count left up would make the
+                // exit wait out its whole bound.
+                let _lower = LowerPending(&done);
                 let _ = rec.stop_stock(id);
-                done.fetch_sub(1, Ordering::SeqCst);
             };
             match self.me.upgrade() {
                 Some(rec) => {
@@ -948,6 +950,15 @@ impl Recorders {
             std::thread::sleep(Duration::from_millis(20));
         }
         true
+    }
+}
+
+/// Lowers a count of stops pending by one when dropped: once, whether the stop returns, errs or panics.
+struct LowerPending<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for LowerPending<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

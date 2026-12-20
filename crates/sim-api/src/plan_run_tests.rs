@@ -682,6 +682,8 @@ struct Scroller {
     cancel_in_observe: Option<(String, usize)>,
     /// The first N swipes or scrolls fail, as an injector that refuses them does.
     fail_swipes: usize,
+    /// What a failed swipe says, when not the injector's refusal.
+    fail_with: Option<String>,
     observes: usize,
     /// What each `observe` saw of the start bound: its remaining time.
     bounds: Vec<Option<Duration>>,
@@ -702,6 +704,7 @@ impl Scroller {
             cancel_at: None,
             cancel_in_observe: None,
             fail_swipes: 0,
+            fail_with: None,
             observes: 0,
             bounds: vec![],
             swipe_bounds: vec![],
@@ -775,7 +778,7 @@ impl Dispatch for Scroller {
                     cancel(&None, &json!({"run": run})).expect("cancel while running");
                 }
                 if sent <= self.fail_swipes {
-                    return Err("the injector refused the swipe".into());
+                    return Err(self.fail_with.clone().unwrap_or_else(|| "the injector refused the swipe".into()));
                 }
                 // `swipe` moves the finger from (x1, y1) to (x2, y2); `scroll` moves the content by dy.
                 let content = if method == "swipe" { n("y1") - n("y2") } else { n("dy") };
@@ -993,6 +996,63 @@ fn plan_run_look_for_a_cancel_during_a_refused_swipe_ends_the_run_canceled_not_i
     let rec = scrolled(&mut f, "look_cancel_swipe", yaml);
     assert_eq!(rec["status"], "canceled", "{rec}");
     assert!(!f.calls.iter().any(|(m, _)| m == "button"));
+}
+
+const LOOK_CANCEL: &str = "name: s\nsteps:\n  - tool: swipeOn\n    direction: up\n    lookFor:\n      text: Row 399\n";
+
+/// What a canceled search's step says it did (the step's error).
+fn cut_error(rec: &Value) -> String {
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    rec["steps"][0]["error"].as_str().unwrap_or_else(|| panic!("{rec}")).to_owned()
+}
+
+#[test]
+fn plan_run_look_for_canceled_before_any_swipe_says_nothing_was_sent_on_both_platforms() {
+    for ios in [false, true] {
+        let mut f = Scroller::new(ios, 400);
+        f.cancel_in_observe = Some((format!("look_cancel_first{ios}"), 1));
+        let e = cut_error(&scrolled(&mut f, &format!("look_cancel_first{ios}"), LOOK_CANCEL));
+        assert!(e.contains("after 0 swipes: nothing was sent"), "ios {ios}: {e}");
+        assert!(!e.contains("has scrolled"), "ios {ios}: {e}");
+        assert!(sent(&f).is_empty());
+    }
+}
+
+#[test]
+fn plan_run_look_for_a_swipe_held_back_after_an_alert_press_keeps_the_button_and_the_error() {
+    // Android only: the alert check around a gesture is Android's (`act_around`).
+    let mut f = Scroller::new(false, 400);
+    f.fail_swipes = 1;
+    f.fail_with = Some(format!("{}: canceled before the gesture (the alert check had already pressed Allow)", sim_android::ui::NOT_SENT));
+    f.cancel_at = Some(("look_cancel_alert".into(), 1));
+    let e = cut_error(&scrolled(&mut f, "look_cancel_alert", LOOK_CANCEL));
+    assert!(e.contains("after 0 swipes: nothing was sent"), "{e}");
+    assert!(e.contains("pressed Allow"), "{e}");
+    assert!(!e.contains("has scrolled"), "{e}");
+}
+
+#[test]
+fn plan_run_look_for_a_swipe_that_failed_unsure_is_counted_as_may_have_landed_on_both_platforms() {
+    for ios in [false, true] {
+        let mut f = Scroller::new(ios, 400);
+        f.fail_swipes = 1;
+        f.fail_with = Some("adb: broken pipe".into());
+        f.cancel_at = Some((format!("look_cancel_unsure{ios}"), 1));
+        let e = cut_error(&scrolled(&mut f, &format!("look_cancel_unsure{ios}"), LOOK_CANCEL));
+        assert!(e.contains("after 0 swipes; 1 may have landed: the screen may have scrolled"), "ios {ios}: {e}");
+        assert!(e.contains("adb: broken pipe"), "ios {ios}: {e}");
+        assert!(!e.contains("nothing was sent") && !e.contains("has scrolled"), "ios {ios}: {e}");
+    }
+}
+
+#[test]
+fn plan_run_look_for_canceled_after_answered_swipes_says_the_screen_has_scrolled() {
+    for ios in [false, true] {
+        let mut f = Scroller::new(ios, 400);
+        f.cancel_at = Some((format!("look_cancel_after{ios}"), 3));
+        let e = cut_error(&scrolled(&mut f, &format!("look_cancel_after{ios}"), LOOK_CANCEL));
+        assert!(e.contains("after 3 swipes: the screen has scrolled"), "ios {ios}: {e}");
+    }
 }
 
 #[test]
