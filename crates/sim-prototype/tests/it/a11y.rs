@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 use simee_prototype::a11y::{Findings, MAX_FINDINGS, Rule, lint};
 use simee_prototype::{ValidationOptions, validate_value};
 
-const CLEAN: &str = include_str!("../testdata/prototype-a11y/clean.json");
-const LOW_CONTRAST: &str = include_str!("../testdata/prototype-a11y/low-contrast.json");
-const SMALL_TOUCH_TARGET: &str = include_str!("../testdata/prototype-a11y/small-touch-target.json");
-const UNLABELED_ICON_BUTTON: &str = include_str!("../testdata/prototype-a11y/unlabeled-control-icon-button.json");
-const UNLABELED_TAP: &str = include_str!("../testdata/prototype-a11y/unlabeled-control-tap.json");
-const UNLABELED_IMAGE: &str = include_str!("../testdata/prototype-a11y/unlabeled-image.json");
-const UNLABELED_TEXT_FIELD: &str = include_str!("../testdata/prototype-a11y/unlabeled-text-field.json");
+const CLEAN: &str = include_str!("../../testdata/prototype-a11y/clean.json");
+const LOW_CONTRAST: &str = include_str!("../../testdata/prototype-a11y/low-contrast.json");
+const SMALL_TOUCH_TARGET: &str = include_str!("../../testdata/prototype-a11y/small-touch-target.json");
+const UNLABELED_ICON_BUTTON: &str = include_str!("../../testdata/prototype-a11y/unlabeled-control-icon-button.json");
+const UNLABELED_TAP: &str = include_str!("../../testdata/prototype-a11y/unlabeled-control-tap.json");
+const UNLABELED_IMAGE: &str = include_str!("../../testdata/prototype-a11y/unlabeled-image.json");
+const UNLABELED_TEXT_FIELD: &str = include_str!("../../testdata/prototype-a11y/unlabeled-text-field.json");
 
 fn parse(text: &str) -> Value {
     serde_json::from_str(text).expect("fixture JSON")

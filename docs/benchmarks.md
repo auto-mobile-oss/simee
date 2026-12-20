@@ -1552,6 +1552,25 @@ it" did not allow for. They are under [Not yet measured](benchmarks-pending.md) 
 run publishes them. The clean-build wins are what a fresh checkout, a CI cache miss or a Rune bump
 pays; the incremental loop is what an edit pays.
 
+### One integration-test binary for `simee-prototype` (#1656)
+
+A Linux VM (Hive worker: 4 vCPU Xeon @ 2.2 GHz, 15.8 GB, kernel 6.1), rustc 1.99.1, 2026-12-20, each run
+through the quiet-host gate (`summarize.py check`: publishable). The crate's 28 `tests/*.rs` files
+linked 28 binaries; they are modules of one `tests/it` binary now (the same 388 tests pass). The row
+is `scripts/bench/build-times.sh --only inc-prototype --rounds 3` (a warm `cargo test --workspace
+--no-run`, then one timed after a one-line change to `crates/sim-prototype/src/lib.rs`: five crates
+rebuild, and the others' time is in the number), run on `main` (`e03a126`), on the change and on
+`main` again, one after another, not alternated within a run.
+
+| Build | Before | After | Command |
+|---|---|---|---|
+| Workspace test build after a `sim-prototype` edit | 33.7 s (40.3, 33.7, 33.1); again 34.9 s (36.9, 34.9, 32.5) | 30.6 s (34.1, 28.3, 30.6) | `scripts/bench/build-times.sh --only inc-prototype --rounds 3` |
+
+The six runs before range from 32.5 to 40.3 s (median 34.3 s), the three after from 28.3 to 34.1 s:
+11% under the median, with ranges that overlap at the top. The crate alone shows the mechanism
+more plainly ([build.md](build.md#one-test-binary-per-crate-1656): 4.95 s to 3.65 s, and half the
+`target/debug`).
+
 ### Shared sccache across worktrees (internal)
 
 An internal measurement of a local dev build, not a published comparison and not quiet-gated:

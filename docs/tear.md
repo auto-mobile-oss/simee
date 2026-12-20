@@ -9,7 +9,7 @@ fit. The table of models, and what each one found, is in [tear/README.md](../tea
 
 Tear complements simee's other tests:
 - Unit tests check one case.
-- `crates/sim-prototype/tests/properties.rs` uses proptest to check a pure function over many
+- `crates/sim-prototype/tests/it/properties.rs` uses proptest to check a pure function over many
   inputs.
 - A Tear model checks a stateful component over sequences of operations: locks, queues, journals,
   protocol state machines, decoders that keep state between messages.
