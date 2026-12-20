@@ -1,0 +1,1 @@
+{"mode":"canvas","bitmap":"1080x2400","warmup_frames":100,"frames":300,"step_px":7,"frame_ms":{"median":1.512,"p95":2.214,"worst":6.513,"min":1.363},"layout_ms":{"median":0.000,"p95":0.000,"worst":0.000,"min":0.000},"draw_ms":{"median":1.511,"p95":2.213,"worst":6.512,"min":1.362},"fit_16_7ms":300,"fit_8_3ms":300}

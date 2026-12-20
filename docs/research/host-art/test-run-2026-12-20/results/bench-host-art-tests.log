@@ -1,0 +1,58 @@
+[12:16:48] host-art-tests: rounds=3 quick=0 work=/tmp/bench-host-art-tests.QeB2jV
+[12:16:48] fetching the pinned host ART and layoutlib into ~/.cache/simee/host-art
+40 boot classpath jars in ~/.cache/simee/host-art/framework-AE3A.240806.019-35-default/bootclasspath.txt
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/scripts/bench/host-art-tests/Suite.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/scripts/host-art/FrameworkProbe.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning: An API level of 35 is not supported by this compiler. Please use an API level of 34 or earlier
+layoutlib flags: ~/.cache/simee/host-art/run-AE3A.240806.019-35-default/layoutlib-flags
+[12:23:46] round 1 host ART launch to first suite result, s=0.806
+[12:23:46] round 1 host ART suite in a fresh process, s=0.642
+[12:23:46] round 1 host ART tests alone, ms=94.5
+| Measure | host ART |
+| --- | --- |
+| launch to first suite result, s | 0.806 |
+| suite in a fresh process, s | 0.642 |
+| tests alone, ms | 94.5 |
+
+host-art-tests: x86_64 (Intel(R) Xeon(R) Processor @ 2.40GHz, 4 CPUs, 3.8 GB), Ubuntu 22.04 LTS (kernel 6.1.189), simee 317c08c5, 2026-12-20T12:16:46Z, 1-minute load 0.93-0.94 (loadavg); medians of 1 rounds. JSON: /tmp/out-art/host-art-tests-20261220-122346.json
+Quiet gate: disabled (--no-quiet-gate); thermal unavailable, power unknown.
+NOT PUBLISHABLE: the quiet gate did not run (disabled (--no-quiet-gate)); 1 round (publishing needs 3 or more, and --quick is a smoke test)
+[12:23:49] round 2 host ART launch to first suite result, s=0.667
+[12:23:49] round 2 host ART suite in a fresh process, s=0.666
+[12:23:50] round 2 host ART tests alone, ms=97.1
+| Measure | host ART |
+| --- | --- |
+| launch to first suite result, s | 0.737 (0.806, 0.667) |
+| suite in a fresh process, s | 0.654 (0.642, 0.666) |
+| tests alone, ms | 95.8 (94.5, 97.1) |
+
+host-art-tests: x86_64 (Intel(R) Xeon(R) Processor @ 2.40GHz, 4 CPUs, 3.8 GB), Ubuntu 22.04 LTS (kernel 6.1.189), simee 317c08c5, 2026-12-20T12:16:46Z, 1-minute load 0.93-0.94 (loadavg); medians of 2 rounds. JSON: /tmp/out-art/host-art-tests-20261220-122346.json
+Quiet gate: disabled (--no-quiet-gate); thermal unavailable, power unknown.
+NOT PUBLISHABLE: the quiet gate did not run (disabled (--no-quiet-gate)); 2 rounds (publishing needs 3 or more, and --quick is a smoke test)
+[12:23:53] round 3 host ART launch to first suite result, s=0.658
+[12:23:53] round 3 host ART suite in a fresh process, s=0.672
+[12:23:53] round 3 host ART tests alone, ms=104.0
+| Measure | host ART |
+| --- | --- |
+| launch to first suite result, s | 0.667 (0.806, 0.667, 0.658) |
+| suite in a fresh process, s | 0.666 (0.642, 0.666, 0.672) |
+| tests alone, ms | 97.1 (94.5, 97.1, 104) |
+
+host-art-tests: x86_64 (Intel(R) Xeon(R) Processor @ 2.40GHz, 4 CPUs, 3.8 GB), Ubuntu 22.04 LTS (kernel 6.1.189), simee 317c08c5, 2026-12-20T12:16:46Z, 1-minute load 0.93-1.03 (loadavg); medians of 3 rounds. JSON: /tmp/out-art/host-art-tests-20261220-122346.json
+Quiet gate: disabled (--no-quiet-gate); thermal unavailable, power unknown.
+NOISY, spread over budget (keep out of the published tables): launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10
+NOT PUBLISHABLE: the quiet gate did not run (disabled (--no-quiet-gate)); noisy: launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10
+| Measure | host ART |
+| --- | --- |
+| launch to first suite result, s | 0.667 (0.806, 0.667, 0.658) |
+| suite in a fresh process, s | 0.666 (0.642, 0.666, 0.672) |
+| tests alone, ms | 97.1 (94.5, 97.1, 104) |
+
+host-art-tests: x86_64 (Intel(R) Xeon(R) Processor @ 2.40GHz, 4 CPUs, 3.8 GB), Ubuntu 22.04 LTS (kernel 6.1.189), simee 317c08c5, 2026-12-20T12:16:46Z, 1-minute load 0.93-1.03 (loadavg); medians of 3 rounds. JSON: /tmp/out-art/host-art-tests-20261220-122346.json
+Image: ~/Android/Sdk/system-images/android-35/default/x86_64 (AE3A.240806.019); the same 16-test dex (scripts/bench/host-art-tests/Suite.java) on R8's host ART 15 with layoutlib 15.0.1 and on emu (4 vCPUs, 2048 MB, warm boots after an unmeasured first boot, app_process). 5 fresh processes per arm and round.
+Quiet gate: disabled (--no-quiet-gate); thermal unavailable, power unknown.
+NOISY, spread over budget (keep out of the published tables): launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10
+NOT PUBLISHABLE: the quiet gate did not run (disabled (--no-quiet-gate)); noisy: launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10
+exit 0

@@ -1,0 +1,32 @@
+layoutlib flags: /tmp/run36/layoutlib-flags
+loaded /tmp/ll16/data/linux/lib64/libandroid_runtime.so in 87 ms
+set 103 system properties from /tmp/fw36/system/build.prop
+loaded 35 system typefaces from /tmp/ll16/data/fonts
+classes=51466 initialized=51049 failed=417 ms=9412 declared_natives=4796 distinct_unsatisfied=59
+failures by root cause: {ArrayIndexOutOfBoundsException=120, Error=1, IOException=4, IncompatibleClassChangeError=1, NullPointerException=4, RSRuntimeException=2, UnsatisfiedLinkError=133, VerifyError=152}
+failed by package (failed/total): com.android.internal 76/9837, android.hardware.gnss 48/439, android.os 28/1283, android.hardware.radio 27/1118, android.media 26/1601, android.media.audiofx 15/67, android.view 15/1097, android.net.connectivity 13/1408, android.opengl 12/54, android.hardware.cas 10/74, android.window 10/516, android.app 8/1457, android.media.internal 8/536, android.net 8/705, android.filterfw.core 7/57, 
+process ms=11298
+call uri -> c
+call textutils -> a,b
+call arraymap -> {x=1}
+call bundle -> v
+call log -> -1
+call sparsearray -> x
+call rect -> 20
+call color -> ffff8800
+call systemclock -> true
+call systemproperties -> ro.build.version.sdk=36 ro.product.cpu.abilist=unset ro.product.cpu.abilist64=unset
+call looper -> true
+call parcel -> 0
+call matrix -> 2.0,3.0
+call path -> RectF(0.0, 0.0, 10.0, 10.0)
+call bitmap -> ff00ff00
+call canvas -> ffff0000
+call paint -> 43.0
+call sqlite FAILED java.lang.ArrayIndexOutOfBoundsException: length=0; index=0
+call json -> 2
+call spannable -> 1
+
+real	6m57.466s
+user	5m42.432s
+sys	0m52.454s

@@ -1,0 +1,37 @@
+{
+ "bench": "host-art-tests",
+ "bench_version": "host-art-tests.sh@6f5fb71f53e5",
+ "rounds": 3,
+ "args": "--arms host-art --no-quiet-gate --rounds 3 --out /tmp/out-art",
+ "date": "2026-12-20T12:16:46Z",
+ "commit": "317c08c5",
+ "model": "x86_64",
+ "chip": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+ "cores": 4,
+ "cores_physical": 4,
+ "mem_gb": 3.8,
+ "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+ "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+ "kvm": false,
+ "load1_start": 0.93,
+ "load1_end": 1.03,
+ "load_source": "loadavg",
+ "thermal_start": "unavailable",
+ "thermal_end": "unavailable",
+ "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+ "power_start": "unknown",
+ "power_end": "unknown",
+ "laptop": false,
+ "quiet_gate": "disabled (--no-quiet-gate)",
+ "load": null,
+ "memory_start": {},
+ "memory_end": {},
+ "publishable": false,
+ "not_publishable": [
+  "the quiet gate did not run (disabled (--no-quiet-gate))",
+  "noisy: launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10"
+ ],
+ "noisy": [
+  "launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10"
+ ]
+}

@@ -1,0 +1,189 @@
+{
+ "benchmark": "host-art-tests",
+ "args": "--arms host-art --no-quiet-gate --rounds 3 --out /tmp/out-art",
+ "note": "Image: ~/Android/Sdk/system-images/android-35/default/x86_64 (AE3A.240806.019); the same 16-test dex (scripts/bench/host-art-tests/Suite.java) on R8's host ART 15 with layoutlib 15.0.1 and on emu (4 vCPUs, 2048 MB, warm boots after an unmeasured first boot, app_process). 5 fresh processes per arm and round.",
+ "host_start": {
+  "date": "2026-12-20T12:16:46Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 3.8,
+  "kvm": false,
+  "load1": 0.93,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "317c08c5"
+ },
+ "host_end": {
+  "date": "2026-12-20T12:23:54Z",
+  "model": "x86_64",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "cpus": 4,
+  "cores_physical": 4,
+  "mem_gb": 3.8,
+  "kvm": false,
+  "load1": 1.03,
+  "load_source": "loadavg",
+  "thermal": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power": "unknown",
+  "laptop": false,
+  "memory": {},
+  "simee_commit": "317c08c5"
+ },
+ "record": {
+  "bench": "host-art-tests",
+  "bench_version": "host-art-tests.sh@6f5fb71f53e5",
+  "rounds": 3,
+  "args": "--arms host-art --no-quiet-gate --rounds 3 --out /tmp/out-art",
+  "date": "2026-12-20T12:16:46Z",
+  "commit": "317c08c5",
+  "model": "x86_64",
+  "chip": "Intel(R) Xeon(R) Processor @ 2.40GHz",
+  "cores": 4,
+  "cores_physical": 4,
+  "mem_gb": 3.8,
+  "os": "Ubuntu 22.04 LTS (kernel 6.1.189)",
+  "os_version": "Ubuntu 22.04 LTS, kernel 6.1.189",
+  "kvm": false,
+  "load1_start": 0.93,
+  "load1_end": 1.03,
+  "load_source": "loadavg",
+  "thermal_start": "unavailable",
+  "thermal_end": "unavailable",
+  "thermal_detail": "no /sys/class/thermal sensors (a VM or a container)",
+  "power_start": "unknown",
+  "power_end": "unknown",
+  "laptop": false,
+  "quiet_gate": "disabled (--no-quiet-gate)",
+  "load": null,
+  "memory_start": {},
+  "memory_end": {},
+  "publishable": false,
+  "not_publishable": [
+   "the quiet gate did not run (disabled (--no-quiet-gate))",
+   "noisy: launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10"
+  ],
+  "noisy": [
+   "launch to first suite result, s (host ART) IQR/p50 0.11 over its budget 0.10"
+  ]
+ },
+ "arms": [
+  "host ART"
+ ],
+ "medians": {
+  "host ART": {
+   "launch to first suite result, s": 0.667,
+   "suite in a fresh process, s": 0.666,
+   "tests alone, ms": 97.1
+  }
+ },
+ "spread": {
+  "host ART": {
+   "launch to first suite result, s": {
+    "n": 3,
+    "p50": 0.667,
+    "p95": 0.7921,
+    "iqr": 0.07399999999999995,
+    "stddev": 0.08297188278768498,
+    "rel_iqr": 0.11094452773613186,
+    "budget": 0.1,
+    "noisy": true
+   },
+   "suite in a fresh process, s": {
+    "n": 3,
+    "p50": 0.666,
+    "p95": 0.6714,
+    "iqr": 0.015000000000000013,
+    "stddev": 0.01587450786638756,
+    "rel_iqr": 0.022522522522522542,
+    "budget": 0.1,
+    "noisy": false
+   },
+   "tests alone, ms": {
+    "n": 3,
+    "p50": 97.1,
+    "p95": 103.31,
+    "iqr": 4.75,
+    "stddev": 4.909514572066503,
+    "rel_iqr": 0.04891864057672503,
+    "budget": 0.1,
+    "noisy": false
+   }
+  }
+ },
+ "samples": [
+  {
+   "round": 1,
+   "arm": "host ART",
+   "metric": "launch to first suite result, s",
+   "value": 0.806,
+   "load1": 0.94
+  },
+  {
+   "round": 1,
+   "arm": "host ART",
+   "metric": "suite in a fresh process, s",
+   "value": 0.642,
+   "load1": 0.94
+  },
+  {
+   "round": 1,
+   "arm": "host ART",
+   "metric": "tests alone, ms",
+   "value": 94.5,
+   "load1": 0.94
+  },
+  {
+   "round": 2,
+   "arm": "host ART",
+   "metric": "launch to first suite result, s",
+   "value": 0.667,
+   "load1": 0.94
+  },
+  {
+   "round": 2,
+   "arm": "host ART",
+   "metric": "suite in a fresh process, s",
+   "value": 0.666,
+   "load1": 0.94
+  },
+  {
+   "round": 2,
+   "arm": "host ART",
+   "metric": "tests alone, ms",
+   "value": 97.1,
+   "load1": 0.94
+  },
+  {
+   "round": 3,
+   "arm": "host ART",
+   "metric": "launch to first suite result, s",
+   "value": 0.658,
+   "load1": 1.03
+  },
+  {
+   "round": 3,
+   "arm": "host ART",
+   "metric": "suite in a fresh process, s",
+   "value": 0.672,
+   "load1": 1.03
+  },
+  {
+   "round": 3,
+   "arm": "host ART",
+   "metric": "tests alone, ms",
+   "value": 104.0,
+   "load1": 1.03
+  }
+ ]
+}

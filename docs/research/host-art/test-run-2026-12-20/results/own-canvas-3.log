@@ -1,0 +1,16 @@
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/scripts/host-art/FrameworkProbe.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+layoutlib flags: /tmp/run36/layoutlib-flags
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/docs/research/host-art/test-run-2026-12-20/ViewScene.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning in /tmp/run36/dp/ViewScene$MiniContext.class:
+Superclass `java.lang.Object` of library class `ViewScene$MiniContext` is missing. A superclass of a library class should be a library class. This is required for the desugaring of LViewScene$MiniContext;close()V
+loaded /tmp/ll16/data/linux/lib64/libandroid_runtime.so in 46 ms
+set 103 system properties from /tmp/fw36/system/build.prop
+12-20 14:23:02.097 83265 83265 F dalvikvm: jni_internal.cc:1618 Can't overwrite value of android.graphics.Typeface android.graphics.Typeface.DEFAULT
+12-20 14:23:02.097 83265 83265 F dalvikvm: jni_internal.cc:1618 Can't overwrite value of android.graphics.Typeface android.graphics.Typeface.DEFAULT_BOLD
+12-20 14:23:02.097 83265 83265 F dalvikvm: jni_internal.cc:1618 Can't overwrite value of android.graphics.Typeface android.graphics.Typeface.SANS_SERIF
+12-20 14:23:02.097 83265 83265 F dalvikvm: jni_internal.cc:1618 Can't overwrite value of android.graphics.Typeface android.graphics.Typeface.SERIF
+12-20 14:23:02.097 83265 83265 F dalvikvm: jni_internal.cc:1618 Can't overwrite value of android.graphics.Typeface android.graphics.Typeface.MONOSPACE
+loaded 35 system typefaces from /tmp/ll16/data/fonts
+RESULT {"mode":"canvas","bitmap":"1080x2400","warmup_frames":100,"frames":300,"step_px":7,"frame_ms":{"median":2.355,"p95":2.870,"worst":4.516,"min":1.539},"layout_ms":{"median":0.000,"p95":0.000,"worst":0.000,"min":0.000},"draw_ms":{"median":2.354,"p95":2.868,"worst":4.513,"min":1.538},"fit_16_7ms":300,"fit_8_3ms":300}

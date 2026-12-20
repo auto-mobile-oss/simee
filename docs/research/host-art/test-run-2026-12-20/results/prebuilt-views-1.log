@@ -1,0 +1,43 @@
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/scripts/host-art/FrameworkProbe.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning: An API level of 35 is not supported by this compiler. Please use an API level of 34 or earlier
+layoutlib flags: ~/.cache/simee/host-art/run-AE3A.240806.019-35-default/layoutlib-flags
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/docs/research/host-art/test-run-2026-12-20/ViewScene.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning: An API level of 35 is not supported by this compiler. Please use an API level of 34 or earlier
+loaded ~/.cache/simee/host-art/layoutlib-15.0.1/data/linux/lib64/libandroid_runtime.so in 183 ms
+set 99 system properties from ~/.cache/simee/host-art/framework-AE3A.240806.019-35-default/system/build.prop
+loaded 34 system typefaces from ~/.cache/simee/host-art/layoutlib-15.0.1/data/fonts
+VIEWS step: main Looper
+VIEWS step: AssetManager
+VIEWS step: Resources
+VIEWS step: FAILED: java.lang.ExceptionInInitializerError
+java.lang.ExceptionInInitializerError
+	at android.os.Build$VERSION.<clinit>(Build.java:338)
+	at android.content.res.ResourcesImpl.updateConfigurationImpl(ResourcesImpl.java:558)
+	at android.content.res.ResourcesImpl.<init>(ResourcesImpl.java:209)
+	at android.content.res.Resources.<init>(Resources.java:327)
+	at ViewScene.make(ViewScene.java:97)
+	at DrawProbe.main(DrawProbe.java:77)
+	at java.lang.reflect.Method.invoke(Native Method)
+	at FrameworkProbe.main(FrameworkProbe.java:118)
+Caused by: java.lang.ArrayIndexOutOfBoundsException: length=0; index=0
+	at android.os.Build.<clinit>(Build.java:323)
+	... 8 more
+Exception in thread "main" java.lang.reflect.InvocationTargetException
+	at java.lang.reflect.Method.invoke(Native Method)
+	at FrameworkProbe.main(FrameworkProbe.java:118)
+Caused by: java.lang.RuntimeException: java.lang.ExceptionInInitializerError
+	at ViewScene.make(ViewScene.java:194)
+	at DrawProbe.main(DrawProbe.java:77)
+	... 2 more
+Caused by: java.lang.ExceptionInInitializerError
+	at android.os.Build$VERSION.<clinit>(Build.java:338)
+	at android.content.res.ResourcesImpl.updateConfigurationImpl(ResourcesImpl.java:558)
+	at android.content.res.ResourcesImpl.<init>(ResourcesImpl.java:209)
+	at android.content.res.Resources.<init>(Resources.java:327)
+	at ViewScene.make(ViewScene.java:97)
+	... 3 more
+Caused by: java.lang.ArrayIndexOutOfBoundsException: length=0; index=0
+	at android.os.Build.<clinit>(Build.java:323)
+	... 8 more

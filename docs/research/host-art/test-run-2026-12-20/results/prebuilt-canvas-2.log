@@ -1,0 +1,11 @@
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/scripts/host-art/FrameworkProbe.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning: An API level of 35 is not supported by this compiler. Please use an API level of 34 or earlier
+layoutlib flags: ~/.cache/simee/host-art/run-AE3A.240806.019-35-default/layoutlib-flags
+Note: /workspaces/session-1797768689463-b3bf06-Goal-agent/docs/research/host-art/test-run-2026-12-20/ViewScene.java uses or overrides a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Warning: An API level of 35 is not supported by this compiler. Please use an API level of 34 or earlier
+loaded ~/.cache/simee/host-art/layoutlib-15.0.1/data/linux/lib64/libandroid_runtime.so in 98 ms
+set 99 system properties from ~/.cache/simee/host-art/framework-AE3A.240806.019-35-default/system/build.prop
+loaded 34 system typefaces from ~/.cache/simee/host-art/layoutlib-15.0.1/data/fonts
+RESULT {"mode":"canvas","bitmap":"1080x2400","warmup_frames":100,"frames":300,"step_px":7,"frame_ms":{"median":2.258,"p95":3.335,"worst":7.938,"min":1.807},"layout_ms":{"median":0.000,"p95":0.000,"worst":0.000,"min":0.000},"draw_ms":{"median":2.256,"p95":3.334,"worst":7.936,"min":1.806},"fit_16_7ms":300,"fit_8_3ms":300}
