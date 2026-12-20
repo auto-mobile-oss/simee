@@ -2433,10 +2433,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
          AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input \
          focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, \
-         null until the reader has seen one) and screen_identity (AutoMobile's screenIdentity: {tier: pane_title, source: heuristic, key, \
-         confidence: 0.7, components: {bundle_id, navigation_title}}, the foreground app window's accessibility pane title under the \
-         primary window's package, read from the tree already read; null when the app sets none, as AutoMobile has none then; Android only, \
-         iOS frames have none, #4569; watch frames and diffs say it too), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). \
+         null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say \
+         screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic, confidence: high|medium|low, key, components}, read from the tree \
+         already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, \
+         alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read \
+         always has null: a dump carries no pane title, so it can't know the app set one. \
          display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one \
          display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the \
          others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or \

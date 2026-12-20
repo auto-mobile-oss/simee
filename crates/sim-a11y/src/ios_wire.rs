@@ -17,6 +17,7 @@
 //!   each kind in the helper's order; `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
+//! - `screen_identity` is AutoMobile's iOS identity (`ios_identity`), read off the windows just built; `null` with no signal.
 //! - One display, id 0: the screen's pixels as the interface is turned (a landscape interface swaps
 //!   the portrait screen's width and height, [`display_size`]), its scale, and `rotation`, the
 //!   interface's clockwise quarter turns from portrait ([`Read::rotation`]). The helper's bounds are
@@ -233,6 +234,7 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
         frame["automation"] = json!(on);
     }
     frame["keyboard"] = json!(keyboard::of_frame(&frame));
+    wire::stamp_screen_identity(&mut frame);
     frame
 }
 

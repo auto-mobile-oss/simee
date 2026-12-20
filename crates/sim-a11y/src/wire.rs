@@ -538,8 +538,8 @@ pub struct ObserveFrame {
     /// Android: `<package>/<class>` of the activity in front (`automobile::foreground_activity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activity: Option<String>,
-    /// Android: AutoMobile's `screenIdentity` (`screen::identity_frame`): `[package, paneTitle]` of the
-    /// foreground app window, `null` when the app sets no pane title.
+    /// AutoMobile's `screenIdentity`: Android's `[package, paneTitle]` of the foreground app window
+    /// (`screen::identity_frame`), iOS's signals (`ios_identity`); `null` when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_identity: Option<ScreenIdentity>,
     /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
@@ -935,7 +935,7 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
 }
 
 /// The windows of an observe frame's JSON as AutoMobile's selection rules see them.
-fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
+pub(crate) fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
     windows
         .iter()
         .map(|w| {
@@ -954,11 +954,19 @@ fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> 
         .collect()
 }
 
-/// Puts `screen_identity` in an Android observe frame's JSON, from the frame's own `primary_window`
+/// Puts `screen_identity` in an observe frame's JSON. iOS: AutoMobile's `deriveIosScreenIdentity`
+/// ([`super::ios_identity`]). Android: from the frame's own `primary_window`
 /// and windows (so a view that overrides the primary window stamps it again after): AutoMobile's
 /// `[package, paneTitle]` ([`screen::pane_title_identity`]), `null` when there is none. Read from
 /// the nodes the frame already has, in one pre-order walk of one window.
 pub fn stamp_screen_identity(observe: &mut Value) {
+    if observe.get("platform").and_then(Value::as_str) == Some("ios") {
+        let identity = super::ios_identity::identity(observe);
+        if let Some(members) = observe.as_object_mut() {
+            members.insert("screen_identity".into(), json!(identity));
+        }
+        return;
+    }
     if observe.get("platform").and_then(Value::as_str) != Some("android") {
         return;
     }
@@ -1812,7 +1820,8 @@ impl Frame {
 
     /// Puts `primary_window`, `a11y_focus`, `foreground_activity` and `screen_identity` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
-    /// for the diff that led here. An iOS frame has none of them.
+    /// for the diff that led here. An iOS frame has none of them: its reader sends `screen_identity`
+    /// (`ios_wire::observe_frame`) and the frames' own diff carries it.
     pub fn refresh_derived(&mut self) -> Derived {
         if self.head.get("platform").and_then(Value::as_str) != Some("android") {
             return Derived::default();
