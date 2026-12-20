@@ -1742,6 +1742,16 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
+- `ondevice-android`: mek's `bazel` job carries `report: "ondevice-android"` (tinkworks/mek#455), so mek
+  posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
+  When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
+  (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
+  job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
+  verdict took 5 to 17 minutes on the pull requests of 2026-12-20, the Bazel job being part of that) runs the
+  job on GitHub, in the same job, so a mek that is down costs time and never a red `ci-ok`. A finished `mek`
+  verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
+  APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
+  verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
 The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
 hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with

@@ -777,10 +777,16 @@ jobs:
   # Bazel on its own pinned Android SDK (bazel/android/sdk.bzl). The iOS half is a step of `lint-test`. Bazel's
   # repository cache is restored on pull requests and saved only on main (docs/development.md
   # "CI cache"); the actions' outputs come from grotz's remote cache.
+  # When MEK_JOBS hands this job to mek, mek runs it as `bazel` with `report: "ondevice-android"` and this job's
+  # `scope` step reads `mek / ondevice-android` (scripts/ci/job-scope.sh): green skips the steps below, red is red,
+  # and no finished check in 15 minutes runs them here, so a mek that is down costs time and never a red `ci-ok`.
   ondevice-android:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      checks: read # mek's check for this job, when mek owns it (MEK_JOBS)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -788,6 +794,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/ci/job-scope.sh ondevice-android
       # Bazel builds the APKs and runs the unit tests (docs/bazel.md "On-device Android"): Kotlin
       # 2.5.0 in incremental, multiplexed persistent workers, every action in grotz's remote cache
@@ -1570,8 +1579,9 @@ jobs:
     if: always()
     needs: [runner-scope, mac-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
-    # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict waits for every job of its pipeline,
-    # the Windows jobs it starts on GitHub's runners too (about 40 minutes at most).
+    # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
+    # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes
+    # at most). A job with its own check (scripts/ci/job-scope.sh `report`) reads it in its own job instead.
     timeout-minutes: ${{ vars.MEK_JOBS != '' && 60 || 5 }}
     permissions:
       contents: read
@@ -1649,7 +1659,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # the merge commit, and the main it was merged into
-          sparse-checkout: scripts/ci/mek-check.sh
+          sparse-checkout: |
+            scripts/ci/mek-check.sh
+            scripts/ci/job-scope.sh
           sparse-checkout-cone-mode: false
       - id: lock-files
         if: github.event_name == 'pull_request'
@@ -1704,12 +1716,17 @@ jobs:
           printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request, so mek's verdict, the `mek`
-      # check (every job of mek/pull-request.js), stands for them. It comes once every job has answered, the
+      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request. A job mek reports on its own
+      # (`ondevice-android`: scripts/ci/job-scope.sh `report`) read its `mek / <job>` check in its own job, which
+      # ran itself when mek posted none, so it is already in the verdict above. For the others mek's verdict, the
+      # `mek` check (every job of mek/pull-request.js), stands. It comes once every job has answered, the
       # Windows jobs mek starts on GitHub's runners included, so this waits up to 55 minutes. No verdict in
       # that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.
-      - id: mek-verdict
+      - id: mek-verdict-needed
         if: github.event_name == 'pull_request' && env.MEK_JOBS != ''
+        run: echo "needed=$(bash scripts/ci/job-scope.sh --mek-verdict)" >>"$GITHUB_OUTPUT"
+      - id: mek-verdict
+        if: steps.mek-verdict-needed.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
