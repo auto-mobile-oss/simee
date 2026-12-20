@@ -262,9 +262,13 @@ impl<W: UiWatch> Resuming<W> {
         loop {
             let ended = self.ended.clone();
             let bound = sim_android::ui::StartBound { deadline, canceled: Box::new(move || ended.load(Ordering::SeqCst)) };
+            let mut empty = false;
             let last = match sim_android::ui::with_start_bound(bound, || (self.reopen)(&self.ended)) {
                 Ok(watch) if !framework || shows_windows(&watch) => return Ok(watch),
-                Ok(_) => "the new server read no windows".to_owned(),
+                Ok(_) => {
+                    empty = true;
+                    "the new server read no windows".to_owned()
+                }
                 Err(why) if framework && sim_android::ui::framework_coming_up(&why) => why,
                 Err(why) => return Err(format!("{e}; the UI server didn't come back after {after}: {why}")),
             };
@@ -273,6 +277,11 @@ impl<W: UiWatch> Resuming<W> {
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left < self.pause {
+                // A server that stays healthy but shows nothing (the screen is off) is the screen
+                // as it is: out of time, its frame is given as it reads.
+                if empty {
+                    return (self.reopen)(&self.ended).map_err(|why| format!("{e}; the UI server didn't come back after {after}: {why}"));
+                }
                 return Err(format!("{e}; the UI server didn't come back after {after} within {:?}: {last}", self.wait));
             }
             // In slices, so a cancel in the gap ends the watch at once.

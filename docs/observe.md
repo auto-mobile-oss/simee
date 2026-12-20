@@ -1303,13 +1303,17 @@ doesn't take the answer away.
 The watch reopens through the same start `observe` uses (`ui_start`, then a connection), but it asks
 at the very moment the old server's connection closes, when the new system_server is still coming up:
 a new server's UiAutomation connect then fails with a `DeadObjectException`, and its first read may
-list no window. The watch therefore asks again, pausing half a second between asks, for the hand-off
+list no window; while the system services are absent it can fail with a `NullPointerException` at connect time or a
+`DeadSystemException`. The watch therefore asks again, pausing half a second between asks, for the hand-off
 wait (40 s plus the device's start budget: 60 s by default, minutes in software mode), and a first
-frame with no window is not given as the screen. Only failures a coming-up framework answers are
+frame with no window is not given as the screen (a server that still reads none at the deadline, the
+screen being off, gives that frame as it reads: it is healthy). Only failures a coming-up framework answers are
 asked again (`sim_android::ui::framework_coming_up`); a busy connection, a missing `d8` or a device
 that is gone ends the watch at once, saying why, and so does a framework that hasn't come back in
 time (`the UI server didn't come back after the framework restarted within 60s: ...`). Ending the
-feed (`stop`, `observe_stop`, idle) in the gap ends the wait and cancels the start in progress.
+feed (`stop`, `observe_stop`, idle) in the gap ends the wait and cancels the start in progress, which
+stops the server process it had launched (by the pid it recorded) and removes its log, so no server comes up
+later holding UiAutomation.
 Callers watching one device from several feeds (views) reopen one at a time in the device's slot, so
 the first starts the server and the others find it. What the watch gives is `reset: true` with one
 whole frame: the diffs of the gap were not seen. `locale` stops the server itself as it issues the

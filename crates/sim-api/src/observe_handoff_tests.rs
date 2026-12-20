@@ -393,6 +393,19 @@ fn a_window_list_that_is_empty_while_the_framework_comes_up_isnt_the_screen() {
     assert_eq!((tries.load(Ordering::SeqCst), label(&stream).as_deref()), (3, Some("after")), "the empty ones were dropped");
 }
 
+/// A server that stays healthy but reads no windows (the screen is off) gives its frame at the
+/// deadline, not an error.
+#[test]
+fn a_server_that_keeps_reading_no_windows_gives_its_frame_at_the_deadline() {
+    let s = serial("empty-deadline");
+    let device = Device::default();
+    let reopen = |_: &AtomicBool| Ok(empty_watch());
+    let mut stream = restarting(&device, &s, Duration::from_millis(100), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Reset)));
+    assert!(stream.frame().observe().expect("frame").windows.is_empty(), "the frame is given as it reads");
+}
+
 /// Two feeds on one device (two views of it) both recover, and one server starts for both: their
 /// reopens take turns in the device's slot, and the second finds the server the first started.
 #[test]
