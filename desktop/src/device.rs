@@ -92,7 +92,7 @@ pub struct Shared {
     pub stop: AtomicBool,
     /// Where a control's failure goes to reach the status line ([`Shared::fail`]): the window's
     /// outbox, set once it drives the device. Without one the failure goes to stderr.
-    outbox: Mutex<Option<crate::work::Outbox>>,
+    outbox: Mutex<Option<(crate::work::Outbox, String)>>,
     /// The screen shown, in one word so a reader never sees one screen's turn with another's size
     /// (an iPhone Duo's fold swaps them together): the low 32 bits are the framebuffer's size in
     /// pixels, packed `w << 16 | h`, 0 until the first frame (the panel's: it keeps its size as
@@ -159,20 +159,25 @@ impl Shared {
         drop(old);
     }
 
-    /// The outbox a failed control reports through ([`Shared::fail`]).
-    pub fn set_outbox(&self, outbox: crate::work::Outbox) {
+    /// The outbox a failed control reports through ([`Shared::report`]), and the device it reports
+    /// for: the window drops an outcome of a device it no longer shows (#4634).
+    pub fn set_outbox(&self, outbox: crate::work::Outbox, device: &str) {
         if let Ok(mut o) = self.outbox.lock() {
-            *o = Some(outbox);
+            *o = Some((outbox, device.to_owned()));
         }
     }
 
-    /// A control's action failed: the status line says `<what> failed: <err>`, as a failed
-    /// screenshot does (from any thread, the rotate thread included).
-    pub fn fail(&self, what: &str, err: impl std::fmt::Display) {
-        let line = crate::controls::failure(what, err);
+    /// An asynchronous control's outcome (`seq` from [`crate::work::next_seq`], taken when it was
+    /// asked for): the window shows a failure and lets a success clear the control's older one.
+    /// From any thread; without an outbox a failure goes to the log.
+    pub fn report(&self, what: &'static str, seq: u64, result: Result<(), String>) {
         match self.outbox.lock().ok().and_then(|o| o.clone()) {
-            Some(outbox) => outbox.post(line),
-            None => dlog!("{line}"),
+            Some((outbox, device)) => outbox.post_control(crate::work::Done { what, device, seq, result }),
+            None => {
+                if let Err(e) = result {
+                    dlog!("{}", crate::controls::failure(what, e));
+                }
+            }
         }
     }
 
@@ -507,13 +512,14 @@ where
         let _ended = RotatorEnded { queue: &rx, shared: &shared };
         let mut call = make();
         while let Some((press, next)) = rx.take(&shared.stop) {
-            match call(next) {
+            // Asked in this order: the thread runs one press at a time.
+            let seq = crate::work::next_seq();
+            let result = call(next);
+            match &result {
                 Ok(()) => shared.settled(press, Instant::now()),
-                Err(e) => {
-                    shared.abandon_turn(press);
-                    shared.fail("rotate", e);
-                }
+                Err(_) => shared.abandon_turn(press),
             }
+            shared.report(crate::controls::ROTATE, seq, result);
             shared.wake();
         }
     });
@@ -653,22 +659,25 @@ mod tests {
 
     use super::Shared;
 
-    /// #251: a control's failed action reaches the status line as `<control> failed: <why>`, as
-    /// a failed screenshot does, for each iOS control that goes through the device (home, lock,
-    /// rotate, appearance); nothing is posted until one fails, and a device with no window
-    /// outbox only logs.
+    /// #251, #4634: the rotate thread's outcome reaches the status line as `rotate failed: <why>`
+    /// and a success posts the control's clear, both for the device the outbox was set for; a
+    /// device with no window outbox only logs.
     #[test]
-    fn a_failed_control_posts_its_failure_and_a_success_posts_nothing() {
-        use sim_core::hid::Button;
-        for what in [Button::Home.as_str(), Button::Lock.as_str(), "rotate", "appearance"] {
-            let outbox = crate::work::Outbox::default();
-            let shared = Shared::default();
-            shared.set_outbox(outbox.clone());
-            assert!(outbox.take().is_empty(), "{what}: nothing before it fails");
-            shared.fail(what, "no HID service");
-            assert_eq!(outbox.take(), [format!("{what} failed: no HID service")]);
-        }
-        Shared::default().fail("home", "no outbox: logged, no panic");
+    fn a_control_outcome_is_posted_for_its_device() {
+        let outbox = crate::work::Outbox::default();
+        let shared = Shared::default();
+        shared.set_outbox(outbox.clone(), "duo");
+        assert!(outbox.take_posted().is_empty(), "nothing before an outcome");
+        shared.report("rotate", 4, Err("no HID service".into()));
+        shared.report("rotate", 5, Ok(()));
+        let posted = outbox.take_posted();
+        let [crate::work::Posted::Control(failed), crate::work::Posted::Control(worked)] = &posted[..] else { panic!("two outcomes") };
+        assert_eq!(
+            (failed.what, failed.device.as_str(), failed.seq, failed.result.as_ref().map_err(String::as_str)),
+            ("rotate", "duo", 4, Err("no HID service"))
+        );
+        assert_eq!((worked.what, worked.device.as_str(), worked.seq, worked.result.as_ref().ok()), ("rotate", "duo", 5, Some(&())));
+        Shared::default().report("rotate", 1, Err("no outbox: logged, no panic".into()));
     }
 
     /// #907: the capture thread reads a frame's verdict only while the window asks: at the first
@@ -905,6 +914,45 @@ mod tests {
         thread.join().expect("the thread ends");
         assert!(shared.follow(Some(Rotation::Deg90), false), "the device's own turn once the thread ends");
         assert_eq!(shared.rotation(), Rotation::Deg90);
+    }
+
+    /// #4634: the rotate thread reports each press's answer under `rotate`, the device it was
+    /// set for and a growing ask number: a failure, then a success that can clear it.
+    #[test]
+    fn the_rotate_thread_reports_failures_and_successes_for_its_device() {
+        use sim_core::form_factor::FormFactor;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let inner = sim_core::duo::INNER_PX;
+        let outbox = crate::work::Outbox::default();
+        let shared = Arc::new(Shared::default());
+        shared.set_outbox(outbox.clone(), "duo-1");
+        shared.set_panel_size(inner);
+        let (answers, replies) = mpsc::channel::<Result<(), String>>();
+        let replies = std::sync::Mutex::new(replies);
+        let mut rotator =
+            super::spawn_rotator(shared.clone(), move || move |_| replies.lock().expect("replies").recv().map_err(|e| e.to_string())?)
+                .expect("a rotate thread");
+        let thread = rotator.thread.take().expect("its thread");
+        let mut posted = Vec::new();
+        for (n, answer) in [Err("sweep failed".to_owned()), Ok(())].into_iter().enumerate() {
+            answers.send(answer).expect("answer");
+            let (press, target, _) = super::press_duo(&shared, DUO, Some(FormFactor::Foldable), inner, Instant::now());
+            assert!(rotator.queue.push(press, target));
+            let start = Instant::now();
+            while posted.len() <= n {
+                assert!(start.elapsed() < Duration::from_secs(5), "the press was answered");
+                std::thread::sleep(Duration::from_millis(2));
+                posted.extend(outbox.take_posted());
+            }
+        }
+        drop(rotator);
+        thread.join().expect("the thread ends");
+        let [crate::work::Posted::Control(failed), crate::work::Posted::Control(worked)] = &posted[..] else { panic!("two outcomes") };
+        assert_eq!((failed.what, failed.device.as_str()), ("rotate", "duo-1"));
+        assert_eq!(failed.result.as_ref().err().map(String::as_str), Some("sweep failed"));
+        assert!(worked.result.is_ok() && worked.seq > failed.seq && worked.device == "duo-1");
     }
 
     /// Review of #912, finding 2: five quick presses from portrait ask for landscape-right,

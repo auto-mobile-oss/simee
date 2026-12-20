@@ -331,6 +331,8 @@ pub struct State {
     /// Whether the last scan came back with an error (a list that may be missing devices).
     pub scan_error: bool,
     pub status: Option<String>,
+    /// The controls' outcomes already shown ([`controls::Settled`]).
+    settled: controls::Settled,
     /// This window runs a `--window-script` (#251): it follows the script, so real input isn't
     /// expected to work and the stage says so ([`SCRIPTED_NOTE`]).
     pub scripted: bool,
@@ -761,7 +763,7 @@ impl State {
                     match Live::connect(ctx, &info.udid, self.native.clone(), waker) {
                         Ok(live) => {
                             live.set_visible(self.visible);
-                            live.shared.set_outbox(self.outbox.clone());
+                            live.shared.set_outbox(self.outbox.clone(), &info.udid);
                             self.debug.data_path = Some(live.data_path());
                             self.live = Some(live);
                             self.status = None;
@@ -965,6 +967,7 @@ fn init() -> State {
         scan: scan::Main::default(),
         status_device: None,
         outbox: work::Outbox::default(),
+        settled: controls::Settled::default(),
         waker: None,
         links: Default::default(),
         sized_for: None,
@@ -1526,9 +1529,9 @@ fn apple_fold(s: &mut State, udid: String, posture: Posture) {
 
 /// Queues a console action for the selected Android device on its console worker; failures go
 /// to the status line when it finishes.
-fn android_action(s: &State, f: impl FnOnce(&sim_android::Device) -> Result<(), String> + Send + 'static) {
+fn android_action(s: &State, what: &'static str, f: impl FnOnce(&sim_android::Device) -> Result<(), String> + Send + 'static) {
     if let Some(sc) = &s.screen {
-        sc.console(move |d| f(d).map(|()| None));
+        sc.control(what, move |d| f(d).map(|()| None));
     }
 }
 
@@ -1561,7 +1564,7 @@ fn android_paste(s: &mut State, text: &str) {
 /// the guest didn't follow the turn.
 fn android_rotate(s: &State) {
     if let (Some(sc), Some(backend)) = (&s.screen, s.android_backend.clone()) {
-        sc.console(move |d| d.rotate(&backend).map(|r| r.note).map_err(|e| controls::failure(controls::ROTATE, e)));
+        sc.control(controls::ROTATE, move |d| d.rotate(&backend).map(|r| r.note));
     }
 }
 
@@ -1778,7 +1781,7 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             scene::hinge_follows(s, angle, t);
             match s.live.as_ref().map(|l| l.udid.clone()) {
                 Some(udid) => apple_fold(s, udid, posture),
-                None => android_action(s, move |d| fold_to(d, posture).map_err(|e| controls::failure("fold", e))),
+                None => android_action(s, controls::FOLD, move |d| fold_to(d, posture)),
             }
         }
         Action::Rotary(ticks) => {
@@ -1787,7 +1790,7 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             }
             s.screen.iter().for_each(|sc| sc.wheel(ticks));
         }
-        Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop).map_err(|e| controls::failure("xr", e))),
+        Action::Xr(command) => android_action(s, controls::XR, move |d| d.xr(&command).map(drop)),
         Action::ToggleStylus => toggle_stylus(s),
         Action::ToggleLookAround => vision_nav::toggle(s),
         Action::Head(step) => vision_nav::step(s, step),
@@ -1964,18 +1967,22 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.scroll_into_view(format!("tools-section-{id}"));
         changed = true;
     }
-    for line in s.outbox.take() {
-        s.status = Some(line);
-        changed = true;
+    for posted in s.outbox.take_posted() {
+        changed |= work::show(posted, &mut s.status, &mut s.settled, s.selected.as_deref());
     }
     // Each device's job reports on its own: a failure names its device.
     for done in s.jobs.finished() {
-        if let Err(e) = &done.result {
-            s.status = Some(if done.label == jobs::SHUTTING_DOWN {
-                controls::shutdown_failure(&s.device_name(&done.udid), e)
-            } else {
-                format!("{}: {e}", s.device_name(&done.udid))
-            });
+        // A fold and a shutdown are header controls (#4634): the line names the control and the
+        // device, and a success takes that device's older line for the control off.
+        let name = s.device_name(&done.udid);
+        match done.label {
+            jobs::SHUTTING_DOWN => controls::settle_for_device(&mut s.status, controls::SHUT_DOWN, &name, done.result.clone()),
+            FOLDING => controls::settle_for_device(&mut s.status, controls::FOLD, &name, done.result.clone()),
+            _ => {
+                if let Err(e) = &done.result {
+                    s.status = Some(format!("{name}: {e}"));
+                }
+            }
         }
         // Down the moment its stop is, not on the scan after (#1462).
         if jobs::stops(done.label) {
@@ -6106,6 +6113,68 @@ mod tests {
         let mut changed = false;
         rt.update(|s, tx| changed = poll(s, 1.0, tx));
         assert!(changed && rt.state.status.as_deref() == Some("rotated"));
+    }
+
+    /// #4634: the main window shows the outcomes of controls that work off its thread. A failure
+    /// shows under the control's name and the same control's later success clears it; another
+    /// control's success, a late outcome of another device and an older ask's outcome leave the
+    /// line as it is.
+    #[test]
+    fn async_control_outcomes_clear_only_their_own_older_failure() {
+        use crate::work::{Done, next_seq};
+        let mut rt = runtime(demo);
+        rt.state.selected = Some("A".into());
+        let outcome = |what, device: &str, seq, result: Result<(), &str>| Done {
+            what,
+            device: device.into(),
+            seq,
+            result: result.map_err(str::to_owned),
+        };
+        let poll_once = |rt: &mut Runtime<State>, done: Done| {
+            rt.state.outbox.post_control(done);
+            rt.update(|s, tx| {
+                poll(s, 1.0, tx);
+            });
+            rt.state.status.clone()
+        };
+        let (older, newer, newest) = (next_seq(), next_seq(), next_seq());
+        // Failure, then another control's success: the line stays.
+        assert_eq!(poll_once(&mut rt, outcome("rotate", "A", older, Err("no reply"))).as_deref(), Some("rotate failed: no reply"));
+        assert_eq!(poll_once(&mut rt, outcome("fold", "A", newer, Ok(()))).as_deref(), Some("rotate failed: no reply"));
+        // The device that was shown before answers late: nothing changes, success or failure.
+        assert_eq!(poll_once(&mut rt, outcome("rotate", "B", newer, Ok(()))).as_deref(), Some("rotate failed: no reply"));
+        assert_eq!(poll_once(&mut rt, outcome("rotate", "B", newer, Err("late"))).as_deref(), Some("rotate failed: no reply"));
+        // The control's own success clears it; an older ask's failure arriving after doesn't show.
+        assert_eq!(poll_once(&mut rt, outcome("rotate", "A", newest, Ok(()))), None);
+        assert_eq!(poll_once(&mut rt, outcome("rotate", "A", newer, Err("stale"))), None);
+        // Failed newest, then the older ask's success arrives late: the failure stays.
+        let (older, newest) = (next_seq(), next_seq());
+        assert_eq!(poll_once(&mut rt, outcome("xr", "A", newest, Err("no headset"))).as_deref(), Some("xr failed: no headset"));
+        assert_eq!(poll_once(&mut rt, outcome("xr", "A", older, Ok(()))).as_deref(), Some("xr failed: no headset"));
+        // Any other status stays through a success too.
+        rt.state.status = Some("saved shot.png".into());
+        assert_eq!(poll_once(&mut rt, outcome("xr", "A", next_seq(), Ok(()))).as_deref(), Some("saved shot.png"));
+    }
+
+    /// #4634: an iPhone Duo's fold job (it runs off the window's thread) names the control and the
+    /// device on failure, and its success clears that line.
+    #[test]
+    fn a_finished_fold_job_clears_its_devices_older_failure() {
+        let mut rt = polled_runtime(android_car_scene);
+        let name = rt.state.device_name("pixel_9");
+        let failing = format!("fold failed: {name}: busy");
+        for (result, expected) in [(Err("busy"), Some(failing.as_str())), (Ok(()), None)] {
+            rt.update(|s, tx| {
+                assert!(s.run_job("pixel_9", FOLDING, move || result.map_err(str::to_owned)));
+                let start = std::time::Instant::now();
+                while s.jobs.label("pixel_9").is_some() {
+                    poll(s, 0.0, tx);
+                    assert!(start.elapsed() < Duration::from_secs(30), "the job finished");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            });
+            assert_eq!(rt.state.status.as_deref(), expected);
+        }
     }
 
     /// A display socket that takes one client and records its lines.

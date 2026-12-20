@@ -3,13 +3,39 @@
 //! console), and [`Outbox`] carries their status lines back to `poll`, waking the window.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// Status lines that finished background work leaves for `poll`, which shows the newest.
+/// What a header control's background work came to (#4634): which control, for which device, and
+/// whether it worked. The window settles it with [`crate::controls::Settled`].
+pub struct Done {
+    pub what: &'static str,
+    pub device: String,
+    /// When the control was asked for ([`next_seq`]): a later ask outranks an earlier one.
+    pub seq: u64,
+    pub result: Result<(), String>,
+}
+
+/// One thing background work leaves for `poll`.
+pub enum Posted {
+    /// A status line.
+    Line(String),
+    /// A control's outcome: its failure replaces the line, its success clears its own older one.
+    Control(Done),
+}
+
+/// A number for the next control press, ahead of every earlier one (process-wide, so ordered
+/// across devices and windows).
+pub fn next_seq() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Status lines and control outcomes that finished background work leaves for `poll`, which shows
+/// the newest.
 #[derive(Clone, Default)]
 pub struct Outbox {
-    lines: Arc<Mutex<Vec<String>>>,
+    lines: Arc<Mutex<Vec<Posted>>>,
     waker: Option<rune::Waker>,
 }
 
@@ -20,22 +46,62 @@ impl Outbox {
 
     /// Leaves a line and wakes the window.
     pub fn post(&self, line: String) {
+        self.push(Posted::Line(line));
+    }
+
+    /// Leaves a control's outcome and wakes the window.
+    pub fn post_control(&self, done: Done) {
+        self.push(Posted::Control(done));
+    }
+
+    fn push(&self, posted: Posted) {
         if let Ok(mut lines) = self.lines.lock() {
-            lines.push(line);
+            lines.push(posted);
         }
         if let Some(w) = &self.waker {
             w();
         }
     }
 
-    pub fn take(&self) -> Vec<String> {
+    /// Everything left, in the order it was posted.
+    pub fn take_posted(&self) -> Vec<Posted> {
         self.lines.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default()
+    }
+
+    /// The status lines left: a control's failure as its line, a success as none.
+    pub fn take(&self) -> Vec<String> {
+        let line = |p| match p {
+            Posted::Line(line) => Some(line),
+            Posted::Control(Done { what, result: Err(e), .. }) => Some(crate::controls::failure(what, e)),
+            Posted::Control(_) => None,
+        };
+        self.take_posted().into_iter().filter_map(line).collect()
+    }
+}
+
+/// Shows what background work posted on a window's status line: a line as it is, a control's
+/// outcome through `settled` ([`crate::controls::Settled`]) for the device `shown`. Whether the
+/// line changed.
+pub fn show(posted: Posted, status: &mut Option<String>, settled: &mut crate::controls::Settled, shown: Option<&str>) -> bool {
+    match posted {
+        Posted::Line(line) => {
+            *status = Some(line);
+            true
+        }
+        Posted::Control(done) => settled.apply(status, shown, done),
     }
 }
 
 /// What a job reports: a status line, nothing, or an error (also shown).
 pub type Outcome = Result<Option<String>, String>;
 type Job<T> = Box<dyn FnOnce(&T) -> Outcome + Send>;
+
+/// The control a job is the work of: its outcome is posted as a [`Done`].
+struct Control {
+    what: &'static str,
+    device: String,
+    seq: u64,
+}
 
 /// Jobs queued or running at most: past this a stalled device (a console session can take
 /// 12 s to fail) refuses more work rather than piling it up.
@@ -45,7 +111,7 @@ pub const QUEUE_LIMIT: usize = 32;
 /// worker drops (its screen is no longer shown), the jobs still queued are dropped unrun and the
 /// one running finishes without posting: nothing reports on a device that isn't shown.
 pub struct Worker<T> {
-    jobs: Option<mpsc::Sender<Job<T>>>,
+    jobs: Option<mpsc::Sender<(Option<Control>, Job<T>)>>,
     pending: Arc<AtomicUsize>,
     /// Of those, the read-only queries ([`Worker::query`]): what input needn't wait behind.
     queries: Arc<AtomicUsize>,
@@ -64,16 +130,28 @@ impl Drop for Counted {
 
 impl<T: Send + 'static> Worker<T> {
     pub fn start(name: &str, owned: T, outbox: Outbox) -> Worker<T> {
-        let (tx, rx) = mpsc::channel::<Job<T>>();
+        let (tx, rx) = mpsc::channel::<(Option<Control>, Job<T>)>();
         let pending = Arc::new(AtomicUsize::new(0));
         let canceled = Arc::new(AtomicBool::new(false));
         let (left, stop, posts) = (pending.clone(), canceled.clone(), outbox.clone());
         let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-            for job in rx {
+            for (control, job) in rx {
                 let outcome = (!stop.load(Ordering::Acquire)).then(|| job(&owned));
-                match outcome {
-                    Some(Ok(Some(line)) | Err(line)) if !stop.load(Ordering::Acquire) => posts.post(line),
-                    _ => {}
+                if let Some(outcome) = outcome.filter(|_| !stop.load(Ordering::Acquire)) {
+                    match (control, outcome) {
+                        (None, Ok(Some(line)) | Err(line)) => posts.post(line),
+                        (None, Ok(None)) => {}
+                        // The success first: a note it carries (the guest stayed upright) shows
+                        // after it clears the control's older failure.
+                        (Some(Control { what, device, seq }), outcome) => {
+                            let (result, note) = match outcome {
+                                Ok(note) => (Ok(()), note),
+                                Err(e) => (Err(e), None),
+                            };
+                            posts.post_control(Done { what, device, seq, result });
+                            note.into_iter().for_each(|line| posts.post(line));
+                        }
+                    }
                 }
                 // Idle only once the line is posted.
                 left.fetch_sub(1, Ordering::AcqRel);
@@ -85,13 +163,24 @@ impl<T: Send + 'static> Worker<T> {
     /// Queues `job` behind the ones already queued; `false` (and the job dropped, which the
     /// status line says) when [`QUEUE_LIMIT`] jobs are already waiting or the thread is gone.
     pub fn run(&self, job: impl FnOnce(&T) -> Outcome + Send + 'static) -> bool {
+        self.enqueue(None, Box::new(job))
+    }
+
+    /// [`Worker::run`] for the work of header control `what` on `device` (#4634): its outcome is
+    /// posted as a [`Done`] under a number taken now, so the window can tell a late one from a
+    /// newer one and a success clears the control's own older failure.
+    pub fn run_control(&self, what: &'static str, device: &str, job: impl FnOnce(&T) -> Outcome + Send + 'static) -> bool {
+        self.enqueue(Some(Control { what, device: device.to_owned(), seq: next_seq() }), Box::new(job))
+    }
+
+    fn enqueue(&self, control: Option<Control>, job: Job<T>) -> bool {
         let Some(jobs) = &self.jobs else { return false };
         if self.pending.fetch_add(1, Ordering::AcqRel) >= QUEUE_LIMIT {
             self.pending.fetch_sub(1, Ordering::AcqRel);
             self.outbox.post(format!("the device isn't answering: {QUEUE_LIMIT} actions are waiting, this one was dropped"));
             return false;
         }
-        if jobs.send(Box::new(job)).is_err() {
+        if jobs.send((control, job)).is_err() {
             self.pending.fetch_sub(1, Ordering::AcqRel);
             return false;
         }
@@ -260,6 +349,46 @@ mod tests {
         }
         assert_eq!(ran.load(Ordering::Relaxed), 0, "queued jobs for a gone screen don't run");
         assert!(outbox.take().is_empty(), "nothing posted for a gone screen");
+    }
+
+    /// #4634: a control's job posts its outcome under its name, device and an ask number that
+    /// grows with each ask; a success keeps the note it carries, after the clear; a worker that
+    /// dropped posts nothing.
+    #[test]
+    fn a_control_job_posts_its_outcome_with_the_controls_name_and_ask() {
+        let outbox = Outbox::default();
+        let worker = Worker::start("test-control", (), outbox.clone());
+        assert!(worker.run_control("rotate", "pixel", |()| Err("no reply".into())));
+        assert!(worker.run_control("rotate", "pixel", |()| Ok(Some("stayed upright".into()))));
+        assert!(worker.run_control("fold", "pixel", |()| Ok(None)));
+        assert!(worker.run(|()| Ok(Some("plain".into()))));
+        let start = std::time::Instant::now();
+        while !worker.idle() {
+            assert!(start.elapsed() < Duration::from_secs(5), "jobs finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let posted = outbox.take_posted();
+        let [Posted::Control(a), Posted::Control(b), Posted::Line(note), Posted::Control(c), Posted::Line(plain)] = &posted[..] else {
+            panic!("unexpected posts: {}", posted.len())
+        };
+        assert_eq!((a.what, a.device.as_str(), a.result.as_ref().err().map(String::as_str)), ("rotate", "pixel", Some("no reply")));
+        assert!(b.result.is_ok() && c.result.is_ok());
+        assert_eq!((note.as_str(), plain.as_str()), ("stayed upright", "plain"));
+        assert!(a.seq < b.seq && b.seq < c.seq, "each ask is numbered after the one before");
+        assert_eq!(c.what, "fold");
+        let gone = Worker::start("test-control-gone", (), outbox.clone());
+        let (release, gate) = mpsc::channel::<()>();
+        assert!(gone.run_control("rotate", "pixel", move |()| {
+            gate.recv().ok();
+            Err("late".into())
+        }));
+        let pending = gone.pending.clone();
+        drop(gone);
+        release.send(()).expect("release");
+        while pending.load(Ordering::Acquire) > 0 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(outbox.take_posted().is_empty(), "a dropped worker's control posts nothing");
     }
 
     #[test]
