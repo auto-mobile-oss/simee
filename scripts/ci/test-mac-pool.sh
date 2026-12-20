@@ -622,7 +622,7 @@ check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<
 check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-test' <<<"$ok_job")"
 check "ci.yml: mac-route doesn't wait for runner-scope, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
-check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'cargo fmt --all --check' <<<"$checks_job")" -a -n "$(grep 'scripts/lint.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
+check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"

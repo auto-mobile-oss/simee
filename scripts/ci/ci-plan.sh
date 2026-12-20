@@ -22,7 +22,9 @@ outs=$(jq -cs 'map(select(type == "object")) | add // {}' <<<"${STEP_OUTPUTS:-}"
 # Jobs with the `inputs.jobs` filter in their `if:`: every job but runner-scope and mac-route.
 asked() { # JOB: a dispatch names it, or this is not a dispatch asking for a subset
   [[ $event != workflow_dispatch && $event != repository_dispatch ]] && return 0
-  [[ $dispatch == all || ",$dispatch," == *",$1,"* ]]
+  [[ $dispatch == all || ",$dispatch," == *",$1,"* ]] && return 0
+  # `script-tests` was a step of `checks` (#3309): a dispatch that names `checks` names it too.
+  [[ $1 == script-tests && ",$dispatch," == *",checks,"* ]]
 }
 out() { jq -r --arg k "$1" '.[$k] // "" | tostring' <<<"$outs"; }
 is() { [[ $(out "$1") == true ]]; }
@@ -31,11 +33,11 @@ dispatched() { [[ $event == workflow_dispatch || $event == repository_dispatch ]
 # The jobs that don't start on a pull request when mek owns them (MEK_JOBS, a name or `all`; their own `if:`).
 # The scoped jobs mek owns still start and skip their steps (scripts/ci/job-scope.sh), so they stay planned.
 mek_jobs=",${MEK_JOBS:-},"
-unscoped=" checks lint-test windows windows-openh264 "
+unscoped=" checks script-tests lint-test windows windows-openh264 "
 rows=()
 add() {
   local r=$2 w=$3
-  if [[ $event == pull_request && $unscoped == *" $1 "* && ($mek_jobs == *",$1,"* || $mek_jobs == *",all,"*) ]]; then
+  if [[ $event == pull_request && $unscoped == *" $1 "* && ($mek_jobs == *",$1,"* || $mek_jobs == *",all,"* || ($1 == script-tests && $mek_jobs == *",checks,"*)) ]]; then
     r=false w="mek owns it on pull requests (MEK_JOBS)"
   fi
   rows+=("$(jq -cn --arg j "$1" --argjson r "$r" --arg w "$w" '{($j): {run: $r, why: $w}}')")
@@ -47,7 +49,7 @@ filtered() {
 
 add runner-scope true "no if: it always runs"
 add mac-route true "no if: it always runs"
-for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
+for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm; do
   # Their scope is decided inside the job (scripts/ci/job-scope.sh), so a scoped-out one still succeeds.
   filtered "$j" "the job runs; its steps read job-scope.sh"
 done

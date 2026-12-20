@@ -81,6 +81,13 @@ expect "a dispatch plans a job it names" "$p" linux true
 expect "a dispatch plans the second job it names (spaces ignored)" "$p" wasm true
 expect "a dispatch doesn't plan checks when it doesn't name it" "$p" checks false
 expect "a dispatch doesn't plan lint-test when it doesn't name it" "$p" lint-test false
+expect "a dispatch doesn't plan script-tests when it names neither it nor checks" "$p" script-tests false
+p=$(plan repository_dispatch "checks" "$mac")
+expect "a dispatch of checks plans script-tests too (it was a step of checks)" "$p" script-tests true
+p=$(plan repository_dispatch "script-tests" "$mac")
+expect "a dispatch of script-tests plans it" "$p" script-tests true
+expect "a dispatch of script-tests alone doesn't plan checks" "$p" checks false
+p=$(plan repository_dispatch "linux, wasm" "$mac")
 expect "a dispatch doesn't plan windows when it doesn't name it" "$p" windows false
 expect "a dispatch still plans runner-scope" "$p" runner-scope true
 p=$(plan workflow_dispatch "lint-intel" "$none")
@@ -105,6 +112,9 @@ check "the plan names the jobs ci-ok needs" "$([[ $needs == "$rows" ]] && echo o
 p=$(MEK_JOBS=checks,linux-lint plan pull_request "" "$mac")
 expect "MEK_JOBS plans checks out on a pull request" "$p" checks false
 expect "a scoped job mek owns stays planned" "$p" linux-lint true
+expect "MEK_JOBS=checks plans script-tests out too (it was a step of checks)" "$p" script-tests false
+expect "MEK_JOBS=script-tests plans it out and leaves checks" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" checks true
+expect "MEK_JOBS=script-tests plans script-tests out" "$(MEK_JOBS=script-tests plan pull_request "" "$mac")" script-tests false
 expect "a job MEK_JOBS doesn't name stays" "$(MEK_JOBS=checks plan pull_request "" "$mac")" lint-test true
 expect "MEK_JOBS=all plans out lint-test" "$(MEK_JOBS=all plan pull_request "" "$mac")" lint-test false
 expect "MEK_JOBS=all plans out windows" "$(MEK_JOBS=all plan pull_request "" "$mac")" windows false
@@ -123,11 +133,11 @@ has() {
   b=$(block "$1")
   grep -qF -- "$2" <<<"$b"
 }
-for j in checks lint-test windows windows-openh264; do
+for j in checks script-tests lint-test windows windows-openh264; do
   check "$j's if: lets mek own it on a pull request" "$(has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',$j,')" && has "$j" "contains(format(',{0},', vars.MEK_JOBS), ',all,')" && echo ok || echo missing)"
 done
 filter="contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',%s,')"
-for j in checks linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
+for j in checks script-tests linux-lint linux linux-tls-off linux-coverage ondevice-android kvm-arm64-smoke mac-cross-lint windows-cross-lint wasm lint-test lint-intel emu-release windows windows-openh264; do
   # shellcheck disable=SC2059
   check "$j's if: has the dispatch filter" "$(has "$j" "$(printf "$filter" "$j")" && echo ok || echo missing)"
 done

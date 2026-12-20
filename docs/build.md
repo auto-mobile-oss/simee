@@ -571,6 +571,83 @@ hosted runners, not quiet-host):
 Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
 50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
 
+## The `checks` job in lanes, and the script tests as their own job (#3309, 2026-12-20)
+
+`checks` ran 19 steps one after another on one runner: median 165 s over the 39 successful pull
+request runs before this change (min 133, p90 197, max 203; runs 50541854436 to 50586570904). One
+step in it, the script tests, was 72 s (median; 57 to 92), `scripts/lint.sh` 32 s (26 to 45), and
+the rest, one step at a time: checkout 5, toolchain 9, `ci-scope.py check` 4, `test-repo-rules.sh` 4,
+`cargo fmt --all --check` 7, `cargo metadata --locked` over `desktop/` 13 to 15 (it fetches a git
+dependency), `tear/` 3.
+
+**Where the script tests' time goes** (70 tests, one run; `scripts/script-tests.sh` prints each time):
+`test-ci-scope.sh` 42 s, `ci/test-job-scope.sh` 37 s, `bench/test-quiet.sh` 24 s (issue 4358 is on its
+flakiness; not touched here), `bench/test-ios-slim.sh` 14 s, `bench/test-renderers.sh` 11 s, and no
+other test over 10 s. The runner script already ran four at once, but in file order, so the 42 s
+and 37 s tests started after the sleeping ones had taken the slots. Two of them are CPU, not waiting:
+`test-ci-scope.sh` is one process, 13 scopings of the whole tree (profile: `Crate.deps()` called
+415,000 times and `gated_spans()` 12,000 times on the same inputs; issue 4604), and `test-job-scope.sh`
+ran `ci-scope.py changes --base HEAD` six times at once, each unpacking a second copy of the tree
+(14 s of one core each against 6 s without the base).
+
+**What was kept**, each measured:
+
+| change | measured |
+|---|---|
+| The slowest script tests start first (`scripts/script-tests-slow.txt`, read by `script-tests.sh`) | the whole script-test run on a 4-CPU VM, 106 s to 70 s |
+| `test-job-scope.sh` scopes five of its six rows without `--base` (the first keeps it, as the jobs run it); identical output on all six rows (compared with and without `--base`) | that test's user CPU 82 s to 47 s, 31 s to 22 s of wall time |
+| The checks run as lanes at once (`scripts/ci/checks.sh`): `lint`, `repo`, `fmt`, `locks`; each lane's log is its own group and a failed step is named | three lanes in one job, 98 to 134 s for the job (3 runs): the runner's four CPUs are the limit, not the order |
+| The script tests are their own job, `script-tests`, so they have four CPUs to themselves | below |
+| `tinkworks/ci-setup` (`skip: deps`) restores the toolchain, in place of the rustup install | toolchain 9 s to 2 to 3 s |
+| The linters' installs are one action (`.github/actions/lint-tools`) both jobs use | no change in time |
+
+**What was tried and dropped:** moving `test-ci-scope.sh` (the longest test, 50 s of one core) into a
+lane of the `checks` job to even the two jobs. The `checks` job went to 76 s and 93 s (two runs) while
+`script-tests` only fell to 46 and 48 s: the bound is CPU, so a move shifts work, it does not remove it.
+Reverted. A single job with the three lanes (`repo`, `lint`, `script`) is above: the two jobs' CPU does not fit
+four cores in 75 s.
+
+**The result** (GitHub-hosted `ubuntu-latest`, 4 CPUs, not a quiet host; a job is its started-to-completed
+time, from `gh api repos/<repo>/actions/runs/<id>/jobs`):
+
+| | before (39 runs) | after (5 runs, same code) |
+|---|---|---|
+| `checks` job | median 165 s, p90 197 s | 49, 51, 58, 62, 64 s: median 58 s |
+| `script-tests` job (new) | (a step of `checks`: median 72 s) | 62, 66, 66, 69, 71 s: median 66 s |
+| the longer of the two (what a pull request waits for) | 165 s | 62 to 71 s, median 66 s |
+
+After runs: 50588191590, 50589046714, 50589283059, 50589479219, 50589651006. The runner-to-runner spread
+is 15 to 20 s on the same commit; the `script-tests` step is 50 to 58 s of its job and is the long pole.
+
+**Every check still runs, on every pull request it ran on.** `scripts/ci/test-checks.sh` compares
+`checks.sh --list` with the 19 commands the job ran before (none missing, none added) and checks that
+ci.yml runs each lane once between the two jobs and has no check step of its own. The list:
+
+| lane (job) | steps |
+|---|---|
+| `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, the Python client's `unittest` |
+| `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
+| `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
+| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
+
+The lychee step still ends `checks`. `script-tests` is in `ci-ok`'s `needs`, in `ci-plan.sh`'s plan
+(`checks` is named by a dispatch or by `MEK_JOBS` for it too, as it was a step of that job), in
+`dispatch-verdict.sh`'s known ids and in `scripts/ci/dispatch.sh`'s help; `test-ci-plan.sh` and
+`test-dispatch.sh` check each. `scripts/check.sh` and `cargo xtask check` already ran their own lanes and
+the same `script-tests.sh`; the steps they run are unchanged.
+
+**A failure still fails the job, named** (scratch commit, run 50589843041, removed afterwards): a
+`test-pr-wall-time.sh` that exits 1 made `script-tests` red with `FAIL scripts/test-pr-wall-time.sh` and
+the test's own `! FAIL` line; a script with an unquoted `rm -rf $1/*` made `checks` red with
+`checks: FAILED: lint: lint.sh`, the SC2086 finding in the lane's log group, and an error annotation per
+failed step.
+
+**What is left to reach 75 s with room:** the job is CPU-bound, and `ci-scope.py` is the CPU (about
+half of the script tests' and all of `ci-scope.py check`). Caching `Crate.deps()` and `gated_spans()`
+there takes `test-ci-scope.sh` from about 53 s to 30 s with the same output (a scratch patch; the file
+was being edited elsewhere, so issue 4604 has the sketch).
+
 ## The `linux` job on Fly: test threads and incremental compilation (#3309, 2026-12-20)
 
 `linux` on a pull request ran 171 to 273 s (median 254 s over the 14 green pull-request runs of

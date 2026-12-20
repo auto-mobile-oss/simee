@@ -73,7 +73,7 @@ at = [
 id = "typos"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = 'typos@([\d.]+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = 'typos@([\d.]+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^TYPOS_V=(.+)' },
 ]
 
@@ -81,7 +81,7 @@ at = [
 id = "shfmt"
 why = "CI and the cloud setup format with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = 'shfmt@([\d.]+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = 'shfmt@([\d.]+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^SHFMT_V=(.+)' },
 ]
 
@@ -89,7 +89,7 @@ at = [
 id = "shellcheck"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*SHELLCHECK_VERSION: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*SHELLCHECK_VERSION: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^SHELLCHECK_V=(.+)' },
 ]
 
@@ -97,7 +97,7 @@ at = [
 id = "actionlint"
 why = "CI and the cloud setup lint with one version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*ACTIONLINT_VERSION: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*ACTIONLINT_VERSION: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^ACTIONLINT_V=(.+)' },
 ]
 
@@ -105,7 +105,7 @@ at = [
 id = "actionlint-sha256"
 why = "the tarball's checksum goes with its version"
 at = [
-  { file = ".github/workflows/ci.yml", pattern = '^\s*ACTIONLINT_SHA256: (\S+)' },
+  { file = ".github/actions/lint-tools/action.yml", pattern = '^\s*ACTIONLINT_SHA256: (\S+)' },
   { file = "scripts/cloud-env-setup.sh", pattern = '^ACTIONLINT_SHA_AMD64=(.+)' },
 ]
 

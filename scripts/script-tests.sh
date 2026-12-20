@@ -8,12 +8,15 @@
 # per line (`#` starts a comment). An entry with a missing field, or for a file that is gone, fails
 # the run, so the list can't rot. Output: one line per test with its time, the log of each failure,
 # exit 1 if any failed. A test with `# needs: TOOL` in its first lines is skipped, said so, where
-# TOOL isn't installed (SCRIPT_TESTS_STRICT=1 runs it anyway). --jobs defaults to SCRIPT_TESTS_JOBS, else 4. --root and --exceptions are
-# for scripts/test-script-tests.sh's fixture tree. --list prints what would run.
+# TOOL isn't installed (SCRIPT_TESTS_STRICT=1 runs it anyway). --jobs defaults to SCRIPT_TESTS_JOBS, else 4. --root, --exceptions and --slow are
+# for scripts/test-script-tests.sh's fixture tree. --list prints what would run, in the order it starts.
+# The tests in scripts/script-tests-slow.txt (one path per line, `#` starts a comment) start first,
+# so the longest ones don't begin last and set the wall time (a path that is gone fails the run).
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 exceptions=""
+slow=""
 jobs=${SCRIPT_TESTS_JOBS:-4}
 list=0
 
@@ -43,16 +46,20 @@ while [ $# -gt 0 ]; do
       exceptions=${2:?--exceptions needs a file}
       shift 2
       ;;
+    --slow)
+      slow=${2:?--slow needs a file}
+      shift 2
+      ;;
     --list)
       list=1
       shift
       ;;
     -h | --help)
-      sed -n '2,13p' "$0"
+      sed -n '2,16p' "$0"
       exit 0
       ;;
     *)
-      echo "usage: scripts/script-tests.sh [--jobs N] [--root DIR] [--exceptions FILE] [--list]" >&2
+      echo "usage: scripts/script-tests.sh [--jobs N] [--root DIR] [--exceptions FILE] [--slow FILE] [--list]" >&2
       exit 2
       ;;
   esac
@@ -65,6 +72,7 @@ case $jobs in
   *) ;;
 esac
 [ -n "$exceptions" ] || exceptions=$root/scripts/script-tests-exceptions.txt
+[ -n "$slow" ] || slow=$root/scripts/script-tests-slow.txt
 cd "$root" || exit 1
 
 trim() {
@@ -123,6 +131,32 @@ while IFS= read -r t; do
   fi
   tests+=("$t")
 done < <(find scripts -type f -name 'test-*.sh' | LC_ALL=C sort)
+# The slow tests first, in the file's order. An entry that names no file is an error, as in the exceptions.
+if [ -f "$slow" ]; then
+  first=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(trim "${line%%#*}")
+    [ -n "$line" ] || continue
+    if [ ! -f "$line" ]; then
+      echo "script-tests: $slow: $line doesn't exist; delete the entry" >&2
+      exit 1
+    fi
+    for t in ${tests[@]+"${tests[@]}"}; do
+      if [ "$t" = "$line" ]; then
+        first+=("$t")
+        break
+      fi
+    done
+  done <"$slow"
+  rest=()
+  for t in ${tests[@]+"${tests[@]}"}; do
+    case $'\n'"$(printf '%s\n' ${first[@]+"${first[@]}"})"$'\n' in
+      *$'\n'"$t"$'\n'*) ;;
+      *) rest+=("$t") ;;
+    esac
+  done
+  tests=(${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"})
+fi
 if [ "$list" = 1 ]; then
   printf '%s\n' ${tests[@]+"${tests[@]}"}
   exit 0
