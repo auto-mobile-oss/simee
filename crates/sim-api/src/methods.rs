@@ -2365,7 +2365,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "defaults_write",
         "device, domain, key, value, type?, set?",
-        "Deprecated, removed next release: for an app's own defaults use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`); it writes inside that app's container, so it doesn't reach the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this does. Write a preference (type: string|int|float|bool)",
+        "Write a preference in a device-wide domain (`NSGlobalDomain`, `com.apple.*`); `prefs_write` is for an app's own preferences (type: string|int|float|bool)",
     ),
     (
         "prefs_stores",
@@ -3944,9 +3944,6 @@ const ANDROID_ONLY: &[&str] = &[
 pub fn deprecation(method: &str) -> Option<&'static str> {
     match method {
         "defaults_read" => Some("`defaults_read` is deprecated and will be removed in the next release: use `prefs_read`"),
-        "defaults_write" => Some(
-            "`defaults_write` is deprecated and will be removed in the next release: for an app's own defaults use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required); `prefs_write` writes inside that app's container, not the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this method writes",
-        ),
         _ => None,
     }
 }

@@ -2737,6 +2737,7 @@ fn main() -> Result<()> {
     })
 }
 
+/// The command: `main` wraps it so a closed stdout ends quietly (#4423).
 fn real_main() -> Result<()> {
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
@@ -2881,10 +2882,6 @@ impl std::fmt::Display for CallFailed {
 
 impl std::error::Error for CallFailed {}
 
-/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
-/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
-/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
-/// keeps while it waits for them (#1276).
 /// `privacy`'s parameters from its positional words: `SERVICE BUNDLE_ID`, or for `read` alone just
 /// `BUNDLE_ID` (every service). Any other action needs the service.
 fn privacy_params(device: &str, action: &str, target: &[String], backend: Option<&str>) -> Result<Value> {
@@ -2913,6 +2910,10 @@ fn write_json_or(out: &mut dyn Write, json: bool, r: &Value, render: impl FnOnce
     Ok(())
 }
 
+/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
+/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
+/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
+/// keeps while it waits for them (#1276).
 fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R {
     f(&mut std::io::stdout(), &mut std::io::stderr())
 }
