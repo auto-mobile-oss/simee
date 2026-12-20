@@ -125,7 +125,7 @@
 //   {"t":"observe","v":1,"ms":..,"enabled_app_accessibility":bool,"automation":bool,
 //    "processes":[{"pid","bundle","role":"springboard"|"app","attempts","ms",
 //                  "error":string|null,"tree":node|null,
-//                  "truncated":["max_nodes"|"max_depth"|"max_remote_reads"] (left out when no cap was hit)}]}
+//                  "truncated":["max_depth"|"max_nodes"|"max_remote_reads"], sorted, (left out when no cap was hit)}]}
 //   node: {"ax":"{pid=..} {uid=..}","pid","class","base","label","value","identifier","placeholder",
 //          "traits","frame":[x,y,w,h] (points),"type" (XCUIElementType),"interactive","native_focus",
 //          "window_context","window_display","vc","vc_title","url","remote":true (not read),
@@ -474,10 +474,10 @@ static NSDictionary *readProcess(pid_t pid, NSString *bundle, NSString *role, do
     out[@"attempts"] = @(attempts);
     if (tree) out[@"tree"] = tree;
     else out[@"error"] = describe(error);
-    // The caps this read hit, named as AutoMobile's truncation reasons (`max_depth`) and in its style.
+    // The caps this read hit, named as AutoMobile's truncation reasons (`max_depth`) and sorted as it sends them.
     NSMutableArray *cut = [NSMutableArray array];
-    if (w.hitNodes) [cut addObject:@"max_nodes"];
     if (w.hitDepth) [cut addObject:@"max_depth"];
+    if (w.hitNodes) [cut addObject:@"max_nodes"];
     if (w.hitRemote) [cut addObject:@"max_remote_reads"];
     if (cut.count) out[@"truncated"] = cut;
     out[@"ms"] = @(now_ms() - t0);

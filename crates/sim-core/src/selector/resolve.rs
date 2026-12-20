@@ -19,7 +19,9 @@
 //!   neither reads `match` or `caseSensitive`. `className` matches exactly.
 //! - Only nodes a person can see count (see [`super::flatten`]; on iOS a row scrolled out of the list
 //!   or scroll view that holds it does not, #4508), so a duplicate scrolled away neither wins nor makes
-//!   a selector ambiguous.
+//!   a selector ambiguous. An iOS element the read marks as another's copy (`native.duplicate_of`,
+//!   #4453), and what is under it, doesn't count either, and `unique` counts a cell and the content
+//!   element under it with the same identifier and label once (#4520).
 //! - **Ranking** (`ElementResolver.rankCandidates`, `selectionRank.ts`): topmost window, then for a
 //!   tap the clickable ones, then the smaller box, then reading order. `index` picks from that
 //!   order, `selectionStrategy: unique` demands exactly one, `first` (the default) takes the best.
@@ -700,12 +702,32 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
     }
     match (q.strategy, ranked) {
         (_, []) => Err(Error::NotFound),
-        (Strategy::Unique, [one]) => Ok(one),
-        (Strategy::Unique, many) => {
-            Err(Error::Ambiguous { count: many.len(), candidates: many.iter().take(5).map(|h| describe(flat, h.target)).collect() })
-        }
         (Strategy::First, [best, ..]) => Ok(best),
+        (Strategy::Unique, many) => {
+            let distinct: Vec<&Hit> =
+                many.iter().filter(|h| !many.iter().any(|inner| names_its_content(flat, h.target, inner.target))).collect();
+            match distinct[..] {
+                [one] => Ok(one),
+                _ => Err(Error::Ambiguous {
+                    count: distinct.len(),
+                    candidates: distinct.iter().take(5).map(|h| describe(flat, h.target)).collect(),
+                }),
+            }
+        }
     }
+}
+
+/// Whether `inner` is the element UIKit puts in `outer` under the same name (#4520): a descendant
+/// with `outer`'s identifier and label, as iOS 27.2's Settings gives each row, a cell and the
+/// content it draws. They are one thing to a person, so `unique` counts the row once.
+fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
+    let (o, i) = (flat[outer].node, flat[inner].node);
+    inner > outer
+        && inner < flat[outer].end
+        && non_empty(o.identifier.as_deref()).is_some()
+        && o.identifier == i.identifier
+        && non_empty(o.label.as_deref()).is_some()
+        && o.label == i.label
 }
 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box

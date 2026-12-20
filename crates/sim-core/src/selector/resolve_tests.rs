@@ -935,3 +935,61 @@ fn a_tap_in_the_bottom_bar_is_refused_on_three_button_navigation_only() {
         }
     }
 }
+
+// ---- iOS: rows the read lists twice (#4453, #4520) ---------------------------------------------
+
+/// iOS 27.2's Settings > Accessibility read with automation mode off: every row twice (#3447).
+const ACCESSIBILITY_27_2: &str = include_str!("../../../sim-a11y/testdata/a11y-axserver-accessibility-ios27.2.json");
+
+fn twice_listed_settings() -> ObserveFrame {
+    use sim_a11y::ios_ax::{Reply, Screen, parse};
+    use sim_a11y::ios_wire::{Read, observe_frame};
+    let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
+    let Reply::Observation(o) = parse(ACCESSIBILITY_27_2.as_bytes(), screen).expect("parses") else { panic!("not an observation") };
+    let read = Read { device: "UDID-1", epoch: "e", seq: 1, captured_ns: 0, device_uptime_ms: 0, rotation: 0, rotation_error: None };
+    ObserveFrame::from_value(&observe_frame(&o, screen, &read)).expect("typed")
+}
+
+#[test]
+fn a_unique_selector_resolves_on_a_row_ios_lists_twice() {
+    let f = twice_listed_settings();
+    let copies = nodes(&f).into_iter().filter(|n| n.native.contains_key("duplicate_of")).count();
+    assert!(copies > 0, "the recorded read lists rows twice");
+    for text in ["Display & Text Size", "Motion", "Spoken Content", "Face ID & Attention", "Control Nearby Devices"] {
+        let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": text})) };
+        let r = resolve(&f, &strict, Intent::Tap).unwrap_or_else(|e| panic!("{text}: {e}"));
+        assert!(!r.node.native.contains_key("duplicate_of"), "{text}: the original answers, not the copy");
+        // What a look finds is the original's cell, its content and its text: nothing of the copy's.
+        let all = resolve_all(&f, &query(json!({"text": text, "exactText": true})), Intent::Inspect).expect("all");
+        assert_eq!(all.len(), 3, "{text}");
+        assert!(all.iter().all(|r| !r.node.key.contains("/list[0]/button#")), "{text}: the list's own copy of the row");
+    }
+}
+
+#[test]
+fn a_copy_has_no_selector_and_the_original_does() {
+    let f = twice_listed_settings();
+    let all = nodes(&f);
+    let copy = all.iter().find(|n| n.native.contains_key("duplicate_of")).expect("a copy");
+    assert_eq!(for_node(&f, copy), None, "nobody can tap the copy");
+    let original = all.iter().find(|n| Some(n.key.as_str()) == copy.native["duplicate_of"].as_str()).expect("its original");
+    assert!(for_node(&f, original).is_some());
+}
+
+#[test]
+fn a_unique_selector_still_refuses_two_rows_that_share_a_label() {
+    // The pin beside the rule: only a cell and the content it names the same are one element.
+    let named = |label: &str, id: &str, y: i32, children: Vec<Value>| {
+        let mut n = ios_node("button", label, [0, y, 400, 50], &["click"], children);
+        n["identifier"] = json!(id);
+        n
+    };
+    let row = |y: i32| named("Mode", "MODE", y, vec![named("Mode", "MODE", y + 5, vec![])]);
+    let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": "Mode"})) };
+    let one = ios_frame(vec![row(100)]);
+    assert!(resolve(&one, &strict, Intent::Tap).is_ok(), "a cell and its content");
+    let two = ios_frame(vec![row(100), row(300)]);
+    assert!(matches!(resolve(&two, &strict, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })), "two rows");
+    let other = ios_frame(vec![named("Mode", "MODE", 100, vec![named("Mode", "OTHER", 105, vec![])])]);
+    assert!(matches!(resolve(&other, &strict, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })), "another identifier");
+}
