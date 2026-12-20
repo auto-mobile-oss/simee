@@ -315,15 +315,16 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,900 bytes, about 8,225 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (33,100 bytes, about 8,275 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
   `appearance`'s `follow_host`, #2463, which with #3051's growth brings the list to about 32,638
   bytes, 62 under it, and by 200 for `tap`'s `wait_settled`, `retry_if_no_change` and `system_alerts` and
   `swipe`'s `system_alerts` (with the mode's choices in the schema), #4465 and #4471, after the effect and
-  long-running sentences every tool carries were shortened by about 190 bytes: the list stands at 32,870,
-  30 under it);
+  long-running sentences every tool carries were shortened by about 190 bytes: the list stood at 32,870,
+  30 under it, and by 200 for `tap`'s and `swipe`'s `frame` (a stale-frame refusal, #4470, in one short
+  sentence on `tap` and a bare type, with no per-tool schema text): the list stands at about 33,030, 70 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

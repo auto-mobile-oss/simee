@@ -5754,7 +5754,7 @@
     },
     {
       "deprecated": null,
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8); Android frame {epoch, seq} (an observe frame's) refuses a stale tap",
       "input_schema": {
         "properties": {
           "backend": {
@@ -5779,6 +5779,13 @@
               "car"
             ],
             "type": "string"
+          },
+          "frame": {
+            "description": "Android only",
+            "type": [
+              "object",
+              "string"
+            ]
           },
           "hold_ms": {
             "description": "milliseconds",
@@ -5842,7 +5849,7 @@
         "type": "object"
       },
       "name": "tap",
-      "parameters": "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+      "parameters": "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -5887,6 +5894,13 @@
               "bottom",
               "left",
               "right"
+            ]
+          },
+          "frame": {
+            "description": "Android only",
+            "type": [
+              "object",
+              "string"
             ]
           },
           "panel": {
@@ -5949,7 +5963,7 @@
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+      "parameters": "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"

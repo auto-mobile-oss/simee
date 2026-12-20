@@ -169,10 +169,22 @@ fn requests_are_one_op_each() {
 }
 
 #[test]
+fn a_frame_question_names_the_epoch_and_seq() {
+    let mut r = FrameReader::new();
+    r.push(&frame_request("9c41", 12).expect("request"));
+    let body = r.next_frame().expect("ok").expect("frame");
+    assert_eq!(serde_json::from_slice::<Value>(&body).expect("json"), json!({"op": "frame", "epoch": "9c41", "seq": 12}));
+}
+
+#[test]
 fn errors_and_small_answers_parse() {
     let busy = br#"{"t":"error","code":"busy","msg":"another UiAutomation client holds it"}"#;
     assert_eq!(Message::parse(busy), Ok(Message::Error { code: "busy".into(), msg: "another UiAutomation client holds it".into() }));
     assert_eq!(Message::parse(br#"{"t":"pong","up":5}"#), Ok(Message::Pong { up: 5 }));
+    assert_eq!(
+        Message::parse(br#"{"t":"frame","current":false,"epoch":"9c41","seq":12}"#),
+        Ok(Message::Frame(FrameAnswer { current: false, epoch: "9c41".into(), seq: 12 }))
+    );
     assert_eq!(Message::parse(br#"{"t":"released"}"#), Ok(Message::Released));
     assert_eq!(Message::parse(br#"{"t":"unwatched"}"#), Ok(Message::Unwatched));
     let err = Message::parse(b"{\"t\":\"nope\"}").expect_err("unknown");

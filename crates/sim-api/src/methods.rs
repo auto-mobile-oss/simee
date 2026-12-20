@@ -1428,12 +1428,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
+        "Tap at pixels, held hold_ms (default: iOS 10, Android 8); Android frame {epoch, seq} (an observe frame's) refuses a stale tap",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (

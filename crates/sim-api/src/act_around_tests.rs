@@ -29,7 +29,15 @@ pub(crate) struct State {
     pub no_reader: bool,
     /// A press that the node doesn't accept.
     pub press_refused: bool,
+    /// What the screen's content is now: a test changes it to make every frame read before stale.
+    pub version: u64,
+    /// The content a frame was read at, by its `seq`: what the reader and the stock path both judge it by.
+    pub seen: std::collections::HashMap<u64, u64>,
 }
+
+/// The epoch of the fake's reader frames, and of its stock reads.
+const READER: &str = "e";
+const STOCK: &str = "stock";
 
 pub(crate) type Shared = Arc<Mutex<State>>;
 
@@ -44,7 +52,7 @@ fn node(key: &str, label: &str, children: Vec<Value>) -> Value {
            "native": {}, "actions": [], "children": children})
 }
 
-fn frame_of(st: &State) -> Value {
+fn frame_of(st: &State, epoch: &str) -> Value {
     if st.alert_up {
         return recorded(1);
     }
@@ -52,7 +60,7 @@ fn frame_of(st: &State) -> Value {
     if st.drift {
         kids.push(node(&format!("drift{}", st.reads), "x", vec![]));
     }
-    json!({"wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": st.reads, "device_uptime_ms": 1, "source": "uiautomation",
+    json!({"wire": 1, "frame": "observe", "platform": "android", "epoch": epoch, "seq": st.reads, "device_uptime_ms": 1, "source": "uiautomation",
            "read_ms": 1, "displays": [], "windows": [{"id": 1, "kind": "app", "app": "com.example", "title": null,
            "bounds": {"x": 0, "y": 0, "width": 720, "height": 1280}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false,
            "hash": "h", "root": node("root", "", kids)}]})
@@ -69,13 +77,33 @@ impl Reader for FakeReader {
             return Err(coded(code::NOT_BOOTED, "gone"));
         }
         st.reads += 1;
-        Ok(frame_of(&st))
+        let (reads, version) = (st.reads as u64, st.version);
+        st.seen.insert(reads, version);
+        Ok(frame_of(&st, READER))
     }
     fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
         let mut st = self.0.lock().expect("state");
         st.log.push("dump".into());
         st.reads += 1;
-        Ok(frame_of(&st))
+        let (reads, version) = (st.reads as u64, st.version);
+        st.seen.insert(reads, version);
+        Ok(frame_of(&st, STOCK))
+    }
+    fn frame_current(&mut self, _: &str, stamp: &Stamp) -> Result<bool, String> {
+        let mut st = self.0.lock().expect("state");
+        if st.no_reader {
+            return Err(coded(code::UNSUPPORTED, "no reader on this device"));
+        }
+        st.log.push("frame".into());
+        Ok(stamp.epoch == READER && st.seen.get(&stamp.seq) == Some(&st.version))
+    }
+    fn frame_current_stock(&mut self, _: &str, stamp: &Stamp) -> Result<bool, String> {
+        let mut st = self.0.lock().expect("state");
+        st.log.push("frame-stock".into());
+        Ok(stamp.epoch == STOCK && st.seen.get(&stamp.seq) == Some(&st.version))
+    }
+    fn is_stock_frame(&self, stamp: &Stamp) -> bool {
+        stamp.epoch == STOCK
     }
     fn watch(&mut self, _: &str, _: Automation) -> Result<Box<dyn Stream>, String> {
         Err("no watch".into())
@@ -421,6 +449,151 @@ fn ios_is_refused_with_the_parameter_named() {
     let e = refuse_off_android(&json!({"wait_settled": true}), Platform::Ios).expect_err("iOS");
     assert!(e.contains("`wait_settled` is Android's") && e.contains("iOS"), "{e}");
     assert!(refuse_off_android(&json!({"x": 1}), Platform::Ios).is_ok());
+}
+
+// ---- The frame a gesture names (#4470) ----------------------------------------------------------------
+
+/// The stamp of one read through `read`, as a call's `frame` names it.
+fn stamped(st: &Shared, read: impl Fn(&mut Session) -> Result<Value, String>) -> Value {
+    let frame = read(&mut session(st)).expect("a read");
+    json!({"epoch": frame["epoch"], "seq": frame["seq"]})
+}
+
+fn by_reader(s: &mut Session) -> Result<Value, String> {
+    s.observe.android.observe("pixel", Automation::Off)
+}
+
+fn by_stock(s: &mut Session) -> Result<Value, String> {
+    s.observe.android.observe_stock("pixel")
+}
+
+const STALE: &str = "stale: Stale frame context for input/tap; observe a fresh frame before retrying";
+
+#[test]
+fn a_tap_that_names_the_frame_it_came_from_is_sent_while_the_screen_is_still_that_frame() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    st.lock().expect("state").log.clear();
+    let r = go("tap", json!({"x": 1, "y": 2, "frame": frame}), &st, nothing).expect("tap");
+    assert_eq!(log(&st), ["frame", "send 1"], "asked once, right before the gesture");
+    assert_eq!(r["frame"], json!({"epoch": "e", "seq": 1, "current": true, "via": "reader"}));
+    assert_eq!(r["backend_used"], "native", "the gesture's own answer is kept");
+}
+
+#[test]
+fn a_tap_whose_frame_is_stale_is_refused_with_autos_error_and_nothing_is_sent() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    st.lock().expect("state").version += 1;
+    st.lock().expect("state").log.clear();
+    let e = go("tap", json!({"x": 1, "y": 2, "frame": frame}), &st, nothing).expect_err("stale");
+    assert_eq!(e, STALE);
+    assert_eq!(log(&st), ["frame"], "the gesture never went out");
+    // Another reader instance is as stale as a changed screen.
+    let e = go("tap", json!({"x": 1, "frame": {"epoch": "older", "seq": 1}}), &st, nothing).expect_err("another epoch");
+    assert_eq!(e, STALE);
+}
+
+#[test]
+fn a_swipe_names_its_frame_too_and_says_swipe() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    let swipe = |frame: &Value| json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "frame": frame});
+    assert_eq!(go("swipe", swipe(&frame), &st, nothing).expect("swipe")["frame"]["current"], true);
+    st.lock().expect("state").version += 1;
+    let e = go("swipe", swipe(&frame), &st, nothing).expect_err("stale");
+    assert_eq!(e, "stale: Stale frame context for input/swipe; observe a fresh frame before retrying");
+}
+
+/// The method both ways: each path judges a frame of its own reads the same, and says which path it was.
+#[test]
+fn native_and_stock_agree_on_a_frame_still_current_and_on_one_that_is_not() {
+    for (backend, read, via, asked) in [
+        ("native", by_reader as fn(&mut Session) -> Result<Value, String>, "reader", "frame"),
+        ("stock", by_stock, "uiautomator", "frame-stock"),
+        ("auto", by_reader, "reader", "frame"),
+        ("auto", by_stock, "uiautomator", "frame-stock"),
+    ] {
+        let st = state();
+        let frame = stamped(&st, read);
+        st.lock().expect("state").log.clear();
+        let r = go("tap", json!({"x": 1, "frame": frame, "backend": backend}), &st, nothing).expect("current");
+        assert_eq!((r["frame"]["current"].clone(), r["frame"]["via"].clone()), (json!(true), json!(via)), "{backend} {via}");
+        assert_eq!(log(&st), [asked, "send 1"], "{backend} {via}");
+        // The screen changes: the same frame is stale to the same path, with the same refusal.
+        st.lock().expect("state").version += 1;
+        st.lock().expect("state").log.clear();
+        let e = go("tap", json!({"x": 1, "frame": frame, "backend": backend}), &st, nothing).expect_err("stale");
+        assert_eq!(e, STALE, "{backend} {via}");
+        assert_eq!(log(&st), [asked], "{backend} {via}");
+    }
+}
+
+#[test]
+fn a_path_cannot_vouch_for_a_frame_the_other_read() {
+    let st = state();
+    let reader_frame = stamped(&st, by_reader);
+    let stock_frame = stamped(&st, by_stock);
+    assert_eq!(go("tap", json!({"x": 1, "frame": reader_frame, "backend": "stock"}), &st, nothing), Err(STALE.into()));
+    assert_eq!(go("tap", json!({"x": 1, "frame": stock_frame, "backend": "native"}), &st, nothing), Err(STALE.into()));
+}
+
+#[test]
+fn a_reader_that_cannot_start_leaves_a_gesture_unvouched_for_and_unsent() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    st.lock().expect("state").no_reader = true;
+    let e = go("tap", json!({"x": 1, "frame": frame}), &st, nothing).expect_err("unvouched");
+    assert!(e.starts_with("unsupported: "), "{e}");
+    assert!(gestures(&st).is_empty(), "{:?}", log(&st));
+}
+
+#[test]
+fn a_frame_is_checked_after_the_alert_policy_and_beside_the_wait() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    st.lock().expect("state").log.clear();
+    let r = go("tap", json!({"x": 1, "frame": frame, "wait_settled": fast()}), &st, nothing).expect("tap");
+    let log = log(&st);
+    assert_eq!(log[..2], ["frame", "send 1"], "{log:?}");
+    assert!(log[2..].iter().all(|l| l == "observe"), "the wait reads after the gesture: {log:?}");
+    assert_eq!((r["frame"]["current"].clone(), r["settle"]["settled"].clone()), (json!(true), json!(true)));
+    // A stale frame stops the call before the wait has anything to wait for.
+    st.lock().expect("state").version += 1;
+    st.lock().expect("state").log.clear();
+    assert_eq!(go("tap", json!({"x": 1, "frame": frame, "wait_settled": fast()}), &st, nothing), Err(STALE.into()));
+    assert_eq!(gestures(&st), ["frame"].map(String::from));
+}
+
+#[test]
+fn a_frame_names_a_tap_or_a_swipe_and_a_malformed_one_is_refused_before_anything_is_sent() {
+    let st = state();
+    let e = go("act", json!({"frame": {"epoch": "e", "seq": 1}}), &st, nothing).expect_err("act");
+    assert!(e.contains("`frame` is for `tap` and `swipe`"), "{e}");
+    for bad in [json!({"epoch": "e"}), json!(3), json!("e"), json!({"epoch": "e", "seq": 1, "extra": 1})] {
+        let e = go("tap", json!({"x": 1, "frame": bad}), &st, nothing).expect_err("malformed");
+        assert!(e.starts_with("`frame` is {epoch, seq}"), "{bad}: {e}");
+    }
+    assert!(log(&st).is_empty(), "{:?}", log(&st));
+    // AutoMobile's token shape is taken too.
+    let frame = stamped(&st, by_reader);
+    let token = format!("{}:{}", frame["epoch"].as_str().expect("epoch"), frame["seq"]);
+    assert!(go("tap", json!({"x": 1, "frame": token}), &st, nothing).is_ok());
+}
+
+#[test]
+fn a_frame_is_checked_on_any_display_and_never_on_ios() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    assert!(wanted("tap", &json!({"x": 1, "frame": frame, "display": "car"})), "the reader's count is the device's");
+    assert!(!wanted("tap", &json!({"x": 1, "display": "car"})));
+    st.lock().expect("state").version += 1;
+    st.lock().expect("state").log.clear();
+    let e = go("tap", json!({"x": 1, "frame": frame, "display": "car", "wait_settled": true}), &st, nothing).expect_err("stale");
+    assert_eq!(e, STALE);
+    assert!(!log(&st).iter().any(|l| l == "observe"), "the main display's wait is left out: {:?}", log(&st));
+    let e = refuse_off_android(&json!({"x": 1, "frame": frame}), Platform::Ios).expect_err("iOS");
+    assert!(e.contains("`frame` is Android's") && e.contains("iOS"), "{e}");
 }
 
 // ---- What the wait costs ---------------------------------------------------------------------------

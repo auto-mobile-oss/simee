@@ -91,6 +91,7 @@ use sim_core::platform::Platform;
 use sim_core::ui_events::{Dedupe, Kind, UiEvent};
 
 use sim_core::backend::Requested;
+use sim_core::frame_stamp::{Prints, Stamp};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -257,6 +258,25 @@ pub trait Reader: Send {
     fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
         let _ = (device, act);
         Err(coded(code::UNSUPPORTED, "this platform's stock tools have no node actions"))
+    }
+    /// Whether the frame `stamp` (an observe frame's `epoch` and `seq`) is still the screen
+    /// (#4470): the reader's own, and no content change seen since its read began. Only Android's
+    /// reader counts them.
+    fn frame_current(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        let _ = (device, stamp);
+        Err(coded(code::UNSUPPORTED, "frames aren't checked on this platform's devices yet"))
+    }
+    /// The stock path's [`Reader::frame_current`]: no events to count, so a fresh stock read is
+    /// compared with what the stamped read looked like (`sim_core::frame_stamp::Prints`). A stamp
+    /// that isn't one of this process's recent stock reads is not current.
+    fn frame_current_stock(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        let _ = (device, stamp);
+        Err(coded(code::UNSUPPORTED, "frames aren't checked on this platform's devices yet"))
+    }
+    /// Whether `stamp` names a read of the stock path (only that path can vouch for it).
+    fn is_stock_frame(&self, stamp: &Stamp) -> bool {
+        let _ = stamp;
+        false
     }
     /// Runs a global action (#2115).
     fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
@@ -602,6 +622,38 @@ impl Reader for AndroidReader {
         self.action(device, |c| c.global(global))
     }
 
+    fn frame_current(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        // Nothing is performed, so a server that went away under the question (the framework
+        // restarted) is started anew and asked again: its epoch is another, and the answer is no.
+        let ask = |this: &mut Self| {
+            ANDROID_CONNS.with(
+                device,
+                || this.connect(device),
+                |c| c.frame_current(&stamp.epoch, stamp.seq).map(|answer| answer.current).map_err(reader_error),
+            )
+        };
+        match ask(self) {
+            Err(e) if sim_android::ui::server_gone(&e) => ask(self),
+            other => other,
+        }
+    }
+
+    fn frame_current_stock(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        if !self.is_stock_frame(stamp) {
+            return Ok(false);
+        }
+        let (adb, sdk) = self.ready(device)?;
+        let Some(then) = stock_prints().get(&adb.serial, stamp) else { return Ok(false) };
+        let now = released(device, &adb, sdk, || stock_observe(&adb))?;
+        // The read recorded what it looked like under its own stamp.
+        let now = Stamp::of_frame(&now).and_then(|s| stock_prints().get(&adb.serial, &s));
+        Ok(now == Some(then))
+    }
+
+    fn is_stock_frame(&self, stamp: &Stamp) -> bool {
+        stamp.epoch == stock_epoch()
+    }
+
     fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
         let (adb, sdk) = self.ready(device)?;
         released(device, &adb, sdk, || stock_observe(&adb))
@@ -688,7 +740,14 @@ fn stock_epoch() -> &'static str {
     })
 }
 
-/// One stock read of the device `adb` reaches, as an observe frame.
+/// What the last stock reads looked like, for [`Reader::frame_current_stock`].
+fn stock_prints() -> MutexGuard<'static, Prints> {
+    static PRINTS: Mutex<Prints> = Mutex::new(Prints::new());
+    PRINTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One stock read of the device `adb` reaches, as an observe frame; what it looked like is kept
+/// under its `epoch` and `seq` (#4470).
 fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     let (printed, took) = adb.stock_read().map_err(reader_error)?;
     let read = sim_a11y::uiautomator_wire::StockRead {
@@ -698,7 +757,11 @@ fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
         captured_ns: sim_hostclock::mono_ns(),
         read_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
     };
-    sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))
+    let frame = sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))?;
+    if let (Some(stamp), Ok(typed)) = (Stamp::of_frame(&frame), ObserveFrame::from_value(&frame)) {
+        stock_prints().record(&adb.serial, stamp, sim_core::act_settle::Snapshot::of(&typed).fingerprint());
+    }
+    Ok(frame)
 }
 
 /// The UI server on the device `adb` reaches, as a hand-off stops and starts it.

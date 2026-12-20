@@ -428,12 +428,13 @@ What it does, with the rules of [The tree read through the reader](#the-tree-rea
   `view.name` says which order a frame has.
 - `view`, `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` are of the view's windows. `focus` is
   null when the node it named was pruned or covered. `truncation` says when the budget stopped the read or the reader cut part of a window out (its windows' `truncation`, as `a11y_tree`'s).
-- **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`
-  or `read_failed`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
+- **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`,
+  `read_failed`, `root_timeout` or `read_busy`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
   `ctrlProxyIncompleteReason` in its precedence: `active_window_null_root` (the active window has no
   root), `app_window_null_root` (the primary window has none), `no_app_window_root` (no application
   window has a root and SystemUI isn't in front). AutoMobile's `window_read_skipped` and
-  `window_list_skipped` are its extractor's own timeouts: the reader has none.
+  `window_list_skipped` are its extractor's own timeouts; the reader's are `root_timeout`, `read_busy` and
+  `window_list_timeout`, in the `truncation` of the window and the frame, not in the frame's `incomplete`.
   These reasons are those of the CtrlProxy source simee imports (`ondevice/android/control-proxy`).
 
 `watch` with a view is a feed of its own (one per device and display; `observe_stop` ends them all, and `stop` with a
@@ -645,7 +646,10 @@ observation does. The stock path's dump gives none of it.
   sent without `insets`, and the reader says so once in its log). Every edge is `{top, bottom, left, right}` in the
   display's pixels as it shows (`units: "physical-pixels"`). `source` is `window-manager-dump`: the
   reader reads the `window` service's `dump displays` (what `dumpsys window displays` prints) in its
-  own process on every capture (a bar an app has just hidden is hidden in the frame, and the tap rule below judges by that), and takes the `InsetsSource` lines of each display as
+  own process on every capture (a bar an app has just hidden is hidden in the frame, and the tap rule below judges by that; no
+  accessibility event is known to say a bar was hidden (the bar's window stays; its inset source stops being visible),
+  so a dump isn't reused between captures on the window state, and it costs one
+  `system_server` call per capture, which `docs/benchmarks-pending.md` lists as not yet measured, #4571), and takes the `InsetsSource` lines of each display as
   `WindowInsets` would: on each side the largest source of the type. The dump of API 35 and 36 is the
   recorded one; the older shapes are read by the same lines (`ITYPE_*` names, `mFrame=`) and are not
   recorded yet.
@@ -1606,8 +1610,14 @@ reader's own replies are internal.
   arguments as the `Bundle` entries the framework reads (`type` `chars`, `string`, `int`, `float`
   or `bool`), and `{"op": "global", "action", "id"}` with `AccessibilityService`'s action id. A
   request is at most 1 MiB.
+- `{"op": "frame", "epoch", "seq"}` (#4470) asks whether an observe frame is still the screen: the answer is
+  `frame {current, epoch, seq}` with the reader's own `epoch` and its newest `seq`. `current` is true when `epoch` is the reader's,
+  `seq` was sent, and no content-changing accessibility event (`TYPE_WINDOW_CONTENT_CHANGED`, `TYPE_WINDOW_STATE_CHANGED`,
+  `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED`, `TYPE_VIEW_SCROLLED`: AutoMobile's `advancesFrameContext`) arrived since that read
+  began. The reader counts them whether or not anyone watches, and a read ended by a change that began during it is stale from the start.
+  A tap or swipe's `frame` parameter is judged by it ([Around an action](api.md#around-an-action-wait_settled-retry_if_no_change-system_alerts-system_alert_policy-frame)).
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
-  apart by `t`: `pong {up}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
+  apart by `t`: `pong {up}`, `frame {current, epoch, seq}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
   `global`), `event {type, package?, class?, text, description?, uptime_ms, notification, ids?}` (to
   watchers, as transient UI happens, [UI events](#ui-events); `type` is `notification_state_changed`,
   `announcement` or `live_region`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the
