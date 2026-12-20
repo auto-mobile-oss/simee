@@ -297,7 +297,7 @@ jobs:
   linux-lint:
     needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-lint,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-lint,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
     steps:
       # One step for the checkout, the toolchain and the dependency cache, fetched at the same time
@@ -308,8 +308,19 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
+          clean: ${{ (!startsWith(runner.name, 'simee-fly')) }}
       - id: scope
         run: bash scripts/ci/job-scope.sh linux-lint
+      - name: Fly runner setup
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
+        run: |
+          git clean -ffdx -e /target
+          rustup show
+          echo "CARGO_TARGET_DIR=/work/_work/simee/linux-lint/target" >> "$GITHUB_ENV"
+          echo "SCRATCH_START=$(date +%s)" >> "$GITHUB_ENV"
+          nproc; free -m | head -2; uptime
+          df -h /work | tail -1
+          du -sm /work/_work/simee/*/target 2>/dev/null || true
       - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
@@ -321,12 +332,12 @@ jobs:
             ~/.cargo/git/db
             target
             ${{ runner.temp }}/simee-cache-stamp
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # mold links the ~100 test binaries and build scripts (docs/build.md "CI linker"). nasm is
       # OpenH264's (the download is bounded by the script, #1716).
       - run: scripts/ci/apt-install.sh nasm mold
         timeout-minutes: 10
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
@@ -341,7 +352,7 @@ jobs:
         env:
           SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit' }}
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - run: cargo clippy --locked --all-targets --profile ci -- -D warnings
         if: steps.scope.outputs.run == 'true'
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
@@ -411,6 +422,14 @@ jobs:
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
+      - name: Scratch report
+        if: always() && startsWith(runner.name, 'simee-fly')
+        run: |
+          echo "SCRATCH runner=$RUNNER_NAME job=linux-lint seconds=$(( $(date +%s) - SCRATCH_START )) pr=${{ github.event.pull_request.number }}"
+          du -sm /work/_work/simee/*/target /work/_work/simee/simee/target 2>/dev/null || true
+          df -h /work | tail -1
+          free -m | head -2
+          uptime
   # The tests (#4291: the lints are `linux-lint`, beside it): the crates the off-by-default features
   # change, under those features, and the repository's test-script checks.
   linux:
@@ -600,7 +619,7 @@ jobs:
   linux-tls-off:
     needs: mac-route
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',linux-tls-off,'))
-    runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',linux-tls-off,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && fromJSON('["self-hosted","simee-fly"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
     env:
       SIMEE_REQUIRE_FFMPEG: "1"
@@ -611,8 +630,19 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
           fetch-depth: 2
+          clean: ${{ (!startsWith(runner.name, 'simee-fly')) }}
       - id: scope
         run: bash scripts/ci/job-scope.sh linux-tls-off
+      - name: Fly runner setup
+        if: startsWith(runner.name, 'simee-fly') && (steps.scope.outputs.run == 'true')
+        run: |
+          git clean -ffdx -e /target
+          rustup show
+          echo "CARGO_TARGET_DIR=/work/_work/simee/linux-tls-off/target" >> "$GITHUB_ENV"
+          echo "SCRATCH_START=$(date +%s)" >> "$GITHUB_ENV"
+          nproc; free -m | head -2; uptime
+          df -h /work | tail -1
+          du -sm /work/_work/simee/*/target 2>/dev/null || true
       - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
@@ -624,11 +654,11 @@ jobs:
             ~/.cargo/git/db
             target
             ${{ runner.temp }}/simee-cache-stamp
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # `linux`'s linker.
       - run: scripts/ci/apt-install.sh mold
         timeout-minutes: 10
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # ffmpeg is what `simee-api`'s WebM tests decode with (SIMEE_REQUIRE_FFMPEG): the pinned static
@@ -642,7 +672,7 @@ jobs:
             echo "::warning::ffmpeg-fetch.sh failed: installing Ubuntu's ffmpeg instead"
             scripts/ci/apt-install.sh ffmpeg
           fi
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
       # the commit the entry was built from, so cargo rebuilds only the crates a change reaches
       # (scripts/ci/cache-mtimes.sh; docs/build.md "Caching the workspace crates").
@@ -650,7 +680,7 @@ jobs:
         env:
           SAVE: "false"
         run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" target
-        if: steps.scope.outputs.run == 'true'
+        if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.152
@@ -659,6 +689,14 @@ jobs:
         if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
+      - name: Scratch report
+        if: always() && startsWith(runner.name, 'simee-fly')
+        run: |
+          echo "SCRATCH runner=$RUNNER_NAME job=linux-tls-off seconds=$(( $(date +%s) - SCRATCH_START )) pr=${{ github.event.pull_request.number }}"
+          du -sm /work/_work/simee/*/target /work/_work/simee/simee/target 2>/dev/null || true
+          df -h /work | tail -1
+          free -m | head -2
+          uptime
 
   # The workspace's tests once, instrumented, beside `linux` (which runs them uninstrumented with
   # the features on). Its own rust-cache entry: the instrumented build is a separate target
