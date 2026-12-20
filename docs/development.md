@@ -1339,6 +1339,14 @@ the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and th
 WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
 desktop or MediaMTX job used to cover on the pull request is now covered on main.
 
+To rebuild and check main on your own machine, run `scripts/post-merge-verify.sh`. It builds release
+`simee` and `emu` from `origin/main` in a worktree of its own, runs `scripts/check.sh --quick` with every
+test, and prints `VERIFIED`, `UNCHANGED`, `FAILED` with the log's path, or `BUSY`. To keep a process on
+the newest verified build, start it with
+`scripts/post-merge-verify.sh start serve target/release/simee serve`: each later run that passes
+restarts it, and `stop serve` ends it. Nothing schedules the script. Its worktree, under
+`~/.cache/simee/post-merge-verify`, takes tens of GB; the script's header says how to remove it.
+
 The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
 every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
 request that changes modeled code; [tear.md](tear.md) has the commands. Checking that they format,
