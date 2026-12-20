@@ -2988,3 +2988,24 @@ fn an_observe_without_a_limit_scope_names_the_default_answer_limit() {
     let e = client.expect("observe", Instant::now() - Duration::from_millis(1), ANSWER_LIMIT).expect_err("late");
     assert!(e.contains("within 15s"), "{e}");
 }
+
+#[test]
+fn a_framework_that_is_coming_up_is_told_from_a_start_that_failed_for_good() {
+    for coming in [
+        "the UI server couldn't start: connect: UiAutomation didn't connect: android.os.DeadObjectException",
+        "extract: the UI server closed the connection",
+        "the UI server's watch failed (restarted): system_server restarted",
+        "the UI server refused `observe` (extract): IllegalStateException: no display the windows are on could be read: [0, 0, 0]",
+        "connect: UiAutomation didn't connect: java.util.concurrent.TimeoutException",
+    ] {
+        assert!(framework_coming_up(coming), "{coming}");
+    }
+    for failed in [
+        "busy: another UiAutomation client holds the device's accessibility connection",
+        "the UI server couldn't start: no d8",
+        "not_booted: adb: device 'emulator-5554' not found",
+        "the action may or may not have run: the connection failed after `act` was sent (closed the connection)",
+    ] {
+        assert!(!framework_coming_up(failed), "{failed}");
+    }
+}

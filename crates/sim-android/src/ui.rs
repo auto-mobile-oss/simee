@@ -500,6 +500,21 @@ pub fn server_gone(e: &str) -> bool {
         && (e.contains(RESTARTED) || e.contains("closed the connection") || e.contains("couldn't reach the UI server"))
 }
 
+/// Whether `e`, a failed start, connect or first read, is what a framework that is still coming up
+/// answers (#4524): the server's UiAutomation connect met a system_server that was dying or not
+/// there yet (`DeadObjectException`, a connect that timed out), the server said it was told of a
+/// restart, a read found no display, or the server went away under the ask ([`server_gone`]). Asked
+/// again on a new server a moment later, such a failure passes; any other (a busy connection, no
+/// d8, a device that is gone) is the start's own and ends it.
+pub fn framework_coming_up(e: &str) -> bool {
+    !e.contains(MAY_HAVE_RUN)
+        && (server_gone(e)
+            || e.contains("DeadObjectException")
+            || e.contains("no display the windows are on")
+            || e.contains("TimeoutException")
+            || e.contains("system_server restarted"))
+}
+
 /// A read through `connect` (which starts the server when it isn't running), asked once more on a
 /// new connection when the server went away under it ([`server_gone`]): a framework restart
 /// (`locale`, an `am restart`) leaves the server it killed or retired between two reads, and the
