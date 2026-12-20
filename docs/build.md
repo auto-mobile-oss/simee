@@ -880,11 +880,14 @@ What the numbers show, for each way of cutting the overflow that was considered:
   so folding the two saves at most that much place time and makes one job of about 190 s, longer than
   either, while the longest job today is `linux` at 251 s and `kvm-arm64-smoke` at 128 s. Not worth
   it on these numbers; every check stays a separate job.
-- **More places.** Namespace ran 7 jobs at once once (06:07 UTC, a cancelled run's jobs beside its
-  replacement's) and a job created beside them waited 138 s to start. So the plan allows more than the 4 the variable
-  names, and the variable is the real limit. The replay below with more places: 5 places 48 jobs
-  hosted, 6 places 36, 7 places 26, 8 places 17 (current rules, same 200 jobs). Raising the variable
-  is the owner's call (repository variables are not changed here).
+- **More places (not on this plan).** Namespace caps Linux at 32 vCPU at once on the Developer plan the
+  trial runs on, which is four of these 8 vCPU runners, and at 64 vCPU (eight) on the Team plan
+  ([its limits](https://namespace.so/docs/architecture/compute/resource-limits), read 2026-12-20). The jobs
+  agree: in the last 60 pull-request runs (2026-12-20, 07:55 to 14:44 UTC, 170 Namespace jobs) at most 4 ran
+  at once. A fifth place would only move the wait from a hosted runner to Namespace's queue, so the
+  variable stays at 4 on this plan. On a larger one, the replay below with more places: 5 places
+  48 jobs hosted, 6 places 36, 7 places 26, 8 places 17 (current rules, same 200 jobs). Raising the
+  variable is the owner's call (#4583).
 
 `scripts/ci/linux-pool-sim.py --from DIR` replays the saved runs through the routing rules (each job
 keeps its creation offset, scaled by the pool's median ratio when its pool changes; Namespace and Fly
