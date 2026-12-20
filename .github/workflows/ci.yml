@@ -157,7 +157,15 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
+      # The toolchain from the entry `linux` saves on main, not rustup's 9 s install (#4251); the
+      # checks job restores no dependencies (`skip: deps`): it builds nothing. A dispatched run's
+      # `ref` may be a branch, and ci-setup takes only a full commit id.
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
+          skip: deps
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: shfmt@3.14.1,typos@1.52.2
