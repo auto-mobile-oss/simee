@@ -80,7 +80,8 @@ jobs:
   # of its list (the `linux` job still tests the whole workspace).
   # A merge queue group is scoped like a pull request, by the group's base and head.
   # Pushes to main, the nightly run and manual runs run everything, except the macOS job: a push's
-  # runs in post-merge-mac.yml, out of this workflow's concurrency group (#4289).
+  # runs in post-merge-mac.yml, out of this workflow's concurrency group (#4289). A pull request
+  # starts the macOS job only for the `ci:mac` label or macOS-only code (`pr_mac`, #4220).
   runner-scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -97,6 +98,7 @@ jobs:
       kvm: ${{ steps.scope.outputs.kvm }}
       arm64: ${{ steps.scope.outputs.arm64 }}
       windows: ${{ steps.windows.outputs.windows }}
+      pr_mac: ${{ steps.mac-pr.outputs.pr_mac }}
       ondevice: ${{ steps.scope.outputs.ondevice }}
       linux: ${{ steps.scope.outputs.linux }}
       tests: ${{ steps.scope.outputs.tests }}
@@ -126,6 +128,14 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           WINDOWS_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') }}
         run: bash scripts/ci/windows-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
+      # Whether a pull request waits for the Mac (scripts/ci/mac-pr-scope.sh, #4220): only for the
+      # `ci:mac` label or a change to macOS-only code. Every push to main runs `lint-test` in
+      # post-merge-mac.yml; the merge queue and the nightly run keep running it here.
+      - id: mac-pr
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MAC_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') }}
+        run: bash scripts/ci/mac-pr-scope.sh "$RUNNER_TEMP/changed.txt" >> "$GITHUB_OUTPUT"
       # Wakes the Fly runners that stopped after 10 idle minutes, for the jobs that run there
       # (docs/development.md "Fly runners"). No secret: they stay as they are.
       - name: Start the Fly runners
@@ -140,7 +150,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
-          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }}
+          STEP_OUTPUTS: ${{ toJSON(steps.scope.outputs) }} ${{ toJSON(steps.windows.outputs) }} ${{ toJSON(steps.mac-pr.outputs) }}
         run: bash scripts/ci/ci-plan.sh
 
   # What `fmt` and `docs-scripts` were, one runner for both: the format and ci-scope checks, then the
@@ -1277,7 +1287,7 @@ jobs:
 
   lint-test:
     needs: [runner-scope, mac-route]
-    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',lint-test,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && needs.runner-scope.outputs.pr_mac != 'false' && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',lint-test,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     # Two halves on two Macs at once (each step took its turn on one before, about 4.5 minutes):
     # `crates` is the macOS crates' tests, the WHEP browser tests and the native lints; `apps` is

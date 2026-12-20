@@ -474,7 +474,7 @@ Now each scoped Linux job (`linux`, `linux-tls-off`, `linux-coverage`, `kvm-arm6
 `plan` did and prints `run=true|false` by the rules the job's `if` carried; every later step has
 `if: steps.scope.outputs.run == 'true'`. A job that has nothing to do ends after those two steps.
 `lint-test` stays behind a job, `runner-scope` (the old `plan`), because a skipped job must not take a
-Mac runner: a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
+Mac runner (since #4220 a pull request skips it unless it carries `ci:mac` or changes macOS-only code, `pr_mac`; the Mac runs after the merge in `post-merge-mac.yml`): a step-level skip would still wait for one. Nothing else needs it, and `lint-test`
 already waited for `mac-route` beside it. `lint-intel` and `emu-release` (nightly and manual runs
 only, which scope everything) no longer read the scopes. `scripts/ci/test-job-scope.sh` checks the
 decisions against the old conditions for a table of changed-file lists, the fail-safe (anything it
