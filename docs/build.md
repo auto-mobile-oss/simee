@@ -703,6 +703,77 @@ with other features than `--workspace`). Not done; main still runs every test af
 **Not measured.** Link time of the 136 test binaries, split from compile time (the cargo
 `--timings` report), and thread counts between 16 and 32.
 
+## Namespace places: which lint jobs overflow to hosted runners (#3309, 2026-12-20)
+
+`linux-pool-routing.sh` sends `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off` and `linux-lint`
+to Namespace while fewer than `SIMEE_NS_POOL_SLOTS` (4) of its jobs are queued or running, and to a
+hosted runner otherwise. A hosted runner takes about twice as long. Measured on the last 50
+`ci.yml` pull-request runs (2026-12-20 06:01 to 12:20 UTC, all the owner's; `gh api` for the runs and
+each run's jobs; the routing step's own log lines say "Namespace 4 busy of 4" on the runs that
+overflowed):
+
+| job | Namespace, median (range) | hosted, median (range) | lost hosted |
+|---|---|---|---|
+| `kvm-arm64-smoke` | 129 s (117 to 147) | 308 s (186 to 340) | 179 s |
+| `mac-cross-lint` | 110 s (81 to 133) | 207 s (147 to 218) | 97 s |
+| `linux-tls-off` | 112 s (105 to 128) | 194 s (154 to 217) | 82 s |
+| `linux-lint` | 106 s (69 to 130) | 175 s (132 to 201) | 69 s |
+
+(Successful runs over a minute; 26 to 31 on Namespace and 9 to 13 hosted per job.) 53 of the 200 lint jobs, in 17 of the 50 runs, ran hosted. `linux` on Fly took a median of 251 s in
+the same runs (86 s to 89 s on the two warmest), so a hosted `kvm-arm64-smoke` (308 s) is what ends
+the slowest pull requests.
+
+What the numbers show, for each way of cutting the overflow that was considered:
+
+- **Which job goes hosted first (done).** The order was `mac-cross-lint`, `linux-lint`,
+  `kvm-arm64-smoke`, `linux-tls-off`; it is now the table's order, most lost hosted first. Replayed
+  (below) it moves the count of hosted jobs by nothing, since most overflows find all four places
+  busy, and the seconds the lint jobs take by 0.7%. It is kept because it costs nothing and puts the
+  one job that outlasts `linux` on Namespace first.
+- **Counting a place busy longer than it is (done).** A job's place is counted busy from creation
+  until it completes. Of the 16,115 place-seconds in the 147 Namespace jobs of those runs, 1,407
+  (9%) are the wait for the machine to start and 2,553 (16%) belong to runs that were then cancelled
+  by a newer push. A run routes about 7 s after it starts, creates its lint jobs 14 s later and they
+  start 9 s after that, so a place whose job ends within 25 s is free by then. The
+  script now counts a running Namespace job as free when its usual time (the table's medians) ends
+  within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
+  far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
+  stay busy.
+- **Lint jobs on a Fly runner (not done, not measured).** The four Fly runners ran `linux` (251 s) and
+  `linux-coverage` (19 s) per pull request, so they are free most of the time, and a lint job there
+  would share `target` with `linux`. Nothing here says how long `linux-lint` or `linux-tls-off` take
+  there, whether the clippy metadata and the test build evict each other under `CARGO_INCREMENTAL=1`
+  (the job-started hook's 80% rule would then remove a `target` more often), or what a lint job in
+  front of `linux` costs when it queues. That needs a measured run on a Fly runner (issue below).
+- **Folding a small job into another (not done).** `linux-lint` and `linux-tls-off` share a toolchain
+  and a cache, but a job's own setup (checkout, scope, `ci-setup`, apt) is 15 to 25 s of 104 to 112 s,
+  so folding the two saves at most that much place time and makes one job of about 190 s, longer than
+  either, while the longest job today is `linux` at 251 s and `kvm-arm64-smoke` at 128 s. Not worth
+  it on these numbers; every check stays a separate job.
+- **More places.** Namespace ran 7 jobs at once once (06:07 UTC, a cancelled run's jobs beside its
+  replacement's) and a job created beside them waited 138 s to start. So the plan allows more than the 4 the variable
+  names, and the variable is the real limit. The replay below with more places: 5 places 48 jobs
+  hosted, 6 places 36, 7 places 26, 8 places 17 (current rules, same 200 jobs). Raising the variable
+  is the owner's call (repository variables are not changed here).
+
+`scripts/ci/linux-pool-sim.py --from DIR` replays the saved runs through the routing rules (each job
+keeps its creation offset, scaled by the pool's median ratio when its pool changes; Namespace and Fly
+hold at most their slot counts at once and queue the rest). Its `current` row reproduces the actual
+count within 4% (55 jobs hosted, 53 actually):
+
+| rules | lint jobs hosted, of 200 | lint job seconds, created to completed |
+|---|---|---|
+| before | 55 | 27,136 |
+| most lost first | 55 | 26,954 |
+| most lost first, places ending within 25 s free (now) | 41 | 26,044 |
+
+That is 14 fewer hosted jobs (25%), all in 7 of the 50 runs (each saw one to four Namespace jobs within
+25 s of their usual end), and 1,092 s fewer in the lint jobs over 6 hours; the median and
+longest pull request are unchanged because `linux` ends them. With 5 places the same rules give 40;
+with 8, 13. The routing script is the base branch's copy, so a pull request's own run still uses the
+old rules until it merges: the effect shows on the `linux pools:` line of `mac-route` (and its
+job summary) on the runs after the merge.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a
