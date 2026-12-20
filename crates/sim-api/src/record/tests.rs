@@ -2237,7 +2237,7 @@ mod events_hook {
         if crash {
             let dir = a.rec.store.device_dir("pixel").expect("pixel's directory");
             std::fs::write(dir.join("owner.json"), serde_json::to_vec(&info).unwrap()).unwrap();
-            drop(std::os::unix::net::UnixListener::bind(&info.socket).expect("a socket left behind"));
+            crate::stale_socket::leave(&info.socket);
             let refused = std::os::unix::net::UnixStream::connect(&info.socket).expect_err("nobody listens");
             assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
         }
