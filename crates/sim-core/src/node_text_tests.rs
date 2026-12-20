@@ -169,3 +169,21 @@ fn every_secure_node_the_read_masks_is_secure_to_the_field_check() {
         assert!(!Field::from_node(&n).expect("field").secure, "{class}");
     }
 }
+
+#[test]
+fn the_stock_ios_readers_secure_fields_are_secure_to_the_field_check() {
+    // #4622: `xcui_debug` and the legacy AX reader give no traits or class, so they carry the type and flag.
+    let xcui = "Element subtree:\n →Application, 0x1, pid: 7\n    Window, 0x2, {{0.0, 0.0}, {100.0, 200.0}}\n      SecureTextField, 0x3, {{1.0, 2.0}, {50.0, 20.0}}, value: 'zebra-Quartz-42'\n";
+    let tree = crate::a11y::xcui_debug::parse(xcui).expect("parses");
+    let ax = crate::a11y::ax::AxElement {
+        role: "AXSecureTextField".into(),
+        value: Some("zebra-Quartz-42".into()),
+        frame: Some(crate::a11y::ax::AxFrame { x: 1.0, y: 2.0, width: 50.0, height: 20.0 }),
+        ..Default::default()
+    };
+    for root in [tree, crate::a11y::ax::convert(&ax, 1.0)] {
+        let json = serde_json::to_value(&root).expect("json");
+        let field = [&json, &json["children"][0]["children"][0]].into_iter().find(|n| n["role"] == "text_field").expect("the field");
+        assert!(Field::from_node(field).expect("field").secure, "{field}");
+    }
+}

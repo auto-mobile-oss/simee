@@ -892,6 +892,15 @@ hasn't been recorded on a device yet (the masking doesn't depend on it). A selec
 password node's `text` or `value`, whatever its class: a password view that isn't a text input (a
 custom view that sets `isPassword`) isn't matched by its bullets either (#4508, decided: no).
 
+**Secure fields on iOS (#4622).** Every iOS reader says a secure field's value the same way, through
+`ios_ax::mask_secure`: one `•` per grapheme, null when the field is empty or shows its placeholder.
+That is the helper's read, the `xcui_debug` reader (a `SecureTextField` line: its value, bare or
+quoted, is masked and never becomes the label) and the stock AX reader (`AXSecureTextField` as the
+role or the subrole). The last two also carry `native.flags: ["password"]` and
+`native.automation_type: 50`, so a selector and `set_text`'s field check see the field as secure.
+Whether XCUITest prints the real text in a `value:` hasn't been checked on a simulator; the masking
+doesn't depend on it.
+
 ### iOS native fields
 
 `native.traits` is the element's `UIAccessibilityTraits`, public and private bits, as one number;
