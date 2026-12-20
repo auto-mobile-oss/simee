@@ -510,10 +510,14 @@ pub fn exists(name: &str) -> bool {
 
 /// The annotations the MCP spec defines, from what `sim-api`'s catalog says the method does. An
 /// unclassified method gets only `readOnlyHint: false`, so a client applies the specification's
-/// defaults (it may destroy, and isn't idempotent).
-fn annotations(tool: &str) -> Value {
-    let title = if tool == VIEW_TOOL { "Device view" } else { tool };
-    let mut a = json!({"title": title, "openWorldHint": catalog::open_world(tool)});
+/// defaults (it may destroy, and isn't idempotent). `titled`: the revision has no `title` on the tool
+/// itself (2025-03-26), so its annotations carry it; later ones read the tool's own and the list
+/// doesn't say it twice.
+fn annotations(tool: &str, titled: bool) -> Value {
+    let mut a = json!({"openWorldHint": catalog::open_world(tool)});
+    if titled {
+        a["title"] = if tool == VIEW_TOOL { "Device view" } else { tool }.into();
+    }
     match effect(tool) {
         Some(e) if e.read_only() => a["readOnlyHint"] = true.into(),
         Some(e) => {
@@ -795,7 +799,7 @@ fn definition(method: &str, params: &str, doc: &str, ctx: &Ctx) -> Value {
         "title": method,
         "description": describe(method, &params, &doc, &schema),
         "inputSchema": schema,
-        "annotations": annotations(method),
+        "annotations": annotations(method, !ctx.output_schemas()),
     });
     if ctx.output_schemas() {
         tool["outputSchema"] = output_schema(method, ctx.era);
@@ -845,7 +849,7 @@ fn build(toolsets: &Toolsets, ctx: &Ctx) -> Vec<Value> {
             "title": "Device view",
             "description": describe(VIEW_TOOL, "", doc, &schema),
             "inputSchema": schema,
-            "annotations": annotations(VIEW_TOOL),
+            "annotations": annotations(VIEW_TOOL, !ctx.output_schemas()),
             "_meta": {"ui": {"resourceUri": app::URI}},
         });
         if ctx.output_schemas() {

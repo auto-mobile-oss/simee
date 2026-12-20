@@ -182,9 +182,24 @@ fn annotations_follow_what_a_method_does() {
     assert_eq!(ann("screenshot")["readOnlyHint"], true);
     assert_eq!(ann(VIEW_TOOL)["readOnlyHint"], true);
     // A method nobody classified gets the specification's defaults, not a claim of safety.
-    let unknown = annotations("a_new_method");
+    let unknown = annotations("a_new_method", false);
     assert_eq!(unknown["readOnlyHint"], false);
     assert_eq!((unknown.get("destructiveHint"), unknown.get("idempotentHint")), (None, None));
+}
+
+/// The title is said once: on the tool for revisions that have it there, in the annotations for
+/// 2025-03-26, which has none on the tool. It is in every tool of the core list, so twice is bytes.
+#[test]
+fn a_tools_title_is_said_once_by_the_revision() {
+    let modern = all();
+    for t in &modern {
+        assert!(t["title"].is_string(), "{}", t["name"]);
+        assert!(t["annotations"].get("title").is_none(), "{}: {}", t["name"], t["annotations"]);
+    }
+    assert_eq!(tool(&modern, "tap")["title"], "tap");
+    let old = list(&Toolsets::all(), &ctx(Era::Legacy, "2025-03-26"));
+    assert_eq!(tool(&old, "tap")["annotations"]["title"], "tap");
+    assert_eq!(tool(&old, VIEW_TOOL)["annotations"]["title"], "Device view");
 }
 
 #[test]
