@@ -35,6 +35,28 @@ check "mek's verdict isn't the job's check" 3 "" "[$(run "mek" $mek completed '"
 check "the verdict passes on mek's check named mek" 0 "mek: success" "[$(run "mek" $mek completed '"success"' 2026-12-18T21:00:00Z)]" mek
 check "a failed verdict fails" 1 "::error::mek: failure" "[$(run "mek" $mek completed '"failure"' 2026-12-18T21:00:00Z)]" mek
 check "a job's check isn't the verdict" 3 "" "[$(run "mek / lint" $mek completed '"success"' 2026-12-18T21:00:00Z)]" mek
+# The live read, with a `gh` that answers from a file: MEK_WAIT=0 reads once and gives up at once (it polls every
+# 5 seconds, so a wait that ignored the 0 would take at least that), and a passed check on the first read is taken.
+mkdir "$work/bin"
+cat >"$work/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+cat "$GH_STUB_ANSWER"
+STUB
+chmod +x "$work/bin/gh"
+live() { # description, expected exit, expected text, check runs (JSON array)
+  printf '{"check_runs":%s}' "$4" >"$work/live.json"
+  local t0=$SECONDS
+  out=$(PATH="$work/bin:$PATH" GH_STUB_ANSWER="$work/live.json" MEK_WAIT=0 MEK_APP_ID=6201009 GITHUB_REPOSITORY=o/r HEAD_SHA=abc bash "$here/mek-check.sh" lockRules 2>&1)
+  rc=$?
+  if [ "$rc" = "$2" ] && [[ $out == *"$3"* ]] && ((SECONDS - t0 < 4)); then echo "ok   $1"; else
+    echo "FAIL $1 (exit $rc, $((SECONDS - t0)) s): $out"
+    fails=$((fails + 1))
+  fi
+}
+live "MEK_WAIT=0: no check is no answer, at once" 3 "posted no finished check" "[$(run "mek" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+live "MEK_WAIT=0: a check still running is no answer, at once" 3 "posted no finished check" "[$(run "$args" $mek in_progress null 2026-12-18T21:00:00Z)]"
+live "MEK_WAIT=0: a passed check on the first read passes" 0 "success" "[$(run "$args" $mek completed '"success"' 2026-12-18T21:00:00Z)]"
+live "MEK_WAIT=0: a failed check on the first read fails" 1 "::error::mek / lockRules: failure" "[$(run "$args" $mek completed '"failure"' 2026-12-18T21:00:00Z)]"
 [ "$fails" = 0 ] || {
   echo "$fails failed"
   exit 1
