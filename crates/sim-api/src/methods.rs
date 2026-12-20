@@ -9886,9 +9886,11 @@ pub(crate) mod tests {
         let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
-        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
-        android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
-        android.create("car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
+        // Park records are the process's, keyed by AVD name, and the probes park devices: names no
+        // other test uses, so a test that names its fake `fold` never finds this one parked (#4541).
+        android.create("sweep-fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
+        android.create("sweep-watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
+        android.create("sweep-car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
         // The app methods run adb: the fake one, so the probe never reaches a host's.
         sim_android::testing::fake_adb(&android);
         // The tooling methods read the SDK's repository manifests: fresh ones in the download cache
@@ -9913,7 +9915,7 @@ pub(crate) mod tests {
         // dispatcher and the fake adb, so the sweep's time is process spawns, not shared state.
         // Methods are grouped by the device they need, each device advertised before its group runs.
         let (mut probed, mut unprobed) = (Vec::new(), Vec::new());
-        for device in ["fold", "watch", "car"] {
+        for device in ["sweep-fold", "sweep-watch", "sweep-car"] {
             let (alone, group): (Vec<&str>, Vec<&str>) = METHODS
                 .iter()
                 .map(|(method, ..)| *method)
@@ -9921,9 +9923,9 @@ pub(crate) mod tests {
                 .filter(|method| {
                     device
                         == match *method {
-                            "rotary" | "wear" => "watch",
-                            "vehicle" => "car",
-                            _ => "fold",
+                            "rotary" | "wear" => "sweep-watch",
+                            "vehicle" => "sweep-car",
+                            _ => "sweep-fold",
                         }
                 })
                 .partition(|method| PROBED_ALONE.contains(method));

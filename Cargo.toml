@@ -123,6 +123,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 getrandom = { version = "0.4", default-features = false }
 libm = { version = "0.2", default-features = false }
 libc = { version = "0.2", default-features = false }
+# A socket bound and never listening (sim-android's tests): std binds only listeners. Safe wrappers over libc and winsock.
+socket2 = { version = "0.6", default-features = false }
 # Safe syscall wrappers (plain fsync: std's sync_data is F_FULLFSYNC on macOS; the adb bridge's
 # non-blocking send).
 rustix = { version = "1", default-features = false, features = ["event", "fs", "mount", "net", "param", "process", "shm", "std", "thread", "time"] }
