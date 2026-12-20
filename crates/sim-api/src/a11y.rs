@@ -273,6 +273,27 @@ mod tests {
     }
 
     #[test]
+    fn element_answers_the_original_of_a_row_ios_lists_twice() {
+        // #4453: the later sibling is on top, and marked as the earlier one's copy.
+        let row = |key: &str, copy_of: Option<&str>| {
+            let mut n = A11yNode::new(sim_a11y::Role::Button);
+            n.label = Some("Display".into());
+            n.bounds = Some(sim_a11y::Bounds { x: 0, y: 100, width: 300, height: 60 });
+            n.native.insert("key".into(), json!(key));
+            if let Some(o) = copy_of {
+                n.native.insert(sim_a11y::ios_dupes::DUPLICATE_OF.into(), json!(o));
+            }
+            n
+        };
+        let mut root = A11yNode::new(sim_a11y::Role::Application);
+        root.bounds = Some(sim_a11y::Bounds { x: 0, y: 0, width: 400, height: 800 });
+        root.children = vec![row("original", None), row("copy", Some("original"))];
+        let mut d = Fake { tree: root, reads: 0, asked: vec![] };
+        let r = run(&mut d, "a11y_element", &json!({"x": 100, "y": 130})).expect("element");
+        assert_eq!(r["element"]["native"]["key"], "original");
+    }
+
+    #[test]
     fn element_center_taps_what_it_names() {
         // Tapping the returned center lands on the same element.
         let mut d = android();
