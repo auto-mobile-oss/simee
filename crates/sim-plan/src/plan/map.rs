@@ -16,7 +16,10 @@ pub enum Resolve {
     /// Tap (or hold) the center of the element a selector (`text`, `textAny`, `id`, ...) finds in
     /// the `a11y_tree`: fills `x` and `y`. With `stable` (AutoMobile's `preTapStability`, Android
     /// only; elsewhere the runner taps as without it), the element is read again until two reads in a row agree on its bounds.
-    Element { selector: Map<String, Value>, stable: bool },
+    /// With `retry` (AutoMobile's `retryIfNoChange`, which `ensureTap` turns on with `stable`), the
+    /// runner asks the tap to tap once more when it changed nothing (`retry_if_no_change`); where
+    /// the device isn't Android the key is left off the call.
+    Element { selector: Map<String, Value>, stable: bool, retry: bool },
     /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
@@ -505,6 +508,16 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     // the step's `ignored`, and the tap goes as it would without it.
     let reads_stable = !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
     let stable = if reads_stable { p.flag(&["preTapStability"])?.unwrap_or(false) } else { false };
+    // AutoMobile's `ensureTap: true` replaces both keys, whatever the step set them to
+    // (`TapExecution.ts:223-225`); `false` is as absent. It reads the key where it reads
+    // `preTapStability`. A double tap takes the wait on its first tap only: `tap`'s retry sends one
+    // tap again, not the pair, and nothing may come between the two taps.
+    let ensure = if reads_stable { p.flag(&["ensureTap"])?.unwrap_or(false) } else { false };
+    if ensure {
+        p.flag(&["retryIfNoChange"])?;
+    }
+    let stable = stable || ensure;
+    let retry = ensure && action != "doubleTap";
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {
@@ -512,7 +525,7 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
             args.insert("x".into(), x);
             args.insert("y".into(), y);
         }
-        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable }),
+        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable, retry }),
         (None, None) => return Err(p.bad("needs a selector (`text`, `id`, ...) or `x` and `y`")),
         _ => return Err(p.bad("takes a selector, or both `x` and `y`")),
     }
@@ -537,7 +550,9 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     Ok((0..taps)
         .map(|i| {
             let resolve = match &resolve {
-                Some(Resolve::Element { selector, .. }) if i > 0 => Some(Resolve::Element { selector: selector.clone(), stable: false }),
+                Some(Resolve::Element { selector, .. }) if i > 0 => {
+                    Some(Resolve::Element { selector: selector.clone(), stable: false, retry: false })
+                }
                 other => other.clone(),
             };
             Call { method: "tap", args: args.clone(), resolve }
@@ -596,7 +611,7 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     };
     let mut calls = Vec::new();
     if !selector.is_empty() {
-        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector, stable: false }) });
+        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector, stable: false, retry: false }) });
     }
     let mut clear = false;
     for (i, c) in commands.iter().enumerate() {

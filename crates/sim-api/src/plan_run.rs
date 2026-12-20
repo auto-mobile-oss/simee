@@ -852,10 +852,17 @@ impl StepPort for Port<'_> {
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector, stable } => {
+            Resolve::Element { selector, stable, retry } => {
                 let query = self.query(selector)?;
-                // AutoMobile runs `preTapStability` on Android only: elsewhere the tap goes as it would without it.
-                let stable = *stable && self.dispatch.platform() == Some(PlanPlatform::Android);
+                // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
+                // only: elsewhere the tap goes as it would without them, and iOS refuses the retry parameter.
+                let android = self.dispatch.platform() == Some(PlanPlatform::Android);
+                let stable = *stable && android;
+                if *retry && android {
+                    // `tap` reads the screen before the tap and judges it 300 ms after: only an unchanged
+                    // screen (nodes and bounds as they were) is tapped again, at the same point.
+                    args.insert("retry_if_no_change".into(), json!(true));
+                }
                 let frame = self.observe_within(None, "looking for the element")?;
                 if stable {
                     return self.stable_point(selector, &query, &frame_of(&frame)?, args);

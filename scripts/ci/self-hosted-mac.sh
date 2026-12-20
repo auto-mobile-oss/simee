@@ -22,7 +22,7 @@
 #                       directory, without signaling it (the runner stops what its job started),
 #                       removes the job's home, and checks the cap again.
 #
-# Env: GITHUB_EVENT_NAME, GITHUB_REPOSITORY, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_JOB,
+# Env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REPOSITORY, GITHUB_ACTOR, GITHUB_TRIGGERING_ACTOR, GITHUB_JOB,
 #      GITHUB_ENV, RUNNER_WORKSPACE, RUNNER_TEMP, RUNNER_ARCH (Actions); HEAD_REPO, PR_AUTHOR
 #      (setup); SIMEE_CI_TARGET_MAX_GB (default 60), from the runner's .env; RUSTUP_HOME (default
 #      ~/.rustup).
@@ -109,8 +109,11 @@ enforce_cap() { # when (for the notice)
 setup() {
   # Only the owner's same-repository pull requests, pushed and started by the owner (the
   # workflow's expression).
-  # The nightly run (`schedule`) on this repository is the other eligible event.
+  # The nightly run (`schedule`) on this repository and a push to its main (post-merge-mac.yml,
+  # #4220: code that is already merged) are the other eligible events.
   if [[ ${GITHUB_EVENT_NAME:-} == schedule && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee ]]; then
+    :
+  elif [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_REPOSITORY:-} == auto-mobile-oss/simee && ${GITHUB_REF:-} == refs/heads/main ]]; then
     :
   elif [[ ${GITHUB_EVENT_NAME:-} != pull_request || ${GITHUB_REPOSITORY:-} != auto-mobile-oss/simee ||
     ${HEAD_REPO:-} != "${GITHUB_REPOSITORY:-}" || ${PR_AUTHOR:-} != kaeawc ||

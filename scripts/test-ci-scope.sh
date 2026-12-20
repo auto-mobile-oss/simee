@@ -164,8 +164,8 @@ ci_text = open(os.path.join(cs.ROOT, cs.CI_YML), encoding="utf-8").read()
 run_if = next(l for l in mac_job.splitlines() if l.strip().startswith("if:"))
 scopes_of = lambda t: sorted(set(re.findall(r"needs\.runner-scope\.outputs\.(\w+)", t)))
 # A push to main never starts it here: post-merge-mac.yml runs it (#4289), scoped by push-mac-scope.sh.
-expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice, never on a push: %s" % run_if,
-       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "streaming_mac"] and "github.event_name != 'push'" in run_if)
+expect("lint-test starts on mac, desktop_mac, streaming_mac or ondevice (and pr_mac, #4220), never on a push: %s" % run_if,
+       scopes_of(run_if) == ["desktop_mac", "mac", "ondevice", "pr_mac", "streaming_mac"] and "github.event_name != 'push'" in run_if)
 # ci-ok wants lint-test for the same scopes through the plan (scripts/ci/ci-plan.sh, tested by scripts/ci/test-ci-plan.sh).
 # The wasm check (#3918) runs for a change that reaches simee-core or simee-body, and gates ci-ok.
 wasm_job = cs.ci_blocks(ci_text)["wasm"]
