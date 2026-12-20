@@ -792,6 +792,8 @@ fn plan_run_look_for_swipes_until_the_row_shows_and_the_next_step_taps_it_on_bot
         assert_eq!(swipes.len(), 2, "ios={ios}: {swipes:?}");
         assert!(swipes.iter().all(|(m, a)| m == "swipe" && a["duration_ms"] == 600 && a["x1"] == a["x2"]), "{swipes:?}");
         assert_eq!((swipes[0].1["y1"].as_i64(), swipes[0].1["y2"].as_i64()), (Some(1250), Some(350)), "from the list's center, 900 px up");
+        // No swipe is followed by a wait for a settled tree (AutoMobile settles after taps): the search waits on its own clock.
+        assert!(swipes.iter().all(|(_, a)| a.get("wait_settled").is_none()), "ios={ios}: {swipes:?}");
         // One call on the record, with the swipes it took; the step after it taps the row where it is now.
         let calls = rec["steps"][0]["calls"].as_array().expect("calls");
         assert_eq!((calls.len(), calls[0]["method"].as_str(), calls[0]["args"]["swipes"].as_u64()), (1, Some("swipe"), Some(2)));
@@ -948,4 +950,172 @@ fn plan_run_look_for_keeps_a_secret_parameter_out_of_the_record() {
     assert_eq!(rec["status"], "passed", "{rec}");
     assert!(!rec.to_string().contains("Row 12"), "the secret is in the record: {rec}");
     assert_eq!(rec["steps"][0]["calls"][0]["args"]["lookFor"], json!({"text": "[redacted]"}));
+}
+
+// ---- What an Android step that acts asks around its gesture (#4465, #4471) -------------------------
+
+const ACTING: &str = "name: acting\nsteps:\n  - tool: tapOn\n    text: Settings\n  - tool: swipeOnScreen\n    direction: up\n  - tool: pressButton\n    button: home\n";
+
+fn calls_of(f: &Fake, method: &str) -> Vec<Value> {
+    f.calls.iter().filter(|(m, _)| m == method).map(|(_, a)| a.clone()).collect()
+}
+
+fn run_with(tag: &str, extra: Value) -> Fake {
+    let d = dir(tag);
+    let mut f = Fake::default();
+    let mut p = json!({"plan": ACTING, "run": tag});
+    p.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, parse_request(&p).expect("request")).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    f
+}
+
+#[test]
+fn an_android_tap_waits_for_the_embedded_gate_and_a_swipe_waits_for_nothing() {
+    let f = run_with("settle_default", json!({}));
+    let wait = &calls_of(&f, "tap")[0]["wait_settled"];
+    // AutoMobile's embedded gate after a tap: 1 s, half a second more while only text ticks.
+    assert_eq!((wait["timeout_ms"].as_u64(), wait["tick_extension_ms"].as_u64()), (Some(1000), Some(500)), "{wait}");
+    assert!(calls_of(&f, "swipe")[0].get("wait_settled").is_none(), "AutoMobile doesn't settle after a swipe");
+    assert!(calls_of(&f, "button")[0].get("wait_settled").is_none());
+    let tap = &calls_of(&f, "tap")[0];
+    assert!(tap.get("retry_if_no_change").is_none() && tap.get("system_alerts").is_none());
+}
+
+#[test]
+fn the_calls_settings_reach_the_steps_they_belong_to() {
+    let f =
+        run_with("settle_ask", json!({"wait_settled": {"timeout_ms": 2500}, "retry_if_no_change": true, "system_alerts": "allow_once"}));
+    let tap = &calls_of(&f, "tap")[0];
+    assert_eq!(
+        (tap["wait_settled"]["timeout_ms"].clone(), tap["retry_if_no_change"].clone(), tap["system_alerts"].clone()),
+        (json!(2500), json!(true), json!("allow_once"))
+    );
+    let swipe = &calls_of(&f, "swipe")[0];
+    assert!(swipe.get("retry_if_no_change").is_none() && swipe.get("wait_settled").is_none(), "{swipe}");
+    assert_eq!(swipe["system_alerts"], "allow_once", "the alert policy goes around every acting step");
+    assert!(calls_of(&f, "button")[0].get("system_alerts").is_none());
+}
+
+#[test]
+fn wait_settled_false_or_timeout_zero_opts_out_of_the_wait() {
+    for (tag, off) in [("settle_off_false", json!(false)), ("settle_off_zero", json!({"timeout_ms": 0}))] {
+        let f = run_with(tag, json!({"wait_settled": off}));
+        assert!(calls_of(&f, "tap")[0].get("wait_settled").is_none(), "{off}");
+    }
+}
+
+#[test]
+fn a_plans_wait_raises_to_three_seconds_and_no_more() {
+    assert!(parse_request(&json!({"plan": ACTING, "wait_settled": {"timeout_ms": 3000}})).is_ok());
+    let e = parse_request(&json!({"plan": ACTING, "wait_settled": {"timeout_ms": 3001}})).err().expect("over the cap");
+    assert!(e.contains("at most 3000"), "{e}");
+}
+
+#[test]
+fn bad_around_settings_are_refused_before_the_run_starts() {
+    for bad in [
+        json!({"wait_settled": "soon"}),
+        json!({"wait_settled": {"poll_ms": 0}}),
+        json!({"system_alerts": "always"}),
+        json!({"retry_if_no_change": 1}),
+    ] {
+        let mut p = json!({"plan": ACTING, "run": "bad_around"});
+        p.as_object_mut().expect("object").extend(bad.as_object().expect("object").clone());
+        assert!(parse_request(&p).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn an_ios_step_is_not_asked_to_wait() {
+    struct Ios(Fake);
+    impl Dispatch for Ios {
+        fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+            self.0.call(method, args)
+        }
+        fn platform(&mut self) -> Option<PlanPlatform> {
+            Some(PlanPlatform::Ios)
+        }
+    }
+    let d = dir("plan-settle-ios");
+    let mut f = Ios(Fake::default());
+    let req = parse_request(&json!({"plan": ACTING, "run": "settle_ios", "system_alerts": "allow"})).expect("request");
+    execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    let tap = &calls_of(&f.0, "tap")[0];
+    assert!(tap.get("wait_settled").is_none() && tap.get("system_alerts").is_none(), "{tap}");
+}
+
+// ---- A double tap is one gesture ---------------------------------------------------------------------
+
+const DOUBLE: &str =
+    "name: double\nsteps:\n  - tool: tapOn\n    text: Settings\n    action: doubleTap\n  - tool: tapOn\n    text: Settings\n";
+
+/// Android's double-tap window is 300 ms: the wait after the first tap alone would put the second
+/// past it. Nothing is read, waited for or retried between the two; the wait comes after the second.
+#[test]
+fn a_double_taps_two_taps_go_out_with_no_wait_between_them() {
+    let d = dir("plan-double");
+    let mut f = Fake::default();
+    let req = parse_request(&json!({"plan": DOUBLE, "run": "double_run", "retry_if_no_change": true, "system_alerts": "allow"}))
+        .expect("request");
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 3, "two for the double tap, one for the next step");
+    let first = taps[0].as_object().expect("args");
+    assert!(
+        ["wait_settled", "retry_if_no_change", "system_alerts"].iter().all(|k| !first.contains_key(*k)),
+        "the first tap carries nothing to wait, read or retry: {first:?}"
+    );
+    let second = taps[1].as_object().expect("args");
+    assert!(second.contains_key("wait_settled"), "the wait comes once, after the second tap: {second:?}");
+    assert!(!second.contains_key("retry_if_no_change") && !second.contains_key("system_alerts"), "{second:?}");
+    // Same place both times, and the next step's tap is an ordinary one with everything asked.
+    assert_eq!((first["x"].clone(), first["y"].clone()), (second["x"].clone(), second["y"].clone()));
+    let third = taps[2].as_object().expect("args");
+    assert!(
+        third.contains_key("wait_settled") && third.contains_key("retry_if_no_change") && third.contains_key("system_alerts"),
+        "{third:?}"
+    );
+}
+
+#[test]
+fn a_double_tap_at_a_point_is_the_same() {
+    let d = dir("plan-double-xy");
+    let mut f = Fake::default();
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    x: 10\n    y: 20\n    action: doubleTap\n";
+    let rec = execute(
+        &mut f,
+        d.path(),
+        None,
+        "A1",
+        &json!({"device": "A1"}),
+        None,
+        parse_request(&json!({"plan": yaml, "run": "double_xy"})).expect("request"),
+    )
+    .expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 2);
+    assert!(taps[0].get("wait_settled").is_none() && taps[1].get("wait_settled").is_some(), "{taps:?}");
+}
+
+/// The other multi-call steps: a `sendKeys` taps its field once and then types, which is no tap sequence.
+#[test]
+fn a_tap_that_a_step_follows_with_a_non_tap_call_still_waits() {
+    let d = dir("plan-sendkeys");
+    let mut f = Fake { ..Fake::default() };
+    let yaml = "name: k\nsteps:\n  - tool: sendKeys\n    text: Settings\n    commands:\n      - action: type\n        text: hi\n";
+    let _ = execute(
+        &mut f,
+        d.path(),
+        None,
+        "A1",
+        &json!({"device": "A1"}),
+        None,
+        parse_request(&json!({"plan": yaml, "run": "keys_run"})).expect("request"),
+    );
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 1, "{:?}", f.calls);
+    assert!(taps[0].get("wait_settled").is_some(), "{taps:?}");
 }

@@ -38,10 +38,10 @@ impl Effect {
     pub fn sentence(self) -> &'static str {
         match self {
             Effect::Read => "Read-only.",
-            Effect::Set => "Sets a value; repeating it is harmless.",
+            Effect::Set => "Sets a value; safe to repeat.",
             Effect::Act => "Acts on the device.",
             Effect::Danger => "Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.",
-            Effect::Destroy => "Destructive: deletes, stops or overwrites something; deleted data is not recovered.",
+            Effect::Destroy => "Destructive: deletes or overwrites data; not recovered.",
         }
     }
 }
@@ -69,6 +69,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "ime_action" => Act,
         // The system alert (#3433): reads, or with `press` presses one of its buttons (`call_effect`: a read without).
         "system_alert" => Set,
+        // The policy applied around actions (#4471): setting it twice is the same.
+        "system_alert_policy" => Set,
         // An app's lifecycle (#2442): its state and a wait read; Home with an optional kill, and a crash,
         // change what's running and may lose the app's unsaved state, as `kill` does.
         "app_state" | "wait_for_app_state" => Read,
@@ -686,8 +688,21 @@ pub fn group(method: &str) -> Option<Group> {
         | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
         | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
-        "plan_run" | "plan_suite" | "plan_list" | "plan_status" | "plan_cancel" | "pools" | "demo_list" | "demo_render" | "pool_run"
-        | "pool_set" | "pool_delete" | "session_open" | "session_close" | "sessions" => Host,
+        "plan_run"
+        | "plan_suite"
+        | "plan_list"
+        | "plan_status"
+        | "plan_cancel"
+        | "pools"
+        | "demo_list"
+        | "demo_render"
+        | "pool_run"
+        | "pool_set"
+        | "pool_delete"
+        | "session_open"
+        | "session_close"
+        | "sessions"
+        | "system_alert_policy" => Host,
         "sdk_request" | "sdk_capabilities" => Debug,
         "tap" | "swipe" | "scroll" | "touch" | "button" | "type" | "key" | "select" | "rotate" | "fold" | "xr" | "touchpad" | "stylus"
         | "rotary" | "watch_gesture" | "remote_swipe" | "pointer" | "vision" | "biometric" | "sensor" | "shake" | "motion_trace"

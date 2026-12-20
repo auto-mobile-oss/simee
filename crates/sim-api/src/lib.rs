@@ -19,6 +19,7 @@
 
 mod a11y;
 mod a11y_audit;
+mod act_around;
 mod add_files;
 mod android;
 mod android_app_ops;
@@ -207,6 +208,7 @@ mod stream_host;
 #[cfg(test)]
 mod stream_tests;
 mod system_alert;
+mod system_alert_policy;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.
 #[cfg(feature = "tear")]

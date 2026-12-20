@@ -13,7 +13,7 @@ impl Dispatch for Fake {
         self.calls.push((method.to_owned(), args.clone()));
         match (method, args["button"].as_str()) {
             ("button", Some("back")) => Err("back refused".into()),
-            ("button", _) => Ok(json!({})),
+            ("button", _) | ("tap", _) => Ok(json!({})),
             (other, _) => Err(format!("fake: no method {other}")),
         }
     }
@@ -186,4 +186,61 @@ fn bad_parameters_are_refused_before_anything_runs() {
     assert!(parse_request(&json!({"dir": dir, "fail_fast": "yes"})).is_err());
     assert!(parse_request(&json!({"dir": dir, "report": "relative.jsonl"})).is_err());
     drop(state);
+}
+
+fn tap_plan(name: &str) -> String {
+    format!("name: {name}\nsteps:\n  - tool: tapOn\n    text: Settings\n  - tool: pressButton\n    button: home\n")
+}
+
+/// The same default and opt-out as `plan_run`'s (#4465): a tap step waits for AutoMobile's embedded
+/// gate, `wait_settled: false` skips it, and the call's other settings reach every plan.
+#[test]
+fn a_suite_gives_every_plan_the_same_wait_default_and_opt_out_as_plan_run() {
+    const FRAME: &str = r#"{"wire": 1, "frame": "observe", "platform": "android", "epoch": "e", "seq": 1, "device_uptime_ms": 1, "source": "uiautomation", "read_ms": 1,
+        "displays": [{"id": 0, "width": 1000, "height": 2000, "scale": 1.0, "rotation": 0}], "windows": [
+        {"id": 1, "kind": "app", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h",
+         "root": {"key": "r", "role": "group", "bounds": {"x": 0, "y": 0, "width": 1000, "height": 2000}, "children": [
+            {"key": "a", "role": "button", "label": "Settings", "bounds": {"x": 100, "y": 200, "width": 200, "height": 100}, "children": []}]}}]}"#;
+    struct Taps(Fake);
+    impl Dispatch for Taps {
+        fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+            if method == "observe" {
+                return Ok(serde_json::from_str(FRAME).expect("frame"));
+            }
+            self.0.call(method, args)
+        }
+        fn platform(&mut self) -> Option<PlanPlatform> {
+            self.0.platform()
+        }
+    }
+    let (state, dir) = setup("suite-settle", &[("a.yaml", tap_plan("a")), ("b.yaml", tap_plan("b"))]);
+    let taps = |t: &Taps| t.0.calls.iter().filter(|(m, _)| m == "tap").map(|(_, a)| a.clone()).collect::<Vec<_>>();
+    let run = |extra: Value| {
+        let mut t = Taps(Fake::default());
+        let mut p = json!({"dir": dir, "suite": format!("settle{}", extra.to_string().len())});
+        p.as_object_mut().expect("ok").extend(extra.as_object().cloned().unwrap_or_default());
+        let req = parse_request(&p).expect("request");
+        let r = run_suite(&mut t, state.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("suite");
+        assert_eq!(r["status"], "passed", "{r}");
+        taps(&t)
+    };
+    let default = run(json!({}));
+    assert_eq!(default.len(), 2);
+    assert!(
+        default.iter().all(|t| t["wait_settled"]["timeout_ms"] == 1000 && t["wait_settled"]["tick_extension_ms"] == 500),
+        "{default:?}"
+    );
+    let off = run(json!({"wait_settled": false, "x": 1}));
+    assert!(off.iter().all(|t| t.get("wait_settled").is_none()), "{off:?}");
+    let asked = run(json!({"wait_settled": {"timeout_ms": 2000}, "retry_if_no_change": true, "system_alerts": "deny", "y": 2}));
+    assert!(
+        asked.iter().all(|t| t["wait_settled"]["timeout_ms"] == 2000 && t["retry_if_no_change"] == true && t["system_alerts"] == "deny"),
+        "{asked:?}"
+    );
+    // Bad settings are refused before any plan runs.
+    for bad in [json!({"wait_settled": {"timeout_ms": 5000}}), json!({"system_alerts": "always"}), json!({"wait_settled": "soon"})] {
+        let mut p = json!({"dir": dir});
+        p.as_object_mut().expect("ok").extend(bad.as_object().cloned().unwrap_or_default());
+        assert!(parse_request(&p).is_err(), "{bad}");
+    }
 }

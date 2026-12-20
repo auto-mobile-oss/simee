@@ -9,10 +9,12 @@ pub use emu_proto::{adb_wire, frame_trace, grpc, guest_time, memory, report_cons
 pub use sim_a11y as a11y;
 pub mod a11y_contrast;
 pub mod accessibility;
+pub mod act_settle;
 pub mod adb_devices;
 pub mod adb_server;
 pub mod device_proc;
 pub use sim_trace::agtrace;
+pub mod alert_policy;
 pub mod already;
 pub mod android_hw;
 pub mod android_image;
