@@ -854,13 +854,10 @@ impl StepPort for Port<'_> {
         match resolve {
             Resolve::Element { selector, stable } => {
                 let query = self.query(selector)?;
-                if *stable && self.dispatch.platform() != Some(PlanPlatform::Android) {
-                    return Err(PortError::Failed(
-                        "`preTapStability` is for Android: simee reads an Android element again before the tap only".into(),
-                    ));
-                }
+                // AutoMobile runs `preTapStability` on Android only: elsewhere the tap goes as it would without it.
+                let stable = *stable && self.dispatch.platform() == Some(PlanPlatform::Android);
                 let frame = self.observe_within(None, "looking for the element")?;
-                if *stable {
+                if stable {
                     return self.stable_point(selector, &query, &frame_of(&frame)?, args);
                 }
                 let (x, y) = tap_point(&frame, &query)
@@ -951,10 +948,12 @@ impl Port<'_> {
             }
             Err(stable_tap::Failure::Canceled) => {
                 self.stopped_wait = true;
-                Err(PortError::Interrupted(format!(
-                    "canceled while waiting for the element to hold still: nothing was sent{}",
-                    self.sent.earlier()
-                )))
+                // What was sent before this wait (a retried double tap's first tap) is said, not "nothing".
+                let sent = match self.sent.earlier() {
+                    e if e.is_empty() => ": nothing was sent".to_owned(),
+                    e => format!(": no tap was sent for this element, but{}", &e[1..]),
+                };
+                Err(PortError::Interrupted(format!("canceled while waiting for the element to hold still{sent}")))
             }
             Err(stable_tap::Failure::Selector(e)) => Err(lookup_error(selector, &e)),
             Err(stable_tap::Failure::Stale { was, now }) => Err(PortError::Failed(format!(
@@ -1051,7 +1050,11 @@ impl stable_tap::Reader for Holding<'_, '_> {
         let message = |e: PortError| match e {
             PortError::Failed(m) | PortError::Interrupted(m) => m,
         };
-        let frame = self.port.observe_within(None, "waiting for the element to hold still").map_err(message)?;
+        // The server is up (the step's own look read it): a read gets AutoMobile's 800 ms, and one that
+        // runs out is a failed read. Its connection is dropped, so a late answer can't pass for the next.
+        let bound = Duration::from_millis(stable_tap::READ_LIMIT_MS);
+        let frame = sim_android::ui::with_answer_limit(bound, || self.port.observe_within(None, "waiting for the element to hold still"))
+            .map_err(message)?;
         frame_of(&frame).map_err(message)
     }
 

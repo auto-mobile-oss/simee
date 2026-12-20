@@ -2895,3 +2895,14 @@ fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
         "{text}"
     );
 }
+
+#[test]
+fn an_answer_limit_cuts_a_read_a_silent_server_never_answers_and_ends_with_its_scope() {
+    let stream = fake_server(|_| vec![]);
+    let mut client = UiClient::new(stream).expect("client");
+    let start = Instant::now();
+    let e = with_answer_limit(Duration::from_millis(60), || client.observe_value()).expect_err("no answer");
+    assert!(e.contains("didn't answer `observe`"), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!(ANSWER_BOUND.with(std::cell::Cell::get), None, "the limit ends with its scope");
+}

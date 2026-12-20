@@ -40,6 +40,9 @@ pub const MIN_POLLS: u32 = 8;
 /// The same while a progress bar or shimmer shows.
 pub const LOADING_BUDGET_MS: u64 = 10_000;
 pub const LOADING_MIN_POLLS: u32 = 32;
+/// The longest a read may take once the first has been read (AutoMobile's refresh timeout,
+/// `ANDROID_PRE_TAP_REFRESH_TIMEOUT_MS`): the reader applies it, and a read cut is a failed read.
+pub const READ_LIMIT_MS: u64 = 800;
 /// Pause between two reads.
 pub const POLL_DELAY_MS: u64 = 150;
 /// Pause after a read that failed.
@@ -51,7 +54,7 @@ pub const MAX_ITERATIONS: u32 = 1000;
 
 /// The device the loop reads: observe frames and a clock, and whether the run was stopped.
 pub trait Reader {
-    /// The screen now. `Err` is a read that gave no frame.
+    /// The screen now, within [`READ_LIMIT_MS`]. `Err` is a read that gave no frame.
     fn observe(&mut self) -> Result<ObserveFrame, String>;
     fn now_ms(&mut self) -> u64;
     fn sleep_ms(&mut self, ms: u64);
@@ -87,6 +90,13 @@ pub enum Failure {
 /// Reads the target again until it holds still, starting from `first`, the frame the step already
 /// has. See the module's rules.
 pub fn wait_stable<R: Reader + ?Sized>(reader: &mut R, query: &Query, first: &ObserveFrame) -> Result<Stable, Failure> {
+    let done = poll(reader, query, first);
+    // A cancel that came during the last read (or the last pause) ends it `canceled`, whatever that
+    // read found: the loop's own answer, a failure or a stable target, is not the step's.
+    if reader.canceled() { Err(Failure::Canceled) } else { done }
+}
+
+fn poll<R: Reader + ?Sized>(reader: &mut R, query: &Query, first: &ObserveFrame) -> Result<Stable, Failure> {
     let was = resolve(first, query, Intent::Tap).ok().and_then(|f| element_id(f.matched).map(str::to_owned));
     let start = reader.now_ms();
     let mut budget_ms = BUDGET_MS;

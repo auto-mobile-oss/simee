@@ -114,13 +114,16 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   within 3 px), then taps the center of the visible part in the last frame, with the same covered-window
   checks as a plain tap. The step's own look is not one of the two reads. It polls 150 ms apart for
   2.5 s of reading and at least 8 reads (both), raised to 10 s and 32 reads while a progress bar or
-  shimmer shows; a run of agreeing reads at the deadline gets two more reads to finish. A target
-  that is gone, covered or moving at the end fails the step and sends no tap (never the coordinates of the first look);
-  one whose resource id changes between reads fails as a stale target; 12 failed reads in a row
-  end it. A cancel stops it before the next read and says nothing was sent. A `doubleTap` waits before
-  its first tap only, so the two stay inside the double-tap window. iOS refuses the option;
-  `ensureTap` (which also turns on `retryIfNoChange`) is not read yet. With the option absent the step
-  reads once and taps, as before.
+  shimmer shows; a run of agreeing reads at the deadline gets two more reads to finish. Each read
+  after the first gets 800 ms (AutoMobile's refresh timeout) on the native reader; a read that runs
+  out is a failed read, and 12 in a row end it. A target that is gone, covered or moving at the end
+  fails the step and sends no tap (never the coordinates of the first look); one whose resource id
+  changes between reads fails as a stale target. A cancel stops it, whenever it comes, as `canceled`
+  with no tap sent. A `doubleTap` waits before its first tap only, so the two stay inside the
+  double-tap window. As in AutoMobile the key is read on Android only: on iOS, and on a tap at `x`
+  and `y` (another tool there, which doesn't take it), it is listed among the step's ignored keys
+  and the tap goes as it would without it. `ensureTap` (which also turns on `retryIfNoChange`) is
+  not read yet. With the option absent the step reads once and taps, as before.
 - Scrolling until an element shows is `lookFor`, below.
 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)

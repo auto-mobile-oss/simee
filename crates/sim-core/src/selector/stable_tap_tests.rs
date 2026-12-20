@@ -53,11 +53,24 @@ struct Script {
     sleeps: Vec<u64>,
     /// Cancel once this many reads were made.
     cancel_after: Option<usize>,
+    /// The clock never moves: neither a read nor a pause costs time.
+    frozen: bool,
+    /// What a read that fails costs, when not `read_ms`.
+    fail_ms: Option<u64>,
 }
 
 impl Script {
     fn new(shots: &[Shot]) -> Script {
-        Script { reads: shots.iter().map(|s| Ok(frame_of(s))).collect(), next: 0, now: 0, read_ms: 100, sleeps: vec![], cancel_after: None }
+        Script {
+            reads: shots.iter().map(|s| Ok(frame_of(s))).collect(),
+            next: 0,
+            now: 0,
+            read_ms: 100,
+            sleeps: vec![],
+            cancel_after: None,
+            frozen: false,
+            fail_ms: None,
+        }
     }
 
     fn drifting(read_ms: u64) -> Script {
@@ -71,9 +84,15 @@ impl Script {
 
 impl Reader for Script {
     fn observe(&mut self) -> Result<ObserveFrame, String> {
-        self.now += self.read_ms;
+        assert!(self.next < 5000, "runaway: the loop never ended");
+        if !self.frozen {
+            self.now += self.read_ms;
+        }
         let at = self.next.min(self.reads.len() - 1);
         self.next += 1;
+        if let (Err(_), Some(ms), false) = (&self.reads[at], self.fail_ms, self.frozen) {
+            self.now += ms - self.read_ms;
+        }
         self.reads[at].clone()
     }
 
@@ -83,7 +102,9 @@ impl Reader for Script {
 
     fn sleep_ms(&mut self, ms: u64) {
         self.sleeps.push(ms);
-        self.now += ms;
+        if !self.frozen {
+            self.now += ms;
+        }
     }
 
     fn canceled(&mut self) -> bool {
@@ -316,4 +337,67 @@ fn the_tap_point_is_the_press_point_the_resolver_gives_on_the_frame_that_held() 
     let plain = wait_stable(&mut r, &q, &first).expect("stable");
     let found = resolve(&first, &q, Intent::Tap).expect("found");
     assert_eq!(plain.point, found.tap_point(&first).expect("point"));
+}
+
+#[test]
+fn a_cancel_that_comes_during_the_last_read_ends_it_canceled_whatever_the_read_found() {
+    // The second read makes it stable; the cancel came while it was read.
+    let mut r = Script::new(&[at(400), at(400)]);
+    r.cancel_after = Some(2);
+    assert_eq!(wait(&mut r, &at(100)), Err(Failure::Canceled));
+    // And one that ends the loop at its deadline.
+    let mut r = Script::drifting(700);
+    r.cancel_after = Some(MIN_POLLS as usize + REQUIRED as usize);
+    assert_eq!(wait(&mut r, &at(0)), Err(Failure::Canceled));
+}
+
+#[test]
+fn a_failed_read_spends_neither_time_nor_a_poll_of_the_budget() {
+    // Seven reads that disagree, two that fail (600 ms each with the pause: past the budget if they
+    // counted), the target gone on the eighth good read, then back and holding. Its time is spent
+    // only on reads that gave a frame, so the loop is still within budget when it returns.
+    let mut shots: Vec<Result<ObserveFrame, String>> = (0..7).map(|i| Ok(frame_of(&at(100 + 50 * i)))).collect();
+    shots.extend([Err("busy".into()), Err("busy".into()), Ok(frame_of(&gone())), Ok(frame_of(&at(900))), Ok(frame_of(&at(900)))]);
+    let mut r = Script::new(&[]);
+    r.reads = shots;
+    assert_eq!(wait(&mut r, &at(0)).expect("stable").polls, 10);
+}
+
+#[test]
+fn failed_reads_are_not_polls() {
+    // 700 ms a read: the time is spent early, so only the floor of eight good reads (and the grace)
+    // decide where it ends. Two failed reads among them don't count toward it.
+    let mut r = Script::drifting(700);
+    r.reads.splice(5..5, [Err("busy".to_owned()), Err("busy".to_owned())]);
+    let Failure::Unstable { polls, .. } = wait(&mut r, &at(0)).expect_err("never holds") else { panic!("not unstable") };
+    assert_eq!((polls, r.next), (MIN_POLLS + REQUIRED, (MIN_POLLS + REQUIRED) as usize + 2));
+}
+
+#[test]
+fn a_press_point_a_window_refuses_restarts_the_count() {
+    // The same node, found in all four reads; the second is under a dialog the frame marks visible.
+    let q = Query::from_json(json!({"text": "Network & internet"}).as_object().expect("object")).expect("query");
+    let clear = typed(&serde_json::from_str(SETTINGS).expect("settings"));
+    let mut r = Script::new(&[]);
+    r.reads = vec![Ok(clear.clone()), Ok(typed(&with_dialog())), Ok(clear.clone()), Ok(clear.clone())];
+    assert_eq!(wait_stable(&mut r, &q, &clear).expect("stable").polls, 4, "A, covered, A, A: the run starts after the cover");
+}
+
+#[test]
+fn a_clock_that_stands_still_ends_at_the_iteration_cap() {
+    let mut r = Script::drifting(0);
+    r.frozen = true;
+    let Failure::Unstable { polls, .. } = wait(&mut r, &at(0)).expect_err("never holds") else { panic!("not unstable") };
+    assert_eq!(polls, MAX_ITERATIONS);
+}
+
+#[test]
+fn the_time_a_failed_read_takes_is_not_the_budgets() {
+    // A read that hangs for 3 s and fails: counted, it would end the loop at the eighth good read.
+    let mut shots: Vec<Result<ObserveFrame, String>> = (0..7).map(|i| Ok(frame_of(&at(100 + 50 * i)))).collect();
+    shots.extend([Err("timed out".into()), Ok(frame_of(&gone())), Ok(frame_of(&at(900))), Ok(frame_of(&at(900)))]);
+    let mut r = Script::new(&[]);
+    r.reads = shots;
+    r.fail_ms = Some(3000);
+    assert_eq!(wait(&mut r, &at(0)).expect("stable").polls, 10);
 }

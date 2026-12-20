@@ -15,7 +15,7 @@ use super::{Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
 pub enum Resolve {
     /// Tap (or hold) the center of the element a selector (`text`, `textAny`, `id`, ...) finds in
     /// the `a11y_tree`: fills `x` and `y`. With `stable` (AutoMobile's `preTapStability`, Android
-    /// only), the element is read again until two reads in a row agree on its bounds.
+    /// only; elsewhere the runner taps as without it), the element is read again until two reads in a row agree on its bounds.
     Element { selector: Map<String, Value>, stable: bool },
     /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
@@ -500,19 +500,11 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
         Some(a) => a,
     };
     let selector = p.selector()?;
-    let stable = p.flag(&["preTapStability"])?.unwrap_or(false);
-    if stable {
-        if selector.is_empty() {
-            return Err(p.bad("`preTapStability` needs a selector, not `x` and `y`: there is no element to read again"));
-        }
-        if platform(plan, p.step, target).is_some_and(|x| x != PlanPlatform::Android) {
-            return Err(unsupported(
-                p.step.at,
-                "tapOn",
-                "tapOn with `preTapStability` is not supported on iOS: simee reads an Android element again before the tap only",
-            ));
-        }
-    }
+    // AutoMobile reads `preTapStability` of a `tapOn` on Android only: its iOS strategy never runs it, and
+    // a tap at `x` and `y` is another tool that doesn't take the key. Elsewhere the key stays unread, in
+    // the step's `ignored`, and the tap goes as it would without it.
+    let reads_stable = !selector.is_empty() && platform(plan, p.step, target).is_none_or(|x| x == PlanPlatform::Android);
+    let stable = if reads_stable { p.flag(&["preTapStability"])?.unwrap_or(false) } else { false };
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {

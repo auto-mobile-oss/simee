@@ -597,12 +597,24 @@ fn pre_tap_stability_marks_the_first_tap_of_a_tap_on_with_a_selector() {
 }
 
 #[test]
-fn pre_tap_stability_needs_a_selector_and_android() {
-    let xy = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    x: 1\n    y: 2\n    preTapStability: true\n").unwrap();
-    assert!(xy.map(None).unwrap_err().to_string().contains("needs a selector"));
-    let tap = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: true\n").unwrap();
-    assert!(tap.map(Some(PlanPlatform::Ios)).unwrap_err().to_string().contains("not supported on iOS"));
-    assert!(tap.map(Some(PlanPlatform::Android)).is_ok() && tap.map(None).is_ok());
-    let own = Plan::parse("name: t\nplatform: ios\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: true\n").unwrap();
-    assert!(own.map(Some(PlanPlatform::Android)).is_err());
+fn pre_tap_stability_is_left_unread_on_ios_and_on_a_tap_at_a_point() {
+    let step = |head: &str, body: &str| {
+        Plan::parse(&format!("name: t\n{head}steps:\n  - tool: tapOn\n{body}    preTapStability: true\n")).unwrap()
+    };
+    let xy = step("", "    x: 1\n    y: 2\n").map(None).unwrap();
+    assert_eq!(xy[0].ignored, ["preTapStability"]);
+    assert_eq!(xy[0].calls[0].resolve, None);
+    let tap = step("", "    text: Save\n");
+    // iOS, from the target or the plan: ignored, and the tap resolves as a plain one.
+    for m in
+        [tap.map(Some(PlanPlatform::Ios)).unwrap(), step("platform: ios\n", "    text: Save\n").map(Some(PlanPlatform::Android)).unwrap()]
+    {
+        assert_eq!(m[0].ignored, ["preTapStability"]);
+        assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { stable: false, .. })));
+    }
+    // Android, or no platform known: read.
+    for m in [tap.map(Some(PlanPlatform::Android)).unwrap(), tap.map(None).unwrap()] {
+        assert!(m[0].ignored.is_empty());
+        assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { stable: true, .. })));
+    }
 }

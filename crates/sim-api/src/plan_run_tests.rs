@@ -1372,11 +1372,13 @@ struct Shots {
     /// Cancel this run on the Nth `observe`.
     cancel_at: Option<(String, usize)>,
     platform: PlanPlatform,
+    /// The first N taps fail.
+    fail_taps: usize,
 }
 
 impl Shots {
     fn new(frames: Vec<Value>) -> Shots {
-        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android }
+        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0 }
     }
 
     fn sent(&self, method: &str) -> Vec<&Value> {
@@ -1397,6 +1399,7 @@ impl Dispatch for Shots {
                 }
                 Ok(self.frames[(self.observes - 1).min(self.frames.len() - 1)].clone())
             }
+            "tap" if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps => Err("tap refused".into()),
             "tap" => Ok(json!({"ok": true})),
             other => Err(format!("fake: no method {other}")),
         }
@@ -1506,14 +1509,68 @@ fn without_pre_tap_stability_the_calls_and_the_point_are_what_they_were() {
 }
 
 #[test]
-fn pre_tap_stability_on_ios_is_refused_and_nothing_is_read_or_sent() {
-    let mut f = Shots::new(vec![save_at(200, false)]);
+fn pre_tap_stability_is_ignored_on_ios_and_the_tap_goes_as_before() {
+    // The plan is mapped for the device's platform: iOS leaves the key unread.
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false)]);
     f.platform = PlanPlatform::Ios;
-    let d = dir("stable_ios");
-    let req = parse_request(&json!({"plan": STABLE, "run": "stable_ios"})).expect("request");
-    let e = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect_err("refused");
-    assert!(e.contains("preTapStability") && e.contains("iOS"), "{e}");
-    assert!(f.calls.is_empty(), "{:?}", f.calls);
+    let rec = holding(&mut f, "stable_ios", STABLE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"]);
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(250));
+}
+
+/// A device that answers no platform while the plan is mapped and iOS after: the run-time check.
+struct LateIos(Shots, bool);
+
+impl Dispatch for LateIos {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        self.0.call(method, args)
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        std::mem::replace(&mut self.1, true).then_some(PlanPlatform::Ios)
+    }
+}
+
+#[test]
+fn pre_tap_stability_on_a_device_that_is_not_android_taps_as_before() {
+    let mut f = LateIos(Shots::new(vec![save_at(200, false), save_at(600, false)]), false);
+    let d = dir("stable_late_ios");
+    let req = parse_request(&json!({"plan": STABLE, "run": "stable_late_ios"})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.0.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"], "one read, as without the option");
+    assert_eq!(f.0.sent("tap")[0]["y"].as_i64(), Some(250));
+}
+
+#[test]
+fn pre_tap_stability_on_a_tap_at_a_point_is_ignored() {
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    x: 10\n    y: 20\n    preTapStability: true\n";
+    let rec = holding(&mut f, "stable_xy", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!((f.observes, f.sent("tap").len()), (0, 1));
+}
+
+#[test]
+fn a_cancel_in_the_wait_of_a_retried_tap_does_not_say_nothing_was_sent_after_one_may_have_been() {
+    let drift: Vec<Value> = (0..400).map(|i| save_at(100 + 40 * i, false)).collect();
+    let mut stable = vec![save_at(200, false), save_at(600, false), save_at(600, false)];
+    stable.extend(drift);
+    let mut f = Shots::new(stable);
+    f.fail_taps = 1;
+    // The first attempt holds, taps and the tap fails (it may have landed); the second waits on a
+    // drifting target and is canceled at its second read.
+    f.cancel_at = Some(("stable_retry".into(), 5));
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: true\n    retries: 1\n";
+    let rec = holding(&mut f, "stable_retry", yaml);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    let error = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(error.contains("no tap was sent for this element") && error.contains("may have been sent"), "{error}");
+    assert!(!error.contains("nothing was sent"), "{error}");
+    assert_eq!(f.sent("tap").len(), 1);
 }
 
 #[test]
