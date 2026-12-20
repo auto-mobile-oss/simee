@@ -90,7 +90,7 @@ pub fn interface_of(device_type_id: &str, raw: (u32, u32), shown: Rotation) -> O
 #[derive(Default)]
 pub struct Shared {
     pub stop: AtomicBool,
-    /// Where a control's failure goes to reach the status line ([`Shared::fail`]): the window's
+    /// Where a control's failure goes to reach the status line ([`Shared::report`]): the window's
     /// outbox, set once it drives the device. Without one the failure goes to stderr.
     outbox: Mutex<Option<(crate::work::Outbox, String)>>,
     /// The screen shown, in one word so a reader never sees one screen's turn with another's size
