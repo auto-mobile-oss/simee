@@ -548,7 +548,10 @@ jobs:
         env:
           CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
           TEST_THREADS: ${{ startsWith(runner.name, 'simee-fly') && '16' || '8' }}
-        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
+        # `--tests`: the targets with `test = true` (libraries, binaries, integration tests). Without it
+        # cargo also builds and links every example (28 of 96 links), none of which a test runs
+        # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
+        run: cargo nextest run --locked --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
