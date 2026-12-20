@@ -1016,12 +1016,12 @@ impl UiClient {
         }
     }
 
-    /// The next message by `deadline`, or why not.
-    fn expect(&mut self, what: &str, deadline: Instant) -> Result<Message, String> {
+    /// The next message by `deadline` (`limit` after the request went out), or why not.
+    fn expect(&mut self, what: &str, deadline: Instant, limit: Duration) -> Result<Message, String> {
         match self.recv(deadline)? {
             Some(Message::Error { code, msg }) => Err(format!("the UI server refused `{what}` ({code}): {msg}")),
             Some(m) => Ok(m),
-            None => Err(format!("the UI server didn't answer `{what}` within {ANSWER_LIMIT:?}")),
+            None => Err(format!("the UI server didn't answer `{what}` within {limit:?}")),
         }
     }
 
@@ -1029,9 +1029,11 @@ impl UiClient {
     /// field the server sent kept.
     pub fn observe_value(&mut self) -> Result<Value, String> {
         self.send(Request::Observe)?;
-        let deadline = Instant::now() + ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT);
+        // The limit in force is the thread's `with_answer_limit`, else `ANSWER_LIMIT`: the error names it.
+        let limit = ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT);
+        let deadline = Instant::now() + limit;
         loop {
-            match self.expect("observe", deadline)? {
+            match self.expect("observe", deadline, limit)? {
                 Message::Observe(v) => return Ok(v),
                 // A diff or an event from an earlier watch on this connection: not the answer.
                 Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
@@ -1050,7 +1052,7 @@ impl UiClient {
         self.send(Request::Ping)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
-            if let Message::Pong { up } = self.expect("ping", deadline)? {
+            if let Message::Pong { up } = self.expect("ping", deadline, ANSWER_LIMIT)? {
                 return Ok(up);
             }
         }
@@ -1064,7 +1066,7 @@ impl UiClient {
         self.stream.write_all(&frame).map_err(|e| format!("couldn't send `frame` to the UI server: {e}"))?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
-            match self.expect("frame", deadline)? {
+            match self.expect("frame", deadline, ANSWER_LIMIT)? {
                 Message::Frame(answer) => return Ok(answer),
                 // A diff or an event from an earlier watch on this connection: not the answer.
                 Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
@@ -1079,7 +1081,7 @@ impl UiClient {
         self.send(Request::Watch)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
-            match self.expect("watch", deadline)? {
+            match self.expect("watch", deadline, ANSWER_LIMIT)? {
                 Message::Observe(v) => {
                     let frame = whole(&v)?;
                     return Ok(Watch { frame, client: self, resyncing: false, after_resync: false });

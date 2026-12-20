@@ -122,8 +122,19 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   with no tap sent. A `doubleTap` waits before its first tap only, so the two stay inside the
   double-tap window. As in AutoMobile the key is read on Android only: on iOS, and on a tap at `x`
   and `y` (another tool there, which doesn't take it), it is listed among the step's ignored keys
-  and the tap goes as it would without it. `ensureTap` (which also turns on `retryIfNoChange`) is
-  not read yet. With the option absent the step reads once and taps, as before.
+  and the tap goes as it would without it. With the option absent the step reads once and taps, as before.
+- **`ensureTap: true`** on a `tapOn` (#4630, AutoMobile's option of that name; Android only) is
+  `preTapStability: true` and `retryIfNoChange: true` together, and it wins over both: a step that sets
+  either to `false` beside it gets both on, as in AutoMobile, and the two keys are read, not ignored.
+  `ensureTap: false` is as if absent: `preTapStability` stands as written, and `retryIfNoChange` is not
+  read yet (it is listed among the ignored keys). The retry is `tap`'s `retry_if_no_change`: the tap reads
+  the screen before it, judges it 300 ms after, and taps once more, 100 ms later and at the same point, only
+  when nothing in the tree (bounds and text included) changed; a tree that can't be read is no retry. The
+  point can't be one the element left: an unchanged tree has the element where the first tap hit it. A
+  `longPress` keeps its hold on the retry. A `doubleTap` takes the wait before its first tap and no
+  retry (`tap` would send one tap again, not the pair, and nothing may come between the two). Like
+  `preTapStability`, the key is not read on iOS or on a tap at `x` and `y`: it is listed among the step's
+  ignored keys and the tap goes as it would without it.
 - Scrolling until an element shows is `lookFor`, below.
 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)
