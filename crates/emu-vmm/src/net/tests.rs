@@ -1313,8 +1313,8 @@ fn search_port(tries: usize, mut next: impl FnMut() -> u16, mut can_bind: impl F
 
 /// A loopback port free for both TCP and UDP (it can be taken again before it is used; tests
 /// retry nothing). A port free for TCP can still refuse UDP: Windows answers WSAEACCES (10013)
-/// for ports in its excluded ranges, which are blocks of neighbouring ports, and hands out
-/// neighbouring ports. So the TCP listeners stay open during the search: a refused port is never
+/// for ports in its excluded ranges, which are blocks of neighboring ports, and hands out
+/// neighboring ports. So the TCP listeners stay open during the search: a refused port is never
 /// offered again, and the search walks out of the block instead of circling in it.
 fn free_port() -> u16 {
     const TRIES: usize = 1024;
@@ -1332,9 +1332,9 @@ fn free_port() -> u16 {
     found.unwrap_or_else(|| panic!("no loopback port free for both TCP and UDP in {TRIES} tries"))
 }
 
-/// A refused block of more than 64 neighbouring ports (Windows's excluded ranges) is walked out of.
+/// A refused block of more than 64 neighboring ports (Windows's excluded ranges) is walked out of.
 #[test]
-fn the_port_search_leaves_a_refused_block_of_neighbouring_ports() {
+fn the_port_search_leaves_a_refused_block_of_neighboring_ports() {
     let mut offered = 49_000u16;
     let found = search_port(
         1024,
