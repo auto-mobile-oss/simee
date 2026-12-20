@@ -82,9 +82,11 @@ fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> Stri
     }
 }
 
-/// A frame report read's failure, told apart (#4653): an adb timeout of a read given `left`, which
-/// is all the wait had (under the adb query deadline, so that deadline wasn't what ended it), is the
-/// wait's own time running out; anything else, a hang past the query deadline included, is adb's.
+/// A frame report read's failure, told apart (#4653, #4679): an adb timeout of a read given `left`,
+/// which is all the wait had (under the adb query deadline), is a read that didn't finish
+/// ([`sim_core::idle::ReadError::CutShort`]: whether it hung or the wait ran out, the answer says
+/// the read didn't finish); anything else, a hang past the query deadline and a real adb failure
+/// included, is reported as adb said it.
 fn read_error(e: String, left: Duration, query: Duration) -> sim_core::idle::ReadError {
     if sim_android::mem::timed_out(&e) && left <= query {
         sim_core::idle::ReadError::CutShort

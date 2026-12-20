@@ -295,8 +295,9 @@ pub const MIN_READ: Duration = Duration::from_millis(50);
 /// Why a [`wait_calm`] read failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
-    /// The read stopped only because the allowance [`wait_calm`] gave it (what was left of the wait)
-    /// ran out, however much that was: the wait is over, not adb broken.
+    /// The read didn't finish within the allowance [`wait_calm`] gave it (what was left of the
+    /// wait): a hang and the wait running out look alike, so the answer says the read didn't
+    /// finish, never that the app isn't drawing or kept janking.
     CutShort,
     /// The read failed on its own (adb gone, a refused shell): reported as it is.
     Failed(String),
@@ -329,6 +330,15 @@ where
             format!("the app has no frame report after {} ms: it isn't running or hasn't drawn yet", timeout.as_millis())
         }
     };
+    // A read that didn't finish: said so, since a hang and the wait running out look alike to adb.
+    let cut_short = |polls: u64, left: Duration| {
+        let before = if polls == 0 { "no read had finished before it".to_owned() } else { format!("{polls} reads had finished before it") };
+        format!(
+            "the read of the app's frame report didn't finish within {} ms ({before}; the wait is {} ms)",
+            left.as_millis(),
+            timeout.as_millis()
+        )
+    };
     loop {
         if let Some(why) = stop() {
             return Err(why);
@@ -337,9 +347,8 @@ where
         let left = timeout.saturating_sub(clock.now().saturating_duration_since(start)).max(Duration::from_millis(1));
         let seen = match read(left) {
             Ok(seen) => seen,
-            // A read cut short by the wait's own time: say what the reads before it saw, not
-            // "adb timed out after 92ms".
-            Err(ReadError::CutShort) => return Err(ran_out(reported)),
+            // A read that didn't finish in its allowance: say so, not "adb timed out after 92ms".
+            Err(ReadError::CutShort) => return Err(cut_short(polls, left)),
             Err(ReadError::Failed(e)) => return Err(e),
         };
         polls += 1;
@@ -810,18 +819,46 @@ mod tests {
     }
 
     #[test]
-    fn a_read_cut_short_by_the_wait_answers_from_its_reads_whatever_was_left() {
-        // A dump that needs `dump` ms fails when given less; the wait's own time ran out (#4653).
+    fn a_read_that_does_not_finish_says_so_whatever_was_left_and_whatever_it_saw_before() {
+        // A dump that needs `dump` ms fails when given less (#4653), or never answers.
         for dump in [2, 30, 50, 60, 92, 120, 140, 180] {
             let cut = |left: Duration, seen: Option<bool>| if left < ms(dump) { Err(ReadError::CutShort) } else { Ok(seen) };
             let mut clock = Ticking { now: Instant::now() };
             let e = wait_calm(|left| cut(left, Some(false)), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
-            assert!(e.contains("kept janking") && e.contains("200 ms"), "dump {dump}: {e}");
+            assert!(e.contains("didn't finish") && e.contains("200 ms") && !e.contains("janking"), "dump {dump}: {e}");
             // No report ever.
             let mut clock = Ticking { now: Instant::now() };
             let e = wait_calm(|left| cut(left, None), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("no report");
-            assert!(e.contains("no frame report"), "dump {dump}: {e}");
+            assert!(e.contains("didn't finish") && !e.contains("no frame report") && !e.contains("hasn't drawn"), "dump {dump}: {e}");
         }
+    }
+
+    #[test]
+    fn a_hang_on_the_first_read_and_on_a_later_one_are_told_apart_from_the_wait_ending() {
+        // The default timeout_ms of 10 s: the first read never finishes.
+        let mut clock = Ticking { now: Instant::now() };
+        let e = wait_calm(|_| Err(ReadError::CutShort), || None, &mut clock, ms(17), ms(60), ms(10_000)).expect_err("hang");
+        assert!(e.contains("didn't finish within 10000 ms") && e.contains("no read had finished"), "{e}");
+        assert!(!e.contains("janking") && !e.contains("hasn't drawn"), "{e}");
+        // A calm app whose third read hangs.
+        let mut clock = Ticking { now: Instant::now() };
+        let mut n = 0;
+        let later = |_: Duration| {
+            n += 1;
+            if n < 3 { Ok(Some(true)) } else { Err(ReadError::CutShort) }
+        };
+        let e = wait_calm(later, || None, &mut clock, ms(17), ms(60), ms(10_000)).expect_err("hang");
+        assert!(e.contains("didn't finish") && e.contains("2 reads had finished") && !e.contains("janking"), "{e}");
+    }
+
+    #[test]
+    fn the_ordinary_end_of_the_wait_still_says_what_the_reads_saw() {
+        let mut clock = Ticking { now: Instant::now() };
+        let e = wait_calm(|_| Ok(Some(false)), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
+        assert!(e.contains("kept janking") && e.contains("200 ms"), "{e}");
+        let mut clock = Ticking { now: Instant::now() };
+        let e = wait_calm(|_| Ok(None), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("none");
+        assert!(e.contains("no frame report"), "{e}");
     }
 
     #[test]

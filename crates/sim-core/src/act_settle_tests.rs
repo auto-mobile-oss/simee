@@ -346,6 +346,17 @@ fn frames_that_differ_only_in_drawing_order_are_unchanged() {
 }
 
 #[test]
+fn the_ordered_fingerprint_sees_a_drawing_order_swap_the_judged_one_does_not() {
+    let ordered = |v: &Value| Snapshot::of(&ObserveFrame::from_value(v).expect("frame")).fingerprint_ordered();
+    let (a, b) = (button_screen(|_| {}), button_screen(|n| n["native"]["drawing-order"] = json!(6)));
+    assert_ne!(ordered(&a), ordered(&b));
+    assert_eq!(ordered(&a), ordered(&button_screen(|_| {})));
+    assert_eq!(judge(Some(fingerprint_of(&a)), Some(fingerprint_of(&b))), Judgment::Unchanged);
+    // Everything else still counts in it too.
+    assert_ne!(ordered(&a), ordered(&button_screen(|n| n["label"] = json!("Other"))));
+}
+
+#[test]
 fn what_the_screen_shows_still_changes_the_fingerprint_beside_a_drawing_order() {
     let base = fingerprint_of(&button_screen(|_| {}));
     let changed = |edit: &dyn Fn(&mut Value)| {
