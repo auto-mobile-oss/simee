@@ -933,6 +933,8 @@ impl Recorders {
 
     /// Waits up to `bound` for the stops running (a lease's, on its own thread) to finish their
     /// recordings; leaving sooner would leave them crashed. False if some were still running.
+    /// (Tests wait with a bound of their own.)
+    #[cfg(test)]
     pub(super) fn wait_for_stops(&self, bound: Duration) -> bool {
         self.wait_until(Instant::now() + bound, &std::sync::atomic::AtomicUsize::new(0))
     }
