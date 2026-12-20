@@ -11,7 +11,7 @@ use sim_core::form_factor::{FormFactor, Posture};
 use sim_core::hid::{Button, Direction};
 use sim_core::platform::Platform;
 
-use crate::{Action, icons};
+use crate::{Action, icons, work};
 
 /// One toolbar control.
 pub struct Control {
@@ -44,9 +44,48 @@ pub fn settle(status: &mut Option<String>, what: &str, result: Result<(), impl s
     }
 }
 
-/// The status line for a device's shutdown that failed: the control, the device, the reason.
-pub fn shutdown_failure(device: &str, err: impl std::fmt::Display) -> String {
-    failure("shut down", format!("{device}: {err}"))
+/// [`settle`] for a control that runs as a device's own job, whose line names the device
+/// (`<what> failed: <device>: <why>`): a success clears only that device's line for the control.
+pub fn settle_for_device(status: &mut Option<String>, what: &str, device: &str, result: Result<(), impl std::fmt::Display>) {
+    match result {
+        Err(e) => *status = Some(failure(what, format!("{device}: {e}"))),
+        Ok(()) => {
+            if status.as_deref().is_some_and(|line| line.starts_with(&format!("{what} failed: {device}: "))) {
+                *status = None;
+            }
+        }
+    }
+}
+
+/// What a window has settled of the controls that work off its thread (#4634). Their outcomes
+/// arrive when the device answers, so one can be late or for a device that is no longer shown:
+///
+/// - an outcome for another device than the one shown is dropped, so it never touches the line;
+/// - each control keeps the newest ask ([`crate::work::next_seq`]) it has settled, and an outcome
+///   for an older ask is dropped, so an old success can't clear a newer failure and an old
+///   failure can't show over a newer success.
+#[derive(Default)]
+pub struct Settled {
+    newest: std::collections::HashMap<&'static str, u64>,
+}
+
+impl Settled {
+    /// Applies `done` to `status` when it is for `shown` and the newest of its control. Whether
+    /// the line changed.
+    pub fn apply(&mut self, status: &mut Option<String>, shown: Option<&str>, done: crate::work::Done) -> bool {
+        let work::Done { what, device, seq, result } = done;
+        if shown != Some(device.as_str()) {
+            dlog!("{}", result.err().map_or_else(|| format!("{what} worked on {device}, no longer shown"), |e| failure(what, e)));
+            return false;
+        }
+        if self.newest.get(what).is_some_and(|&newest| newest > seq) {
+            return false;
+        }
+        self.newest.insert(what, seq);
+        let before = status.clone();
+        settle(status, what, result);
+        *status != before
+    }
 }
 
 /// What an iOS device does for a header control: each call returns what the device answered, so
@@ -104,6 +143,9 @@ pub fn android_key(status: &mut Option<String>, button: Button, send: impl FnOnc
 pub const ROTATE: &str = "rotate";
 pub const APPEARANCE: &str = "appearance";
 pub const CROWN: &str = "crown";
+pub const FOLD: &str = "fold";
+pub const XR: &str = "xr";
+pub const SHUT_DOWN: &str = "shut down";
 
 /// The controls for a running device, in toolbar order.
 pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
@@ -578,6 +620,88 @@ mod tests {
     /// #251: a failed shutdown names the control, the device and the reason.
     #[test]
     fn a_failed_shutdown_names_the_control_and_the_device() {
-        assert_eq!(shutdown_failure("iPhone 17", "device is busy"), "shut down failed: iPhone 17: device is busy");
+        let mut line = None;
+        settle_for_device(&mut line, "shut down", "iPhone 17", Err("device is busy"));
+        assert_eq!(line.as_deref(), Some("shut down failed: iPhone 17: device is busy"));
+    }
+
+    fn done(what: &'static str, device: &str, seq: u64, result: Result<(), &str>) -> work::Done {
+        work::Done { what, device: device.into(), seq, result: result.map_err(str::to_owned) }
+    }
+
+    /// #4634: a control's failure shows, and its later success clears it.
+    #[test]
+    fn a_later_success_clears_the_controls_own_failure() {
+        let (mut seen, mut status) = (Settled::default(), None);
+        assert!(seen.apply(&mut status, Some("A"), done(ROTATE, "A", 1, Err("no reply"))));
+        assert_eq!(status.as_deref(), Some("rotate failed: no reply"));
+        assert!(seen.apply(&mut status, Some("A"), done(ROTATE, "A", 2, Ok(()))));
+        assert_eq!(status, None);
+        assert!(!seen.apply(&mut status, Some("A"), done(ROTATE, "A", 3, Ok(()))), "nothing to clear, nothing changed");
+    }
+
+    /// #4634: a success clears only its own control's line; other failures and statuses stay.
+    #[test]
+    fn a_success_leaves_another_controls_failure_and_other_statuses() {
+        let mut seen = Settled::default();
+        let mut status = Some("fold failed: no hinge".to_owned());
+        seen.apply(&mut status, Some("A"), done(ROTATE, "A", 1, Ok(())));
+        assert_eq!(status.as_deref(), Some("fold failed: no hinge"));
+        let mut status = Some("saved /tmp/shot.png".to_owned());
+        seen.apply(&mut status, Some("A"), done(ROTATE, "A", 2, Ok(())));
+        assert_eq!(status.as_deref(), Some("saved /tmp/shot.png"));
+        let mut status = Some("rotate failed: x".to_owned());
+        seen.apply(&mut status, Some("A"), done("rotate left", "A", 3, Ok(())));
+        assert_eq!(status.as_deref(), Some("rotate failed: x"), "a name that only starts the same is another control");
+    }
+
+    /// #4634: an outcome for a device no longer shown touches nothing, failure or success.
+    #[test]
+    fn a_late_outcome_from_another_device_leaves_the_line_alone() {
+        let mut seen = Settled::default();
+        let mut status = Some("rotate failed: on B".to_owned());
+        assert!(!seen.apply(&mut status, Some("B"), done(ROTATE, "A", 5, Ok(()))));
+        assert_eq!(status.as_deref(), Some("rotate failed: on B"), "A's success doesn't clear B's failure");
+        assert!(!seen.apply(&mut status, Some("B"), done(ROTATE, "A", 6, Err("late"))));
+        assert_eq!(status.as_deref(), Some("rotate failed: on B"), "nor does A's failure replace it");
+        assert!(!seen.apply(&mut status, None, done(ROTATE, "A", 7, Ok(()))), "no device shown");
+        // A's dropped outcomes didn't count as settled: B's own older ask still lands.
+        assert!(seen.apply(&mut status, Some("B"), done(ROTATE, "B", 4, Ok(()))));
+        assert_eq!(status, None);
+    }
+
+    /// #4634: outcomes of one control that arrive out of order settle as the newest ask says.
+    #[test]
+    fn an_older_outcome_never_overrides_a_newer_one() {
+        let mut seen = Settled::default();
+        // The newer ask failed first; the older one's success lands late and must not clear it.
+        let mut status = None;
+        seen.apply(&mut status, Some("A"), done(ROTATE, "A", 9, Err("newer")));
+        assert!(!seen.apply(&mut status, Some("A"), done(ROTATE, "A", 8, Ok(()))));
+        assert_eq!(status.as_deref(), Some("rotate failed: newer"));
+        // The newer ask worked first; the older one's failure lands late and must not show.
+        let mut seen = Settled::default();
+        let mut status = None;
+        seen.apply(&mut status, Some("A"), done(ROTATE, "A", 9, Ok(())));
+        assert!(!seen.apply(&mut status, Some("A"), done(ROTATE, "A", 8, Err("older"))));
+        assert_eq!(status, None);
+        // Another control's newer ask doesn't outrank this one's.
+        seen.apply(&mut status, Some("A"), done("fold", "A", 20, Ok(())));
+        assert!(seen.apply(&mut status, Some("A"), done(ROTATE, "A", 10, Err("fresh"))));
+        assert_eq!(status.as_deref(), Some("rotate failed: fresh"));
+    }
+
+    /// #4634: a device's own job (fold, shutdown) clears only that device's line.
+    #[test]
+    fn a_device_jobs_success_clears_only_its_devices_line() {
+        let mut status = None;
+        settle_for_device(&mut status, "fold", "Duo A", Err("no hinge"));
+        assert_eq!(status.as_deref(), Some("fold failed: Duo A: no hinge"));
+        settle_for_device(&mut status, "fold", "Duo B", Ok::<(), String>(()));
+        assert_eq!(status.as_deref(), Some("fold failed: Duo A: no hinge"));
+        settle_for_device(&mut status, "shut down", "Duo A", Ok::<(), String>(()));
+        assert_eq!(status.as_deref(), Some("fold failed: Duo A: no hinge"));
+        settle_for_device(&mut status, "fold", "Duo A", Ok::<(), String>(()));
+        assert_eq!(status, None);
     }
 }

@@ -305,7 +305,7 @@ fn adopt(p: &mut Popped, waker: Option<&Waker>, outbox: &work::Outbox, visible: 
     }
     p.live.iter().for_each(|l| l.set_visible(visible));
     // Its controls' failures say so on this window's status line, not the one it left.
-    p.live.iter().for_each(|l| l.shared.set_outbox(outbox.clone()));
+    p.live.iter().for_each(|l| l.shared.set_outbox(outbox.clone(), &p.info.udid));
     if let Some(sc) = &mut p.screen {
         let find = android::lookup(p.backend.clone().unwrap_or_default(), p.info.udid.clone());
         sc.set_console(work::Worker::start("simee-android-console", find, outbox.clone()));
@@ -598,6 +598,8 @@ pub struct Window {
     pub sent: Vec<Input>,
     held: Option<(Button, f64)>,
     pub status: Option<String>,
+    /// The controls' outcomes already shown ([`crate::controls::Settled`]).
+    settled: crate::controls::Settled,
     outbox: work::Outbox,
     screenshot_dir: Option<std::path::PathBuf>,
     /// The screen size the window was last fitted to; a window opened at its saved frame starts
@@ -3176,9 +3178,8 @@ pub fn poll_window(w: &mut Window, t: f64, tx: &mut Tx) -> bool {
     if crate::vision_nav::flush(w) {
         tx.request_poll();
     }
-    for line in w.outbox.take() {
-        w.status = Some(line);
-        changed = true;
+    for posted in w.outbox.take_posted() {
+        changed |= crate::work::show(posted, &mut w.status, &mut w.settled, w.device.as_ref().map(|d| d.info.udid.as_str()));
     }
     // The overflow menu's flag goes once nothing overflows (a wider window, a stopped device), so
     // it doesn't reopen on its own when the toolbar next overflows.
@@ -3284,9 +3285,9 @@ fn press(w: &mut Window, button: Button, t: f64, tx: &mut Tx) {
     tx.wake_after(Duration::from_millis(60));
 }
 
-fn console(w: &Window, job: impl FnOnce(&sim_android::Device) -> Result<(), String> + Send + 'static) {
+fn console(w: &Window, what: &'static str, job: impl FnOnce(&sim_android::Device) -> Result<(), String> + Send + 'static) {
     if let Some(sc) = w.device.as_ref().and_then(|d| d.screen.as_ref()) {
-        sc.console(move |d| job(d).map(|()| None));
+        sc.control(what, move |d| job(d).map(|()| None));
     }
 }
 
@@ -3304,9 +3305,7 @@ fn perform_action(w: &mut Window, action: Action, t: f64, tx: &mut Tx) {
                     && let Some(sc) = d.screen.as_ref()
                 {
                     let backend = d.backend.clone().unwrap_or_default();
-                    sc.console(move |dev| {
-                        dev.rotate(&backend).map(|r| r.note).map_err(|e| crate::controls::failure(crate::controls::ROTATE, e))
-                    });
+                    sc.control(crate::controls::ROTATE, move |dev| dev.rotate(&backend).map(|r| r.note));
                 }
             }
         },
@@ -3325,17 +3324,17 @@ fn perform_action(w: &mut Window, action: Action, t: f64, tx: &mut Tx) {
         }
         Action::Fold(posture) => match w.device.as_ref().and_then(|d| d.live.as_ref()).map(|l| l.udid.clone()) {
             Some(udid) => {
-                let outbox = w.outbox.clone();
+                let (outbox, seq) = (w.outbox.clone(), crate::work::next_seq());
                 std::thread::spawn(move || {
                     let params = serde_json::json!({"device": udid, "posture": posture});
-                    if let Err(e) = sim_api::call_method(&mut sim_api::Session::default(), "fold", &params) {
-                        outbox.post(crate::controls::failure("fold", e));
-                    }
+                    let result =
+                        sim_api::call_method(&mut sim_api::Session::default(), "fold", &params).map(drop).map_err(|e| e.to_string());
+                    outbox.post_control(crate::work::Done { what: crate::controls::FOLD, device: udid, seq, result });
                 });
             }
-            None => console(w, move |d| crate::fold_to(d, posture).map_err(|e| crate::controls::failure("fold", e))),
+            None => console(w, crate::controls::FOLD, move |d| crate::fold_to(d, posture)),
         },
-        Action::Xr(command) => console(w, move |d| d.xr(&command).map(drop).map_err(|e| crate::controls::failure("xr", e))),
+        Action::Xr(command) => console(w, crate::controls::XR, move |d| d.xr(&command).map(drop)),
         Action::Screenshot => screenshot(w),
         _ => {}
     }
@@ -4932,6 +4931,32 @@ mod tests {
         main.update(|s, _| s.actions.push(Action::Rotate));
         until(&mut main, "the rotate's result in the main window", |m| m.state.status.is_some());
         assert!(win.state.status.is_none(), "and not in the pop-out it left");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #4634: a pop-out settles the outcomes of its own device's controls: its failure shows
+    /// under the control's name, the control's later success clears it, and an outcome of
+    /// another device, or of an older ask, leaves the line alone.
+    #[test]
+    #[cfg(unix)]
+    fn a_pop_out_clears_a_controls_failure_when_it_later_works() {
+        use crate::work::{Done, next_seq};
+        let (mut main, dir, _lines) = live_pixel("settle");
+        act(&mut main, Action::PopOut("pixel_9".into()));
+        let mut win = take_window(&mut main, "pixel_9");
+        let (older, newer, newest) = (next_seq(), next_seq(), next_seq());
+        let mut post = |what, device: &str, seq, result: Result<(), &str>| {
+            let done = Done { what, device: device.into(), seq, result: result.map_err(str::to_owned) };
+            win.update(|w, _| w.outbox.post_control(done));
+            win.frame(1.0 / 60.0);
+            win.state.status.clone()
+        };
+        assert_eq!(post("rotate", "pixel_9", newer, Err("no reply")).as_deref(), Some("rotate failed: no reply"));
+        assert_eq!(post("fold", "pixel_9", newest, Ok(())).as_deref(), Some("rotate failed: no reply"), "another control's success");
+        assert_eq!(post("rotate", "other", newest, Ok(())).as_deref(), Some("rotate failed: no reply"), "another device's success");
+        assert_eq!(post("rotate", "pixel_9", older, Ok(())).as_deref(), Some("rotate failed: no reply"), "an older ask's success");
+        assert_eq!(post("rotate", "pixel_9", newest, Ok(())), None, "its own newer success");
+        assert_eq!(post("rotate", "pixel_9", newer, Err("stale")), None, "an older ask's failure after it");
         let _ = std::fs::remove_dir_all(dir);
     }
 
