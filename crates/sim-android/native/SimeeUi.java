@@ -67,6 +67,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.system.Os;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
 import android.text.style.URLSpan;
@@ -78,8 +79,11 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -164,6 +168,17 @@ public final class SimeeUi {
     /** The guard key of the window list (AutoMobile's `WINDOW_LIST_KEY`) and of the active window's root. */
     static final int WINDOW_LIST_KEY = -1;
     static final int ACTIVE_ROOT_KEY = -2;
+    /**
+     * Display insets (#4464): the window manager's dump is read in the process (the `window` binder's
+     * `dump`, as `dumpsys window displays` does) on every capture, so a bar an app has just hidden is
+     * hidden in the frame it is judged by, and one that takes longer than `INSETS_READ_MS` is skipped
+     * like a slow window (`guarded`, key `INSETS_KEY`).
+     */
+    static final long INSETS_READ_MS = 800;
+    static final long INSETS_QUARANTINE_MS = 5_000;
+    static final int INSETS_KEY = -3;
+    /** The first API whose window manager reports typed insets (`WindowInsets.Type`, AutoMobile's gate). */
+    static final int INSETS_API = 30;
     /** How many diffs a watcher may fall behind before they are dropped and it is resynced. */
     static final int MAX_QUEUED = 16;
     /** How many replies a client may leave unread before it is dropped. */
@@ -1134,6 +1149,9 @@ public final class SimeeUi {
     static Obs extract() {
         synchronized (EXTRACT) {
             long start = SystemClock.uptimeMillis();
+            // The read's rotation is vouched for only if no display changed from here to its end (#4473).
+            WATCH.start();
+            Map<Integer, Long> displayChanges = generations();
             Obs obs = new Obs();
             List<AccessibilityWindowInfo> windows = new ArrayList<>();
             List<Integer> displayOf = new ArrayList<>();
@@ -1255,7 +1273,7 @@ public final class SimeeUi {
                     if (budget.enter(0, win.truncation)) {
                         win.root = visit(root, win, obs, "0", 0, pkg, budget);
                     }
-                    f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
+                    markDialog(f, win.nodes.values());
                 } else {
                     // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
                     // (the app blocks accessibility, or the window is closing), or reading it threw.
@@ -1277,6 +1295,7 @@ public final class SimeeUi {
                 structural.num(win.structural);
                 obs.windows.add(win);
             }
+            settleRotation(described, displayChanges);
             StringBuilder ds = new StringBuilder();
             json(ds, new ArrayList<>(described.values()));
             obs.displays = ds.toString();
@@ -1371,6 +1390,20 @@ public final class SimeeUi {
             }
         }
         return kind;
+    }
+
+    /**
+     * Sets a window's `kind` to `alert` when its tree shows a dialog (`alertKind`) and then its
+     * `origin` to the kind it had, `app` or `system` (`TYPE_SYSTEM`): AutoMobile's tap rule under
+     * the bars skips a system window, and an `alert` no longer says which it was.
+     */
+    static void markDialog(Map<String, Object> fields, Iterable<Node> nodes) {
+        String base = (String) fields.get("kind");
+        String kind = alertKind(base, nodes);
+        fields.put("kind", kind);
+        if (kind.equals("alert")) {
+            fields.put("origin", base);
+        }
     }
 
     static boolean dialogId(String id) {
@@ -1756,24 +1789,45 @@ public final class SimeeUi {
         }
     }
 
+    /** `DisplayManagerGlobal` and its `getRealDisplay`, or null when this release has neither. */
+    static Object displayManager;
+    static Method realDisplayMethod;
+    static boolean displayManagerTried;
+
+    static synchronized Display realDisplay(int id) {
+        if (!displayManagerTried) {
+            displayManagerTried = true;
+            try {
+                Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+                displayManager = global.getMethod("getInstance").invoke(null);
+                realDisplayMethod = global.getMethod("getRealDisplay", int.class);
+            } catch (Throwable t) {
+                displayManager = null;
+                realDisplayMethod = null;
+            }
+        }
+        if (realDisplayMethod == null) {
+            return null;
+        }
+        try {
+            return (Display) realDisplayMethod.invoke(displayManager, id);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /**
-     * Each display a window is on that can be read, by id: id, real size, density over 160,
-     * rotation. Each is read on its own, so one that is gone (null) or throws leaves the others.
+     * Each display a window is on that can be read, by id: id, real size (`getRealSize`, which is
+     * the logical size: `wm size` applied and turned with the rotation, the pixels a tap is in),
+     * density over 160, rotation and its insets (#4464). Each is read on its own, so one that is
+     * gone (null) or throws leaves the others.
      */
     static TreeMap<Integer, Object> displays(TreeSet<Integer> ids) {
         TreeMap<Integer, Object> out = new TreeMap<>();
-        Object dm;
-        Method real;
-        try {
-            Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            dm = global.getMethod("getInstance").invoke(null);
-            real = global.getMethod("getRealDisplay", int.class);
-        } catch (Throwable t) {
-            return out;
-        }
+        Map<Integer, Display> shown = new HashMap<>();
         for (int id : ids) {
             try {
-                Display d = (Display) real.invoke(dm, id);
+                Display d = realDisplay(id);
                 if (d == null) {
                     continue;
                 }
@@ -1788,11 +1842,563 @@ public final class SimeeUi {
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
                 out.put(id, j);
+                shown.put(id, d);
             } catch (Throwable t) {
                 // This display is left out, and so are its windows.
             }
         }
+        addInsets(out, shown);
         return out;
+    }
+
+    // ---- Display insets (#4464) --------------------------------------------------------------
+
+    /** One `InsetsSource` of the window manager's dump: a bar, a gesture area or a cutout side. */
+    static final class Source {
+        /** `WindowInsets.Type`'s name: `statusBars`, `navigationBars`, `captionBar`, `displayCutout`, `systemGestures`, `mandatorySystemGestures` or `tappableElement`. */
+        String type;
+        /** Left, top, right, bottom in the display's pixels as it shows. */
+        int[] frame;
+        boolean visible;
+        /** `TOP`, `BOTTOM`, `LEFT` or `RIGHT`, or null when the dump names none. */
+        String side;
+    }
+
+    static final java.util.regex.Pattern SOURCE_FRAME =
+            java.util.regex.Pattern.compile("[fF]rame=\\D*?(-?\\d+)\\D+?(-?\\d+)\\D+?(-?\\d+)\\D+?(-?\\d+)");
+    static final java.util.regex.Pattern SOURCE_VISIBLE = java.util.regex.Pattern.compile("[vV]isible=(true|false)");
+    static final java.util.regex.Pattern SOURCE_SIDE = java.util.regex.Pattern.compile("sideHint=(\\w+)");
+    static final java.util.regex.Pattern SOURCE_ID = java.util.regex.Pattern.compile("\\bid=(\\S+)");
+    static final java.util.regex.Pattern SOURCE_TYPE = java.util.regex.Pattern.compile("[tT]ype=(\\S+)");
+    static final java.util.regex.Pattern DISPLAY_ID = java.util.regex.Pattern.compile("mDisplayId=(\\d+)");
+
+    /** The `WindowInsets.Type` an `InsetsSource`'s type names (`statusBars`, or older releases' `ITYPE_STATUS_BAR`), or null for one that isn't a bar, gesture area or cutout (the keyboard). */
+    static String insetType(String raw) {
+        String t = raw.toUpperCase(Locale.ROOT).replace("_", "");
+        if (t.contains("EXTRA") || t.contains("CLIMATE")) {
+            return null;
+        }
+        if (t.contains("MANDATORY") && t.contains("GESTURE")) {
+            return "mandatorySystemGestures";
+        }
+        if (t.contains("GESTURE")) {
+            return "systemGestures";
+        }
+        if (t.contains("TAPPABLE")) {
+            return "tappableElement";
+        }
+        if (t.contains("STATUSBAR")) {
+            return "statusBars";
+        }
+        if (t.contains("NAVIGATIONBAR")) {
+            return "navigationBars";
+        }
+        if (t.contains("CAPTION")) {
+            return "captionBar";
+        }
+        if (t.contains("CUTOUT")) {
+            return "displayCutout";
+        }
+        return null;
+    }
+
+    /**
+     * The sources of each display in `dumpsys window displays`, by display id: the `InsetsSource`
+     * lines of its section, each source once (the dump lists a source again under its provider).
+     * `crates/sim-core/src/safe_area.rs` reads the same lines on the host.
+     */
+    static Map<Integer, List<Source>> parseInsetSources(String dump) {
+        Map<Integer, List<Source>> out = new HashMap<>();
+        List<Source> current = null;
+        Set<String> seen = new HashSet<>();
+        for (String raw : dump.split("\n")) {
+            String line = raw.trim();
+            if (line.startsWith("Display: ")) {
+                java.util.regex.Matcher id = DISPLAY_ID.matcher(line);
+                current = id.find() ? out.computeIfAbsent(Integer.parseInt(id.group(1)), k -> new ArrayList<>()) : null;
+                seen = new HashSet<>();
+            } else if (current != null && line.startsWith("InsetsSource")) {
+                java.util.regex.Matcher type = SOURCE_TYPE.matcher(line);
+                java.util.regex.Matcher frame = SOURCE_FRAME.matcher(line);
+                if (!type.find() || !frame.find()) {
+                    continue;
+                }
+                String name = insetType(type.group(1));
+                java.util.regex.Matcher id = SOURCE_ID.matcher(line);
+                if (name == null || !seen.add(id.find() ? id.group(1) : line)) {
+                    continue;
+                }
+                Source src = new Source();
+                src.type = name;
+                src.frame = new int[] {Integer.parseInt(frame.group(1)), Integer.parseInt(frame.group(2)),
+                        Integer.parseInt(frame.group(3)), Integer.parseInt(frame.group(4))};
+                java.util.regex.Matcher visible = SOURCE_VISIBLE.matcher(line);
+                src.visible = visible.find() && visible.group(1).equals("true");
+                java.util.regex.Matcher side = SOURCE_SIDE.matcher(line);
+                src.side = side.find() ? side.group(1) : null;
+                current.add(src);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The side of the display a source's frame lies along when the dump names none, as
+     * `InsetsSource.calculateInsets` decides: 0 top, 1 bottom, 2 left, 3 right, or -1.
+     */
+    static int sideOf(Source s, int w, int h) {
+        if (s.side != null) {
+            switch (s.side) {
+                case "TOP": return 0;
+                case "BOTTOM": return 1;
+                case "LEFT": return 2;
+                case "RIGHT": return 3;
+                default: break;
+            }
+        }
+        int l = s.frame[0], t = s.frame[1], r = s.frame[2], b = s.frame[3];
+        if (l <= 0 && r >= w) {
+            if (t <= 0) {
+                return 0;
+            }
+            if (b >= h) {
+                return 1;
+            }
+        }
+        if (t <= 0 && b >= h) {
+            if (l <= 0) {
+                return 2;
+            }
+            if (r >= w) {
+                return 3;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The edges the sources of `types` take from a display `w` by `h`, `{top, bottom, left, right}`:
+     * on each side the largest of them, as `WindowInsets.getInsets` takes it. Only the visible ones
+     * count unless `ignoreVisibility` (`getInsetsIgnoringVisibility`).
+     */
+    static int[] edges(List<Source> sources, boolean ignoreVisibility, int w, int h, String... types) {
+        int[] e = new int[4];
+        List<String> want = Arrays.asList(types);
+        for (Source s : sources) {
+            if (!want.contains(s.type) || !(ignoreVisibility || s.visible) || s.frame[2] <= s.frame[0] || s.frame[3] <= s.frame[1]) {
+                continue;
+            }
+            int side = sideOf(s, w, h);
+            if (side < 0) {
+                continue;
+            }
+            int inset = side == 0 ? s.frame[3] : side == 1 ? h - s.frame[1] : side == 2 ? s.frame[2] : w - s.frame[0];
+            e[side] = Math.max(e[side], Math.max(0, Math.min(inset, Math.max(w, h))));
+        }
+        return e;
+    }
+
+    static boolean shows(List<Source> sources, String type) {
+        for (Source s : sources) {
+            if (s.type.equals(type) && s.visible) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static TreeMap<String, Object> edgesJson(int[] e) {
+        TreeMap<String, Object> m = obj();
+        m.put("top", (long) e[0]);
+        m.put("bottom", (long) e[1]);
+        m.put("left", (long) e[2]);
+        m.put("right", (long) e[3]);
+        return m;
+    }
+
+    /** AutoMobile's `DisplayCutoutInfo.unknown()`: a cutout whose shape can't be vouched for. */
+    static TreeMap<String, Object> cutoutUnknown() {
+        TreeMap<String, Object> m = obj();
+        m.put("classification", "unknown");
+        return m;
+    }
+
+    /**
+     * AutoMobile's `DisplayCutoutInfo.fromBoundingRects` (`none` for no cutout, `notch` for one broad
+     * shallow obstruction along an edge, `hole_punch` for one small obstruction clear of every edge,
+     * else `unknown`, with the bounds kept for several). `rects` is each non-empty `{left, top, right,
+     * bottom}`, or null when the display has no cutout.
+     */
+    static TreeMap<String, Object> cutoutInfo(List<int[]> rects, int w, int h) {
+        if (rects == null) {
+            TreeMap<String, Object> none = obj();
+            none.put("classification", "none");
+            return none;
+        }
+        if (w <= 0 || h <= 0 || rects.isEmpty()) {
+            return cutoutUnknown();
+        }
+        List<Object> bounds = new ArrayList<>();
+        for (int[] r : rects) {
+            if (r[2] - r[0] <= 0 || r[3] - r[1] <= 0 || r[0] < 0 || r[1] < 0 || r[2] > w || r[3] > h) {
+                return cutoutUnknown();
+            }
+            TreeMap<String, Object> b = obj();
+            b.put("x", (long) r[0]);
+            b.put("y", (long) r[1]);
+            b.put("width", (long) (r[2] - r[0]));
+            b.put("height", (long) (r[3] - r[1]));
+            bounds.add(b);
+        }
+        String kind = "unknown";
+        if (rects.size() == 1) {
+            int[] r = rects.get(0);
+            int bw = r[2] - r[0], bh = r[3] - r[1];
+            boolean notch = ((r[1] == 0 || r[3] == h) && bw * 5 >= w && bh * 4 <= h)
+                    || ((r[0] == 0 || r[2] == w) && bh * 5 >= h && bw * 4 <= w);
+            boolean touches = r[0] == 0 || r[1] == 0 || r[2] == w || r[3] == h;
+            boolean hole = !touches && bw * 6 <= w && bh * 6 <= h && (long) bw * bh * 100 <= (long) w * h;
+            kind = notch ? "notch" : hole ? "hole_punch" : "unknown";
+        }
+        TreeMap<String, Object> m = obj();
+        m.put("classification", kind);
+        m.put("bounds", bounds);
+        return m;
+    }
+
+    /**
+     * A display's `insets` (docs/observe.md "Display insets"), AutoMobile's `ObservationInsetsInfo`
+     * from the dump's sources: the system bars visible and stable, the cutout's edges and shape, the
+     * gesture areas, `tappable_element` (the part of the bars that takes touches: the bar's height
+     * on three-button navigation, 0 on gesture navigation) and which bars are showing. Null when the
+     * dump has no source for the display.
+     */
+    static TreeMap<String, Object> insetsJson(List<Source> sources, int w, int h, List<int[]> cutout) {
+        if (sources == null || sources.isEmpty()) {
+            return null;
+        }
+        String[] bars = {"statusBars", "navigationBars", "captionBar"};
+        TreeMap<String, Object> systemBars = obj();
+        systemBars.put("visible", edgesJson(edges(sources, false, w, h, bars)));
+        systemBars.put("stable", edgesJson(edges(sources, true, w, h, bars)));
+        boolean status = shows(sources, "statusBars");
+        boolean nav = shows(sources, "navigationBars");
+        TreeMap<String, Object> chrome = obj();
+        chrome.put("visibility", status && nav ? "visible" : !status && !nav ? "hidden" : "partial");
+        chrome.put("status_bar", status ? "visible" : "hidden");
+        chrome.put("navigation_bar", nav ? "visible" : "hidden");
+        TreeMap<String, Object> m = obj();
+        m.put("source", "window-manager-dump");
+        m.put("units", "physical-pixels");
+        m.put("system_bars", systemBars);
+        m.put("display_cutout", edgesJson(edges(sources, true, w, h, "displayCutout")));
+        m.put("display_cutout_info", cutoutInfo(cutout, w, h));
+        m.put("system_gestures", edgesJson(edges(sources, false, w, h, "systemGestures")));
+        m.put("mandatory_system_gestures", edgesJson(edges(sources, false, w, h, "mandatorySystemGestures")));
+        m.put("tappable_element", edgesJson(edges(sources, false, w, h, "tappableElement")));
+        m.put("system_chrome", chrome);
+        return m;
+    }
+
+    /** `dumpsys window displays` as this process reads it: the `window` service's `dump` into a pipe. */
+    static String windowDump() throws Exception {
+        Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+        IBinder binder = (IBinder) get.invoke(null, "window");
+        if (binder == null) {
+            throw new IllegalStateException("no `window` service");
+        }
+        FileDescriptor[] pipe = Os.pipe();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Thread reader = new Thread(() -> {
+            try (FileInputStream in = new FileInputStream(pipe[0])) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            } catch (IOException ignored) {
+                // What was read is what there is.
+            }
+        }, "simee-ui-dump");
+        reader.setDaemon(true);
+        reader.start();
+        try {
+            binder.dump(pipe[1], new String[] {"displays"});
+        } finally {
+            Os.close(pipe[1]);
+        }
+        reader.join(INSETS_READ_MS);
+        return out.toString("UTF-8");
+    }
+
+    /** Where the dump comes from and the API level it is read on: the window service and `Build`, replaced by a test. */
+    static Callable<String> dumpSource = SimeeUi::windowDump;
+    static java.util.function.IntSupplier apiLevel = () -> Build.VERSION.SDK_INT;
+    /** Said once: a dump that can't be read fails on every capture, and the log is not for that. */
+    static boolean insetsFailureLogged;
+
+    /**
+     * Adds `insets` to each display the window manager has sources for (API 30+; none below, and
+     * none when the dump can't be read). The dump is read on every capture: the bars an app hides
+     * and shows are what a tap is judged by. A dump that can't be read or parsed (no `window`
+     * service, a refused dump, a line of a shape this release doesn't have) leaves `insets` out
+     * and the frame whole; so does a display whose own insets can't be built.
+     */
+    static void addInsets(TreeMap<Integer, Object> described, Map<Integer, Display> shown) {
+        if (apiLevel.getAsInt() < INSETS_API || described.isEmpty()) {
+            return;
+        }
+        Map<Integer, List<Source>> sources;
+        try {
+            sources = guarded(INSETS_KEY, INSETS_READ_MS, INSETS_QUARANTINE_MS, () -> parseInsetSources(dumpSource.call())).value;
+        } catch (Throwable t) {
+            if (!insetsFailureLogged) {
+                insetsFailureLogged = true;
+                System.out.println("simee-ui leaves insets out: " + describe(t));
+                System.out.flush();
+            }
+            return;
+        }
+        if (sources == null) {
+            return;
+        }
+        for (Map.Entry<Integer, Object> e : described.entrySet()) {
+            try {
+                Map<String, Object> j = cast(e.getValue());
+                int w = ((Long) j.get("width")).intValue();
+                int h = ((Long) j.get("height")).intValue();
+                TreeMap<String, Object> insets = insetsJson(sources.get(e.getKey()), w, h, cutoutOf(shown.get(e.getKey())));
+                if (insets != null) {
+                    j.put("insets", insets);
+                }
+            } catch (Throwable t) {
+                // This display has no insets; the others and the frame stay.
+            }
+        }
+    }
+
+    /** The boxes of a display's cutout (`Display.getCutout`), empty for one that can't be read, null for none. */
+    static List<int[]> cutoutOf(Display display) {
+        try {
+            android.view.DisplayCutout c = display.getCutout();
+            if (c == null) {
+                return null;
+            }
+            List<int[]> out = new ArrayList<>();
+            for (Rect r : c.getBoundingRects()) {
+                if (!r.isEmpty()) {
+                    out.add(new int[] {r.left, r.top, r.right, r.bottom});
+                }
+            }
+            return out;
+        } catch (RuntimeException ex) {
+            return new ArrayList<>();
+        }
+    }
+
+    // ---- Rotation provenance (#4473) ---------------------------------------------------------
+
+    /**
+     * Counts, per display, the changes that can invalidate the rotation a read took (AutoMobile's
+     * `RotationProvenanceTracker`): a display is added, removed or changed in its size or rotation.
+     * A read that ends with the same count and the same rotation it began with read one orientation;
+     * an A -> B -> A turn leaves the rotation as it was and the count not.
+     */
+    static final class DisplayWatch {
+        final Map<Integer, AtomicLong> generations = new java.util.concurrent.ConcurrentHashMap<>();
+        final Map<Integer, String> last = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile Handler handler;
+        boolean tried;
+
+        AtomicLong counter(int id) {
+            return generations.computeIfAbsent(id, k -> new AtomicLong());
+        }
+
+        long generation(int id) {
+            return counter(id).get();
+        }
+
+        /** Whether display changes are counted: they are once a listener is registered. */
+        boolean tracked() {
+            return handler != null;
+        }
+
+        /** Registers the listener once; a release without the hidden API leaves `tracked` false. */
+        synchronized void start() {
+            if (tried) {
+                return;
+            }
+            tried = true;
+            try {
+                Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
+                Object manager = global.getMethod("getInstance").invoke(null);
+                HandlerThread thread = new HandlerThread("simee-ui-display");
+                thread.start();
+                Handler h = new Handler(thread.getLooper());
+                android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
+                    @Override
+                    public void onDisplayAdded(int id) {
+                        changed(id, true);
+                    }
+
+                    @Override
+                    public void onDisplayRemoved(int id) {
+                        last.remove(id);
+                        changed(id, true);
+                    }
+
+                    @Override
+                    public void onDisplayChanged(int id) {
+                        changed(id, false);
+                    }
+                };
+                Method register = registerOverload(global.getMethods());
+                if (register == null) {
+                    thread.quit();
+                    return;
+                }
+                Object[] args = registerArgs(register, listener, h);
+                register.invoke(manager, args);
+                handler = h;
+            } catch (Throwable t) {
+                System.out.println("simee-ui doesn't count display changes: " + describe(t));
+                System.out.flush();
+            }
+        }
+
+        /**
+         * The `DisplayManagerGlobal.registerDisplayListener` that takes a `Handler`: `(listener,
+         * handler)` before API 33, then `(.., events)`, `(.., events, package)` and `(.., events,
+         * privateEvents)` by release, the fewest arguments first. The `Executor` overloads of the
+         * same name and arity are not it, so the second parameter is checked, not the count alone
+         * (`getMethods` has no order). Null when this release has none.
+         */
+        static Method registerOverload(Method[] methods) {
+            Method best = null;
+            for (Method m : methods) {
+                Class<?>[] types = m.getParameterTypes();
+                if (!m.getName().equals("registerDisplayListener") || types.length < 2
+                        || types[0] != android.hardware.display.DisplayManager.DisplayListener.class || types[1] != Handler.class) {
+                    continue;
+                }
+                if (best == null || types.length < best.getParameterTypes().length) {
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        /**
+         * The arguments of `register`: the listener and handler, then added, removed and changed
+         * (`DisplayManager.EVENT_FLAG_DISPLAY_*`: 7) for the first `long`, no private events, and the
+         * shell's package for a `String`.
+         */
+        static Object[] registerArgs(Method register, Object listener, Handler handler) {
+            Class<?>[] types = register.getParameterTypes();
+            Object[] args = new Object[types.length];
+            args[0] = listener;
+            args[1] = handler;
+            boolean events = true;
+            for (int i = 2; i < types.length; i++) {
+                if (types[i] == String.class) {
+                    args[i] = "com.android.shell";
+                } else if (types[i] == long.class) {
+                    args[i] = events ? 7L : 0L;
+                    events = false;
+                } else {
+                    args[i] = 0;
+                }
+            }
+            return args;
+        }
+
+        /** A display event: counted unless a change left the display's size and rotation as they were. */
+        void changed(int id, boolean always) {
+            Display d = always ? null : realDisplay(id);
+            if (!always) {
+                Point size = new Point();
+                if (d == null) {
+                    return;
+                }
+                d.getRealSize(size);
+                String now = size.x + "x" + size.y + "/" + d.getRotation();
+                if (now.equals(last.put(id, now))) {
+                    return;
+                }
+            }
+            counter(id).incrementAndGet();
+        }
+
+        /** Waits for the events delivered before this call, as AutoMobile's `synchronize`; false when that can't be proven. */
+        boolean drained() {
+            Handler h = handler;
+            if (h == null) {
+                return false;
+            }
+            CountDownLatch barrier = new CountDownLatch(1);
+            if (!h.post(barrier::countDown)) {
+                return false;
+            }
+            try {
+                return barrier.await(1_000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
+    static final DisplayWatch WATCH = new DisplayWatch();
+
+    /** A display's rotation now (`Display.getRotation`), or null when it can't be read. */
+    static java.util.function.Function<Integer, Long> rotationNow = id -> {
+        try {
+            Display d = realDisplay(id);
+            return d == null ? null : (Long) (long) d.getRotation();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    };
+
+    /** Each display's change count now (a display never counted is at 0). */
+    static Map<Integer, Long> generations() {
+        Map<Integer, Long> out = new HashMap<>();
+        for (Map.Entry<Integer, AtomicLong> e : WATCH.generations.entrySet()) {
+            out.put(e.getKey(), e.getValue().get());
+        }
+        return out;
+    }
+
+    /**
+     * Whether a read's rotation is proven: it ended on the rotation it began with and, when display
+     * changes are counted, no change was counted meanwhile (`rotationIfUnchanged`).
+     */
+    static boolean rotationHolds(boolean counted, long countAtStart, long countAtEnd, long rotationAtStart, Long rotationAtEnd) {
+        return rotationAtEnd != null && rotationAtEnd == rotationAtStart && (!counted || countAtStart == countAtEnd);
+    }
+
+    /**
+     * Nulls the `rotation` of a display whose rotation the read can't vouch for, and marks its
+     * cutout `unknown` (the bounds are only meaningful in the orientation of the size), as
+     * AutoMobile does when a display change landed during its capture.
+     */
+    static void settleRotation(TreeMap<Integer, Object> described, Map<Integer, Long> before) {
+        boolean counted = WATCH.tracked();
+        // Every event delivered up to now has been counted before the counts are read again.
+        boolean drained = !counted || WATCH.drained();
+        for (Map.Entry<Integer, Object> e : described.entrySet()) {
+            Map<String, Object> j = cast(e.getValue());
+            Object start = j.get("rotation");
+            Long end = rotationNow.apply(e.getKey());
+            boolean holds = start != null && drained
+                    && rotationHolds(counted, before.getOrDefault(e.getKey(), 0L), WATCH.generation(e.getKey()), (Long) start, end);
+            if (!holds) {
+                j.remove("rotation");
+                if (j.get("insets") != null) {
+                    cast(j.get("insets")).put("display_cutout_info", cutoutUnknown());
+                }
+            }
+        }
     }
 
     // ---- Frames ------------------------------------------------------------------------------

@@ -197,6 +197,56 @@ fn frames_are_told_apart_by_frame_and_carry_the_wire_version() {
     assert!(err.contains("unknown frame `push`"), "{err}");
 }
 
+// ---- Display geometry (#4464, #4473) -----------------------------------------------------------
+
+/// The insets of the recorded API 36 emulator with a hole-punch cutout (sim-core's
+/// `dumpsys-window-displays-hole-r0-api36.txt`, 720x1280), as the server writes them.
+fn recorded_insets() -> Value {
+    json!({
+        "source": "window-manager-dump", "units": "physical-pixels",
+        "system_bars": {"visible": {"top": 136, "bottom": 48, "left": 0, "right": 0}, "stable": {"top": 136, "bottom": 48, "left": 0, "right": 0}},
+        "display_cutout": {"top": 136, "bottom": 0, "left": 0, "right": 0},
+        "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 0, "width": 136, "height": 136}]},
+        "system_gestures": {"top": 0, "bottom": 0, "left": 60, "right": 60},
+        "mandatory_system_gestures": {"top": 160, "bottom": 64, "left": 0, "right": 0},
+        "tappable_element": {"top": 136, "bottom": 0, "left": 0, "right": 0},
+        "system_chrome": {"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"},
+    })
+}
+
+#[test]
+fn a_display_carries_insets_and_a_rotation_that_may_be_missing() {
+    let mut v = value(SPEC_OBSERVE);
+    v["displays"] = json!([
+        {"id": 0, "width": 720, "height": 1280, "scale": 2.0, "insets": recorded_insets()},
+        {"id": 2, "width": 720, "height": 1280, "scale": 2.0, "rotation": 1},
+    ]);
+    let o = ObserveFrame::from_value(&v).expect("typed");
+    let (first, second) = (&o.displays[0], &o.displays[1]);
+    assert_eq!(first.rotation, None, "a display that changed during the read has no rotation");
+    let insets = first.insets.as_ref().expect("insets");
+    assert_eq!((insets.system_bars.visible.top, insets.system_bars.visible.bottom), (136, 48));
+    assert_eq!(insets.tappable_element, EdgeInsets { top: 136, bottom: 0, left: 0, right: 0 });
+    assert_eq!(insets.display_cutout_info.classification, "unknown");
+    assert_eq!(insets.display_cutout_info.bounds, Some(vec![Bounds { x: 0, y: 0, width: 136, height: 136 }]));
+    assert_eq!((insets.system_chrome.status_bar.as_str(), insets.system_chrome.visibility.as_str()), ("visible", "visible"));
+    assert_eq!((second.rotation, second.insets.clone()), (Some(1), None));
+    // What the frame sent is what serializes back, so a diff's `displays` keeps all of it.
+    assert_eq!(serde_json::to_value(&o.displays).expect("json"), v["displays"]);
+}
+
+#[test]
+fn a_diff_that_changes_a_displays_insets_replaces_the_displays() {
+    let mut f = base();
+    let mut display = f.observe().expect("typed").displays[0].clone();
+    display.insets = Some(serde_json::from_value(recorded_insets()).expect("insets"));
+    display.rotation = None;
+    let mut d = good();
+    d.displays = Some(vec![display.clone()]);
+    f.apply(&d).expect("applies");
+    assert_eq!(f.observe().expect("typed").displays, [display]);
+}
+
 // ---- The envelope -----------------------------------------------------------------------------
 
 #[test]
@@ -210,7 +260,7 @@ fn the_spec_example_reads_as_the_typed_envelope() {
         (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
         ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
     );
-    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: 0 }]);
+    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None }]);
     assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
     let w = &o.windows[0];
     assert_eq!(
@@ -642,7 +692,7 @@ fn step_8_focus_and_displays_must_name_what_is_held() {
     d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
     refused(&d, "focus names node b of window 12");
     let mut d = good();
-    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: 0 }]);
+    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None }]);
     refused(&d, "isn't one of the displays");
 }
 

@@ -488,12 +488,16 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 5] = [
+const HARNESSES: [(&str, &str); 9] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
     ("SimeeUiBudgetHarness", BUDGET_HARNESS),
     ("SimeeUiFrameworkHarness", FRAMEWORK_HARNESS),
+    ("SimeeUiInsetsHarness", INSETS_HARNESS),
+    ("SimeeUiGeometryHarness", GEOMETRY_HARNESS),
+    ("SimeeUiInsetsReadHarness", INSETS_READ_HARNESS),
+    ("SimeeUiListenerHarness", LISTENER_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -551,6 +555,10 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
 /// Runs the harness class `class` on this host's JVM against the shared classes and answers what
 /// it printed.
 fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
+    run_harness_with(tools, java, class, &[])
+}
+
+fn run_harness_with(tools: &Toolchain, java: &Path, class: &str, args: &[&str]) -> String {
     let classes = harness_classes(tools).join("classes");
     let cp = std::env::join_paths([classes, tools.android_jar.clone()]).expect("classpath");
     // UTF-8 out whatever the host's console encoding is (Windows' isn't).
@@ -558,6 +566,7 @@ fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
         .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
         .arg(&cp)
         .arg(class)
+        .args(args)
         .output()
         .expect("java");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -690,6 +699,10 @@ fn the_java_server_marks_dialog_windows_alert() {
             "keyboard android:id/button1",
             "overlay android:id/alertTitle",
             "alert android:id/button2 (system)",
+            "origin app -> alert app",
+            "origin system -> alert system",
+            "origin app -> app null",
+            "origin keyboard -> keyboard null",
         ],
         "{text}"
     );
@@ -730,6 +743,21 @@ public final class SimeeUiAlertHarness {
         check("keyboard", "android:id/button1");
         check("overlay", "android:id/alertTitle");
         check("system", "android:id/button2");
+        // A dialog window remembers the kind it had (docs/observe.md "Windows": `origin`).
+        origin("app", "android:id/button1");
+        origin("system", "android:id/button1");
+        origin("app", "com.example:id/title");
+        origin("keyboard", "android:id/button1");
+    }
+
+    static void origin(String kind, String id) {
+        SimeeUi.Node n = new SimeeUi.Node("k");
+        n.fields = SimeeUi.obj();
+        n.fields.put("identifier", id);
+        java.util.TreeMap<String, Object> f = SimeeUi.obj();
+        f.put("kind", kind);
+        SimeeUi.markDialog(f, java.util.Collections.singletonList(n));
+        System.out.println("origin " + kind + " -> " + f.get("kind") + " " + f.get("origin"));
     }
 }
 "#;
@@ -2023,4 +2051,465 @@ fn a_server_that_answered_restarted_with_no_death_notice_is_replaced_for_the_sec
         "the old server answered `restarted`, a new one answered the read"
     );
     assert_eq!(d.start_logs().len(), 1, "one launch, for the second read: {:?}", d.calls());
+}
+
+/// `SimeeUi.insetsJson` over a recorded `dumpsys window displays`: the file, the display's id and
+/// size, and its cutout's boxes (`none`, or `l,t,r,b;..`).
+const INSETS_HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+public final class SimeeUiInsetsHarness {
+    public static void main(String[] a) throws Exception {
+        String text = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(a[0])), "UTF-8");
+        int id = Integer.parseInt(a[1]);
+        int w = Integer.parseInt(a[2]);
+        int h = Integer.parseInt(a[3]);
+        List<int[]> cutout = null;
+        if (!a[4].equals("none")) {
+            cutout = new ArrayList<>();
+            for (String r : a[4].split(";")) {
+                String[] n = r.split(",");
+                cutout.add(new int[] {Integer.parseInt(n[0]), Integer.parseInt(n[1]), Integer.parseInt(n[2]), Integer.parseInt(n[3])});
+            }
+        }
+        Map<Integer, List<SimeeUi.Source>> parsed = SimeeUi.parseInsetSources(text);
+        TreeMap<String, Object> insets = SimeeUi.insetsJson(parsed.get(id), w, h, cutout);
+        StringBuilder sb = new StringBuilder();
+        SimeeUi.json(sb, insets);
+        System.out.println(sb);
+    }
+}
+"#;
+
+/// What `SimeeUi` decides without a device: which rotation a read vouches for, the cutout's
+/// shape, the insets of a display with no source, and the names an `InsetsSource` goes by.
+const GEOMETRY_HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+public final class SimeeUiGeometryHarness {
+    static String json(Object o) {
+        StringBuilder sb = new StringBuilder();
+        SimeeUi.json(sb, o);
+        return sb.toString();
+    }
+
+    static List<int[]> one(int l, int t, int r, int b) {
+        return new ArrayList<>(Arrays.asList(new int[] {l, t, r, b}));
+    }
+
+    static String settle(long start, Long end, boolean withInsets) {
+        TreeMap<Integer, Object> described = new TreeMap<>();
+        TreeMap<String, Object> d = SimeeUi.obj();
+        d.put("id", 0L);
+        d.put("rotation", start);
+        if (withInsets) {
+            TreeMap<String, Object> insets = SimeeUi.obj();
+            insets.put("display_cutout_info", SimeeUi.cutoutInfo(one(0, 0, 100, 50), 1080, 2400));
+            d.put("insets", insets);
+        }
+        described.put(0, d);
+        SimeeUi.rotationNow = id -> end;
+        SimeeUi.settleRotation(described, new HashMap<Integer, Long>());
+        return json(d);
+    }
+
+    public static void main(String[] a) {
+        // A read's rotation: the same at both ends, and, when display changes are counted, no change counted between.
+        System.out.println("holds " + SimeeUi.rotationHolds(false, 0, 0, 1, 1L) + " " + SimeeUi.rotationHolds(true, 4, 4, 1, 1L));
+        System.out.println("turned " + SimeeUi.rotationHolds(false, 0, 0, 1, 2L) + " " + SimeeUi.rotationHolds(true, 4, 4, 1, 0L));
+        System.out.println("counted " + SimeeUi.rotationHolds(true, 4, 5, 1, 1L) + " " + SimeeUi.rotationHolds(false, 4, 5, 1, 1L));
+        System.out.println("unreadable " + SimeeUi.rotationHolds(false, 0, 0, 1, null));
+        // The read settles each display's rotation: kept, or left out with the cutout unknown.
+        System.out.println("settled " + settle(1, 1L, true));
+        System.out.println("raced " + settle(1, 3L, true));
+        System.out.println("gone " + settle(1, null, false));
+
+        // AutoMobile's DisplayCutoutInfo.fromBoundingRects on a 1080x2400 screen.
+        System.out.println("none " + json(SimeeUi.cutoutInfo(null, 1080, 2400)));
+        System.out.println("notch " + json(SimeeUi.cutoutInfo(one(340, 0, 740, 80), 1080, 2400)));
+        System.out.println("hole " + json(SimeeUi.cutoutInfo(one(500, 40, 580, 120), 1080, 2400)));
+        System.out.println("narrow " + json(SimeeUi.cutoutInfo(one(0, 0, 100, 50), 1080, 2400)));
+        System.out.println("outside " + json(SimeeUi.cutoutInfo(one(1000, 0, 1200, 80), 1080, 2400)));
+        List<int[]> two = one(340, 0, 740, 80);
+        two.add(new int[] {0, 2300, 400, 2400});
+        System.out.println("two " + json(SimeeUi.cutoutInfo(two, 1080, 2400)));
+        System.out.println("empty " + json(SimeeUi.cutoutInfo(new ArrayList<int[]>(), 1080, 2400)));
+        System.out.println("unknown " + json(SimeeUi.cutoutUnknown()));
+
+        // A display the dump has no source for has no insets; the type names of two releases.
+        System.out.println("nosource " + SimeeUi.insetsJson(null, 1080, 2400, null) + " " + SimeeUi.insetsJson(new ArrayList<SimeeUi.Source>(), 1080, 2400, null));
+        StringBuilder types = new StringBuilder();
+        for (String t : new String[] {"statusBars", "ITYPE_STATUS_BAR", "navigationBars", "ITYPE_NAVIGATION_BAR", "ITYPE_EXTRA_NAVIGATION_BAR",
+                "captionBar", "displayCutout", "ITYPE_DISPLAY_CUTOUT", "systemGestures", "ITYPE_LEFT_GESTURES", "mandatorySystemGestures",
+                "ITYPE_LEFT_MANDATORY_GESTURES", "tappableElement", "ITYPE_BOTTOM_TAPPABLE_ELEMENT", "ime", "ITYPE_IME"}) {
+            types.append(SimeeUi.insetType(t)).append(' ');
+        }
+        System.out.println("types " + types.toString().trim());
+    }
+}
+"#;
+
+/// The insets of each recorded `dumpsys window displays` (sim-core's testdata, API 36 emulator
+/// images), which the host's `safe_area` reads too: the bars, gestures and cutout as AutoMobile's
+/// `WindowInsets` would give them, and the safe area agreeing with the host's reading.
+#[test]
+fn the_java_server_reads_the_recorded_window_manager_insets() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let edges = |top: i64, bottom: i64, left: i64, right: i64| json!({"top": top, "bottom": bottom, "left": left, "right": right});
+    let chrome = json!({"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"});
+    // (file, size, the cutout's boxes, what the display's insets are)
+    let cases = [
+        (
+            "dumpsys-window-displays-nocutout-api36.txt",
+            (720, 1280),
+            "none",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(48, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "display_cutout": edges(0, 0, 0, 0), "display_cutout_info": {"classification": "none"},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(48, 64, 0, 0),
+                "tappable_element": edges(48, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+        (
+            "dumpsys-window-displays-hole-r0-api36.txt",
+            (720, 1280),
+            "0,0,136,136",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(136, 48, 0, 0), "stable": edges(136, 48, 0, 0)},
+                "display_cutout": edges(136, 0, 0, 0),
+                "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 0, "width": 136, "height": 136}]},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(160, 64, 0, 0),
+                "tappable_element": edges(136, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+        (
+            // Turned a quarter: the display is 1280x720, the bar is on the bottom still and the cutout on the left.
+            "dumpsys-window-displays-hole-r1-api36.txt",
+            (1280, 720),
+            "0,584,136,720",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(48, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "display_cutout": edges(0, 0, 136, 0),
+                "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 584, "width": 136, "height": 136}]},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(48, 64, 0, 0),
+                "tappable_element": edges(48, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+    ];
+    for (file, (w, h), cutout, expected) in cases {
+        let path = dir.join(file);
+        let out = run_harness_with(
+            &tools,
+            &java,
+            "SimeeUiInsetsHarness",
+            &[path.to_str().expect("utf-8 path"), "0", &w.to_string(), &h.to_string(), cutout],
+        );
+        let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{file}: {e}: {out}"));
+        assert_eq!(got, expected, "{file}");
+        // The host's own reading of the same dump: the safe area is the largest visible bar or cutout inset.
+        let safe = sim_core::safe_area::android(&std::fs::read_to_string(&path).expect("fixture")).expect("a safe area").insets;
+        let max = |side: &str| {
+            ["system_bars", "display_cutout"]
+                .iter()
+                .map(|k| {
+                    let e = if *k == "system_bars" { &got[k]["visible"] } else { &got[k] };
+                    e[side].as_f64().unwrap_or(0.0)
+                })
+                .fold(0.0, f64::max)
+        };
+        let host = [("top", safe.top), ("bottom", safe.bottom), ("left", safe.left), ("right", safe.right)];
+        for (side, inset) in host {
+            assert_eq!(f64::from(inset), max(side), "{file}: the host's safe area {side}");
+        }
+    }
+}
+
+#[test]
+fn the_java_server_vouches_for_a_rotation_only_when_the_display_held_still() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiGeometryHarness");
+    let got: Vec<&str> = text.lines().collect();
+    let unknown = r#"{"classification":"unknown"}"#;
+    assert_eq!(
+        got,
+        [
+            "holds true true",
+            "turned false false",
+            "counted false true",
+            "unreadable false",
+            // A display change counted meanwhile (A -> B -> A) is caught by the count, not the rotation.
+            r#"settled {"id":0,"insets":{"display_cutout_info":{"bounds":[{"height":50,"width":100,"x":0,"y":0}],"classification":"unknown"}},"rotation":1}"#,
+            r#"raced {"id":0,"insets":{"display_cutout_info":{"classification":"unknown"}}}"#,
+            r#"gone {"id":0}"#,
+            r#"none {"classification":"none"}"#,
+            r#"notch {"bounds":[{"height":80,"width":400,"x":340,"y":0}],"classification":"notch"}"#,
+            r#"hole {"bounds":[{"height":80,"width":80,"x":500,"y":40}],"classification":"hole_punch"}"#,
+            r#"narrow {"bounds":[{"height":50,"width":100,"x":0,"y":0}],"classification":"unknown"}"#,
+            &format!("outside {unknown}"),
+            r#"two {"bounds":[{"height":80,"width":400,"x":340,"y":0},{"height":100,"width":400,"x":0,"y":2300}],"classification":"unknown"}"#,
+            &format!("empty {unknown}"),
+            &format!("unknown {unknown}"),
+            "nosource null null",
+            "types statusBars statusBars navigationBars navigationBars null captionBar displayCutout displayCutout systemGestures systemGestures mandatorySystemGestures mandatorySystemGestures tappableElement tappableElement null null",
+        ],
+        "{text}"
+    );
+}
+
+/// `SimeeUi.addInsets` on a host JVM: the dump it reads is replaced, and the API level set to 36.
+/// Each argument is a dump source for one capture, in order: a file of a recorded dump, or `throw`
+/// (the window service can't be read), or `garbage` (a line of a shape the parser can't take).
+/// Prints the display's JSON after each capture.
+const INSETS_READ_HARNESS: &str = r#"
+import java.util.HashMap;
+import java.util.TreeMap;
+
+public final class SimeeUiInsetsReadHarness {
+    public static void main(String[] a) throws Exception {
+        SimeeUi.apiLevel = () -> 36;
+        for (String source : a) {
+            SimeeUi.dumpSource = () -> {
+                if (source.equals("throw")) {
+                    throw new SecurityException("Permission Denial: can't dump window");
+                }
+                if (source.equals("garbage")) {
+                    return "Display: mDisplayId=0\n  InsetsSource id=1 type=statusBars frame=[0,0][720,x] visible=true";
+                }
+                return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(source)), "UTF-8");
+            };
+            TreeMap<Integer, Object> described = new TreeMap<>();
+            TreeMap<String, Object> d = SimeeUi.obj();
+            d.put("id", 0L);
+            d.put("width", 720L);
+            d.put("height", 1280L);
+            d.put("rotation", 0L);
+            described.put(0, d);
+            SimeeUi.addInsets(described, new HashMap<Integer, android.view.Display>());
+            StringBuilder sb = new StringBuilder();
+            SimeeUi.json(sb, d);
+            System.out.println(sb);
+        }
+    }
+}
+"#;
+
+/// The window-listener overload `SimeeUi` registers: which of several `registerDisplayListener`
+/// shapes it takes (a `Handler` one, never an `Executor` one of the same arity) and what it passes.
+const LISTENER_HARNESS: &str = r#"
+import android.hardware.display.DisplayManager.DisplayListener;
+import android.os.Handler;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executor;
+
+public final class SimeeUiListenerHarness {
+    /** The overloads of API 29 to 36 that matter: the `Handler` ones and the `Executor` ones. */
+    public static final class Releases {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Executor e, long events, long privateEvents) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, String pkg) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, long privateEvents) {}
+        public void registerDisplayListener(DisplayListener l, Handler h) {}
+        public void unrelated(DisplayListener l, Handler h) {}
+    }
+
+    public static final class OnlyExecutors {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Executor e, long events, long privateEvents) {}
+    }
+
+    public static final class Api33 {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, String pkg) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events) {}
+    }
+
+    static String sig(Method m) {
+        if (m == null) {
+            return "none";
+        }
+        List<String> names = new ArrayList<>();
+        for (Class<?> c : m.getParameterTypes()) {
+            names.add(c.getSimpleName());
+        }
+        return names.toString();
+    }
+
+    static String pick(Class<?> c) {
+        List<Method> all = new ArrayList<>(Arrays.asList(c.getMethods()));
+        String forward = sig(SimeeUi.DisplayWatch.registerOverload(all.toArray(new Method[0])));
+        Collections.reverse(all);
+        String backward = sig(SimeeUi.DisplayWatch.registerOverload(all.toArray(new Method[0])));
+        return forward.equals(backward) ? forward : forward + " / " + backward;
+    }
+
+    static String args(Class<?> c, int arity) throws Exception {
+        for (Method m : c.getMethods()) {
+            if (m.getName().equals("registerDisplayListener") && m.getParameterTypes().length == arity && m.getParameterTypes()[1] == Handler.class) {
+                Object[] args = SimeeUi.DisplayWatch.registerArgs(m, "listener", null);
+                return Arrays.toString(args);
+            }
+        }
+        return "no overload";
+    }
+
+    public static void main(String[] a) throws Exception {
+        System.out.println("releases " + pick(Releases.class));
+        System.out.println("api33 " + pick(Api33.class));
+        System.out.println("executors " + pick(OnlyExecutors.class));
+        System.out.println("args3 " + args(Releases.class, 3));
+        System.out.println("args4 " + args(Api33.class, 4));
+    }
+}
+"#;
+
+/// `addInsets` reads the dump on every capture, and a dump it can't read or parse leaves `insets`
+/// out of the display and nothing else.
+#[test]
+fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_read() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let shown = dir.join("dumpsys-window-displays-nocutout-api36.txt");
+    let shown = shown.to_str().expect("utf-8 path");
+    let hidden = hidden_status_bar_dump(&dir);
+    let hidden = hidden.to_str().expect("utf-8 path");
+    let out = run_harness_with(&tools, &java, "SimeeUiInsetsReadHarness", &[shown, hidden, shown, "throw", shown, "garbage"]);
+    let frames: Vec<Value> = out.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).expect("json")).collect();
+    assert_eq!(frames.len(), 6, "{out}");
+    let bar = |i: usize| {
+        (frames[i]["insets"]["system_bars"]["visible"]["top"].clone(), frames[i]["insets"]["system_chrome"]["status_bar"].clone())
+    };
+    // Each capture is read afresh: the bar an app has just hidden is hidden in the next frame, and back.
+    assert_eq!(bar(0), (json!(48), json!("visible")));
+    assert_eq!(bar(1), (json!(0), json!("hidden")));
+    assert_eq!(bar(2), (json!(48), json!("visible")));
+    // A dump that can't be read, or parsed, leaves `insets` out; the display is still there.
+    for i in [3, 5] {
+        assert_eq!(frames[i], json!({"id": 0, "width": 720, "height": 1280, "rotation": 0}), "capture {i}");
+    }
+    // And the next capture is as good as ever.
+    assert_eq!(bar(4), (json!(48), json!("visible")));
+}
+
+/// The recorded no-cutout dump with the status bar hidden, as an immersive app leaves it: the three
+/// status bar sources (`4c6a....`: the bar, its mandatory gesture area and its tappable element)
+/// not visible. Edited from the recording, not recorded.
+fn hidden_status_bar_dump(dir: &Path) -> PathBuf {
+    hide(dir, &["id=4c6a"], "hidden-status")
+}
+
+/// The recorded no-cutout dump with the sources whose line has any of `ids` not visible, written
+/// to a file of the test's own.
+fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
+    let text = std::fs::read_to_string(dir.join("dumpsys-window-displays-nocutout-api36.txt")).expect("recorded dump");
+    let edited: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.contains("InsetsSource") && ids.iter().any(|id| l.contains(id)) {
+                l.replace("visible=true", "visible=false")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    assert_ne!(edited.join("\n"), text.trim_end(), "the recorded dump has no source with {ids:?}");
+    let path = std::env::temp_dir().join(format!("simee-insets-{name}-{}.txt", std::process::id()));
+    std::fs::write(&path, edited.join("\n")).expect("edited dump");
+    path
+}
+
+/// A hidden bar is not in `system_bars.visible`, `tappable_element` or `mandatory_system_gestures`,
+/// stays in `system_bars.stable`, and `system_chrome` says so.
+#[test]
+fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let edges = |top: i64, bottom: i64, left: i64, right: i64| json!({"top": top, "bottom": bottom, "left": left, "right": right});
+    let chrome = |visibility: &str, status: &str, nav: &str| json!({"visibility": visibility, "status_bar": status, "navigation_bar": nav});
+    let cases = [
+        (
+            "status",
+            vec!["id=4c6a"],
+            json!({
+                "system_bars": {"visible": edges(0, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "mandatory_system_gestures": edges(0, 64, 0, 0),
+                "tappable_element": edges(0, 0, 0, 0),
+                "system_chrome": chrome("partial", "hidden", "visible"),
+            }),
+        ),
+        (
+            "both",
+            vec!["id=4c6a", "id=8f190001", "id=8f190005", "id=8f190006"],
+            json!({
+                "system_bars": {"visible": edges(0, 0, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "mandatory_system_gestures": edges(0, 0, 0, 0),
+                "tappable_element": edges(0, 0, 0, 0),
+                "system_chrome": chrome("hidden", "hidden", "hidden"),
+            }),
+        ),
+    ];
+    for (name, ids, expected) in cases {
+        let path = hide(&dir, &ids, name);
+        let out =
+            run_harness_with(&tools, &java, "SimeeUiInsetsHarness", &[path.to_str().expect("utf-8 path"), "0", "720", "1280", "none"]);
+        let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {out}"));
+        for (field, want) in expected.as_object().expect("object") {
+            assert_eq!(&got[field], want, "{name}: {field}");
+        }
+        // What is hidden for the bars is not for the gesture areas or the cutout.
+        assert_eq!(got["system_gestures"], edges(0, 0, 60, 60), "{name}");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiListenerHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            // The fewest arguments, and a Handler, whatever order the methods come in.
+            "releases [DisplayListener, Handler]",
+            "api33 [DisplayListener, Handler, long]",
+            "executors none",
+            // Added, removed and changed for the events, no private events, the shell's package.
+            "args3 [listener, null, 7]",
+            "args4 [listener, null, 7, com.android.shell]",
+        ],
+        "{text}"
+    );
 }

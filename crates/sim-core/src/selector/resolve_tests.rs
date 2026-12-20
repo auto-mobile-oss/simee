@@ -882,3 +882,56 @@ fn a_recorded_settings_screen_sends_a_press_on_a_label_to_the_row_button_and_to_
     assert_eq!(owner_role("Settings", sim_a11y::Role::Heading), None);
     assert_eq!(owner_role("Dictate", sim_a11y::Role::Button), None);
 }
+
+// ---- Under the system bars (#4464) -----------------------------------------------------------
+
+/// Insets as the recorded API 36 emulator reports them (a 48 px status bar and a 48 px bar at the
+/// bottom, which takes touches when `tappable_bottom` is above 0), on the 1000x1000 test display.
+fn with_bars(f: &mut ObserveFrame, tappable_bottom: i64) {
+    let edges = |top: i64, bottom: i64| json!({"top": top, "bottom": bottom, "left": 0, "right": 0});
+    f.displays[0].insets = Some(
+        serde_json::from_value(json!({
+            "source": "window-manager-dump", "units": "physical-pixels",
+            "system_bars": {"visible": edges(48, 48), "stable": edges(48, 48)},
+            "display_cutout": edges(0, 0), "display_cutout_info": {"classification": "none"},
+            "system_gestures": edges(0, 0), "mandatory_system_gestures": edges(48, 64), "tappable_element": edges(48, tappable_bottom),
+            "system_chrome": {"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"},
+        }))
+        .expect("insets"),
+    );
+}
+
+/// A clickable button of its own key at row `y` (the 100x40 box of `button`).
+fn key_button(text: &str, y: i32) -> Value {
+    let mut n = button(json!({"text": text, "flags": CLICKABLE}), y);
+    n["key"] = json!(text);
+    n
+}
+
+#[test]
+fn a_tap_on_a_button_under_the_status_bar_moves_below_it_and_a_wholly_covered_one_is_refused() {
+    let mut f = android(vec![key_button("Half", 20), key_button("Under", 0), key_button("Clear", 500)]);
+    // Without the insets the display says nothing of bars: the centers are tapped.
+    let at = |f: &ObserveFrame, text: &str| find(f, json!({"text": text}), Intent::Tap).expect("found").tap_point(f);
+    assert_eq!(at(&f, "Half"), Ok((50, 40)));
+    with_bars(&mut f, 0);
+    // 20..60: its center (40) is in the 48 px bar, the part below it is 48..60.
+    assert_eq!(at(&f, "Half"), Ok((50, 54)));
+    assert_eq!(at(&f, "Clear"), Ok((50, 520)));
+    // 0..40 is wholly under the bar; the error names it and nothing is tapped.
+    let why = at(&f, "Under").expect_err("under the status bar");
+    assert!(why.contains("under the status bar") && why.contains("(50, 20)") && why.contains("nothing was sent"), "{why}");
+}
+
+#[test]
+fn a_tap_in_the_bottom_bar_is_refused_on_three_button_navigation_only() {
+    for (tappable, tapped) in [(48, false), (0, true)] {
+        let mut f = android(vec![key_button("Back", 960)]);
+        with_bars(&mut f, tappable);
+        let r = find(&f, json!({"text": "Back"}), Intent::Tap).expect("found").tap_point(&f);
+        assert_eq!(r.is_ok(), tapped, "tappable bottom {tappable}: {r:?}");
+        if !tapped {
+            assert!(r.expect_err("refused").contains("navigation bar"));
+        }
+    }
+}

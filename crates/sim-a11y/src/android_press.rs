@@ -10,8 +10,16 @@
 //! nothing covers it, else the center of the largest piece left. A node with nothing left is
 //! [`Blocked::Covered`], naming the window on top. Only windows cover: a view over another inside
 //! one window isn't told apart (a dump has no draw order for siblings).
+//!
+//! A point in the band of a visible status bar or three-button navigation bar is judged as
+//! AutoMobile judges an app control drawn under the bars ([`crate::android_bars`], #4464): moved
+//! into the part of the node the bars leave, or [`Blocked::UnderBar`] when none is left. It applies
+//! to the windows of an app (kind `app`, or an `alert` that isn't a `TYPE_SYSTEM` window: its
+//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave. The stock
+//! path's frame has no `insets`, so it judges nothing (#4568).
 
 use crate::Bounds;
+use crate::android_bars::{self, Bar, Decision};
 use crate::ios_act::intersect;
 use crate::wire::{Node, ObserveFrame, Window};
 
@@ -24,6 +32,9 @@ pub enum Blocked {
     OffScreen,
     /// Every part of it that is on the screen has a window over it.
     Covered(Cover),
+    /// The point the tap would send is under a bar that takes the touch, and no part of the node
+    /// is clear of the bars (#4464).
+    UnderBar { bar: Bar, at: (i32, i32) },
 }
 
 /// The window drawn over a node.
@@ -56,6 +67,13 @@ impl Blocked {
                     c.kind, c.window, c.bounds.x, c.bounds.y, c.bounds.width, c.bounds.height
                 )
             }
+            Blocked::UnderBar { bar, at } => format!(
+                "the node is under the {}, which takes a tap at ({}, {}): the app draws it under the system bars; nothing was sent (scroll it clear, \
+                 or apply the system bar insets in the app, then observe again)",
+                bar.as_str(),
+                at.0,
+                at.1
+            ),
         }
     }
 }
@@ -105,18 +123,20 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
         }
     }
     let center = visible.center();
-    if left.iter().any(|r| r.contains(center.0, center.1)) {
-        return Ok(center);
-    }
+    let clear = |pieces: &[Bounds], at: (i32, i32)| pieces.iter().any(|r| r.contains(at.0, at.1));
     // The first largest piece (pieces come top to bottom, so a tie takes the upper one).
-    let mut best: Option<Bounds> = None;
-    for r in left {
-        if best.is_none_or(|b| i64::from(r.width) * i64::from(r.height) > i64::from(b.width) * i64::from(b.height)) {
-            best = Some(r);
+    let largest = |pieces: &[Bounds]| {
+        let mut best: Option<Bounds> = None;
+        for r in pieces {
+            if best.is_none_or(|b| i64::from(r.width) * i64::from(r.height) > i64::from(b.width) * i64::from(b.height)) {
+                best = Some(*r);
+            }
         }
-    }
-    if let Some(r) = best {
-        return Ok(r.center());
+        best.map(|r| r.center())
+    };
+    let point = if clear(&left, center) { Some(center) } else { largest(&left) };
+    if let Some(point) = point {
+        return bar_safe(frame, own, visible, point, &left).map_err(|(bar, at)| Blocked::UnderBar { bar, at });
     }
     // Named for what holds the node's center: the topmost cover with a node there, else the one
     // that covers most of the node.
@@ -136,6 +156,40 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
         title: cover.title.clone(),
         bounds: cover.bounds,
     }))
+}
+
+/// `point` judged against the bars of `own`'s display ([`android_bars::resolve`]): the point itself
+/// when no bar takes it, else one in the part of `visible` the bars leave, kept off what covers the
+/// node (`left` is the clear pieces of `visible`); `Err` names the bar a node wholly under takes.
+fn bar_safe(
+    frame: &ObserveFrame,
+    own: &Window,
+    visible: Bounds,
+    point: (i32, i32),
+    left: &[Bounds],
+) -> Result<(i32, i32), (Bar, (i32, i32))> {
+    // An application window, a dialog of an app included; a `TYPE_SYSTEM` window (an `alert` whose
+    // `origin` is `system`) isn't judged, as AutoMobile skips it.
+    let app_window = match own.kind.as_str() {
+        "app" => true,
+        "alert" => own.origin.as_deref() != Some("system"),
+        _ => false,
+    } && own.app.as_deref() != Some("com.android.systemui");
+    let Some(display) = frame.displays.iter().find(|d| d.id == own.display).filter(|_| app_window) else { return Ok(point) };
+    let Some(insets) = &display.insets else { return Ok(point) };
+    match android_bars::resolve(insets, display.height, visible, point) {
+        Decision::Refuse(bar) => Err((bar, point)),
+        Decision::Proceed(moved) if moved == point || left.iter().any(|r| r.contains(moved.0, moved.1)) => Ok(moved),
+        // The middle of what the bars leave is under a window over the node: the largest clear
+        // piece of the part the bars leave instead.
+        Decision::Proceed(_) => {
+            let bars = insets.system_bars.visible;
+            let band = Bounds::from_corners(i32::MIN / 2, bars.top.max(0), i32::MAX / 2, display.height - bars.bottom.max(0));
+            let pieces: Vec<Bounds> = left.iter().filter_map(|r| intersect(*r, band)).collect();
+            let best = pieces.iter().max_by_key(|r| (i64::from(r.width) * i64::from(r.height), std::cmp::Reverse(r.y)));
+            Ok(best.map_or(point, |r| r.center()))
+        }
+    }
 }
 
 /// `r` without `cut`: up to four boxes, top first, then bottom, left, right.

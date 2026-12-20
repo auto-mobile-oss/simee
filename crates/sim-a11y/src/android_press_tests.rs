@@ -161,3 +161,126 @@ fn the_error_names_the_window_over_the_nodes_center() {
     let Blocked::Covered(c) = &err else { panic!("{err:?}") };
     assert_eq!(c.window, KEYBOARD, "the nav bar (1232..1280) lies below the dialog, so only the keyboard holds its center");
 }
+
+/// The insets of the recorded API 36 emulator (720x1280, `testdata/dumpsys-window-displays-nocutout-api36.txt`
+/// in sim-core): a 48 px status bar, a 48 px bottom bar and no cutout. `tappable_bottom` is 0 on
+/// gesture navigation, as recorded, and the bar's 48 px on three-button navigation.
+fn with_insets(v: &mut Value, tappable_bottom: i64) {
+    let edges = |top: i64, bottom: i64, left: i64, right: i64| json!({"top": top, "bottom": bottom, "left": left, "right": right});
+    v["displays"][0]["insets"] = json!({
+        "source": "window-manager-dump",
+        "units": "physical-pixels",
+        "system_bars": {"visible": edges(48, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+        "display_cutout": edges(0, 0, 0, 0),
+        "display_cutout_info": {"classification": "none"},
+        "system_gestures": edges(0, 0, 60, 60),
+        "mandatory_system_gestures": edges(48, 64, 0, 0),
+        "tappable_element": edges(48, tappable_bottom, 0, 0),
+        "system_chrome": {"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"},
+    });
+}
+
+/// The recorded Settings frame without its keyboard, so the bottom bar shows.
+fn without_keyboard(v: &mut Value) {
+    v["windows"].as_array_mut().expect("windows").retain(|w| w["kind"] != "keyboard");
+}
+
+#[test]
+fn a_node_clear_of_the_bars_is_tapped_where_it_was_with_insets_too() {
+    let mut v = read(2);
+    with_insets(&mut v, 0);
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((360, 640)));
+}
+
+#[test]
+fn a_node_whose_center_is_in_the_status_bar_is_tapped_below_it() {
+    let mut v = read(2);
+    with_insets(&mut v, 0);
+    // 0..80: its center (40) is in the 48 px bar, the part below it (48..80) is not.
+    place(&mut v, APP, CONTENT, (0, 0, 720, 80));
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((360, 64)));
+    // Without the insets the same node is tapped at its center.
+    let mut bare = read(2);
+    place(&mut bare, APP, CONTENT, (0, 0, 720, 80));
+    assert_eq!(press_point(&typed(&bare), APP, CONTENT), Ok((360, 40)));
+}
+
+#[test]
+fn a_node_wholly_under_the_status_bar_is_refused_naming_it() {
+    let mut v = read(2);
+    with_insets(&mut v, 0);
+    place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+    let err = press_point(&typed(&v), APP, CONTENT).expect_err("under the bar");
+    assert_eq!(err, Blocked::UnderBar { bar: Bar::Status, at: (200, 20) });
+    let why = err.reason();
+    assert!(why.contains("under the status bar") && why.contains("(200, 20)") && why.contains("nothing was sent"), "{why}");
+}
+
+#[test]
+fn a_three_button_bar_refuses_a_node_wholly_in_it_and_the_gesture_bar_does_not() {
+    for (tappable, expected) in [(48, Err(Blocked::UnderBar { bar: Bar::Navigation, at: (360, 1256) })), (0, Ok((360, 1256)))] {
+        let mut v = read(2);
+        without_keyboard(&mut v);
+        with_insets(&mut v, tappable);
+        assert_eq!(press_point(&typed(&v), APP, NAV_BAR), expected, "tappable bottom {tappable}");
+    }
+}
+
+#[test]
+fn a_node_in_the_bottom_bar_and_above_it_is_tapped_above_the_three_button_bar() {
+    let mut v = read(2);
+    without_keyboard(&mut v);
+    with_insets(&mut v, 48);
+    // 1200..1280: its center (1240) is in the bar, which starts at 1232; the part above is 1200..1232.
+    place(&mut v, APP, CONTENT, (0, 1200, 720, 80));
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((360, 1216)));
+}
+
+#[test]
+fn a_hidden_bar_takes_nothing_and_system_windows_are_not_judged() {
+    let mut v = read(2);
+    with_insets(&mut v, 0);
+    v["displays"][0]["insets"]["system_bars"]["visible"] = json!({"top": 0, "bottom": 0, "left": 0, "right": 0});
+    place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+    assert_eq!(press_point(&typed(&v), APP, CONTENT), Ok((200, 20)), "an immersive app owns the whole screen");
+
+    // SystemUI's own window lives in the bar band: its controls are tapped there.
+    let mut v = read(2);
+    with_insets(&mut v, 48);
+    let bar = window_like(&v, 1, 41, "status_bar", (0, 0, 720, 48));
+    v["windows"].as_array_mut().expect("windows").insert(1, bar);
+    let key = v["windows"][1]["root"]["key"].as_str().expect("the root's key").to_owned();
+    assert_eq!(press_point(&typed(&v), 41, &key), Ok((360, 24)));
+}
+
+#[test]
+fn a_dialog_is_judged_unless_it_is_a_system_window() {
+    for (origin, expected) in [
+        (Some("app"), Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        // A reader that doesn't say judges it as an app's.
+        (None, Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        (Some("system"), Ok((200, 20))),
+    ] {
+        let mut v = read(2);
+        with_insets(&mut v, 0);
+        place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+        let window = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["id"] == APP).expect("the app window");
+        window["kind"] = json!("alert");
+        if let Some(origin) = origin {
+            window["origin"] = json!(origin);
+        }
+        assert_eq!(press_point(&typed(&v), APP, CONTENT), expected, "origin {origin:?}");
+    }
+}
+
+#[test]
+fn a_moved_tap_stays_off_a_window_over_the_node() {
+    let mut v = read(2);
+    with_insets(&mut v, 0);
+    // The keyboard (674..1280) is over the bottom of the node; the status bar is over the top: the
+    // clear part is the band between them, and the tap goes to the middle of it.
+    place(&mut v, APP, CONTENT, (0, 0, 720, 1000));
+    let (x, y) = press_point(&typed(&v), APP, CONTENT).expect("a point");
+    assert_eq!(x, 360);
+    assert!((48..674).contains(&y), "{y}");
+}
