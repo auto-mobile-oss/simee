@@ -19,7 +19,9 @@
 //!   neither reads `match` or `caseSensitive`. `className` matches exactly.
 //! - Only nodes a person can see count (see [`super::flatten`]; on iOS a row scrolled out of the list
 //!   or scroll view that holds it does not, #4508), so a duplicate scrolled away neither wins nor makes
-//!   a selector ambiguous.
+//!   a selector ambiguous. An iOS element the read marks as another's copy (`native.duplicate_of`,
+//!   #4453), and what is under it, doesn't count either, and `unique` counts a cell and the content
+//!   element under it with the same identifier and label once (#4520).
 //! - **Ranking** (`ElementResolver.rankCandidates`, `selectionRank.ts`): topmost window, then for a
 //!   tap the clickable ones, then the smaller box, then reading order. `index` picks from that
 //!   order, `selectionStrategy: unique` demands exactly one, `first` (the default) takes the best.
@@ -636,7 +638,7 @@ pub(super) fn tap_owner(flat: &[Flat<'_>], at: usize, ios: bool) -> usize {
 /// The flat index `q` yields under `intent`, with no container: what `resolve` would pick.
 pub(super) fn first_target(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent) -> Option<usize> {
     let (ranked, _) = hits(flat, q, ios, intent, None).ok()?;
-    pick(flat, q, &ranked).ok().map(|h| h.target)
+    pick(flat, q, &ranked, ios).ok().map(|h| h.target)
 }
 
 /// The flat indexes `q` yields under `intent`, best first, with no container.
@@ -691,21 +693,52 @@ fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, parent_unique: bool) -> Res
     }
     let outer = scope_of(flat, &c, ios, parent_unique)?;
     let (ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
-    Ok(Some(pick(flat, &c, &ranked)?.source))
+    Ok(Some(pick(flat, &c, &ranked, ios)?.source))
 }
 
-fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, Error> {
+fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
     if let Some(n) = q.index {
         return ranked.get(n).ok_or(Error::NotFound);
     }
     match (q.strategy, ranked) {
         (_, []) => Err(Error::NotFound),
-        (Strategy::Unique, [one]) => Ok(one),
-        (Strategy::Unique, many) => {
-            Err(Error::Ambiguous { count: many.len(), candidates: many.iter().take(5).map(|h| describe(flat, h.target)).collect() })
-        }
         (Strategy::First, [best, ..]) => Ok(best),
+        (Strategy::Unique, many) => {
+            // Only iOS nests one element in another under one name; an Android node that does is
+            // two nodes, and a selector naming both stays ambiguous.
+            let distinct: Vec<&Hit> =
+                many.iter().filter(|h| !(ios && many.iter().any(|outer| names_its_content(flat, outer.target, h.target)))).collect();
+            match distinct[..] {
+                [one] => Ok(one),
+                _ => Err(Error::Ambiguous {
+                    count: distinct.len(),
+                    candidates: distinct.iter().take(5).map(|h| describe(flat, h.target)).collect(),
+                }),
+            }
+        }
     }
+}
+
+/// Whether `inner` is what UIKit puts in `outer` under the same name (#4520): a descendant with
+/// `outer`'s label inside a clickable `outer`, and either `outer`'s identifier or none and not
+/// clickable itself. iOS 27.2's Settings gives each row a cell, the content it draws (same
+/// identifier and label) and that content's text (the label alone). They are one thing to a
+/// person, so `unique` counts the row once, as its outermost element: the one a `container` scopes
+/// to and a look highlights whole. Two rows are never nested, so two rows that share a label stay
+/// two. A label alone is not enough: an alert's group carries its title, a group may share a label
+/// with the buttons under it, and a button of its own inside a clickable cell is a control of its
+/// own, so none of those fold (a tap on the outer node would land between or beside the controls).
+fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
+    let (o, i) = (flat[outer].node, flat[inner].node);
+    inner > outer
+        && inner < flat[outer].end
+        && clickable(o, true)
+        && non_empty(o.label.as_deref()).is_some()
+        && o.label == i.label
+        && match non_empty(i.identifier.as_deref()) {
+            Some(id) => o.identifier.as_deref() == Some(id),
+            None => !clickable(i, true),
+        }
 }
 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box
@@ -793,6 +826,6 @@ fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
     let ios = frame.platform == "ios";
     let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;
     let (ranked, mode) = hits(&flat, q, ios, intent, scope)?;
-    let hit = *pick(&flat, q, &ranked)?;
+    let hit = *pick(&flat, q, &ranked, ios)?;
     resolved(&flat, frame, hit, mode).ok_or(Error::NotFound)
 }

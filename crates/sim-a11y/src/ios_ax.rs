@@ -214,7 +214,7 @@ struct RawProcess {
     error: Option<String>,
     #[serde(default)]
     tree: Option<RawNode>,
-    /// The caps the read hit (#4449): `max_nodes`, `max_depth`, `max_remote_reads`.
+    /// The caps the read hit (#4449): `max_depth`, `max_nodes`, `max_remote_reads`, sorted.
     #[serde(default)]
     truncated: Vec<String>,
 }
@@ -477,15 +477,13 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
     }
 }
 
-/// The reasons a process's read stopped short (#4449), as the helper named them, each once and in
-/// its order: its windows' roots carry them as `native.truncation`, as Android's reader's frames do.
+/// The reasons a process's read stopped short (#4449), each once and sorted, as AutoMobile sends
+/// its set of reasons: its windows' roots carry them as `native.truncation`, as Android's reader's
+/// frames do.
 fn truncation(reasons: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for r in reasons.iter().filter_map(|r| clean(r)) {
-        if !out.contains(&r) {
-            out.push(r);
-        }
-    }
+    let mut out: Vec<String> = reasons.iter().filter_map(|r| clean(r)).collect();
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -830,10 +828,11 @@ pub fn role_for(kind: Option<i64>, traits: u64) -> Role {
 /// `<input type=password>`, whose automation type is 0 (a text input beside it lacks the bit).
 pub const SECURE_TRAIT: u64 = 1 << 24;
 
-/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), or the
-/// secure trait a web password input carries.
-pub fn is_secure(automation_type: Option<i64>, traits: u64) -> bool {
-    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0
+/// Whether a node is a secure (password) field: automation type 50 (`secureTextField`), the secure
+/// trait a web password input carries, or a class named `SecureTextField` (#4503). The one
+/// definition: the observe read and `set_text`'s field check ask it alike.
+pub fn is_secure(automation_type: Option<i64>, traits: u64, class: Option<&str>) -> bool {
+    automation_type == Some(kind::SECURE_TEXT_FIELD) || traits & SECURE_TRAIT != 0 || class.is_some_and(|c| c.contains("SecureTextField"))
 }
 
 /// A node's value. A text input the helper read as empty carries `""` (an unreadable one stays
@@ -894,7 +893,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
     let role = role_for(raw.kind, traits);
     let mut n = A11yNode::new(role);
     n.label = raw.label.as_deref().and_then(clean);
-    let secure = is_secure(raw.kind, traits);
+    let secure = is_secure(raw.kind, traits, raw.class.as_deref());
     n.value = field_value(raw, role, secure);
     n.hint = raw.placeholder.as_deref().and_then(clean);
     n.identifier = raw.identifier.as_deref().and_then(clean);
