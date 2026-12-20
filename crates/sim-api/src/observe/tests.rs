@@ -1535,6 +1535,58 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     assert_eq!(gone["watch_ended"], true, "the raw feed was still running");
 }
 
+/// `frame`'s window `id` with `title` as the pane title its app set on the root node, rehashed.
+fn with_pane_title(mut frame: Value, id: i64, title: &str) -> Value {
+    for w in frame["windows"].as_array_mut().expect("windows") {
+        if w["id"] == id {
+            w["root"]["native"]["pane_title"] = json!(title);
+            w["hash"] = json!(sim_a11y::wire::window_hash(w));
+        }
+    }
+    frame
+}
+
+#[test]
+fn observe_of_a_view_says_the_screens_identity_from_the_tree_it_read_and_none_without_a_pane_title() {
+    let mut fake = Fake::default();
+    // Chrome has set no pane title: AutoMobile has no identity then, and so has the frame (null, so a diff can say it went).
+    *fake.screen.lock().expect("lock") = Some(gboard());
+    for params in [json!({"view": "automobile"}), json!({"display": 0})] {
+        let plain = observe(&mut fake, params.clone());
+        assert_eq!(plain["screen_identity"], Value::Null, "{params}");
+        assert!(plain.as_object().expect("a frame").contains_key("screen_identity"), "{params}");
+    }
+    // The foreground app is Chrome, the keyboard's window is Gboard's: only Chrome's pane title names the screen.
+    *fake.screen.lock().expect("lock") = Some(with_pane_title(with_pane_title(gboard(), 22, "New tab"), 15, "Gboard"));
+    for params in [json!({"view": "automobile"}), json!({"display": 0})] {
+        let titled = observe(&mut fake, params.clone());
+        assert_eq!(
+            titled["screen_identity"],
+            json!({"tier": "pane_title", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
+                   "confidence": 0.7, "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
+            "{params}"
+        );
+    }
+}
+
+#[test]
+fn a_watch_of_a_view_says_the_identity_in_its_first_frame_and_in_the_diff_that_changes_it() {
+    let mut fake = Fake::default();
+    let dev = device("view-identity");
+    let view = json!({"view": "automobile"});
+    let (c, first) = watch_view(&mut fake, &dev, with_pane_title(screen(1, "Pay", 0), 1, "Checkout"), view.clone());
+    assert_eq!(first["screen_identity"]["components"], json!({"bundle_id": "com.example", "navigation_title": "Checkout"}));
+    let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
+    // The screen changes under the same package: a diff names the new identity.
+    fake.send(Step::Diff(diff(2), with_pane_title(screen(2, "Pay", 0), 1, "Receipt")));
+    let moved = next_frames_view(&mut fake, &dev, &c);
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(moved["frames"][0].clone()).expect("a diff");
+    assert_eq!(d.screen_identity.as_ref().and_then(|i| i.as_ref()).and_then(|i| i.components.navigation_title.as_deref()), Some("Receipt"));
+    held.apply(&d).expect("the diff leads from the view held");
+    assert_eq!(held.to_value()["screen_identity"]["key"], r#"[["package","com.example"],["paneTitle","Receipt"]]"#);
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
 #[test]
 fn a_watch_of_the_view_follows_a_reset_and_the_frame_the_reader_holds() {
     let mut fake = Fake::default();

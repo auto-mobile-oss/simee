@@ -361,7 +361,12 @@ fn a_pane_title_is_the_screens_identity_ahead_of_its_fingerprint_and_part_of_the
     assert!(fingerprint(&app_tree(ANDROID_HOME)).pane_title.is_none());
     // The frame's own: the foreground app window's, not the status bar's.
     assert_eq!(identity_frame(&frame_with_panes(Some("Settings"))).map(|i| i.tier), Some(IdentityTier::PaneTitle));
-    assert_eq!(identity_frame(&frame_with_panes(None)).map(|i| i.tier), Some(IdentityTier::Fingerprint));
+    // AutoMobile has none without a pane title, where `identity` falls back to the fingerprint.
+    assert_eq!(identity_frame(&frame_with_panes(None)), None);
+    let id = identity_frame(&frame_with_panes(Some(" Settings "))).expect("an identity");
+    assert_eq!(id.key, r#"[["package","com.example"],["paneTitle","Settings"]]"#);
+    assert_eq!((id.source, id.confidence), (IdentitySource::Heuristic, PANE_TITLE_IDENTITY_CONFIDENCE));
+    assert_eq!(id.components.bundle_id.as_deref(), Some("com.example"));
 }
 
 #[test]
