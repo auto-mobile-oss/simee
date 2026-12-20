@@ -519,6 +519,8 @@ stderr says why), and a change of the Mac's input source is followed the next ti
 connected. `SIMEE_FOLLOW_HOST_KEYBOARD=0` keeps each device's own layout. The window's code is
 `desktop/src/keyboard_follow.rs`; which call is owed when is `sim_core::keyboard_layout::HostFollow`.
 
+A control that fails says so on the status line as `<control> failed: <reason>` (`home failed: …`, `rotate failed: …`, `fold failed: …`; a shutdown, `shut down failed: <device>: <reason>`), in the main window and in pop-outs. When the same control works again its own line goes; another control's line, or any other status, stays (`controls::settle`, #251). Rotate on an iPhone Duo and Android's console jobs (rotate, fold, XR) run off the window's thread and post their failure when it comes; their success doesn't clear an older line yet.
+
 The toolbar follows the form factor:
 
 | Device | Controls |

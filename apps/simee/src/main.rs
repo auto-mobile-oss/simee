@@ -2737,6 +2737,7 @@ fn main() -> Result<()> {
     })
 }
 
+/// The command: `main` wraps it so a closed stdout ends quietly (#4423).
 fn real_main() -> Result<()> {
     let args = help_for_method(help_for_exec(std::env::args_os()));
     let argv: Vec<_> = args.clone().into_iter().collect();
@@ -2881,10 +2882,6 @@ impl std::fmt::Display for CallFailed {
 
 impl std::error::Error for CallFailed {}
 
-/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
-/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
-/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
-/// keeps while it waits for them (#1276).
 /// `privacy`'s parameters from its positional words: `SERVICE BUNDLE_ID`, or for `read` alone just
 /// `BUNDLE_ID` (every service). Any other action needs the service.
 fn privacy_params(device: &str, action: &str, target: &[String], backend: Option<&str>) -> Result<Value> {
@@ -2913,6 +2910,10 @@ fn write_json_or(out: &mut dyn Write, json: bool, r: &Value, render: impl FnOnce
     Ok(())
 }
 
+/// Runs `f` with the process's stdout and stderr, locked per write. A command must never hold
+/// `stdout().lock()` or `stderr().lock()` for its whole run: in-process methods run on worker
+/// threads that print too (`xcode_host::probe`'s note), and block forever on a lock the main thread
+/// keeps while it waits for them (#1276).
 fn with_std_streams<R>(f: impl FnOnce(&mut dyn Write, &mut dyn Write) -> R) -> R {
     f(&mut std::io::stdout(), &mut std::io::stderr())
 }
@@ -3177,8 +3178,13 @@ impl Transport {
 
 /// A deprecated method's notice, on stderr so the output a script parses stays the same.
 fn warn_deprecated(method: &str) {
-    if let Some(warning) = sim_api::deprecation(method) {
-        eprintln!("simee: warning: {warning}");
+    warn_with(sim_api::deprecation(method), &mut std::io::stderr());
+}
+
+/// Writes `warning`, if any, as the CLI's warning line.
+fn warn_with(warning: Option<&str>, err: &mut dyn Write) {
+    if let Some(warning) = warning {
+        writeln!(err, "simee: warning: {warning}").ok();
     }
 }
 
@@ -6218,6 +6224,17 @@ fn runtime_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #[test]
+    fn a_deprecation_notice_prints_as_a_warning_line_and_none_prints_nothing() {
+        let mut err = Vec::new();
+        super::warn_with(Some("`x` is deprecated: use `y`"), &mut err);
+        assert_eq!(String::from_utf8(err).unwrap(), "simee: warning: `x` is deprecated: use `y`\n");
+        let mut err = Vec::new();
+        super::warn_with(None, &mut err);
+        assert!(err.is_empty());
+        assert_eq!(sim_api::deprecation("defaults_read"), None, "stays (#4641)");
+    }
+
     #[test]
     fn strokes_text_is_singular_for_one() {
         assert_eq!(super::strokes_text(&serde_json::json!(1)), "1 stroke");

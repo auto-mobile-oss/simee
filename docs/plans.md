@@ -120,21 +120,52 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   fails the step and sends no tap (never the coordinates of the first look); one whose resource id
   changes between reads fails as a stale target. A cancel stops it, whenever it comes, as `canceled`
   with no tap sent. A `doubleTap` waits before its first tap only, so the two stay inside the
-  double-tap window. As in AutoMobile the key is read on Android only: on iOS, and on a tap at `x`
+  double-tap window (and the runner puts 100 ms between them, below). As in AutoMobile the key is read on Android only: on iOS, and on a tap at `x`
   and `y` (another tool there, which doesn't take it), it is listed among the step's ignored keys
   and the tap goes as it would without it. With the option absent the step reads once and taps, as before.
 - **`ensureTap: true`** on a `tapOn` (#4630, AutoMobile's option of that name; Android only) is
   `preTapStability: true` and `retryIfNoChange: true` together, and it wins over both: a step that sets
   either to `false` beside it gets both on, as in AutoMobile, and the two keys are read, not ignored.
-  `ensureTap: false` is as if absent: `preTapStability` stands as written, and `retryIfNoChange` is not
-  read yet (it is listed among the ignored keys). The retry is `tap`'s `retry_if_no_change`: the tap reads
-  the screen before it, judges it 300 ms after, and taps once more, 100 ms later and at the same point, only
-  when nothing in the tree (bounds and text included) changed; a tree that can't be read is no retry. The
-  point can't be one the element left: an unchanged tree has the element where the first tap hit it. A
-  `longPress` keeps its hold on the retry. A `doubleTap` takes the wait before its first tap and no
-  retry (`tap` would send one tap again, not the pair, and nothing may come between the two). Like
-  `preTapStability`, the key is not read on iOS or on a tap at `x` and `y`: it is listed among the step's
-  ignored keys and the tap goes as it would without it.
+  `ensureTap: false` is as if absent: `preTapStability` and `retryIfNoChange` stand as written. Like
+  `preTapStability`, the keys are not read on iOS or on a tap at `x` and `y`: they are listed among the
+  step's ignored keys and the tap goes as it would without them.
+- **`retryIfNoChange: true`** on its own (#4639; Android, a selector) is read as AutoMobile reads it
+  (`TapExecution.ts:788-789`), without `ensureTap`: the retry and no wait for stability. The retry is `tap`'s
+  `retry_if_no_change`, and it follows AutoMobile's rules, which `sim_core::act_retry` holds in one place
+  (file and line are of `kaeawc/auto-mobile` at `cd44d9a9`, `src/features/action/`):
+
+  | Rule | AutoMobile | simee |
+  |---|---|---|
+  | when it judges | one read 300 ms after the tap (`androidGhostTapRetry.ts:11,29`), a screen that changes later is unchanged | the same, with `wait_settled` too: the wait runs after the last tap sent and its first read is the judging read |
+  | how long the read may take | 1500 ms (`:12,33`) | 1500 ms on the native reader (`with_answer_limit`); a read that runs out is no retry, never a failed tap (`stock` reads can't be bounded) |
+  | what it compares with | the hierarchy the target came from (`TapExecution.ts:788-790`) | the read just before the tap (see below) |
+  | unreadable, cut, no fingerprint | no retry (`androidGhostTapRetry.ts:51-57`, `tapGhostRetryProbe.ts:50-60`) | no retry |
+  | changed | no retry (`:58-60`) | no retry, and so a target that is gone or moved is never tapped at its old place |
+  | the retry | one, 100 ms later (`TapGestureDispatcher.ts:597`), at the old point when it is still on the target (`:574-590`) | one, 100 ms later, at the same point (an unchanged tree has the element where it was) |
+  | double tap | the whole action again (`TapExecution.ts:804`) | the pair again, both taps 100 ms apart, and never one tap of it |
+  | Android XR | no retry: its taps are node clicks (`tapGhostRetryProbe.ts:34-39`) | retried: simee's taps on an XR device are touches (display socket or `adb input`), never node clicks, so an unchanged tree means the touch missed |
+  | cancel | | after the tap, sends nothing more and says the tap was sent |
+
+  A `longPress` keeps its hold on the retry. A `doubleTap` takes the wait before its first tap; with the
+  retry on (`ensureTap`, `retryIfNoChange`, or the call's `retry_if_no_change`) the runner reads the screen
+  before the pair, sends the pair, judges it 300 ms after its second tap, and sends the pair again when it is
+  unchanged, then waits. A pair whose first or second tap failed is not judged. The step reads the screen
+  once between its two taps to find the element again, as it always did.
+
+  The two taps of a pair, the step's first and the one sent again, are 100 ms apart (`sim_core::act_retry::DOUBLE_TAP_GAP_MS`, #4655):
+  Android's `GestureDetector` takes a second down less than 40 ms after the first up for another single tap,
+  and none after 300 ms is a double tap either. AutoMobile spaces them 200 ms start to start
+  (`tapAtGesture.ts:8`). The 100 ms is counted from the end of the first tap on the run's clock, less what has
+  passed already (the element lookup between the taps, a slow first call), so the wait never pushes the second
+  tap past the window, and a cancel during it sends no second tap. Android only: iOS plan taps go through
+  HID with a lookup of their own between them and UIKit's double tap has no minimum gap; I did not measure an
+  iOS pair on a device.
+
+  What it compares with: AutoMobile hashes the hierarchy the target was found in, which can be older than
+  the tap (it answers "changed", so no retry, when the screen moved between the two). simee compares with a
+  read just before the tap. A step's own lookup goes through the `observe` method (which can supplement or
+  view the frame) while the retry reads through the reader, so the two fingerprints aren't comparable
+  without a device check; this stays as it was (#4639 follow-up).
 - Scrolling until an element shows is `lookFor`, below.
 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)

@@ -2053,10 +2053,11 @@ One typed API over Android SharedPreferences and DataStore preferences and iOS u
 with no SDK in the app (`crates/sim-prefs-links/src/prefs.rs`). Both backends are implemented: iOS
 (`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
 below and [docs/android.md "App preferences"](android.md#app-preferences)).
-`defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
-`prefs_read` and `prefs_write` for an app's own defaults. The `prefs_*` methods work inside one app's
-container (`bundle_id` is required), while `defaults_write` goes to the device's own `defaults`, so
-the device-wide domains (`NSGlobalDomain`, `com.apple.*`) are only reachable through it (#4202).
+`defaults_write` writes a device-wide defaults domain (`NSGlobalDomain`, `com.apple.*`), which the
+`prefs_*` methods can't reach: they work inside one app's container (`bundle_id` is required), so
+`prefs_write` is for an app's own preferences and `defaults_write` for the device's (#4202, #4444).
+`defaults_read` is the reader to match: it reads any domain on the device, `prefs_read` one app's
+own preferences (#4641).
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
@@ -3117,14 +3118,9 @@ a device event (a posture applied) before the next step, and a play control in t
 
 ## Deprecated methods
 
-A deprecated method works as before for one release, then goes. Its reply carries a top-level
+No method is deprecated now. A deprecated method works as before for one release, then goes. Its reply carries a top-level
 `"warning"` string beside `result`, `simee` prints it on stderr (`simee: warning: ...`; `simee call`
 does too when the call fails), and its tool description and the `help` table say so.
-
-| Method | Use instead | Issue |
-| --- | --- | --- |
-| `defaults_read` | `prefs_read` | #177 |
-| `defaults_write` | `prefs_write` | #177 |
 
 ## Observe and watch (`observe`, `watch`)
 
@@ -3231,15 +3227,18 @@ routed call, so the wait isn't ported yet (#4465).
   `{timeout_ms: 0}`. The tick extension follows the budget (half of it, at most 500 ms) and can't be named, so a
   step waits 3.5 s at the very most, plus the read in flight. A swipe or a node action is followed by no wait.
   A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
-  nothing is read, waited for or retried between its taps; the wait comes after the second, and a tap sequence
-  gets neither `retry_if_no_change` nor the alert policy's reads. Default cost: 200 ms + 150 ms + two
+  nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
+  is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
   reads on a screen that is already still.
-- `retry_if_no_change` (`tap` only): reads the tree before the tap, 300 ms after it judges by the tree's
-  fingerprint (text included) whether the screen changed, and when it didn't taps once more after 100 ms.
-  Answers `retry {judged: changed|unchanged|unavailable, retried}`; a tree that can't be read is
-  `unavailable` and is never retried. With `wait_settled` the judging read is the wait's and the result's
-  `settle.waited_ms` counts the pauses. An `act` is never sent twice (it may have run) and a swipe isn't
-  safe to repeat, so both refuse it.
+- `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap, then
+  judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
+  (the tree's fingerprint, text included), and when it didn't taps once more after 100 ms. A screen that
+  changes later than that read is "unchanged", with `wait_settled` too. Answers `retry {judged:
+  changed|unchanged|unavailable, retried, error?}`; a tree that can't be read, a read that runs out, a changed
+  tree (a target that is gone included) and a cancel are never retried, and a cancel says the tap was sent.
+  With `wait_settled` the wait runs after the last tap sent; when the tap isn't retried, the judging read is
+  the wait's first, so the screen that changed is waited for as long as before, and `settle.waited_ms` counts
+  the pauses. An `act` is never sent twice (it may have run) and a swipe isn't safe to repeat, so both refuse it.
 - `system_alerts`: `off`, `report`, `allow`, `deny` or `allow_once` for this call, over the device's
   `system_alert_policy {device, mode?, match?}`, which applies without it (off until set; `mode: off` clears it;
   set whole: the `match` goes with the mode). A match entry `{text_contains?, button}` presses the button

@@ -4,6 +4,7 @@
 
 - `a11y_contrast.rs` (the audit's `insufficient-contrast`, #672: the contrast estimator run inside each labeled element's bounds on the screenshot taken with the tree; tests in `a11y_contrast_tests.rs`)
 - `accessibility.rs` (`accessibility` and `accessibility_reset`, #674: the display and text accommodations by one set of field names on both platforms (Android `settings`, iOS `defaults`), their support per API level, relaunch need, the commands that set and read them and the check that a reading is what was set; no I/O)
+- `act_retry.rs` (what a tap's `retry_if_no_change` does after the tap, #4639, as AutoMobile's `retryIfNoChange`: one read 300 ms after bounded at 1500 ms, judged against the fingerprint before, one retry 100 ms later of an unchanged tree only, a cancel sends nothing more, the settle wait after the last tap sent and reusing the judging read; over `TapIo` and `Clock` so a test moves time; tests in `act_retry_tests.rs`)
 - `act_settle.rs` (waiting for a settled tree after an action and judging a tap that changed nothing, #4465, ported from AutoMobile's `SettleObserve.ts` and `androidGhostTapRetry.ts`: `Snapshot` of an observe frame (status bar left out), `wait` until 2 reads 150 ms apart agree with a clock and reads as closures, nodes whose text ticks masked, `Options` of `wait_settled`, `judge` of a tap by the fingerprint before and after; tests in `act_settle_tests.rs`)
 - `adb_devices.rs` (physical Android discovery: `adb devices -l` rows, `adb mdns services` rows, serial transports, #3348)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
@@ -149,7 +150,7 @@
 - `hitches.rs` (an iOS app's frames from Core Animation `Commit` and UIKit `UpdateSequence` signposts in `log stream --signpost --style ndjson`: commit intervals, janky, missed vsyncs, hitch time; the fields it can't give and why; #676; docs/research/ios-app-frames.md)
 - `host_config.rs` (the host operator's one config file, #4280: `host.toml` parsed strictly into namespace, state dir, socket, console ports, ceilings, pools, goldens, MCP policy and logging; the variables it sets under flags and environment, the `farm_ceiling` and `pool_set` arguments, and the diff of declared pools against present ones; tests in `host_config_tests.rs`)
 - `host_service.rs` (the launchd plist and systemd unit that run `serve` or `mcp` as a host service, #4280: restart on failure, SIGTERM drain, escaping and refusal of unsafe fields; pure text, nothing installed; tests in `host_service_tests.rs`)
-- `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows)
+- `hostfs.rs` and `net.rs` (the unix-only std calls and Unix sockets, by one name on every host: std's on unix, stand-ins on Windows; `hostfs::Unlocking`, a lock file guard that unlocks before it closes)
 - `http_body.rs` (which HTTP bodies are text: content-type kinds, charset, UTF-16, Windows-1252, UTF-8 sniffing, the display cap)
 - `idle.rs` (waiting for a still screen (`wait_idle`, #114): returns once no frame has changed the picture for a quiet period, or fails at a timeout)
 - `image_features.rs` (the renderer features an image's `advancedFeatures.ini` asks for, as stock maps them)

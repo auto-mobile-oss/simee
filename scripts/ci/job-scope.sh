@@ -17,6 +17,10 @@
 # Env:   GITHUB_EVENT_NAME (pull_request and merge_group skip linux-coverage), MEK_JOBS (the jobs mek owns on a
 #        pull request, comma-separated: they don't run), GITHUB_OUTPUT (default: stdout only), SCOPE_PY (default scripts/ci-scope.py), CHANGED_FILE
 #        (a path to write the changed paths to, for scripts/ci/windows-scope.sh; empty when there is no change list).
+#        A job mek owns that has a report (below) also reads GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head),
+#        MEK_REPORT_WAIT (seconds to wait for mek's check, default 900) and MEK_CHECK (default scripts/ci/mek-check.sh).
+#        bash scripts/ci/job-scope.sh --mek-verdict    prints `true` when `ci-ok` must take mek's whole verdict: MEK_JOBS names
+#        a job with no report (or `all`); `false` when it is empty or every job in it has its own check.
 set -uo pipefail
 
 # Whether mek (tinkworks/mek#161) owns JOB here: on a pull request, the jobs the repository variable
@@ -24,11 +28,32 @@ set -uo pipefail
 # A push, a merge group and a dispatch still run them.
 owned() { [[ ${GITHUB_EVENT_NAME:-} == pull_request && -n $1 && (",${MEK_JOBS:-}," == *",$1,"* || ",${MEK_JOBS:-}," == *",all,"*) ]]; }
 
+# The jobs mek reports on their own: JOB's `report:` name in mek/pull-request.js, the check `mek / <name>` that mek
+# posts the moment that job ends (tinkworks/mek#455). This is the one place that maps a job to its check; a job not
+# here has no check of its own, and `ci-ok` takes mek's verdict (the check `mek`, every job of the pipeline) for it.
+report() {
+  case $1 in
+    ondevice-android) echo ondevice-android ;;
+    *) ;;
+  esac
+}
+
+# Whether `ci-ok` must take mek's whole verdict: MEK_JOBS hands over a job with no report of its own, or `all`.
+verdict_needed() {
+  local j
+  [[ -n ${MEK_JOBS:-} ]] || return 1
+  for j in ${MEK_JOBS//,/ }; do
+    [[ $j == all || -z $(report "$j") ]] && return 0
+  done
+  return 1
+}
+
 # decide JOB SCOPES: `true` or `false`, the scopes each job reads (the rules the jobs' own
-# conditions in ci.yml carried before #4218). An unknown job runs. A job mek owns doesn't.
+# conditions in ci.yml carried before #4218). An unknown job runs. A job mek owns doesn't, unless mek reports it
+# on its own: that job's steps stay on for the scope, and the end of this file asks mek's check whether they can go.
 decide() {
   local job=$1 scopes=$2 tests
-  if owned "$job"; then
+  if owned "$job" && [[ -z $(report "$job") ]]; then
     echo false
     return
   fi
@@ -65,6 +90,11 @@ if [[ ${1:-} == --decide ]]; then
   exit 0
 fi
 
+if [[ ${1:-} == --mek-verdict ]]; then
+  verdict_needed && echo true || echo false
+  exit 0
+fi
+
 job="${1:-}"
 scope_py="${SCOPE_PY:-scripts/ci-scope.py}"
 all='lint=true mac=true desktop=true desktop_mac=true emu=true streaming=true streaming_mac=true kvm=true arm64=true ondevice=true linux=true macos=true tests=all'
@@ -92,11 +122,34 @@ if [[ -z $scopes ]]; then
 fi
 
 sha=$(git rev-parse HEAD 2>/dev/null || true)
-if owned "$job"; then
+run=
+[[ -z $job ]] || run=$(decide "$job" "$scopes")
+rc=0
+# A job mek owns and reports (tinkworks/mek#455): when the change reaches it, its result is mek's own check. A passed
+# check (success, neutral when mek's `when` skipped it) means the steps are not needed; a red one is red, never a
+# fallback; no finished check in MEK_REPORT_WAIT seconds (mek down, slow, or never made the call) runs the job here,
+# so a mek that is late costs time and never a red `ci-ok`.
+if owned "$job" && [[ -n $(report "$job") && $run == true ]]; then
+  name=$(report "$job")
+  mek_rc=0
+  MEK_WAIT=${MEK_REPORT_WAIT:-900} bash "${MEK_CHECK:-scripts/ci/mek-check.sh}" "$name" >&2 || mek_rc=$?
+  case $mek_rc in
+    0)
+      echo "::notice::mek ran $job (its check mek / $name passed): the steps are skipped" >&2
+      run=false
+      ;;
+    3) echo "::warning::mek posted no finished check mek / $name: running $job here" >&2 ;;
+    *)
+      echo "::error::mek ran $job and its check mek / $name is red: no fallback, see that check" >&2
+      run=false rc=1
+      ;;
+  esac
+elif owned "$job"; then
   echo "::notice::mek owns $job on pull requests (MEK_JOBS): its steps are skipped and ci-ok takes mek's verdict" >&2
 fi
 {
   printf '%s\n' "$scopes"
   echo "sha=$sha"
-  [[ -z $job ]] || echo "run=$(decide "$job" "$scopes")"
+  [[ -z $job ]] || echo "run=$run"
 } | if [[ -n ${GITHUB_OUTPUT:-} ]]; then tee -a "$GITHUB_OUTPUT"; else cat; fi
+exit "$rc"

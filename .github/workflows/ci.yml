@@ -167,81 +167,23 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           persist-credentials: false
-      - uses: ./.github/actions/rust-toolchain
-      # The macOS test list names every crate with macOS-specific code, and Software mode's
-      # push paths every file its build reads (this reads `cargo metadata`).
-      - run: python3 scripts/ci-scope.py check
-      - run: python3 scripts/check-map.py
-      # AGENTS.md's machine-checkable rules (repo-rules.toml): where `unsafe` may live, tool and
-      # toolchain versions that must agree, every installed tool pinned (#4004). About 2 s.
-      - run: scripts/test-repo-rules.sh
-      - run: scripts/repo-rules.sh
-      # No dependency is built with other features by the commands the Linux jobs run in turn (#4293).
-      - run: scripts/test-check-feature-unification.sh
-      - run: python3 -I scripts/check-feature-unification.py
-      # A job that restores a cache entry deletes rustdoc's output before `cargo doc` (#3309): 200 s against 23 s.
-      - run: scripts/test-check-rustdoc-fresh.sh
-      - run: python3 -I scripts/check-rustdoc-fresh.py
-      - run: python3 scripts/check-porting-map.py
-      - run: python3 -I scripts/check-fixture-provenance.py
-      # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
-      - run: python3 -I -m unittest discover -s clients/python/tests
-      - run: cargo fmt --all --check
-      - run: rustfmt --check --edition 2024 desktop/src/main.rs
-      # tear/ is built by no pull request job (its models run nightly); these two are its checks here (#3778, #4064).
-      - run: rustfmt --check --edition 2024 tear/src/main.rs
-      # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the
-      # pull request check for them on every change, which `cargo xtask check` on Windows leaves to
-      # this job (windows.yml).
-      - run: cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null
-      - run: cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
-      - run: cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      # The toolchain from the entry `linux` saves on main, not rustup's 9 s install (#4251); the
+      # checks job restores no dependencies (`skip: deps`): it builds nothing. A dispatched run's
+      # `ref` may be a branch, and ci-setup takes only a full commit id.
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         with:
-          tool: shfmt@3.14.1,typos@1.52.2
-      # shellcheck 0.12.0 is the version Homebrew ships; its release tarball, checked against the
-      # release's SHA-256, so CI and contributors lint with the same one (#2929).
-      - name: Install shellcheck
-        env:
-          SHELLCHECK_VERSION: 0.12.0
-          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
-        run: |
-          txz="$RUNNER_TEMP/shellcheck.tar.xz"
-          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
-          echo "$SHELLCHECK_SHA256  $txz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      # actionlint ships no install action: its release tarball, checked against the release's
-      # SHA-256.
-      - name: Install actionlint
-        env:
-          ACTIONLINT_VERSION: 1.7.12
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          tgz="$RUNNER_TEMP/actionlint.tar.gz"
-          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" actionlint
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: pipx install yamllint==1.38.0
-      - run: scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint
-      # Every scripts/**/test-*.sh, several at once (scripts/script-tests.sh, #4027): a new one runs
-      # here with no line added. It runs on every change, not scoped like `linux`:
-      # test-release-changelog.sh also lints the tree's changelog.d fragments, and a fragment-only
-      # PR must not go unchecked. STRICT: a test whose tool is missing fails, not skips. Tests that
-      # run in another job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
-      - name: Script tests
-        env:
-          SCRIPT_TESTS_STRICT: "1"
-          SCRIPT_TESTS_JOBS: "4"
-        run: |
-          start=$(date +%s)
-          rc=0
-          bash scripts/script-tests.sh || rc=$?
-          echo "script tests: $(($(date +%s) - start)) s" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
+          skip: deps
+      - uses: ./.github/actions/lint-tools
+      # The job's checks, in four lanes at once on the runner's 4 CPUs (scripts/ci/checks.sh, #3309): `lint`
+      # (scripts/lint.sh), `repo` (the rules, scope and map checks), `fmt` (rustfmt) and `locks` (the other
+      # workspaces' lockfiles, mostly waiting on the network). The script tests are the `script-tests` job beside it: together they were
+      # more CPU than four cores do in 75 s. Each lane's output is its own log group and a failed step
+      # is named in an error line; docs/build.md "The checks job" has the before and after.
+      - name: Checks
+        run: bash scripts/ci/checks.sh lint repo fmt locks
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -249,6 +191,35 @@ jobs:
           lycheeVersion: v0.24.2
           args: .
           output: ${{ runner.temp }}/lychee.md
+
+  # The script tests, split from `checks` (#3309): every scripts/**/test-*.sh, several at once
+  # (scripts/script-tests.sh, #4027), the slowest started first. A new one runs here with no line added. They
+  # run on every change, not scoped like `linux`: test-release-changelog.sh also lints the tree's
+  # changelog.d fragments, and a fragment-only PR must not go unchecked. STRICT: a test whose tool
+  # is missing fails, not skips. Tests that run in another job or workflow are in
+  # scripts/script-tests-exceptions.txt, with the reason. A dispatch or MEK_JOBS that names `checks`
+  # names this job too: it was a step of that job.
+  script-tests:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,') || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',script-tests,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',script-tests,') || contains(format(',{0},', vars.MEK_JOBS), ',checks,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+      # Some tests run cargo and rustfmt (`# needs: cargo rustfmt`); the toolchain as in `checks`.
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
+          skip: deps
+      # scripts/test-lint.sh runs each linter on a fixture, and skips one that isn't installed: with
+      # the tools there it can't turn a linter into a no-op.
+      - uses: ./.github/actions/lint-tools
+      - name: Script tests
+        run: bash scripts/ci/checks.sh script
 
   # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
   # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
@@ -806,10 +777,16 @@ jobs:
   # Bazel on its own pinned Android SDK (bazel/android/sdk.bzl). The iOS half is a step of `lint-test`. Bazel's
   # repository cache is restored on pull requests and saved only on main (docs/development.md
   # "CI cache"); the actions' outputs come from grotz's remote cache.
+  # When MEK_JOBS hands this job to mek, mek runs it as `bazel` with `report: "ondevice-android"` and this job's
+  # `scope` step reads `mek / ondevice-android` (scripts/ci/job-scope.sh): green skips the steps below, red is red,
+  # and no finished check in 15 minutes runs them here, so a mek that is down costs time and never a red `ci-ok`.
   ondevice-android:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',ondevice-android,'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      checks: read # mek's check for this job, when mek owns it (MEK_JOBS)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -817,6 +794,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/ci/job-scope.sh ondevice-android
       # Bazel builds the APKs and runs the unit tests (docs/bazel.md "On-device Android"): Kotlin
       # 2.5.0 in incremental, multiplexed persistent workers, every action in grotz's remote cache
@@ -1643,10 +1623,11 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, checks, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
-    # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict waits for every job of its pipeline,
-    # the Windows jobs it starts on GitHub's runners too (about 40 minutes at most).
+    # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict, taken for a job with no check of its own,
+    # waits for every job of its pipeline, the Windows jobs it starts on GitHub's runners too (about 40 minutes
+    # at most). A job with its own check (scripts/ci/job-scope.sh `report`) reads it in its own job instead.
     timeout-minutes: ${{ vars.MEK_JOBS != '' && 60 || 5 }}
     permissions:
       contents: read
@@ -1724,7 +1705,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2 # the merge commit, and the main it was merged into
-          sparse-checkout: scripts/ci/mek-check.sh
+          sparse-checkout: |
+            scripts/ci/mek-check.sh
+            scripts/ci/job-scope.sh
           sparse-checkout-cone-mode: false
       - id: lock-files
         if: github.event_name == 'pull_request'
@@ -1779,12 +1762,17 @@ jobs:
           printf '%s\n' "$NEEDS_JSON" >"$RUNNER_TEMP/needs.json"
           printf '%s\n' "$PLAN_JSON" >"$RUNNER_TEMP/plan.json"
           "$RUNNER_TEMP/ci-verdict/ci-verdict" result --plan "$RUNNER_TEMP/plan.json" --needs "$RUNNER_TEMP/needs.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request, so mek's verdict, the `mek`
-      # check (every job of mek/pull-request.js), stands for them. It comes once every job has answered, the
+      # The jobs mek owns (MEK_JOBS) skipped their steps on this pull request. A job mek reports on its own
+      # (`ondevice-android`: scripts/ci/job-scope.sh `report`) read its `mek / <job>` check in its own job, which
+      # ran itself when mek posted none, so it is already in the verdict above. For the others mek's verdict, the
+      # `mek` check (every job of mek/pull-request.js), stands. It comes once every job has answered, the
       # Windows jobs mek starts on GitHub's runners included, so this waits up to 55 minutes. No verdict in
       # that time is red: empty the MEK_JOBS variable to hand the jobs back to this file.
-      - id: mek-verdict
+      - id: mek-verdict-needed
         if: github.event_name == 'pull_request' && env.MEK_JOBS != ''
+        run: echo "needed=$(bash scripts/ci/job-scope.sh --mek-verdict)" >>"$GITHUB_OUTPUT"
+      - id: mek-verdict
+        if: steps.mek-verdict-needed.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

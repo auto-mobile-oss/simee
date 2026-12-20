@@ -612,7 +612,7 @@ fn respond(id: &Value, outcome: &Result<Value, String>, binary: Option<usize>, o
 }
 
 /// [`respond`], with the deprecation notice of the method that answered.
-fn respond_warning(
+pub(crate) fn respond_warning(
     id: &Value,
     outcome: &Result<Value, String>,
     binary: Option<usize>,

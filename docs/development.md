@@ -1302,7 +1302,7 @@ a merge").
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the script tests only when a script, a workflow or a hook changed, then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
 cross-clippies and the tests. The script tests are one step, `scripts/script-tests.sh`: it finds every
-`scripts/**/test-*.sh`, runs four at once (`--jobs N` or `SCRIPT_TESTS_JOBS`), prints each one's time and names every
+`scripts/**/test-*.sh`, runs four at once (`--jobs N` or `SCRIPT_TESTS_JOBS`), the ones in `script-tests-slow.txt` first (CI's `script-tests` job, docs/build.md "The `checks` job in lanes"), prints each one's time and names every
 failure, so a new `test-*.sh` runs with no line added. A test that can't run there goes in
 `scripts/script-tests-exceptions.txt` as `path|where it runs instead|why`; an entry missing a field or naming a
 file that is gone fails the run. A test with `# needs: TOOL` in its first lines (the `jq` ones) is skipped, with a
@@ -1338,6 +1338,14 @@ clippy/test split nor a test partition brings a leg under 5 minutes. A pull requ
 the desktop for macOS from Linux (`mac-cross-lint`) when it can reach it, and the Mac's desktop and
 WHEP steps keep their narrow scopes (`desktop_mac`, `streaming_mac`), so a shared file the Linux
 desktop or MediaMTX job used to cover on the pull request is now covered on main.
+
+To rebuild and check main on your own machine, run `scripts/post-merge-verify.sh`. It builds release
+`simee` and `emu` from `origin/main` in a worktree of its own, runs `scripts/check.sh --quick` with every
+test, and prints `VERIFIED`, `UNCHANGED`, `FAILED` with the log's path, or `BUSY`. To keep a process on
+the newest verified build, start it with
+`scripts/post-merge-verify.sh start serve target/release/simee serve`: each later run that passes
+restarts it, and `stop serve` ends it. Nothing schedules the script. Its worktree, under
+`~/.cache/simee/post-merge-verify`, takes tens of GB; the script's header says how to remove it.
 
 The Tear models (`tear/`) run nightly only, in `tear-nightly.yml` (owner decision 2026-12-11):
 every model at a fixed seed, then every model's planted bug, which must fail. Run them on the pull
@@ -1709,8 +1717,12 @@ or running on each pool in the open pull request runs and fills the free places:
 
 - `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else on Namespace while
   a place is free, else hosted.
-- `mac-cross-lint`, `linux-lint`, `kvm-arm64-smoke`, `linux-tls-off` and `windows-cross-lint`, in
-  that order, run on Namespace while places are free, else hosted.
+- `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off`, `linux-lint` and `windows-cross-lint`, in
+  that order (the job that loses most on a hosted runner first), run on Namespace while places are
+  free, else hosted. A running Namespace job whose usual time ends within 25 s counts as free, as its
+  place is by the time this run's jobs start (`LINUX_POOL_NS_SOON_SECONDS`). The measurements, and
+  what was left out, are in docs/build.md "Namespace places"; `scripts/ci/linux-pool-sim.py` replays
+  saved runs through the rules.
 
 Namespace's places are the repository variable `SIMEE_NS_POOL_SLOTS` (default 4: the trial plan
 runs about 4 of these machines at once; raise it on a paid plan), Fly's are `SIMEE_FLY_POOL_SLOTS`
@@ -1742,6 +1754,16 @@ a time, each only after mek agreed with it and answered faster (tinkworks/mek#16
   mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
   it waited a minute for the check before, on every pull request). To give the job back, restore it in
   `ci.yml` and in `scripts/ci/ci-plan.sh`.
+- `ondevice-android`: mek's `bazel` job carries `report: "ondevice-android"` (tinkworks/mek#455), so mek
+  posts `mek / ondevice-android` the moment it ends (success, failure, or neutral when its `when` skipped it).
+  When `MEK_JOBS` names the job and the change reaches it, the job's own `scope` step reads that check
+  (`scripts/ci/job-scope.sh`, which holds the one map from a job to its check name, `report`): green skips the
+  job's steps, red is red, and no finished check in `MEK_REPORT_WAIT` seconds (default 900: mek's whole
+  verdict took 5 to 17 minutes on the pull requests of 2026-12-20, the Bazel job being part of that) runs the
+  job on GitHub, in the same job, so a mek that is down costs time and never a red `ci-ok`. A finished `mek`
+  verdict with no such check ends the wait at once: mek never made the call. The fallback sits in the job, not in `ci-ok`: the job already has the runner and steps that build the
+  APKs, while `ci-ok` is a small job that can only re-run a single-binary check like lock-rules. `ci-ok` takes mek's whole
+  verdict only for a `MEK_JOBS` entry with no report (or `all`). With `MEK_JOBS` unset nothing here runs.
 
 The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
 hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with

@@ -6,16 +6,20 @@
 #
 #   scripts/ci/mek-check.sh FUNCTION [CHECK_RUNS_JSON]
 #
-# FUNCTION `mek` is mek's verdict (the check named `mek`), which ci-ok takes for the jobs MEK_JOBS names.
+# FUNCTION `mek` is mek's verdict (the check named `mek`: every job of the pipeline is done), which ci-ok takes
+# for the jobs of MEK_JOBS that have no check of their own.
+#
+# A job's `report: "<name>"` in mek/pull-request.js (tinkworks/mek#455) makes mek post `mek / <name>` the moment that
+# job ends: success, failure, or neutral when its `when` skipped it; in_progress while a newer run of the commit is going.
+# scripts/ci/job-scope.sh maps a ci.yml job to that name and reads the check for it.
 #
 # Exit 0: mek's check passed (success, neutral or skipped). 1: it failed, or ended any other way.
-# 3: mek posted no finished check within MEK_WAIT seconds: for lockRules the caller runs the job itself, so a
-# mek that is down or over its limit costs time, never a red `ci-ok`. Since tinkworks/mek#349 mek posts one
-# check per commit (`mek`), when its whole pipeline is done, and no `mek / <function>`: a caller that wants
-# a function's check and not the verdict reads once (MEK_WAIT=0) rather than wait for a check that doesn't come.
+# 3: mek posted no finished check within MEK_WAIT seconds (or its verdict finished without one): the caller runs the
+# job itself, so a mek that is down or over its limit costs time, never a red `ci-ok`. A job without a `report:` gets
+# no `mek / <function>` (since tinkworks/mek#349 only the verdict): lockRules reads once (MEK_WAIT=0) rather than wait.
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), MEK_APP_ID (mek-tinkworks),
-#      MEK_WAIT (seconds, default 60, 0 for one read; the verdict's caller sets 3300).
+#      MEK_WAIT (seconds, default 60, 0 for one read; the verdict's caller sets 3300, a reported job's 900).
 # With CHECK_RUNS_JSON (a saved `check-runs` answer) it reads that once and never calls GitHub: the tests.
 set -uo pipefail
 fn=${1:?usage: mek-check.sh FUNCTION [CHECK_RUNS_JSON]}
@@ -74,6 +78,11 @@ while :; do
       answer "$found"
       rc=$?
       [[ $rc == 3 ]] || exit "$rc"
+    elif [[ $fn != mek ]] && jq -e --argjson app "$app" 'any(.check_runs[]?; .app.id == $app and .name == "mek" and .status == "completed")' "$tmp" >/dev/null; then
+      # mek posts a job's check the moment the job ends, before its verdict: a finished verdict with no check of
+      # this name means mek never made the call, and waiting longer would only cost time.
+      echo "::warning::mek posted no finished check $name on $head: its verdict is in and has none"
+      exit 3
     fi
   fi
   if ((SECONDS >= deadline)); then

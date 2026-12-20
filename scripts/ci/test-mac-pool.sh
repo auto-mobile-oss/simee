@@ -398,6 +398,7 @@ check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::er
 shm="$here/self-hosted-mac.sh"
 # mac [VAR=value...] phase args...: runs it as the owner's eligible pull request would, in a fake
 # runner whose workspace is $work/runner-work; GITHUB_ENV is $work/env.
+# The ref is set here too: CI runs this test on a push to main, whose own GITHUB_REF would leak in.
 mac() {
   local vars=()
   while [[ ${1:-} == *=* ]]; do
@@ -405,7 +406,7 @@ mac() {
     shift
   done
   rm -f "$work/env"
-  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
+  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
     PR_AUTHOR=kaeawc GITHUB_ACTOR=kaeawc GITHUB_TRIGGERING_ACTOR=kaeawc GITHUB_JOB=lint-test \
     GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 \
     RUNNER_WORKSPACE="$work/runner-work" \
@@ -621,7 +622,7 @@ check "ci.yml: ci-ok waits for checks" "$(is grep -qE '^    needs: .*checks' <<<
 check "ci.yml: ci-ok waits for lint-test" "$(is grep -qE '^    needs: .*lint-test' <<<"$ok_job")"
 check "ci.yml: mac-route doesn't wait for runner-scope, which runs the pull request's scripts" "$(is test -z "$(grep -E '^    needs:' <<<"$route_job")")"
 checks_job=$(job checks)
-check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'cargo fmt --all --check' <<<"$checks_job")" -a -n "$(grep 'scripts/lint.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
+check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(is test -z "$(job fmt)$(job docs-scripts)$(job changes)" -a -n "$(grep 'scripts/ci/checks.sh' <<<"$checks_job")" -a -z "$(grep -E '^    needs:' <<<"$checks_job")")"
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"

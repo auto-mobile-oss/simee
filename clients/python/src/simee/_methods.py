@@ -1377,13 +1377,13 @@ class Methods:
         return self.call("clear_container", {k: v for k, v in params.items() if v is not None})
 
     def defaults_read(self, *, device: str, domain: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Deprecated, removed next release: use `prefs_read`. Read a preferences domain Platforms: iOS. Deprecated: `defaults_read` is deprecated and will be removed in the next release: use `prefs_read`."""
+        """Read any preferences domain on the device (`NSGlobalDomain`, `com.apple.*`, an app's); `prefs_read` is for one app's own preferences Platforms: iOS."""
         params: Dict[str, Any] = {"device": device, "domain": domain, "platform": platform, "set": set}
         params.update(extra)
         return self.call("defaults_read", {k: v for k, v in params.items() if v is not None})
 
     def defaults_write(self, *, device: str, domain: str, key: str, value: Any, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, type: Optional[str] = None, **extra: Any) -> Any:
-        """Deprecated, removed next release: for an app's own defaults use `prefs_write` (`store` is this `domain`, plus `bundle_id` and a required `type`); it writes inside that app's container, so it doesn't reach the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this does. Write a preference (type: string|int|float|bool) Platforms: iOS. Deprecated: `defaults_write` is deprecated and will be removed in the next release: for an app's own defaults use `prefs_write` with `store` set to this `domain` (`bundle_id` names the app, `type` is required); `prefs_write` writes inside that app's container, not the device-wide domains (`NSGlobalDomain`, `com.apple.*`) this method writes."""
+        """Write a preference in a device-wide domain (`NSGlobalDomain`, `com.apple.*`); `prefs_write` is for an app's own preferences (type: string|int|float|bool) Platforms: iOS."""
         params: Dict[str, Any] = {"device": device, "domain": domain, "key": key, "value": value, "platform": platform, "set": set, "type": type}
         params.update(extra)
         return self.call("defaults_write", {k: v for k, v in params.items() if v is not None})

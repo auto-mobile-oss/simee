@@ -1,4 +1,4 @@
-//! `simee call` on a deprecated method warns on stderr whether or not the call succeeds.
+//! `simee call` warns on stderr only for a deprecated method (none is now; the warning line is unit-tested in `main.rs`).
 #![cfg(unix)]
 
 use std::process::Command;
@@ -17,10 +17,10 @@ fn call(method: &str) -> (bool, String) {
 }
 
 #[test]
-fn a_failed_call_to_a_deprecated_method_still_warns() {
+fn a_failed_call_to_defaults_read_does_not_warn() {
     let (ok, err) = call("defaults_read");
     assert!(!ok, "no server listens: {err}");
-    assert!(err.contains("simee: warning:") && err.contains("prefs_read"), "warns: {err}");
+    assert!(!err.contains("simee: warning:"), "stays, no warning (#4641): {err}");
 }
 
 #[test]

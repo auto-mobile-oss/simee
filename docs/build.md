@@ -571,6 +571,83 @@ hosted runners, not quiet-host):
 Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
 50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
 
+## The `checks` job in lanes, and the script tests as their own job (#3309, 2026-12-20)
+
+`checks` ran 19 steps one after another on one runner: median 165 s over the 39 successful pull
+request runs before this change (min 133, p90 197, max 203; runs 50541854436 to 50586570904). One
+step in it, the script tests, was 72 s (median; 57 to 92), `scripts/lint.sh` 32 s (26 to 45), and
+the rest, one step at a time: checkout 5, toolchain 9, `ci-scope.py check` 4, `test-repo-rules.sh` 4,
+`cargo fmt --all --check` 7, `cargo metadata --locked` over `desktop/` 13 to 15 (it fetches a git
+dependency), `tear/` 3.
+
+**Where the script tests' time goes** (70 tests, one run; `scripts/script-tests.sh` prints each time):
+`test-ci-scope.sh` 42 s, `ci/test-job-scope.sh` 37 s, `bench/test-quiet.sh` 24 s (issue 4358 is on its
+flakiness; not touched here), `bench/test-ios-slim.sh` 14 s, `bench/test-renderers.sh` 11 s, and no
+other test over 10 s. The runner script already ran four at once, but in file order, so the 42 s
+and 37 s tests started after the sleeping ones had taken the slots. Two of them are CPU, not waiting:
+`test-ci-scope.sh` is one process, 13 scopings of the whole tree (profile: `Crate.deps()` called
+415,000 times and `gated_spans()` 12,000 times on the same inputs; issue 4604), and `test-job-scope.sh`
+ran `ci-scope.py changes --base HEAD` six times at once, each unpacking a second copy of the tree
+(14 s of one core each against 6 s without the base).
+
+**What was kept**, each measured:
+
+| change | measured |
+|---|---|
+| The slowest script tests start first (`scripts/script-tests-slow.txt`, read by `script-tests.sh`) | the whole script-test run on a 4-CPU VM, 106 s to 70 s |
+| `test-job-scope.sh` scopes five of its six rows without `--base` (the first keeps it, as the jobs run it); identical output on all six rows (compared with and without `--base`) | that test's user CPU 82 s to 47 s, 31 s to 22 s of wall time |
+| The checks run as lanes at once (`scripts/ci/checks.sh`): `lint`, `repo`, `fmt`, `locks`; each lane's log is its own group and a failed step is named | three lanes in one job, 98 to 134 s for the job (3 runs): the runner's four CPUs are the limit, not the order |
+| The script tests are their own job, `script-tests`, so they have four CPUs to themselves | below |
+| `tinkworks/ci-setup` (`skip: deps`) restores the toolchain, in place of the rustup install | toolchain 9 s to 2 to 3 s |
+| The linters' installs are one action (`.github/actions/lint-tools`) both jobs use | no change in time |
+
+**What was tried and dropped:** moving `test-ci-scope.sh` (the longest test, 50 s of one core) into a
+lane of the `checks` job to even the two jobs. The `checks` job went to 76 s and 93 s (two runs) while
+`script-tests` only fell to 46 and 48 s: the bound is CPU, so a move shifts work, it does not remove it.
+Reverted. A single job with the three lanes (`repo`, `lint`, `script`) is above: the two jobs' CPU does not fit
+four cores in 75 s.
+
+**The result** (GitHub-hosted `ubuntu-latest`, 4 CPUs, not a quiet host; a job is its started-to-completed
+time, from `gh api repos/<repo>/actions/runs/<id>/jobs`):
+
+| | before (39 runs) | after (5 runs, same code) |
+|---|---|---|
+| `checks` job | median 165 s, p90 197 s | 49, 51, 58, 62, 64 s: median 58 s |
+| `script-tests` job (new) | (a step of `checks`: median 72 s) | 62, 66, 66, 69, 71 s: median 66 s |
+| the longer of the two (what a pull request waits for) | 165 s | 62 to 71 s, median 66 s |
+
+After runs: 50588191590, 50589046714, 50589283059, 50589479219, 50589651006. The runner-to-runner spread
+is 15 to 20 s on the same commit; the `script-tests` step is 50 to 58 s of its job and is the long pole.
+
+**Every check still runs, on every pull request it ran on.** `scripts/ci/test-checks.sh` compares
+`checks.sh --list` with the 19 commands the job ran before (none missing, none added) and checks that
+ci.yml runs each lane once between the two jobs and has no check step of its own. The list:
+
+| lane (job) | steps |
+|---|---|
+| `lint` (`checks`) | `scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint` |
+| `repo` (`checks`) | `ci-scope.py check`, `check-map.py`, `test-repo-rules.sh`, `repo-rules.sh`, `test-check-feature-unification.sh`, `check-feature-unification.py`, `test-check-rustdoc-fresh.sh`, `check-rustdoc-fresh.py`, `check-porting-map.py`, `check-fixture-provenance.py`, the Python client's `unittest` |
+| `fmt` (`checks`) | `cargo fmt --all --check`, `rustfmt` of `desktop/src/main.rs` and `tear/src/main.rs` |
+| `locks` (`checks`) | `cargo metadata --locked` over `desktop/`, `website/` and `tear/` |
+| `script` (`script-tests`) | `scripts/script-tests.sh`, strict, four at once |
+
+The lychee step still ends `checks`. `script-tests` is in `ci-ok`'s `needs`, in `ci-plan.sh`'s plan
+(`checks` is named by a dispatch or by `MEK_JOBS` for it too, as it was a step of that job), in
+`dispatch-verdict.sh`'s known ids and in `scripts/ci/dispatch.sh`'s help; `test-ci-plan.sh` and
+`test-dispatch.sh` check each. `scripts/check.sh` and `cargo xtask check` already ran their own lanes and
+the same `script-tests.sh`; the steps they run are unchanged.
+
+**A failure still fails the job, named** (scratch commit, run 50589843041, removed afterwards): a
+`test-pr-wall-time.sh` that exits 1 made `script-tests` red with `FAIL scripts/test-pr-wall-time.sh` and
+the test's own `! FAIL` line; a script with an unquoted `rm -rf $1/*` made `checks` red with
+`checks: FAILED: lint: lint.sh`, the SC2086 finding in the lane's log group, and an error annotation per
+failed step.
+
+**What is left to reach 75 s with room:** the job is CPU-bound, and `ci-scope.py` is the CPU (about
+half of the script tests' and all of `ci-scope.py check`). Caching `Crate.deps()` and `gated_spans()`
+there takes `test-ci-scope.sh` from about 53 s to 30 s with the same output (a scratch patch; the file
+was being edited elsewhere, so issue 4604 has the sketch).
+
 ## The `linux` job on Fly: test threads and incremental compilation (#3309, 2026-12-20)
 
 `linux` on a pull request ran 171 to 273 s (median 254 s over the 14 green pull-request runs of
@@ -625,6 +702,77 @@ with other features than `--workspace`). Not done; main still runs every test af
 
 **Not measured.** Link time of the 136 test binaries, split from compile time (the cargo
 `--timings` report), and thread counts between 16 and 32.
+
+## Namespace places: which lint jobs overflow to hosted runners (#3309, 2026-12-20)
+
+`linux-pool-routing.sh` sends `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off` and `linux-lint`
+to Namespace while fewer than `SIMEE_NS_POOL_SLOTS` (4) of its jobs are queued or running, and to a
+hosted runner otherwise. A hosted runner takes about twice as long. Measured on the last 50
+`ci.yml` pull-request runs (2026-12-20 06:01 to 12:20 UTC, all the owner's; `gh api` for the runs and
+each run's jobs; the routing step's own log lines say "Namespace 4 busy of 4" on the runs that
+overflowed):
+
+| job | Namespace, median (range) | hosted, median (range) | lost hosted |
+|---|---|---|---|
+| `kvm-arm64-smoke` | 129 s (117 to 147) | 308 s (186 to 340) | 179 s |
+| `mac-cross-lint` | 110 s (81 to 133) | 207 s (147 to 218) | 97 s |
+| `linux-tls-off` | 112 s (105 to 128) | 194 s (154 to 217) | 82 s |
+| `linux-lint` | 106 s (69 to 130) | 175 s (132 to 201) | 69 s |
+
+(Successful runs over a minute; 26 to 31 on Namespace and 9 to 13 hosted per job.) 53 of the 200 lint jobs, in 17 of the 50 runs, ran hosted. `linux` on Fly took a median of 251 s in
+the same runs (86 s to 89 s on the two warmest), so a hosted `kvm-arm64-smoke` (308 s) is what ends
+the slowest pull requests.
+
+What the numbers show, for each way of cutting the overflow that was considered:
+
+- **Which job goes hosted first (done).** The order was `mac-cross-lint`, `linux-lint`,
+  `kvm-arm64-smoke`, `linux-tls-off`; it is now the table's order, most lost hosted first. Replayed
+  (below) it moves the count of hosted jobs by nothing, since most overflows find all four places
+  busy, and the seconds the lint jobs take by 0.7%. It is kept because it costs nothing and puts the
+  one job that outlasts `linux` on Namespace first.
+- **Counting a place busy longer than it is (done).** A job's place is counted busy from creation
+  until it completes. Of the 16,115 place-seconds in the 147 Namespace jobs of those runs, 1,407
+  (9%) are the wait for the machine to start and 2,553 (16%) belong to runs that were then cancelled
+  by a newer push. A run routes about 7 s after it starts, creates its lint jobs 14 s later and they
+  start 9 s after that, so a place whose job ends within 25 s is free by then. The
+  script now counts a running Namespace job as free when its usual time (the table's medians) ends
+  within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
+  far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
+  stay busy.
+- **Lint jobs on a Fly runner (not done, not measured).** The four Fly runners ran `linux` (251 s) and
+  `linux-coverage` (19 s) per pull request, so they are free most of the time, and a lint job there
+  would share `target` with `linux`. Nothing here says how long `linux-lint` or `linux-tls-off` take
+  there, whether the clippy metadata and the test build evict each other under `CARGO_INCREMENTAL=1`
+  (the job-started hook's 80% rule would then remove a `target` more often), or what a lint job in
+  front of `linux` costs when it queues. That needs a measured run on a Fly runner (issue below).
+- **Folding a small job into another (not done).** `linux-lint` and `linux-tls-off` share a toolchain
+  and a cache, but a job's own setup (checkout, scope, `ci-setup`, apt) is 15 to 25 s of 104 to 112 s,
+  so folding the two saves at most that much place time and makes one job of about 190 s, longer than
+  either, while the longest job today is `linux` at 251 s and `kvm-arm64-smoke` at 128 s. Not worth
+  it on these numbers; every check stays a separate job.
+- **More places.** Namespace ran 7 jobs at once once (06:07 UTC, a cancelled run's jobs beside its
+  replacement's) and a job created beside them waited 138 s to start. So the plan allows more than the 4 the variable
+  names, and the variable is the real limit. The replay below with more places: 5 places 48 jobs
+  hosted, 6 places 36, 7 places 26, 8 places 17 (current rules, same 200 jobs). Raising the variable
+  is the owner's call (repository variables are not changed here).
+
+`scripts/ci/linux-pool-sim.py --from DIR` replays the saved runs through the routing rules (each job
+keeps its creation offset, scaled by the pool's median ratio when its pool changes; Namespace and Fly
+hold at most their slot counts at once and queue the rest). Its `current` row reproduces the actual
+count within 4% (55 jobs hosted, 53 actually):
+
+| rules | lint jobs hosted, of 200 | lint job seconds, created to completed |
+|---|---|---|
+| before | 55 | 27,136 |
+| most lost first | 55 | 26,954 |
+| most lost first, places ending within 25 s free (now) | 41 | 26,044 |
+
+That is 14 fewer hosted jobs (25%), all in 7 of the 50 runs (each saw one to four Namespace jobs within
+25 s of their usual end), and 1,092 s fewer in the lint jobs over 6 hours; the median and
+longest pull request are unchanged because `linux` ends them. With 5 places the same rules give 40;
+with 8, 13. The routing script is the base branch's copy, so a pull request's own run still uses the
+old rules until it merges: the effect shows on the `linux pools:` line of `mac-route` (and its
+job summary) on the runs after the merge.
 
 ## Comparing a CI change
 
@@ -1096,7 +1244,7 @@ or in a caller changed. What reached back up became a seam:
   connection opener. The crate takes the set and the opener (`Session::backend_in_set`);
   `sim-api`'s `SessionExt::backend_on` reads them off its iOS session. `PerSet`, `MAX_SETS` and
   `Opener` moved with it.
-- Tests that call the method table (`help`, `defaults_read`'s deprecation warning, the schemas, a
+- Tests that call the method table (`help`, the deprecation warning's wire reply, the schemas, a
   session with the fake backend) stay in `sim-api` (`prefs_tests.rs`, `links.rs`'s two registry
   tests); the fake backend reaches them through the crate's `testing` feature. The rest moved with
   their modules.
