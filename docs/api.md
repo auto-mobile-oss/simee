@@ -2053,10 +2053,11 @@ One typed API over Android SharedPreferences and DataStore preferences and iOS u
 with no SDK in the app (`crates/sim-prefs-links/src/prefs.rs`). Both backends are implemented: iOS
 (`prefs/ios.rs`, on a macOS host) and Android (`prefs/android.rs`, over adb; see "On Android"
 below and [docs/android.md "App preferences"](android.md#app-preferences)).
-`defaults_read` and `defaults_write` are deprecated (#177; see "Deprecated methods"): use
-`prefs_read` and `prefs_write` for an app's own defaults. The `prefs_*` methods work inside one app's
-container (`bundle_id` is required), while `defaults_write` goes to the device's own `defaults`, so
-the device-wide domains (`NSGlobalDomain`, `com.apple.*`) are only reachable through it (#4202).
+`defaults_write` writes a device-wide defaults domain (`NSGlobalDomain`, `com.apple.*`), which the
+`prefs_*` methods can't reach: they work inside one app's container (`bundle_id` is required), so
+`prefs_write` is for an app's own preferences and `defaults_write` for the device's (#4202, #4444).
+`defaults_read` is deprecated (#177; see "Deprecated methods"): use `prefs_read` for an app's own
+defaults.
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
@@ -3124,7 +3125,6 @@ does too when the call fails), and its tool description and the `help` table say
 | Method | Use instead | Issue |
 | --- | --- | --- |
 | `defaults_read` | `prefs_read` | #177 |
-| `defaults_write` | `prefs_write` | #177 |
 
 ## Observe and watch (`observe`, `watch`)
 
