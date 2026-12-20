@@ -1521,7 +1521,7 @@ pressure: a stopped process keeps its pages until macOS needs them (#1102).
       `display`) still unparks first and is then refused. A device that isn't parked sees no
       change: the check runs only once a record says it is parked. Which methods make which
       refusals early is `android::EARLY` and `refuse_early::IOS` in `sim-api`; the methods not
-      listed yet are `crates/sim-api/src/refuse_early_later.txt`, which only shrinks.
+      listed yet are in `refuse_early_later.txt` beside it, which only shrinks.
       **Limits:** this holds for the methods those tables list, and for the refusals of their
       own parameters only. Still made after the unpark, though the method is listed: Android
       `tap` and `swipe`'s `retry_if_no_change`, `wait_settled` and `system_alerts`, iOS input's
