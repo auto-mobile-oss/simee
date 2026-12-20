@@ -12,7 +12,7 @@ jobs are routed when its `linux-pool-routing.sh` step started, from the jobs of 
 queued or running in the replay, and a policy picks each job's pool. It prints, per policy, how many
 of the four Namespace-eligible lint jobs went to a hosted runner and what they cost in seconds
 (created to completed). Policies: `current` (the order and counting before 2026-12-20's change),
-`order` (most lost on a hosted runner first), `order+soon` (what the script does now). It models
+`order` (most lost on a hosted runner first), `order+soon` (what the script does now); with `--fly-lint`, also the policies that let those jobs take a Fly runner while `--fly-keep` stay free. It models
 the routing rules; real queuing at Namespace and Fly is only as good as the capacities passed.
 """
 import argparse
@@ -117,7 +117,10 @@ def replay(runs, med, policy, caps):
     return done
 
 
-def make_policy(order, usual, soon, ns_slots, fly_slots):
+def make_policy(order, usual, soon, ns_slots, fly_slots, fly_lint=(), fly_keep=1, fly_first=False):
+    """`fly_lint` names the lint jobs that may take a Fly runner while more than `fly_keep` stay free
+    after `linux` is placed; with `fly_first` they try Fly before Namespace."""
+
     def policy(t, view, names):
         ns = fly = 0
         for b in view:
@@ -135,8 +138,12 @@ def make_policy(order, usual, soon, ns_slots, fly_slots):
         else:
             a["linux"] = "hosted"
         for n in order:
-            if ns_free:
+            if n in fly_lint and fly_first and fly_free > fly_keep:
+                a[n], fly_free = "fly", fly_free - 1
+            elif ns_free:
                 a[n], ns_free = "ns", ns_free - 1
+            elif n in fly_lint and fly_free > fly_keep:
+                a[n], fly_free = "fly", fly_free - 1
             else:
                 a[n] = "hosted"
         return a
@@ -148,6 +155,8 @@ def main():
     ap.add_argument("--from", dest="src", required=True)
     ap.add_argument("--ns-slots", type=int, default=4)
     ap.add_argument("--fly-slots", type=int, default=4)
+    ap.add_argument("--fly-lint", default="", help="JOB=SECONDS,...: lint jobs that may run on Fly, with their median there")
+    ap.add_argument("--fly-keep", type=int, default=1, help="Fly runners kept free for the next `linux` (default 1)")
     args = ap.parse_args()
     data = load(args.src)
     if not data:
@@ -156,14 +165,24 @@ def main():
     runs = runs_of(data)
     order, usual, soon = script_settings()
     caps = {"ns": args.ns_slots, "fly": args.fly_slots}
+    fly_lint = {k: float(v) for k, v in (kv.split("=") for kv in args.fly_lint.split(",") if kv)}
+    for k, v in fly_lint.items():
+        med[(k, "fly")] = v
     actual = [j for r in runs for j in r["jobs"] if j["name"] in LINT4]
     print(f"{len(runs)} runs, {len(actual)} lint jobs; actual: {sum(j['pool'] == 'hosted' for j in actual)} hosted")
-    print(f"{'policy':14} {'hosted':>6} {'of':>4} {'lint job seconds':>17}")
-    for name, o, s in (("current", OLD_ORDER, 0), ("order", order, 0), ("order+soon", order, soon)):
-        done = replay(runs, med, make_policy(o, usual, s, args.ns_slots, args.fly_slots), caps)
-        lint = [j for j in done if j["name"] in LINT4]
-        print(f"{name:14} {sum(j['pool'] == 'hosted' for j in lint):6d} {len(lint):4d} {sum(j['end'] - j['created'] for j in lint):17.0f}")
+    print(f"{'policy':22} {'hosted':>6} {'of':>4} {'lint job seconds':>17} {'`linux` wait, s':>16}")
 
+    def row(name, policy):
+        done = replay(runs, med, policy, caps)
+        lint = [j for j in done if j["name"] in LINT4]
+        wait = sum(j["start"] - j["created"] for j in done if j["name"] == "linux")
+        print(f"{name:22} {sum(j['pool'] == 'hosted' for j in lint):6d} {len(lint):4d} {sum(j['end'] - j['created'] for j in lint):17.0f} {wait:16.0f}")
+
+    for name, o, s in (("current", OLD_ORDER, 0), ("order", order, 0), ("order+soon", order, soon)):
+        row(name, make_policy(o, usual, s, args.ns_slots, args.fly_slots))
+    if fly_lint:
+        for label, first in (("+fly after Namespace", False), ("+fly before Namespace", True)):
+            row(label, make_policy(order, usual, soon, args.ns_slots, args.fly_slots, fly_lint, args.fly_keep, first))
 
 if __name__ == "__main__":
     main()

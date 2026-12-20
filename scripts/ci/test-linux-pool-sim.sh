@@ -51,4 +51,19 @@ check() { # name pattern
 }
 check "counting every running job busy: the second run's four lint jobs go hosted" '^current +4 '
 check "freeing the jobs about to end: the second run keeps Namespace" '^order\+soon +0 '
+
+# --fly-lint: a lint job may take a Fly runner only while more than --fly-keep stay free.
+fly="$(python3 -I "$here/linux-pool-sim.py" --from "$tmp" --fly-lint linux-lint=205,linux-tls-off=155 --fly-keep 4)"
+soon="$(grep -E '^order\+soon ' <<<"$out" | awk '{print $4, $5}')"
+keep4="$(grep -E '^\+fly before Namespace ' <<<"$fly" | awk '{print $6, $7}')"
+check_eq() { # name want got
+  if [[ $2 == "$3" ]]; then echo "ok   $1"; else
+    echo "FAIL $1: want '$2', got '$3'"
+    fails=$((fails + 1))
+  fi
+}
+check_eq "all four Fly runners kept free: the Fly policies change nothing" "$soon" "$keep4"
+free="$(python3 -I "$here/linux-pool-sim.py" --from "$tmp" --fly-lint linux-lint=205,linux-tls-off=155 --fly-keep 0)"
+slower="$(awk '/^order\+soon /{a=$4} /^\+fly before Namespace /{b=$6} END{print (b > a) ? "yes" : "no"}' <<<"$free")"
+check_eq "Fly first, nothing kept: slower lint jobs (205 s there against 106 on Namespace)" yes "$slower"
 ((fails == 0)) || exit 1
