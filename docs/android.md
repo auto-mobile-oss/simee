@@ -270,6 +270,7 @@ bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 | `crates/emu-ext4` | Native ext4 formatter for first-boot userdata: writes only metadata, so a fresh 10 GiB image takes under 1 MB on disk |
 | `crates/emu-fdt` | Flattened device tree writer |
 | `crates/emu-container` | Host probe, backend selection (KVM, container, TCG) and the Redroid-style container launcher for Linux hosts with binder ([below](#container-backend-linux-with-binder-and-no-kvm)) |
+| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)) |
 | `apps/emu` | The `emu` CLI: SDK-emulator-compatible flags, per-AVD instance state, console server, display server |
 | `crates/sim-android` | The client front ends use: AVDs as devices, starting `emu`, the console and display-socket clients |
 | `desktop/` | simee's Rune window (both platforms), its own workspace |

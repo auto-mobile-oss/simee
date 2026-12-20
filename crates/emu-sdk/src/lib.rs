@@ -15,6 +15,7 @@ mod archive;
 pub mod cache;
 pub mod dhu;
 pub mod fork;
+pub mod hostart;
 pub mod license;
 pub mod local;
 pub(crate) mod manifest;

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="fixture.CalcTest" tests="4" skipped="1" failures="2" errors="0" timestamp="2026-12-20T15:03:38.321Z" hostname="fc-session-mxvugid7-12l8" time="0.014">
+  <properties/>
+  <testcase name="adds" classname="fixture.CalcTest" time="0.003"/>
+  <testcase name="boom" classname="fixture.CalcTest" time="0.003">
+    <failure message="java.lang.IllegalStateException: boom" type="java.lang.IllegalStateException">java.lang.IllegalStateException: boom
+	at fixture.CalcTest.boom(CalcTest.java:22)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <testcase name="later" classname="fixture.CalcTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <testcase name="wrong" classname="fixture.CalcTest" time="0.001">
+    <failure message="java.lang.AssertionError: expected:&lt;4&gt; but was:&lt;5&gt;" type="java.lang.AssertionError">java.lang.AssertionError: expected:&lt;4&gt; but was:&lt;5&gt;
+	at org.junit.Assert.fail(Assert.java:89)
+	at org.junit.Assert.failNotEquals(Assert.java:835)
+	at org.junit.Assert.assertEquals(Assert.java:647)
+	at org.junit.Assert.assertEquals(Assert.java:633)
+	at fixture.CalcTest.wrong(CalcTest.java:17)
+	at java.base/java.lang.reflect.Method.invoke(Method.java:580)
+</failure>
+  </testcase>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,428 @@
+//! `host_test`'s results (#4486): the runner's protocol on host ART and the answer, in the shape
+//! of an instrumentation run.
+//!
+//! The runner (`crates/emu-hostart/runner/SimeeRunner.java`) appends one JSON object per line to a
+//! results file, flushing each: `started` before a test, `finished` after it, `done` once at the
+//! end. The host reads the file after the process ends, so a test that calls `System.exit`, hangs
+//! or takes the runtime down leaves a `started` with no `finished` and a file with no `done`:
+//! [`build`] reports that as what it was and never as a pass.
+//!
+//! The shape is `am instrument`'s: each test has `class`, `test`, a `status` named for the
+//! instrumentation status code (`ok` 0, `error` -1, `failure` -2, `ignored` -3,
+//! `assumption_failure` -4) with the `code` beside it, and a `stack` for a test that didn't pass;
+//! the run has the counts `Tests run`, `Failures` and `Errors` are made of and a `summary` line in
+//! instrumentation's words (`OK (3 tests)`, `FAILURES!!! Tests run: 3, Failures: 1`). Gradle's
+//! JUnit XML reads into the same records ([`crate::junit_xml`]), so the two backends answer alike.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// How many bytes of a failing test's stack the answer keeps.
+pub const STACK_MAX: usize = 8192;
+
+/// A test's outcome: `am instrument`'s status codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    /// An assertion failed (`AssertionError`, JUnit's `ComparisonFailure`).
+    Failure,
+    /// Any other throwable, or a class that didn't load or initialize.
+    Error,
+    Ignored,
+    AssumptionFailure,
+}
+
+impl Status {
+    pub fn parse(name: &str) -> Option<Status> {
+        Some(match name {
+            "ok" => Status::Ok,
+            "failure" => Status::Failure,
+            "error" => Status::Error,
+            "ignored" => Status::Ignored,
+            "assumption_failure" => Status::AssumptionFailure,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Failure => "failure",
+            Status::Error => "error",
+            Status::Ignored => "ignored",
+            Status::AssumptionFailure => "assumption_failure",
+        }
+    }
+
+    /// The instrumentation status code.
+    pub fn code(self) -> i32 {
+        match self {
+            Status::Ok => 0,
+            Status::Error => -1,
+            Status::Failure => -2,
+            Status::Ignored => -3,
+            Status::AssumptionFailure => -4,
+        }
+    }
+
+    /// Whether the run fails for it: a failure or an error.
+    pub fn is_bad(self) -> bool {
+        matches!(self, Status::Failure | Status::Error)
+    }
+}
+
+/// One test's result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Test {
+    pub class: String,
+    pub test: String,
+    pub status: Status,
+    pub duration_ms: u64,
+    /// The throwable's stack, or why the test didn't run; cut to [`STACK_MAX`].
+    pub stack: Option<String>,
+}
+
+impl Test {
+    pub fn to_json(&self, current: usize) -> Value {
+        let mut v = json!({
+            "class": self.class, "test": self.test, "status": self.status.name(), "code": self.status.code(),
+            "current": current, "duration_ms": self.duration_ms,
+        });
+        if let Some(stack) = &self.stack {
+            v["stack"] = Value::from(stack.as_str());
+        }
+        v
+    }
+}
+
+/// The text of `s` cut to at most [`STACK_MAX`] bytes on a character boundary.
+pub fn bound_stack(s: &str) -> String {
+    if s.len() <= STACK_MAX {
+        return s.to_owned();
+    }
+    let mut end = STACK_MAX;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Line {
+    Started {
+        class: String,
+        test: String,
+    },
+    Finished {
+        class: String,
+        test: String,
+        status: String,
+        #[serde(default)]
+        ms: u64,
+        stack: Option<String>,
+    },
+    Done {
+        #[serde(default)]
+        engines: Vec<String>,
+    },
+    /// One candidate class, from the runner's `--list`.
+    Class {
+        name: String,
+    },
+}
+
+/// What a results file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Events {
+    pub tests: Vec<Test>,
+    /// A test that started and never finished, the last one: what the process was running when it
+    /// ended.
+    pub in_flight: Option<(String, String)>,
+    /// Whether the runner wrote `done`: the run reached its end.
+    pub done: bool,
+    /// The engines that ran tests (`platform`, `junit4`).
+    pub engines: Vec<String>,
+    /// The candidate classes of a `--list` run, in the order the runner found them.
+    pub classes: Vec<String>,
+    /// Lines that weren't a record (a torn last line after a kill, or anything else).
+    pub unreadable: usize,
+}
+
+/// Reads a results file. A line that isn't a record is counted, never an error: a process that
+/// was killed mid-write leaves a torn last line, and the records before it still count.
+pub fn parse(text: &str) -> Events {
+    let mut e = Events::default();
+    let mut open: Option<(String, String)> = None;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<Line>(line) {
+            Ok(Line::Started { class, test }) => open = Some((class, test)),
+            Ok(Line::Finished { class, test, status, ms, stack }) => {
+                let Some(status) = Status::parse(&status) else {
+                    e.unreadable += 1;
+                    continue;
+                };
+                if open.as_ref().is_some_and(|(c, t)| *c == class && *t == test) {
+                    open = None;
+                }
+                e.tests.push(Test { class, test, status, duration_ms: ms, stack: stack.map(|s| bound_stack(&s)) });
+            }
+            Ok(Line::Done { engines }) => {
+                e.done = true;
+                e.engines = engines;
+            }
+            Ok(Line::Class { name }) => e.classes.push(name),
+            Err(_) => e.unreadable += 1,
+        }
+    }
+    e.in_flight = open;
+    e
+}
+
+/// Splits `classes` into at most `jobs` shards, each the classes at every `jobs`-th place of the
+/// sorted list, so one slow class family doesn't land in one shard and the split is the same on
+/// every run. No shard is empty.
+pub fn shard(classes: &[String], jobs: usize) -> Vec<Vec<String>> {
+    let jobs = jobs.clamp(1, classes.len().max(1));
+    let mut sorted = classes.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut shards = vec![Vec::new(); jobs.min(sorted.len().max(1))];
+    let n = shards.len();
+    for (i, c) in sorted.into_iter().enumerate() {
+        shards[i % n].push(c);
+    }
+    shards.retain(|s| !s.is_empty());
+    shards
+}
+
+/// `*` matches any run of characters (dots included); everything else matches itself. The
+/// runner's `--filter` globs the same way.
+pub fn glob(pattern: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
+    while si < s.len() {
+        if p.get(pi) == Some(&'*') {
+            star = Some(pi);
+            pi += 1;
+            mark = si;
+        } else if p.get(pi) == Some(&s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some(at) = star {
+            pi = at + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// A filter's two parts: `Class` or `pkg.*` before the `#`, `method` after it.
+pub fn split_filter(filter: &str) -> (&str, Option<&str>) {
+    match filter.split_once('#') {
+        Some((class, method)) => (class, Some(method)),
+        None => (filter, None),
+    }
+}
+
+/// Whether a filter can mean something: not empty, and no part empty.
+pub fn check_filter(filter: &str) -> Result<(), String> {
+    let (class, method) = split_filter(filter);
+    if class.is_empty() || method.is_some_and(str::is_empty) || filter.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!(
+            "filter `{filter}` isn't `Class`, `Class#method` or `pkg.*`: a class name with `*` for any run of characters, and after `#` a method name the same way, no spaces"
+        ));
+    }
+    Ok(())
+}
+
+/// How the test process ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The runner wrote `done` and the process ended (a stock run that finished is this too).
+    Completed,
+    /// The timeout passed and the process was killed.
+    TimedOut { secs: u64 },
+    /// The process ended on its own with no `done`: a test called `System.exit`, or the runner
+    /// itself failed.
+    Exited { code: i32 },
+    /// A signal ended it: the runtime crashed (or was killed from outside).
+    Crashed { signal: i32 },
+}
+
+impl Ending {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Ending::Completed => "completed",
+            Ending::TimedOut { .. } => "timeout",
+            Ending::Exited { .. } => "exit",
+            Ending::Crashed { .. } => "crash",
+        }
+    }
+
+    fn to_json(&self, during: Option<&(String, String)>) -> Value {
+        let mut v = json!({"kind": self.name()});
+        match self {
+            Ending::Completed => {}
+            Ending::TimedOut { secs } => v["timeout_s"] = (*secs).into(),
+            Ending::Exited { code } => v["exit_code"] = (*code).into(),
+            Ending::Crashed { signal } => v["signal"] = (*signal).into(),
+        }
+        if let Some((class, test)) = during.filter(|_| *self != Ending::Completed) {
+            v["during"] = json!({"class": class, "test": test});
+        }
+        v
+    }
+
+    /// Why a test that never finished didn't: the text its record carries.
+    fn why(&self) -> String {
+        match self {
+            Ending::Completed => "the test never finished".into(),
+            Ending::TimedOut { secs } => format!("the test run hit its {secs} s timeout while this test ran, and the process was killed"),
+            Ending::Exited { code } => {
+                format!("the process exited with code {code} while this test ran (System.exit, or the runtime stopped)")
+            }
+            Ending::Crashed { signal } => format!("the runtime died of signal {signal} while this test ran"),
+        }
+    }
+}
+
+/// A run's answer: the tests and how the process ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub tests: Vec<Test>,
+    pub ending: Ending,
+    /// The test the process was running when it ended (the last `started` with no `finished`).
+    pub during: Option<(String, String)>,
+    /// Things worth saying: lines that weren't records, a run that ended between tests.
+    pub notes: Vec<String>,
+}
+
+/// The run from a results file and the way the process ended. A test that started and never
+/// finished is an `error` record that says how the process ended; an ending other than
+/// [`Ending::Completed`] with nothing in flight (the runtime died between tests, or before the
+/// first) is said in `notes` and keeps [`Run::passed`] false. A process that ended with no `done`
+/// is never [`Ending::Completed`]: it is an exit, with the code it gave.
+pub fn build(events: Events, ending: Ending) -> Run {
+    let mut tests = events.tests;
+    let mut notes = Vec::new();
+    // A runner that ended on its own with no `done` (a test called System.exit(0)) is an exit.
+    let ending = match (&ending, events.done) {
+        (Ending::Completed, false) => Ending::Exited { code: 0 },
+        _ => ending,
+    };
+    if let Some((class, test)) = &events.in_flight {
+        // A `done` after a started-only test means the runner moved on without it: not a death.
+        let why = if events.done { "the test started and never finished".to_owned() } else { ending.why() };
+        tests.push(Test { class: class.clone(), test: test.clone(), status: Status::Error, duration_ms: 0, stack: Some(why) });
+    } else if ending != Ending::Completed {
+        notes.push(ending.why().replace("while this test ran", "between tests"));
+    }
+    if events.unreadable > 0 {
+        notes.push(format!("{} line(s) of the results file weren't records", events.unreadable));
+    }
+    Run::new(tests, ending, events.in_flight, notes)
+}
+
+impl Run {
+    /// A run with its tests grouped by class, classes in name order and each class's tests in the
+    /// order they ran: the one order a native and a stock run (whose reports are one file per
+    /// class) can agree on, whatever order the runtime listed the classes in.
+    pub fn new(mut tests: Vec<Test>, ending: Ending, during: Option<(String, String)>, notes: Vec<String>) -> Run {
+        tests.sort_by(|a, b| a.class.cmp(&b.class));
+        Run { tests, ending, during, notes }
+    }
+
+    pub fn count(&self, status: Status) -> usize {
+        self.tests.iter().filter(|t| t.status == status).count()
+    }
+
+    /// Whether the run counts as a pass: it ended on its own, ran at least one test, and none
+    /// failed or errored.
+    pub fn passed(&self) -> bool {
+        self.ending == Ending::Completed && !self.tests.is_empty() && !self.tests.iter().any(|t| t.status.is_bad())
+    }
+
+    /// The run's status word: `passed`, `failed` (a test failed or errored), `timeout`, `exit`,
+    /// `crash`, or `no_tests` when it ended well and found nothing to run.
+    pub fn status(&self) -> &'static str {
+        match &self.ending {
+            Ending::Completed if self.tests.iter().any(|t| t.status.is_bad()) => "failed",
+            Ending::Completed if self.tests.is_empty() => "no_tests",
+            Ending::Completed => "passed",
+            other => other.name(),
+        }
+    }
+
+    /// Instrumentation's final line: `OK (3 tests)` or `FAILURES!!! Tests run: 3, Failures: 1`.
+    pub fn summary(&self) -> String {
+        let run = self.tests.iter().filter(|t| !matches!(t.status, Status::Ignored | Status::AssumptionFailure)).count();
+        let bad = self.tests.iter().filter(|t| t.status.is_bad()).count();
+        if bad == 0 && self.ending == Ending::Completed {
+            format!("OK ({run} test{})", if run == 1 { "" } else { "s" })
+        } else {
+            format!("FAILURES!!! Tests run: {run}, Failures: {}", self.count(Status::Failure) + self.count(Status::Error))
+        }
+    }
+
+    /// The run as the method answers it: the counts, the tests in order, how the process ended.
+    pub fn to_json(&self) -> Value {
+        let tests: Vec<Value> = self.tests.iter().enumerate().map(|(i, t)| t.to_json(i + 1)).collect();
+        let mut v = json!({
+            "status": self.status(),
+            "passed": self.passed(),
+            "summary": self.summary(),
+            "tests": self.tests.len(),
+            "ok": self.count(Status::Ok),
+            "failures": self.count(Status::Failure),
+            "errors": self.count(Status::Error),
+            "ignored": self.count(Status::Ignored),
+            "assumption_failures": self.count(Status::AssumptionFailure),
+            "duration_ms": self.tests.iter().map(|t| t.duration_ms).sum::<u64>(),
+            "ending": self.ending.to_json(self.during.as_ref()),
+            "results": tests,
+        });
+        if !self.notes.is_empty() {
+            v["notes"] = json!(self.notes);
+        }
+        v
+    }
+
+    /// Counts per class: `class -> (tests, bad)`, the part of a report people read first.
+    pub fn by_class(&self) -> BTreeMap<&str, (usize, usize)> {
+        let mut m: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for t in &self.tests {
+            let e = m.entry(t.class.as_str()).or_default();
+            e.0 += 1;
+            e.1 += usize::from(t.status.is_bad());
+        }
+        m
+    }
+}
+
+/// Joins the runs of one test run's shards: their tests grouped by class, the worst ending, every note.
+/// Any shard that didn't end well makes the whole run end that way.
+pub fn merge(runs: Vec<Run>) -> Run {
+    let mut tests = Vec::new();
+    let mut notes = Vec::new();
+    let mut ending = Ending::Completed;
+    let mut during = None;
+    for r in runs {
+        tests.extend(r.tests);
+        notes.extend(r.notes);
+        if ending == Ending::Completed && r.ending != Ending::Completed {
+            ending = r.ending;
+            during = r.during;
+        }
+    }
+    Run::new(tests, ending, during, notes)
+}
+
+#[cfg(test)]
+#[path = "host_test_tests.rs"]
+mod tests;
