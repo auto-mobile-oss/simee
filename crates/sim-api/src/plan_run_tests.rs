@@ -1583,3 +1583,95 @@ fn a_double_tap_waits_for_the_target_once_before_the_first_tap() {
     // The step's look and two reads for the first tap, one look for the second, none of them held up.
     assert_eq!(methods, ["observe", "observe", "observe", "tap", "observe", "tap"]);
 }
+
+// ---- ensureTap (#4630) -------------------------------------------------------------------------------
+
+const ENSURE: &str = "name: e\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureTap: true\n";
+
+#[test]
+fn ensure_tap_waits_for_a_target_that_moves_then_taps_it_with_the_retry_flag() {
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "ensure_moves", ENSURE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "observe", "observe", "tap"], "the step's look, two agreeing reads, one tap");
+    let tap = f.sent("tap")[0];
+    assert_eq!((tap["x"].as_i64(), tap["y"].as_i64()), (Some(200), Some(650)), "where it settled");
+    assert_eq!(tap["retry_if_no_change"], json!(true), "{tap}");
+    assert!(rec["steps"][0]["ignored"].as_array().is_none_or(Vec::is_empty), "{rec}");
+}
+
+#[test]
+fn ensure_tap_overrides_a_false_pre_tap_stability_or_retry_as_automobile_does() {
+    let yaml =
+        "name: e\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureTap: true\n    preTapStability: false\n    retryIfNoChange: false\n";
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "ensure_over", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(f.observes, 3);
+    assert_eq!(f.sent("tap")[0]["retry_if_no_change"], json!(true));
+}
+
+#[test]
+fn ensure_tap_never_taps_a_target_that_never_holds() {
+    let drift: Vec<Value> = (0..400).map(|i| save_at(100 + 40 * i, false)).collect();
+    let mut f = Shots::new(drift);
+    let rec = holding(&mut f, "ensure_drift", ENSURE);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(f.sent("tap").is_empty());
+}
+
+#[test]
+fn ensure_tap_false_sends_what_a_tapon_without_the_key_sends() {
+    let yaml = "name: e\nsteps:\n  - tool: tapOn\n    text: Save\n    ensureTap: false\n";
+    let mut sent = Vec::new();
+    for (i, y) in [PLAIN, yaml].into_iter().enumerate() {
+        let mut f = Shots::new(vec![save_at(200, false), save_at(600, false)]);
+        let rec = holding(&mut f, &format!("ensure_off_{i}"), y);
+        assert_eq!(rec["status"], "passed", "{rec}");
+        sent.push(f.calls.clone());
+    }
+    assert_eq!(sent[0], sent[1]);
+    let methods: Vec<&str> = sent[0].iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"]);
+    assert!(sent[0][1].1.get("retry_if_no_change").is_none(), "{:?}", sent[0][1]);
+}
+
+#[test]
+fn ensure_tap_on_ios_taps_as_before_with_no_retry_key() {
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false)]);
+    f.platform = PlanPlatform::Ios;
+    let rec = holding(&mut f, "ensure_ios", ENSURE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"]);
+    assert!(f.sent("tap")[0].get("retry_if_no_change").is_none());
+    // A device that is only found not to be Android when the step runs: the same.
+    let mut f = LateIos(Shots::new(vec![save_at(200, false), save_at(600, false)]), false);
+    let d = dir("ensure_late_ios");
+    let req = parse_request(&json!({"plan": ENSURE, "run": "ensure_late_ios"})).expect("request");
+    execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert!(f.0.sent("tap")[0].get("retry_if_no_change").is_none());
+    assert_eq!(f.0.observes, 1);
+}
+
+#[test]
+fn ensure_tap_on_a_double_tap_waits_once_and_asks_for_no_retry() {
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n    ensureTap: true\n";
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "ensure_double", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "observe", "observe", "tap", "observe", "tap"]);
+    assert!(f.sent("tap").iter().all(|t| t.get("retry_if_no_change").is_none()));
+}
+
+#[test]
+fn ensure_tap_on_a_long_press_keeps_the_hold_and_asks_for_the_retry() {
+    let yaml = "name: l\nsteps:\n  - tool: tapOn\n    text: Save\n    action: longPress\n    duration: 700\n    ensureTap: true\n";
+    let mut f = Shots::new(vec![save_at(200, false), save_at(200, false), save_at(200, false)]);
+    let rec = holding(&mut f, "ensure_long", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let tap = f.sent("tap")[0];
+    assert_eq!((tap["hold_ms"].as_i64(), tap["retry_if_no_change"].clone()), (Some(700), json!(true)));
+}

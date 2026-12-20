@@ -2974,6 +2974,17 @@ fn an_answer_limit_cuts_a_read_a_silent_server_never_answers_and_ends_with_its_s
     let start = Instant::now();
     let e = with_answer_limit(Duration::from_millis(60), || client.observe_value()).expect_err("no answer");
     assert!(e.contains("didn't answer `observe`"), "{e}");
+    assert!(e.contains("within 60ms"), "the error names the limit that applied, not ANSWER_LIMIT: {e}");
+    assert!(!e.contains("15s"), "{e}");
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!(ANSWER_BOUND.with(std::cell::Cell::get), None, "the limit ends with its scope");
+}
+
+#[test]
+fn an_observe_without_a_limit_scope_names_the_default_answer_limit() {
+    let stream = fake_server(|_| vec![]);
+    let mut client = UiClient::new(stream).expect("client");
+    // The default limit is 15 s: stand in for it by checking the text `expect` builds from its limit.
+    let e = client.expect("observe", Instant::now() - Duration::from_millis(1), ANSWER_LIMIT).expect_err("late");
+    assert!(e.contains("within 15s"), "{e}");
 }
