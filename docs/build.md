@@ -486,6 +486,29 @@ is created (run 48403569226: 20:58:09 created, watchdog 20:58:11, polling to 20:
 "No self-hosted job of this run is queued" because `simee-mac-1` was idle and `lint-test` started in
 a second; a queued Mac was not seen in this run.
 
+## `ci-ok` and the Bazel pilot after the last job (#3309, 2026-12-20)
+
+Two things ran after the jobs that gate a merge. `ci-ok` took 79 to 89 s from its start to its end
+on five pull-request runs of 2026-12-20, 63 to 64 s of it one step: `scripts/ci/mek-check.sh
+lockRules` polling for a `mek / lockRules` check. mek stopped posting per-job checks (one `mek`
+check per commit, tinkworks/mek#349, once its whole pipeline is done, 23 to 24 min on #4567 and
+#4570), so the loop always ran out its 60 s and `ci-ok` then ran lock-rules itself, on every pull
+request. Now `ci-ok` reads once, and runs lock-rules only when the pull request changes a `Cargo.lock`.
+The Bazel pilot (`bazel.yml`) ran `cargo test` on the same crates after `bazel test` on every pull
+request; it now runs on main and on a manual run (docs/bazel.md).
+
+Measured with `gh run view <run> --json jobs` (a step's `completedAt` minus `startedAt`; GitHub's
+hosted runners, not quiet-host):
+
+| | before (5 runs, 2026-12-20) | after |
+|---|---|---|
+| `ci-ok`, job | 79 to 89 s (median 83 s) | AFTER_CIOK |
+| `ci-ok`, the `mek-check.sh lockRules` step | 63 to 64 s | AFTER_STEP |
+| `bazel`, job on a pull request | 390 to 670 s (median 580 s): `bazel test` up to 234 s, then `cargo test` 297 to 411 s | AFTER_BAZEL |
+
+Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
+50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a
