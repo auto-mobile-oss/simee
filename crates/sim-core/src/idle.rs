@@ -292,12 +292,21 @@ pub struct Calm {
 /// an adb `dumpsys` takes tens of ms, so a step given less fails as a timeout.
 pub const MIN_READ: Duration = Duration::from_millis(50);
 
+/// The least allowance a read that never answered must have been given to be called hung, when no
+/// read has finished yet: a `dumpsys gfxinfo` takes 50 to 180 ms (measured on the stock emulator in
+/// #4653), so a read given a second or more and still not done is stuck, not slow. Below it the
+/// read can't be told from the wait running out.
+pub const HUNG_FLOOR: Duration = Duration::from_secs(1);
+/// With reads finished, a read not done after more than this many times the longest of them
+/// (and over [`HUNG_FLOOR`]) hung: reads vary by a few times, not by a factor of this size.
+pub const HUNG_FACTOR: u32 = 4;
+
 /// Why a [`wait_calm`] read failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadError {
     /// The read didn't finish within the allowance [`wait_calm`] gave it (what was left of the
-    /// wait): a hang and the wait running out look alike, so the answer says the read didn't
-    /// finish, never that the app isn't drawing or kept janking.
+    /// wait). [`wait_calm`] tells a hang from the wait running out by how much time the read had
+    /// ([`HUNG_FLOOR`], [`HUNG_FACTOR`]).
     CutShort,
     /// The read failed on its own (adb gone, a refused shell): reported as it is.
     Failed(String),
@@ -330,7 +339,12 @@ where
             format!("the app has no frame report after {} ms: it isn't running or hasn't drawn yet", timeout.as_millis())
         }
     };
-    // A read that didn't finish: said so, since a hang and the wait running out look alike to adb.
+    // The longest read that finished: reads run back to back and each gets what is left of the
+    // wait, so on a janking app the last one is normally cut by the wait's end, and that is the
+    // ordinary end (#4653). A read cut short that had far more time than any read needs hung
+    // (#4679): given over `HUNG_FACTOR` times the longest finished read, and over `HUNG_FLOOR`
+    // (which also covers a first read, with none finished). Nothing between can be told apart.
+    let mut longest = Duration::ZERO;
     let cut_short = |polls: u64, left: Duration| {
         let before = if polls == 0 { "no read had finished before it".to_owned() } else { format!("{polls} reads had finished before it") };
         format!(
@@ -345,10 +359,16 @@ where
         }
         // What is left of the wait: the most one read may take (a read at the deadline gets 1 ms).
         let left = timeout.saturating_sub(clock.now().saturating_duration_since(start)).max(Duration::from_millis(1));
+        let began = clock.now();
         let seen = match read(left) {
-            Ok(seen) => seen,
-            // A read that didn't finish in its allowance: say so, not "adb timed out after 92ms".
-            Err(ReadError::CutShort) => return Err(cut_short(polls, left)),
+            Ok(seen) => {
+                longest = longest.max(clock.now().saturating_duration_since(began));
+                seen
+            }
+            // A read that ran into the wait's end is the wait running out, not adb's "timed out
+            // after 92ms"; one that had far more time than reads need didn't finish.
+            Err(ReadError::CutShort) if left > HUNG_FLOOR.max(longest * HUNG_FACTOR) => return Err(cut_short(polls, left)),
+            Err(ReadError::CutShort) => return Err(ran_out(reported)),
             Err(ReadError::Failed(e)) => return Err(e),
         };
         polls += 1;
@@ -819,17 +839,17 @@ mod tests {
     }
 
     #[test]
-    fn a_read_that_does_not_finish_says_so_whatever_was_left_and_whatever_it_saw_before() {
-        // A dump that needs `dump` ms fails when given less (#4653), or never answers.
+    fn a_read_cut_short_by_the_wait_answers_from_its_reads_whatever_was_left() {
+        // A dump that needs `dump` ms fails when given less; the wait's own time ran out (#4653).
         for dump in [2, 30, 50, 60, 92, 120, 140, 180] {
             let cut = |left: Duration, seen: Option<bool>| if left < ms(dump) { Err(ReadError::CutShort) } else { Ok(seen) };
             let mut clock = Ticking { now: Instant::now() };
             let e = wait_calm(|left| cut(left, Some(false)), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
-            assert!(e.contains("didn't finish") && e.contains("200 ms") && !e.contains("janking"), "dump {dump}: {e}");
+            assert!(e.contains("kept janking") && e.contains("200 ms"), "dump {dump}: {e}");
             // No report ever.
             let mut clock = Ticking { now: Instant::now() };
             let e = wait_calm(|left| cut(left, None), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("no report");
-            assert!(e.contains("didn't finish") && !e.contains("no frame report") && !e.contains("hasn't drawn"), "dump {dump}: {e}");
+            assert!(e.contains("no frame report"), "dump {dump}: {e}");
         }
     }
 
@@ -849,6 +869,64 @@ mod tests {
         };
         let e = wait_calm(later, || None, &mut clock, ms(17), ms(60), ms(10_000)).expect_err("hang");
         assert!(e.contains("didn't finish") && e.contains("2 reads had finished") && !e.contains("janking"), "{e}");
+    }
+
+    #[test]
+    fn an_app_that_janks_to_the_end_of_a_long_wait_is_still_janking_whatever_the_last_read_needed() {
+        // The same cut reads as the 200 ms test, at the default 10 s wait: the cut one is the last.
+        for dump in [2, 30, 50, 60, 92, 120, 140, 180] {
+            let cut = |left: Duration, seen: Option<bool>| if left < ms(dump) { Err(ReadError::CutShort) } else { Ok(seen) };
+            let mut clock = Ticking { now: Instant::now() };
+            let e = wait_calm(|left| cut(left, Some(false)), || None, &mut clock, ms(17), ms(60), ms(10_000)).expect_err("janks");
+            assert!(e.contains("kept janking") && e.contains("10000 ms"), "dump {dump}: {e}");
+            let mut clock = Ticking { now: Instant::now() };
+            let e = wait_calm(|left| cut(left, None), || None, &mut clock, ms(17), ms(60), ms(10_000)).expect_err("no report");
+            assert!(e.contains("no frame report"), "dump {dump}: {e}");
+        }
+    }
+
+    /// A clock the reads and the sleeps both move.
+    struct Shared(std::rc::Rc<std::cell::Cell<Duration>>, Instant);
+
+    impl Clock for Shared {
+        fn now(&self) -> Instant {
+            self.1 + self.0.get()
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0.set(self.0.get() + d);
+        }
+    }
+
+    #[test]
+    fn a_cut_read_is_a_hang_only_with_far_more_time_than_reads_need() {
+        let hung = |e: &str| e.contains("didn't finish");
+        // No read finished: the floor. Given exactly it, the wait ran out; over it, a hang.
+        for (timeout, hang) in [(HUNG_FLOOR, false), (HUNG_FLOOR + ms(1), true)] {
+            let mut clock = Ticking { now: Instant::now() };
+            let e = wait_calm(|_| Err(ReadError::CutShort), || None, &mut clock, ms(17), ms(60), timeout).expect_err("cut");
+            assert_eq!(hung(&e), hang, "{timeout:?}: {e}");
+        }
+        // Reads finished: the longest took 400 ms, so the limit is 4 x 400 = 1600 ms (over the floor).
+        for (extra, hang) in [(0, false), (1, true)] {
+            let spent = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+            let mut clock = Shared(spent.clone(), Instant::now());
+            let mut n = 0;
+            // The first read takes 400 ms and sees jank; the second is cut, given the time left:
+            // (timeout - 400 ms - the 17 ms poll) = 1600 + extra.
+            let read = |_: Duration| {
+                n += 1;
+                if n == 1 {
+                    spent.set(spent.get() + ms(400));
+                    Ok(Some(false))
+                } else {
+                    Err(ReadError::CutShort)
+                }
+            };
+            let timeout = ms(400 + 17 + 1600 + extra);
+            let e = wait_calm(read, || None, &mut clock, ms(17), ms(60), timeout).expect_err("cut");
+            assert_eq!(hung(&e), hang, "extra {extra}: {e}");
+            assert!(hang || e.contains("kept janking"), "{e}");
+        }
     }
 
     #[test]
