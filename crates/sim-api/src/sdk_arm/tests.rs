@@ -93,6 +93,26 @@ fn hello(port: u16, bundle: &str, token: &str) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
+/// Nothing connects to `port` now that its bridge is gone. `disarm` joins the accept thread, which
+/// drops the listener, before it returns: a refusal is owed at once. Two things outside it can still
+/// accept for a moment: a child another test thread forked and has not exec-ed yet, which holds a copy
+/// of the listener (so the connect is asked again for a few seconds), and another test's bridge that
+/// was given the freed port (it is in `BRIDGES`, and this device's is not). A listener `disarm` left
+/// open is neither, and fails.
+fn assert_refused_once_closed(port: u16, what: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_err() {
+            return;
+        }
+        if bridges().values().any(|b| b.host_port == port) {
+            return;
+        }
+        assert!(std::time::Instant::now() < until, "{what}: port {port} still accepts and no live bridge owns it");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn sdk_arm_writes_the_channel_file_through_run_as_shaped_like_the_golden() {
     let f = fixture("file", Root::None);
@@ -134,7 +154,7 @@ fn sdk_arm_disarm_removes_the_file_the_reverse_and_the_token() {
     f.disarm(APP).unwrap();
     assert!(!f.fake.on_device(FILE).exists());
     assert_eq!(f.fake.reverses(), Vec::<String>::new());
-    assert!(TcpStream::connect(("127.0.0.1", host_port)).is_err(), "the listener goes with the last app");
+    assert_refused_once_closed(host_port, "the listener goes with the last app");
     // Disarming again is not an error: the file and the reverse are already gone.
     f.disarm(APP).unwrap();
     // The old token no longer works on the host's side.
@@ -251,7 +271,7 @@ fn sdk_arm_replaces_a_stale_native_socket_file() {
     let sock = f.sock();
     // What a crashed simee leaves: a socket file nobody listens on.
     std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    crate::stale_socket::leave(&sock);
     assert!(sock.exists());
     let file = f.arm(APP).unwrap();
     assert_eq!(hello_unix(&sock, APP, &file.token)["t"], "welcome");

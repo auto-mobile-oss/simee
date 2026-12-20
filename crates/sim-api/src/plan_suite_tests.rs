@@ -152,12 +152,14 @@ fn the_report_is_json_lines_in_the_state_dir_and_at_the_path_asked() {
 
 #[test]
 fn secret_parameters_stay_out_of_the_rerun_command() {
+    // Letters no path holds: the rerun command names a state directory with the process id in it.
+    const SECRET: &str = "qzxjkv-secret";
     let text = "name: s\nsecretParameters: [pin]\nparameters: { pin: x, user: y }\nsteps:\n  - tool: pressButton\n    button: back\n";
     let (state, dir) = setup("suite-secret", &[("a.yaml", text.to_owned())]);
     let mut f = Fake::default();
-    let r = suite(&mut f, state.path(), &dir, json!({"params": {"pin": "1234", "user": "kim"}})).expect("suite");
+    let r = suite(&mut f, state.path(), &dir, json!({"params": {"pin": SECRET, "user": "kim"}})).expect("suite");
     let rerun = r["results"][0]["rerun"].as_str().unwrap_or_default();
-    assert!(!rerun.contains("1234") && !rerun.contains("pin="), "{r}");
+    assert!(!rerun.contains(SECRET) && !rerun.contains("pin="), "{r}");
     if r["results"][0]["status"] == "failed" {
         assert!(rerun.contains("--param user=kim"), "{rerun}");
     }

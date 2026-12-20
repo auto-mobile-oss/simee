@@ -21,6 +21,8 @@
 //!   `package` and `drawing-order` (API 34); none of `links`, `state_description`, `error`,
 //!   `pane_title`, `tooltip`, `unique_id`, `range`, `collection`, `collection_item`, `input_type`,
 //!   `live_region` or `max_text_length`.
+//! - A display has `insets` as the native reader's (#4568, [`window_insets`]) when the read's
+//!   `dumpsys window displays` came whole from API 30+ and describes the frame's screen, else none.
 //! - The envelope's `source` is `uiautomator`, `read_ms` is the host's round trip of the read (a
 //!   dump says nothing of its own time), and `keyboard` is left out: a dump lists no input method
 //!   window (the `keyboard` method's stock path reads `dumpsys input_method`).
@@ -31,6 +33,7 @@ use serde_json::{Map, Value, json};
 
 use super::act::{Act, Acted};
 use super::uiautomator::{parse_bounds, role_for_class};
+use super::window_insets::{self, Window};
 use super::wire::{self, ObserveFrame};
 use super::{Bounds, Role};
 
@@ -40,7 +43,17 @@ pub const SOURCE: &str = "uiautomator";
 /// The shell line that reads everything a stock frame holds, in one `adb exec-out`: the uptime,
 /// the display's size and density, then the dump (`/dev/tty` is the command's stdout under
 /// `exec-out`; not `--compressed`, so the views accessibility ignores are in it, as natively).
-pub const READ: &str = "cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty";
+///
+/// After the dump, in the same call (#4568), the display's insets: `dumpsys window displays` cut
+/// to the lines [`window_insets`] reads, between two marker lines, on a device at the insets'
+/// API floor; the first marker line carries the API level. The dump is read last so that the
+/// frame is never later than the insets: a turn between the two is seen by comparing rotations.
+pub const READ: &str = concat!(
+    "cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty; ",
+    "s=$(getprop ro.build.version.sdk); echo \"--simee-window-displays-- sdk=$s\"; ",
+    "if [ \"${s:-0}\" -ge 30 ]; then dumpsys window displays | grep -E '^ *(Display: |DisplayFrames |InsetsSource)|^ *mDisplayCutout='; fi; ",
+    "echo --simee-window-displays-end--"
+);
 
 /// What the stock read printed, taken apart ([`split_read`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,18 +65,22 @@ pub struct Printed {
     pub size: Option<(i32, i32)>,
     /// `wm density`: the override density when one is set, else the physical one, in dpi.
     pub density: Option<u32>,
-    /// The dump, from `<?xml` or `<hierarchy` on.
+    /// The dump, from `<?xml` or `<hierarchy` on (up to the window manager's lines).
     pub xml: String,
+    /// The device's API level and `dumpsys window displays`, when the read printed them whole.
+    pub window: Window,
 }
 
 /// [`READ`]'s output taken apart. A dump that failed leaves `xml` as what uiautomator printed.
 pub fn split_read(text: &str) -> Printed {
+    let window = Window::split(text);
+    let text = text.rfind(window_insets::BEGIN).map_or(text, |i| &text[..i]);
     let start = text.find("<?xml").or_else(|| text.find("<hierarchy"));
     let (head, xml) = match start {
         Some(i) => (&text[..i], &text[i..]),
         None => (text, text),
     };
-    let mut out = Printed { xml: xml.to_owned(), ..Printed::default() };
+    let mut out = Printed { xml: xml.to_owned(), window, ..Printed::default() };
     let (mut size, mut override_size, mut density, mut override_density) = (None, None, None, None);
     for line in head.lines().map(str::trim) {
         if let Some(v) = line.strip_prefix("Physical size:") {
@@ -171,6 +188,9 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
     if displays.is_empty() {
         displays.insert(0, describe_display(0, printed, rotation, &windows));
     }
+    for d in displays.values_mut() {
+        add_insets(d, &printed.window);
+    }
     let mut frame = json!({
         "wire": wire::WIRE,
         "frame": "observe",
@@ -215,6 +235,22 @@ fn describe_display(id: i64, printed: &Printed, rotation: u8, windows: &[Map<Str
     };
     let scale = f64::from(printed.density.unwrap_or(160)) / 160.0;
     json!({"id": id, "width": width, "height": height, "scale": scale, "rotation": rotation})
+}
+
+/// A display's `insets`, when the stock read has a whole window manager dump for the screen the
+/// frame reads ([`window_insets::display_insets`]); the display as it was otherwise.
+fn add_insets(display: &mut Value, window: &Window) {
+    let (Some(id), Some(w), Some(h), Some(r)) =
+        (display["id"].as_i64(), display["width"].as_i64(), display["height"].as_i64(), display["rotation"].as_u64())
+    else {
+        return;
+    };
+    let (Ok(w), Ok(h), Ok(r)) = (i32::try_from(w), i32::try_from(h), u8::try_from(r)) else { return };
+    if let Some(insets) = window_insets::display_insets(window, id, (w, h), r)
+        && let Ok(v) = serde_json::to_value(insets)
+    {
+        display["insets"] = v;
+    }
 }
 
 fn text_attr(n: roxmltree::Node, name: &str) -> Option<String> {

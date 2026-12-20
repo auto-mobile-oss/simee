@@ -244,7 +244,9 @@ nothing from one), so those answer `unsupported`: swipe from the screen's edge i
 ## The stock path (Android)
 
 `observe` and `act` with `backend: stock` (#2432) use only the stock tools: one `adb exec-out` of
-`cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty` (an uncompressed dump, so the
+`cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty`, then the device's API level and, on API 30
+and later, `dumpsys window displays` cut by `grep` to the lines the insets read (#4568; the same call, no
+second adb round trip: a read that has no such dump is a read as before) (an uncompressed dump, so the
 views accessibility ignores are in it, as the reader reads them), converted on the host
 (`sim_a11y::uiautomator_wire`), and `input` for actions. A dump takes about 2 s (the JVM
 starting); the reader's read is one round trip. The frame has the shape above; what a dump can't
@@ -256,7 +258,7 @@ give is left out or null, never filled in:
 | `epoch`, `seq` | per host process: `seq` counts that process's stock reads |
 | `read_ms` | the host's round trip of the read (a dump doesn't time itself) |
 | `device_uptime_ms` | `/proc/uptime` before the dump |
-| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; no `insets` (a dump gives none: the stock path reads none, #4568) |
+| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; `insets` from `dumpsys window displays` as the native reader's, on API 30 and later and when that dump came whole and describes the frame's screen ([Display geometry](#display-geometry-android)), else none (#4568) |
 | `keyboard`, `automation`, `errors` | left out: a dump lists no input method window (`keyboard`'s stock path reads `dumpsys input_method`) |
 | `focus` | the first node the dump marks `focused` |
 | `windows` | the dump's windows: on API 36 the active window only (no status bar, navigation bar or keyboard) |
@@ -273,7 +275,7 @@ give is left out or null, never filled in:
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
-of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center (not how much of the node it covers: the keyboard or another window may cover the rest) and sends nothing; a scroll swipes inside that clear part, not the node's whole box; a point under a visible status bar or three-button navigation bar moves into the part of the node the bar leaves, and a node wholly under one is refused naming the bar, as AutoMobile's does, but only on a display with `insets`, which the native reader's frames have and the stock path's have not, so a stock `act` frame judges no bar until #4568 gives it insets ([Display geometry](#display-geometry-android)); `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
+of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center (not how much of the node it covers: the keyboard or another window may cover the rest) and sends nothing; a scroll swipes inside that clear part, not the node's whole box; a point under a visible status bar or three-button navigation bar moves into the part of the node the bar leaves, and a node wholly under one is refused naming the bar, as AutoMobile's does, but only on a display with `insets`, which a stock frame has on API 30 and later when its window manager dump came whole (#4568; [Display geometry](#display-geometry-android)); `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
 `clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
@@ -701,7 +703,8 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 ### Display geometry (Android)
 
 The native reader describes each display beside its pixels (#4464, #4473), as AutoMobile's
-observation does. The stock path's dump gives none of it.
+observation does. The stock path's dump gives none of it; its frames get `insets` only, from `dumpsys window displays`
+(below), and keep `rotation` as the dump has it.
 
 - `rotation` is the display's `Surface.ROTATION_*` as the read began. It is left out (null) when the
   display could have changed while the read ran: the reader counts display changes (a display added
@@ -738,6 +741,20 @@ observation does. The stock path's dump gives none of it.
   | `system_gestures`, `mandatory_system_gestures` | the areas the system takes gestures in |
   | `tappable_element` | the part of the bars that takes touches: the bar's height on three-button navigation, 0 at the bottom on gesture navigation |
   | `system_chrome` | `{visibility, status_bar, navigation_bar}`: `visible` or `hidden` for each bar, and `partial` for the pair when one shows |
+
+On the stock path (#4568) the same dump is read on the host (`sim_a11y::window_insets`, which `sim-core`'s `safe_area`
+shares): the sources, their types, sides, visibility, the largest-source rule, the cutout's shape and the API 30 floor are
+the native reader's, line for line, and a frame from either reader of one screen has the same `insets`. The read is
+one `adb exec-out` as before: the device runs `getprop` and, on API 30 and later, `dumpsys window displays | grep`
+after the uiautomator dump (so the insets are never older than the frame). What the host adds is that the dump must
+describe the screen the frame does: a display has no `insets` when the dump is missing, cut short (it ends with a
+marker line the shell prints last), from a device below API 30 or the API level can't be read, has no
+section for the display or no `DisplayFrames` line in it, or its `DisplayFrames` size or rotation is not the
+frame's (the display turned between the two reads). A frame without them is the frame as before; a failed
+dump never fails the read. Differences from the native reader: the cutout's boxes are the `mDisplayCutout=` bounding rects of the
+dump (the native reader asks `Display.getCutout()`), a section with no such line reads as `unknown`, and a waterfall-only
+cutout (no boxes) reads as `none` where the framework's reads as `unknown`; the stock frame's size of a non-default
+display is the box of its windows, so a secondary display seldom matches its `DisplayFrames` and has no `insets`.
 
 A hidden bar (an immersive app) reads as not visible: it leaves `system_bars.visible` and
 `tappable_element`, stays in `system_bars.stable`, and `system_chrome` says `hidden` for it (`partial`

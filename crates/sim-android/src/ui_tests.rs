@@ -1423,6 +1423,7 @@ case "$1" in
     case "$2" in
       "echo api "*)
         n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
+        if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
       "tr "*)
@@ -1465,6 +1466,11 @@ exit 0
     fn calls(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
         text.lines().map(|l| l.trim_start_matches("-s emulator-5554 ").to_owned()).collect()
+    }
+
+    /// How many times the fake counted `what` (`probes`, `cats`): adb calls of that kind so far.
+    fn count(&self, what: &str) -> u32 {
+        std::fs::read_to_string(self.dir.join(what)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
     }
 
     /// The start log each `app_process` call wrote to.
@@ -1862,6 +1868,71 @@ fn an_adb_error_that_lasts_ends_at_the_deadline_with_its_text_and_a_cancel_ends_
     let bound = StartBound { deadline: Instant::now() + Duration::from_millis(400), canceled: Box::new(|| false) };
     let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never reads");
     assert!(err.contains("device offline"), "{err}");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let started = Instant::now();
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled") && started.elapsed() < Duration::from_secs(10), "{err}");
+}
+
+/// A retry pauses: while the start's log can't be read, each ask follows the last by `POLL`, so
+/// the asks over the time the retry lasted number at most one per pause, not as many as the host
+/// can make.
+#[cfg(unix)]
+#[test]
+fn reading_the_start_log_again_pauses_between_asks() {
+    let d = FakeDevice::new("logerr-pause");
+    d.set("probe", "api 36\npushed\n");
+    for n in 1..=2000 {
+        d.set(&format!("logerr.{n}"), "");
+    }
+    let began = Instant::now();
+    let bound = StartBound { deadline: began + Duration::from_millis(600), canceled: Box::new(|| false) };
+    with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never reads");
+    let took = began.elapsed();
+    let asks = u128::from(d.count("cats"));
+    assert!(asks >= 2, "the start asked again: {asks}");
+    assert!(asks <= took.as_millis() / POLL.as_millis() + 2, "{asks} asks in {took:?}: no pause of {POLL:?} between them");
+}
+
+/// The winner's server is probed while the loser waits for it. One adb error there is asked again,
+/// not the end of a start that would have found the server.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_probing_the_other_start_is_retried() {
+    let d = FakeDevice::new("other-err");
+    d.set("probe.1", "api 36\npushed\n");
+    d.set("proberr.2", "");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 812, api: 36, reused: true }));
+    assert_eq!(d.count("probes"), 3, "the failed probe was asked again: {:?}", d.calls());
+}
+
+/// Errors that last end the wait at the deadline, with the last one named and a pause between
+/// asks; a cancel ends it at once.
+#[cfg(unix)]
+#[test]
+fn adb_errors_that_last_end_the_wait_for_the_other_start_and_a_cancel_ends_it() {
+    let d = FakeDevice::new("other-err-lasts");
+    d.set("probe.1", "api 36\npushed\n");
+    for n in 2..=2000 {
+        d.set(&format!("proberr.{n}"), "");
+    }
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    let began = Instant::now();
+    let bound = StartBound { deadline: began + Duration::from_millis(600), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never probes");
+    let took = began.elapsed();
+    assert!(err.contains("device offline") && err.contains("socket"), "{err}");
+    let asks = u128::from(d.count("probes")) - 1;
+    assert!(asks >= 2 && asks <= took.as_millis() / POLL.as_millis() + 2, "{asks} probes in {took:?}");
+
+    let d = FakeDevice::new("other-err-cancel");
+    d.set("probe.1", "api 36\npushed\n");
+    for n in 2..=2000 {
+        d.set(&format!("proberr.{n}"), "");
+    }
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
     let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
     let started = Instant::now();
     let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");

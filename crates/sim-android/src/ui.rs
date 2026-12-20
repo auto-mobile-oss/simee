@@ -769,16 +769,35 @@ impl Adb {
 
     /// The server another caller started (it won the socket) once it serves: probed until its pid
     /// file names a live server of this version (`Some`), no server process runs any more (`None`:
-    /// it exited without serving), or `deadline`.
+    /// it exited without serving), or `deadline`. One adb error doesn't end the wait: the probe is
+    /// asked again after a pause until the deadline or a cancel, and the last error is named.
     fn await_other_start(&self, version: &str, deadline: Instant, why: &str) -> Result<Option<UiServer>, String> {
+        let bound = start_bound();
         loop {
-            let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
+            let canceled = || bound.as_ref().is_some_and(|b| (b.canceled)());
+            let out = match self.shell(&probe_script(), self.deadlines.query) {
+                Ok(out) => out,
+                Err(e) => {
+                    if canceled() {
+                        return Err("canceled while the UI server was starting".into());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "the UI server couldn't start: {why}; probing for the server that holds it failed until the deadline: {e}"
+                        ));
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+            };
+            let probe = parse_probe(&out);
             match probe.running {
                 Some((pid, v, true)) if v == version => return Ok(Some(UiServer { pid, api: probe.api, reused: true })),
                 Some((pid, v, true)) => {
                     return Err(format!("the UI server couldn't start: a server of another version ({v}, pid {pid}) holds its socket"));
                 }
                 _ if !probe.starting => return Ok(None),
+                _ if canceled() => return Err("canceled while the UI server was starting".into()),
                 _ if Instant::now() >= deadline => return Err(format!("the UI server couldn't start: {why}")),
                 _ => std::thread::sleep(POLL),
             }
