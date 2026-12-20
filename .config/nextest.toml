@@ -58,6 +58,15 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'package(simee-core) | package(simee-body)'
 test-group = 'compute'
 
+# `default_wait_cost` times the default settle wait: a 200 ms lead and one 150 ms poll, about 350
+# ms here, against bounds of 340 and 500 ms. On the hosted macOS runner, `lint-test` runs up to
+# seven other test processes beside it on three CPUs (`--test-threads 8`), and it measured 517 and
+# 575 ms: its two sleeps overshot by about 170 to 225 ms. `num-test-threads` takes every thread, so
+# it runs with no other test in flight; its bounds stay as they are.
+[[profile.default.overrides]]
+filter = 'binary_id(=simee-api) & test(=act_around::tests::default_wait_cost)'
+threads-required = "num-test-threads"
+
 # The Compose inspector agent's build test compiles the JVMTI agent for both ABIs with the host's
 # clang and lld, and under `cargo llvm-cov` on a loaded runner it passed the default profile's 30 s
 # (#1153): a minute before it counts as slow, like the others. Overrides in the default profile
