@@ -112,21 +112,25 @@ fake_reset() { # time at 1000 s, no sleeps yet
 fake_clock() {
   mkdir -p "$work/clock"
   fake_reset
+  # Bash builtins only: a stub is forked on every look and sleep, so it must stay cheap on a busy host.
   # shellcheck disable=SC2016 # the stubs expand their own variables when they run
   {
     printf '#!/usr/bin/env bash\n'
     printf 'if [ "${1:-}" != +%%s ]; then exec "%s" "$@"; fi\n' "$real_date"
-    printf 'ms=$(cat "%s/clock/ms")\n' "$work"
+    printf 'read -r ms <"%s/clock/ms"\n' "$work"
     printf 'echo $((ms / 1000)); echo $((ms + ${FAKE_READ_MS:-0})) >"%s/clock/ms"\n' "$work"
   } >"$work/clock/date"
   # shellcheck disable=SC2016
   {
     printf '#!/usr/bin/env bash\n'
     printf 'c="%s/clock"\n' "$work"
-    printf 'n=$(( $(cat "$c/sleeps") + 1 )); echo "$n" >"$c/sleeps"\n'
+    printf 'read -r n <"$c/sleeps"; n=$((n + 1)); echo "$n" >"$c/sleeps"\n'
     printf '[ "$n" -gt 30 ] && { echo "fake sleep: the gate never ended" >&2; kill -TERM "$PPID"; exit 1; }\n'
-    printf 'echo $(( $(cat "$c/ms") + $(awk -v s="$1" '"'"'BEGIN { printf "%%d", s * 1000 }'"'"') )) >"$c/ms"\n'
-    printf 'l=$(sed -n "${n}p" "$c/loads"); [ -n "$l" ] || l=$(tail -n 1 "$c/loads")\n'
+    # N or N.F seconds, to milliseconds
+    printf 'whole=${1%%%%.*}; frac=000; case $1 in *.*) frac=${1#*.}000 ;; *) ;; esac\n'
+    printf 'read -r ms <"$c/ms"; echo $((ms + whole * 1000 + 10#${frac:0:3})) >"$c/ms"\n'
+    printf 'i=0; l=\n'
+    printf 'while read -r line; do i=$((i + 1)); l=$line; [ "$i" = "$n" ] && break; done <"$c/loads"\n'
     printf '[ -z "$l" ] || echo "$l" >"%s/loadavg"\n' "${BENCH_QUIET_PROC:-$work/proc}"
   } >"$work/clock/sleep"
   chmod +x "$work/clock/date" "$work/clock/sleep"
