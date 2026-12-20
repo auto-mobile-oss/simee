@@ -39,6 +39,9 @@
 //!   the bundle is the foreground app's, its windows (kinds `app` and `alert`) are read in the frame's
 //!   order with their alerts and sheets left out, then those alerts, then SpringBoard's alerts. For the
 //!   location prompt over Maps that is bundle `com.apple.Maps`, the alert's class and title, `high`.
+//!   An app in front whose read failed (a frame's `errors` name it, none of its windows were read) is still
+//!   the foreground, as `foreground`'s `ios_front` has it: its bundle keys the SpringBoard alerts over it.
+//!   An app's `alert` windows are read after its other windows (the app's own order).
 //!   With no app in front (the Home Screen, the lock screen) the foreground is SpringBoard, whose own
 //!   windows are the tree, as the runner reads SpringBoard's snapshot when it is the foreground app
 //!   (`getSystemAlerts` runs no second snapshot then).
@@ -46,9 +49,11 @@
 //!   runner's host snapshot holds their content under a remote node. A frame names the host through
 //!   that node's `native.remote_app`: the identity is keyed by the host app, and the service's windows
 //!   are read after the host's.
+//!   A service whose host can't be found is keyed by the service itself, with only its own windows: a key that
+//!   never names a wrong app.
 //! - **Alerts are named by element type**: `UIAlertController` for an alert, `UIActionSheet` for a sheet
 //!   (`ElementLocator+Optimization.swift:52-53`); the runner never emits an `XCUIElementType*` name, so
-//!   neither does a frame, whichever rule matched (the node's element type 7 or 5, or an alert
+//!   neither does a frame, whichever rule matched (the node's element type 5 first, then 7, or an alert
 //!   controller's view class: [`ios_ax::is_alert_view`](crate::ios_ax), the rule that gives a window the kind
 //!   `alert`, as the recorded location prompt's views are plain groups). A node of the class
 //!   `UIAlertController`, `UIAlertView` or `UIActionSheet` counts too.
@@ -71,7 +76,7 @@
 
 use serde_json::Value;
 
-use crate::ios_ax::{is_alert_view, is_sheet_type};
+use crate::ios_ax::{is_alert_view, is_sheet_type, springboard_hosted};
 use crate::keyboard;
 use crate::screen::{IdentityComponents, IdentityConfidence, IdentityPlatform, IdentitySource, ScreenIdentity};
 
@@ -125,9 +130,12 @@ fn class_of(n: &Value) -> Option<&str> {
 fn modal_class(n: &Value) -> Option<&'static str> {
     let own = native_str(n, "class");
     let named = |c: &str| native_str(n, "base_class") == Some(c) || own == Some(c);
-    if is_alert_view(automation_type(n), own) || named("UIAlertController") || named("UIAlertView") {
+    // The sheet type first: an action sheet's view is an alert controller's too (`_UIAlertControllerView`).
+    if is_sheet_type(automation_type(n)) {
+        Some(SHEET)
+    } else if is_alert_view(automation_type(n), own) || named("UIAlertController") || named("UIAlertView") {
         Some(ALERT)
-    } else if is_sheet_type(automation_type(n)) || named("UIActionSheet") {
+    } else if named("UIActionSheet") {
         Some(SHEET)
     } else {
         None
@@ -262,8 +270,14 @@ fn collect_modals<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
     }
 }
 
+/// The app whose read failed and is in front when none was read: the first error's app that isn't
+/// SpringBoard or a process it hosts (`foreground`'s `ios_front`).
+fn failed_app(errors: &[Value]) -> Option<&str> {
+    errors.iter().find_map(|e| e.get("app").and_then(Value::as_str).filter(|a| *a != SPRINGBOARD && !springboard_hosted(a)))
+}
+
 /// The app whose screen it is, and the trees to read for it, in the order the runner's hierarchy has them.
-fn trees(windows: &[Value]) -> Option<(String, Vec<Root<'_>>)> {
+fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<Root<'a>>)> {
     let readable = |w: &Value| root_of(w).is_some() && matches!(kind_of(w), "app" | "alert");
     let flag = |w: &Value, name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
     let candidates: Vec<&Value> = windows.iter().filter(|w| readable(w) && app_of(w).is_some_and(|a| a != SPRINGBOARD)).collect();
@@ -276,14 +290,19 @@ fn trees(windows: &[Value]) -> Option<(String, Vec<Root<'_>>)> {
         .and_then(|w| app_of(w));
     let mut main: Vec<&Value> = Vec::new();
     let bundle = match front {
-        None => {
-            // No app in front: SpringBoard is the foreground and its own windows are the tree.
-            main.extend(windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && root_of(w).is_some() && kind_of(w) != "keyboard"));
-            if main.is_empty() {
-                return None;
+        None => match failed_app(errors) {
+            // An app whose read failed is in front, as `foreground` says (`ios_front`): the screen is its,
+            // though none of its windows were read. SpringBoard's alerts, appended below, are over it.
+            Some(app) => app.to_owned(),
+            None => {
+                // No app in front: SpringBoard is the foreground and its own windows are the tree.
+                main.extend(windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && root_of(w).is_some() && kind_of(w) != "keyboard"));
+                if main.is_empty() {
+                    return None;
+                }
+                SPRINGBOARD.to_owned()
             }
-            SPRINGBOARD.to_owned()
-        }
+        },
         Some(front) => {
             // A view service in front is its host's screen: the host names it in a remote node.
             let host = candidates.iter().filter(|w| app_of(w) != Some(front)).find(|w| {
@@ -297,11 +316,12 @@ fn trees(windows: &[Value]) -> Option<(String, Vec<Root<'_>>)> {
                 root_of(w).iter().for_each(|r| remote_apps(r, &mut services));
             }
             main.extend(candidates.iter().filter(|w| app_of(w) == Some(bundle) || app_of(w).is_some_and(|a| services.contains(&a))));
-            // The host's windows first, then its services'.
-            main.sort_by_key(|w| app_of(w) != Some(bundle));
             bundle.to_owned()
         }
     };
+    // The host's windows first, then its services', each app's alert windows after its others: the app's
+    // own order (the runner takes the alerts out of the tree and appends them last).
+    main.sort_by_key(|w| (app_of(w) != Some(bundle.as_str()), kind_of(w) == "alert"));
     let mut roots: Vec<Root<'_>> = main.iter().filter_map(|w| root_of(w)).map(|node| Root { node, prune: true }).collect();
     let mut modals: Vec<&Value> = Vec::new();
     for root in &roots {
@@ -320,7 +340,8 @@ fn trees(windows: &[Value]) -> Option<(String, Vec<Root<'_>>)> {
 /// application window that has a tree or without any signal.
 pub fn identity(observe: &Value) -> Option<ScreenIdentity> {
     let windows = observe.get("windows")?.as_array()?;
-    let (bundle, roots) = trees(windows)?;
+    let errors = observe.get("errors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let (bundle, roots) = trees(windows, errors)?;
     let (modal_class, modal_title, presentation) = modal(&roots);
     let components = IdentityComponents {
         bundle_id: Some(bundle),

@@ -573,20 +573,25 @@ iOS trees have no pane title. `screen_identity` there is AutoMobile's `deriveIos
 signal. **A frame with no signal is `null`**, never a guess.
 
 - **The tree is the foreground app's, all of its windows**, as AutoMobile's runner snapshots the app: the windows (kinds `app` and
-  `alert`) in the frame's order, with their alerts and action sheets taken out and appended after, then SpringBoard's alerts and
+  `alert`) in the frame's order, an app's `alert` windows after its others (the app's own order: the runner takes alerts out of the
+  tree and appends them last; the order among the other windows is the helper's, not checked against a runner on a device), with their alerts and action sheets taken out and appended after, then SpringBoard's alerts and
   sheets (the runner snapshots SpringBoard on each capture of another app, `ElementLocator+Snapshot.swift:107`), all under the app's
   bundle id. So an overlay window can't hide the title under it, and SpringBoard's location prompt over Maps reads
   `{bundle_id: "com.apple.Maps", modal_class: "UIAlertController", modal_title: "Allow “Maps” to use your location?"}`, `high`. An app's own
   alert is read whether it is the whole window (the window's kind is `alert`) or a second one. The app in front is the focused, else
-  the active, else the topmost app or alert window of an app other than SpringBoard.
+  the active, else the topmost app or alert window of an app other than SpringBoard. When that app's read failed (an app just launched
+  answers `AX 5` for its first seconds; the frame's `errors` name it) and no app window was read, the app is still the one in front,
+  as `foreground` says: a permission prompt over it is keyed to it, not to SpringBoard.
 - **With no app in front** (the Home Screen, the lock screen) the foreground is SpringBoard, as in the runner, and its own windows are the
   tree (`bundle_id: "com.apple.springboard"`): an alert over the Home Screen is its modal, and a Home Screen with none usually says `null`.
 - **A view service is its host.** With SafariViewService (or another service whose content is a remote view in the host's tree) in front,
   the identity is keyed by the host app, found through the host's `native.remote_app`, and the service's windows are read after the host's.
+  A service whose host can't be found (no window's tree names it) is keyed by the service itself and only its own windows are read.
+  That is safe, a key that never names a wrong app, but it is a different key from the host's.
 - **Alerts have the runner's names**: an alert (element type 7, or the view of an alert controller, `_UIAlertControllerView` or
   `_UIAlertControllerPhoneTVMacView`, which is what the helper reports a system alert as) is `UIAlertController`, a sheet (type 5) is
-  `UIActionSheet`, and no frame says an `XCUIElementType*` name. `UIPopoverPresentationController` isn't matched (the runner never emits it;
-  a popover is told by its dismiss region). A `UIAlertController`'s action sheet can't be told from its alert by class: only type 5 says sheet.
+  `UIActionSheet`, and no frame says an `XCUIElementType*` name. The sheet type (5) is asked first, so an element of type 5 on an alert controller's view is a sheet. `UIPopoverPresentationController` isn't matched (the runner never emits it;
+  a popover is told by its dismiss region). A `UIAlertController`'s action sheet can't be told from its alert by class: only type 5 says sheet (what type a real sheet has is not recorded yet).
 - A class matches when `native.base_class` or `native.class` is the UIKit name, or, for navigation bars (21), static text (48), tab bars
   (22) and buttons (9), when `native.automation_type` is that element type's number. A node's text is its trimmed `label`
   (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).

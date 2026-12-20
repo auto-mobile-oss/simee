@@ -935,7 +935,7 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
 }
 
 /// The windows of an observe frame's JSON as AutoMobile's selection rules see them.
-pub(crate) fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
+fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
     windows
         .iter()
         .map(|w| {
