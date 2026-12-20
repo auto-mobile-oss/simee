@@ -273,12 +273,6 @@ pub struct Display {
     /// for (#4473, AutoMobile's `RotationProvenanceTracker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<u8>,
-    /// Android: the display's logical size in its current rotation, only where it differs from
-    /// `width` and `height` (#4473).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_width: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logical_height: Option<i32>,
     /// Android, API 30+: the system bars, cutout and gesture areas (#4464); absent where the window
     /// manager couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +458,11 @@ pub struct Window {
     #[serde(default)]
     pub title: Option<String>,
     pub pip: bool,
+    /// An `alert` window's kind before the reader saw a dialog in it (`app` or `system`: a
+    /// `TYPE_SYSTEM` window); absent on any other window. Sent, not hashed: it never changes while
+    /// the window lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
     /// `max_children`, `root_timeout`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

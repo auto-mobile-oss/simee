@@ -170,10 +170,10 @@ public final class SimeeUi {
     static final int ACTIVE_ROOT_KEY = -2;
     /**
      * Display insets (#4464): the window manager's dump is read in the process (the `window` binder's
-     * `dump`, as `dumpsys window displays` does), at most once per `INSETS_TTL_MS`, and one that takes
-     * longer than `INSETS_READ_MS` is skipped like a slow window (`guarded`, key `INSETS_KEY`).
+     * `dump`, as `dumpsys window displays` does) on every capture, so a bar an app has just hidden is
+     * hidden in the frame it is judged by, and one that takes longer than `INSETS_READ_MS` is skipped
+     * like a slow window (`guarded`, key `INSETS_KEY`).
      */
-    static final long INSETS_TTL_MS = 1_000;
     static final long INSETS_READ_MS = 800;
     static final long INSETS_QUARANTINE_MS = 5_000;
     static final int INSETS_KEY = -3;
@@ -1273,7 +1273,7 @@ public final class SimeeUi {
                     if (budget.enter(0, win.truncation)) {
                         win.root = visit(root, win, obs, "0", 0, pkg, budget);
                     }
-                    f.put("kind", alertKind((String) f.get("kind"), win.nodes.values()));
+                    markDialog(f, win.nodes.values());
                 } else {
                     // Why there is no tree (docs/observe.md "Windows"): the framework gave no root
                     // (the app blocks accessibility, or the window is closing), or reading it threw.
@@ -1390,6 +1390,20 @@ public final class SimeeUi {
             }
         }
         return kind;
+    }
+
+    /**
+     * Sets a window's `kind` to `alert` when its tree shows a dialog (`alertKind`) and then its
+     * `origin` to the kind it had, `app` or `system` (`TYPE_SYSTEM`): AutoMobile's tap rule under
+     * the bars skips a system window, and an `alert` no longer says which it was.
+     */
+    static void markDialog(Map<String, Object> fields, Iterable<Node> nodes) {
+        String base = (String) fields.get("kind");
+        String kind = alertKind(base, nodes);
+        fields.put("kind", kind);
+        if (kind.equals("alert")) {
+            fields.put("origin", base);
+        }
     }
 
     static boolean dialogId(String id) {
@@ -1803,9 +1817,10 @@ public final class SimeeUi {
     }
 
     /**
-     * Each display a window is on that can be read, by id: id, real size, density over 160,
-     * rotation, the logical size where it differs (#4473) and its insets (#4464). Each is read on its
-     * own, so one that is gone (null) or throws leaves the others.
+     * Each display a window is on that can be read, by id: id, real size (`getRealSize`, which is
+     * the logical size: `wm size` applied and turned with the rotation, the pixels a tap is in),
+     * density over 160, rotation and its insets (#4464). Each is read on its own, so one that is
+     * gone (null) or throws leaves the others.
      */
     static TreeMap<Integer, Object> displays(TreeSet<Integer> ids) {
         TreeMap<Integer, Object> out = new TreeMap<>();
@@ -1826,11 +1841,6 @@ public final class SimeeUi {
                 j.put("height", (long) size.y);
                 j.put("scale", m.densityDpi / 160.0);
                 j.put("rotation", (long) d.getRotation());
-                int[] logical = logicalSize(id);
-                if (logical != null && (logical[0] != size.x || logical[1] != size.y)) {
-                    j.put("logical_width", (long) logical[0]);
-                    j.put("logical_height", (long) logical[1]);
-                }
                 out.put(id, j);
                 shown.put(id, d);
             } catch (Throwable t) {
@@ -1839,27 +1849,6 @@ public final class SimeeUi {
         }
         addInsets(out, shown);
         return out;
-    }
-
-    /**
-     * The display's logical size in its current rotation, `DisplayInfo.logicalWidth` and
-     * `logicalHeight` (what `wm size` sets and an app's maximum window bounds are), or null when
-     * this release doesn't say. AutoMobile reads it as `maximumWindowMetrics`, which needs a window
-     * context this process doesn't have.
-     */
-    static int[] logicalSize(int id) {
-        try {
-            Class<?> global = Class.forName("android.hardware.display.DisplayManagerGlobal");
-            Object info = global.getMethod("getDisplayInfo", int.class).invoke(global.getMethod("getInstance").invoke(null), id);
-            if (info == null) {
-                return null;
-            }
-            int w = info.getClass().getField("logicalWidth").getInt(info);
-            int h = info.getClass().getField("logicalHeight").getInt(info);
-            return w > 0 && h > 0 ? new int[] {w, h} : null;
-        } catch (Throwable t) {
-            return null;
-        }
     }
 
     // ---- Display insets (#4464) --------------------------------------------------------------
@@ -2142,56 +2131,68 @@ public final class SimeeUi {
         return out.toString("UTF-8");
     }
 
-    /** The sources last read, the displays' sizes and rotations they were read for, and when. */
-    static Map<Integer, List<Source>> insetSources;
-    static String insetSignature = "";
-    static long insetsAt;
+    /** Where the dump comes from and the API level it is read on: the window service and `Build`, replaced by a test. */
+    static Callable<String> dumpSource = SimeeUi::windowDump;
+    static java.util.function.IntSupplier apiLevel = () -> Build.VERSION.SDK_INT;
+    /** Said once: a dump that can't be read fails on every capture, and the log is not for that. */
+    static boolean insetsFailureLogged;
 
-    /** Adds `insets` to each display the window manager has sources for (API 30+; null below and when it can't be read). */
+    /**
+     * Adds `insets` to each display the window manager has sources for (API 30+; none below, and
+     * none when the dump can't be read). The dump is read on every capture: the bars an app hides
+     * and shows are what a tap is judged by. A dump that can't be read or parsed (no `window`
+     * service, a refused dump, a line of a shape this release doesn't have) leaves `insets` out
+     * and the frame whole; so does a display whose own insets can't be built.
+     */
     static void addInsets(TreeMap<Integer, Object> described, Map<Integer, Display> shown) {
-        if (Build.VERSION.SDK_INT < INSETS_API || described.isEmpty()) {
+        if (apiLevel.getAsInt() < INSETS_API || described.isEmpty()) {
             return;
         }
-        StringBuilder sig = new StringBuilder();
-        for (Object o : described.values()) {
-            Map<String, Object> j = cast(o);
-            sig.append(j.get("id")).append('/').append(j.get("width")).append('x').append(j.get("height")).append('/')
-                    .append(j.get("rotation")).append(';');
-        }
-        long now = System.nanoTime() / 1_000_000;
-        Map<Integer, List<Source>> sources = insetSources;
-        if (sources == null || now - insetsAt >= INSETS_TTL_MS || !sig.toString().equals(insetSignature)) {
-            Read<Map<Integer, List<Source>>> got = guarded(INSETS_KEY, INSETS_READ_MS, INSETS_QUARANTINE_MS, () -> parseInsetSources(windowDump()));
-            sources = got.value;
-            insetSources = sources;
-            insetSignature = sig.toString();
-            insetsAt = now;
+        Map<Integer, List<Source>> sources;
+        try {
+            sources = guarded(INSETS_KEY, INSETS_READ_MS, INSETS_QUARANTINE_MS, () -> parseInsetSources(dumpSource.call())).value;
+        } catch (Throwable t) {
+            if (!insetsFailureLogged) {
+                insetsFailureLogged = true;
+                System.out.println("simee-ui leaves insets out: " + describe(t));
+                System.out.flush();
+            }
+            return;
         }
         if (sources == null) {
             return;
         }
         for (Map.Entry<Integer, Object> e : described.entrySet()) {
-            Map<String, Object> j = cast(e.getValue());
-            int w = ((Long) j.get("width")).intValue();
-            int h = ((Long) j.get("height")).intValue();
-            List<int[]> cutout = null;
             try {
-                android.view.DisplayCutout c = shown.get(e.getKey()).getCutout();
-                if (c != null) {
-                    cutout = new ArrayList<>();
-                    for (Rect r : c.getBoundingRects()) {
-                        if (!r.isEmpty()) {
-                            cutout.add(new int[] {r.left, r.top, r.right, r.bottom});
-                        }
-                    }
+                Map<String, Object> j = cast(e.getValue());
+                int w = ((Long) j.get("width")).intValue();
+                int h = ((Long) j.get("height")).intValue();
+                TreeMap<String, Object> insets = insetsJson(sources.get(e.getKey()), w, h, cutoutOf(shown.get(e.getKey())));
+                if (insets != null) {
+                    j.put("insets", insets);
                 }
-            } catch (RuntimeException ex) {
-                cutout = new ArrayList<>();
+            } catch (Throwable t) {
+                // This display has no insets; the others and the frame stay.
             }
-            TreeMap<String, Object> insets = insetsJson(sources.get(e.getKey()), w, h, cutout);
-            if (insets != null) {
-                j.put("insets", insets);
+        }
+    }
+
+    /** The boxes of a display's cutout (`Display.getCutout`), empty for one that can't be read, null for none. */
+    static List<int[]> cutoutOf(Display display) {
+        try {
+            android.view.DisplayCutout c = display.getCutout();
+            if (c == null) {
+                return null;
             }
+            List<int[]> out = new ArrayList<>();
+            for (Rect r : c.getBoundingRects()) {
+                if (!r.isEmpty()) {
+                    out.add(new int[] {r.left, r.top, r.right, r.bottom});
+                }
+            }
+            return out;
+        } catch (RuntimeException ex) {
+            return new ArrayList<>();
         }
     }
 
@@ -2251,33 +2252,64 @@ public final class SimeeUi {
                         changed(id, false);
                     }
                 };
-                // The overload with the fewest arguments: (listener, handler) before API 33, then
-                // (.., events), (.., events, package) and (.., events, privateEvents) by release.
-                Method register = null;
-                for (Method m : global.getMethods()) {
-                    if (m.getName().equals("registerDisplayListener") && m.getParameterTypes().length >= 2
-                            && (register == null || m.getParameterTypes().length < register.getParameterTypes().length)) {
-                        register = m;
-                    }
-                }
+                Method register = registerOverload(global.getMethods());
                 if (register == null) {
                     thread.quit();
                     return;
                 }
-                Class<?>[] types = register.getParameterTypes();
-                Object[] args = new Object[types.length];
-                args[0] = listener;
-                args[1] = h;
-                for (int i = 2; i < types.length; i++) {
-                    // Added, removed and changed (`DisplayManager.EVENT_FLAG_DISPLAY_*`), no private events.
-                    args[i] = types[i] == String.class ? "com.android.shell" : types[i] == long.class ? (Object) (i == 2 ? 7L : 0L) : (Object) 0;
-                }
+                Object[] args = registerArgs(register, listener, h);
                 register.invoke(manager, args);
                 handler = h;
             } catch (Throwable t) {
                 System.out.println("simee-ui doesn't count display changes: " + describe(t));
                 System.out.flush();
             }
+        }
+
+        /**
+         * The `DisplayManagerGlobal.registerDisplayListener` that takes a `Handler`: `(listener,
+         * handler)` before API 33, then `(.., events)`, `(.., events, package)` and `(.., events,
+         * privateEvents)` by release, the fewest arguments first. The `Executor` overloads of the
+         * same name and arity are not it, so the second parameter is checked, not the count alone
+         * (`getMethods` has no order). Null when this release has none.
+         */
+        static Method registerOverload(Method[] methods) {
+            Method best = null;
+            for (Method m : methods) {
+                Class<?>[] types = m.getParameterTypes();
+                if (!m.getName().equals("registerDisplayListener") || types.length < 2
+                        || types[0] != android.hardware.display.DisplayManager.DisplayListener.class || types[1] != Handler.class) {
+                    continue;
+                }
+                if (best == null || types.length < best.getParameterTypes().length) {
+                    best = m;
+                }
+            }
+            return best;
+        }
+
+        /**
+         * The arguments of `register`: the listener and handler, then added, removed and changed
+         * (`DisplayManager.EVENT_FLAG_DISPLAY_*`: 7) for the first `long`, no private events, and the
+         * shell's package for a `String`.
+         */
+        static Object[] registerArgs(Method register, Object listener, Handler handler) {
+            Class<?>[] types = register.getParameterTypes();
+            Object[] args = new Object[types.length];
+            args[0] = listener;
+            args[1] = handler;
+            boolean events = true;
+            for (int i = 2; i < types.length; i++) {
+                if (types[i] == String.class) {
+                    args[i] = "com.android.shell";
+                } else if (types[i] == long.class) {
+                    args[i] = events ? 7L : 0L;
+                    events = false;
+                } else {
+                    args[i] = 0;
+                }
+            }
+            return args;
         }
 
         /** A display event: counted unless a change left the display's size and rotation as they were. */

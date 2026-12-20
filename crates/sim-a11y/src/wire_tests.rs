@@ -215,23 +215,22 @@ fn recorded_insets() -> Value {
 }
 
 #[test]
-fn a_display_carries_insets_a_logical_size_and_a_rotation_that_may_be_missing() {
+fn a_display_carries_insets_and_a_rotation_that_may_be_missing() {
     let mut v = value(SPEC_OBSERVE);
     v["displays"] = json!([
-        {"id": 0, "width": 720, "height": 1280, "scale": 2.0, "logical_width": 1080, "logical_height": 1920, "insets": recorded_insets()},
+        {"id": 0, "width": 720, "height": 1280, "scale": 2.0, "insets": recorded_insets()},
         {"id": 2, "width": 720, "height": 1280, "scale": 2.0, "rotation": 1},
     ]);
     let o = ObserveFrame::from_value(&v).expect("typed");
     let (first, second) = (&o.displays[0], &o.displays[1]);
     assert_eq!(first.rotation, None, "a display that changed during the read has no rotation");
-    assert_eq!((first.logical_width, first.logical_height), (Some(1080), Some(1920)));
     let insets = first.insets.as_ref().expect("insets");
     assert_eq!((insets.system_bars.visible.top, insets.system_bars.visible.bottom), (136, 48));
     assert_eq!(insets.tappable_element, EdgeInsets { top: 136, bottom: 0, left: 0, right: 0 });
     assert_eq!(insets.display_cutout_info.classification, "unknown");
     assert_eq!(insets.display_cutout_info.bounds, Some(vec![Bounds { x: 0, y: 0, width: 136, height: 136 }]));
     assert_eq!((insets.system_chrome.status_bar.as_str(), insets.system_chrome.visibility.as_str()), ("visible", "visible"));
-    assert_eq!((second.rotation, second.logical_width, second.insets.clone()), (Some(1), None, None));
+    assert_eq!((second.rotation, second.insets.clone()), (Some(1), None));
     // What the frame sent is what serializes back, so a diff's `displays` keeps all of it.
     assert_eq!(serde_json::to_value(&o.displays).expect("json"), v["displays"]);
 }
@@ -261,19 +260,7 @@ fn the_spec_example_reads_as_the_typed_envelope() {
         (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
         ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
     );
-    assert_eq!(
-        o.displays,
-        [Display {
-            id: 0,
-            width: 1080,
-            height: 2400,
-            scale: 2.625,
-            rotation: Some(0),
-            logical_width: None,
-            logical_height: None,
-            insets: None
-        }]
-    );
+    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None }]);
     assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
     let w = &o.windows[0];
     assert_eq!(
@@ -705,16 +692,7 @@ fn step_8_focus_and_displays_must_name_what_is_held() {
     d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
     refused(&d, "focus names node b of window 12");
     let mut d = good();
-    d.displays = Some(vec![Display {
-        id: 1,
-        width: 1,
-        height: 1,
-        scale: 1.0,
-        rotation: Some(0),
-        logical_width: None,
-        logical_height: None,
-        insets: None,
-    }]);
+    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None }]);
     refused(&d, "isn't one of the displays");
 }
 

@@ -14,8 +14,9 @@
 //! A point in the band of a visible status bar or three-button navigation bar is judged as
 //! AutoMobile judges an app control drawn under the bars ([`crate::android_bars`], #4464): moved
 //! into the part of the node the bars leave, or [`Blocked::UnderBar`] when none is left. It applies
-//! to the windows of an app (kind `app` or `alert`, not SystemUI's) on a display whose `insets` the
-//! reader gave.
+//! to the windows of an app (kind `app`, or an `alert` that isn't a `TYPE_SYSTEM` window: its
+//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave. The stock
+//! path's frame has no `insets`, so it judges nothing (#4568).
 
 use crate::Bounds;
 use crate::android_bars::{self, Bar, Decision};
@@ -167,7 +168,13 @@ fn bar_safe(
     point: (i32, i32),
     left: &[Bounds],
 ) -> Result<(i32, i32), (Bar, (i32, i32))> {
-    let app_window = matches!(own.kind.as_str(), "app" | "alert") && own.app.as_deref() != Some("com.android.systemui");
+    // An application window, a dialog of an app included; a `TYPE_SYSTEM` window (an `alert` whose
+    // `origin` is `system`) isn't judged, as AutoMobile skips it.
+    let app_window = match own.kind.as_str() {
+        "app" => true,
+        "alert" => own.origin.as_deref() != Some("system"),
+        _ => false,
+    } && own.app.as_deref() != Some("com.android.systemui");
     let Some(display) = frame.displays.iter().find(|d| d.id == own.display).filter(|_| app_window) else { return Ok(point) };
     let Some(insets) = &display.insets else { return Ok(point) };
     match android_bars::resolve(insets, display.height, visible, point) {

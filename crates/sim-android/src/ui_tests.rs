@@ -488,7 +488,7 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 7] = [
+const HARNESSES: [(&str, &str); 9] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
@@ -496,6 +496,8 @@ const HARNESSES: [(&str, &str); 7] = [
     ("SimeeUiFrameworkHarness", FRAMEWORK_HARNESS),
     ("SimeeUiInsetsHarness", INSETS_HARNESS),
     ("SimeeUiGeometryHarness", GEOMETRY_HARNESS),
+    ("SimeeUiInsetsReadHarness", INSETS_READ_HARNESS),
+    ("SimeeUiListenerHarness", LISTENER_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -697,6 +699,10 @@ fn the_java_server_marks_dialog_windows_alert() {
             "keyboard android:id/button1",
             "overlay android:id/alertTitle",
             "alert android:id/button2 (system)",
+            "origin app -> alert app",
+            "origin system -> alert system",
+            "origin app -> app null",
+            "origin keyboard -> keyboard null",
         ],
         "{text}"
     );
@@ -737,6 +743,21 @@ public final class SimeeUiAlertHarness {
         check("keyboard", "android:id/button1");
         check("overlay", "android:id/alertTitle");
         check("system", "android:id/button2");
+        // A dialog window remembers the kind it had (docs/observe.md "Windows": `origin`).
+        origin("app", "android:id/button1");
+        origin("system", "android:id/button1");
+        origin("app", "com.example:id/title");
+        origin("keyboard", "android:id/button1");
+    }
+
+    static void origin(String kind, String id) {
+        SimeeUi.Node n = new SimeeUi.Node("k");
+        n.fields = SimeeUi.obj();
+        n.fields.put("identifier", id);
+        java.util.TreeMap<String, Object> f = SimeeUi.obj();
+        f.put("kind", kind);
+        SimeeUi.markDialog(f, java.util.Collections.singletonList(n));
+        System.out.println("origin " + kind + " -> " + f.get("kind") + " " + f.get("origin"));
     }
 }
 "#;
@@ -2249,6 +2270,245 @@ fn the_java_server_vouches_for_a_rotation_only_when_the_display_held_still() {
             &format!("unknown {unknown}"),
             "nosource null null",
             "types statusBars statusBars navigationBars navigationBars null captionBar displayCutout displayCutout systemGestures systemGestures mandatorySystemGestures mandatorySystemGestures tappableElement tappableElement null null",
+        ],
+        "{text}"
+    );
+}
+
+/// `SimeeUi.addInsets` on a host JVM: the dump it reads is replaced, and the API level set to 36.
+/// Each argument is a dump source for one capture, in order: a file of a recorded dump, or `throw`
+/// (the window service can't be read), or `garbage` (a line of a shape the parser can't take).
+/// Prints the display's JSON after each capture.
+const INSETS_READ_HARNESS: &str = r#"
+import java.util.HashMap;
+import java.util.TreeMap;
+
+public final class SimeeUiInsetsReadHarness {
+    public static void main(String[] a) throws Exception {
+        SimeeUi.apiLevel = () -> 36;
+        for (String source : a) {
+            SimeeUi.dumpSource = () -> {
+                if (source.equals("throw")) {
+                    throw new SecurityException("Permission Denial: can't dump window");
+                }
+                if (source.equals("garbage")) {
+                    return "Display: mDisplayId=0\n  InsetsSource id=1 type=statusBars frame=[0,0][720,x] visible=true";
+                }
+                return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(source)), "UTF-8");
+            };
+            TreeMap<Integer, Object> described = new TreeMap<>();
+            TreeMap<String, Object> d = SimeeUi.obj();
+            d.put("id", 0L);
+            d.put("width", 720L);
+            d.put("height", 1280L);
+            d.put("rotation", 0L);
+            described.put(0, d);
+            SimeeUi.addInsets(described, new HashMap<Integer, android.view.Display>());
+            StringBuilder sb = new StringBuilder();
+            SimeeUi.json(sb, d);
+            System.out.println(sb);
+        }
+    }
+}
+"#;
+
+/// The window-listener overload `SimeeUi` registers: which of several `registerDisplayListener`
+/// shapes it takes (a `Handler` one, never an `Executor` one of the same arity) and what it passes.
+const LISTENER_HARNESS: &str = r#"
+import android.hardware.display.DisplayManager.DisplayListener;
+import android.os.Handler;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.Executor;
+
+public final class SimeeUiListenerHarness {
+    /** The overloads of API 29 to 36 that matter: the `Handler` ones and the `Executor` ones. */
+    public static final class Releases {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Executor e, long events, long privateEvents) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, String pkg) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, long privateEvents) {}
+        public void registerDisplayListener(DisplayListener l, Handler h) {}
+        public void unrelated(DisplayListener l, Handler h) {}
+    }
+
+    public static final class OnlyExecutors {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Executor e, long events, long privateEvents) {}
+    }
+
+    public static final class Api33 {
+        public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events, String pkg) {}
+        public void registerDisplayListener(DisplayListener l, Handler h, long events) {}
+    }
+
+    static String sig(Method m) {
+        if (m == null) {
+            return "none";
+        }
+        List<String> names = new ArrayList<>();
+        for (Class<?> c : m.getParameterTypes()) {
+            names.add(c.getSimpleName());
+        }
+        return names.toString();
+    }
+
+    static String pick(Class<?> c) {
+        List<Method> all = new ArrayList<>(Arrays.asList(c.getMethods()));
+        String forward = sig(SimeeUi.DisplayWatch.registerOverload(all.toArray(new Method[0])));
+        Collections.reverse(all);
+        String backward = sig(SimeeUi.DisplayWatch.registerOverload(all.toArray(new Method[0])));
+        return forward.equals(backward) ? forward : forward + " / " + backward;
+    }
+
+    static String args(Class<?> c, int arity) throws Exception {
+        for (Method m : c.getMethods()) {
+            if (m.getName().equals("registerDisplayListener") && m.getParameterTypes().length == arity && m.getParameterTypes()[1] == Handler.class) {
+                Object[] args = SimeeUi.DisplayWatch.registerArgs(m, "listener", null);
+                return Arrays.toString(args);
+            }
+        }
+        return "no overload";
+    }
+
+    public static void main(String[] a) throws Exception {
+        System.out.println("releases " + pick(Releases.class));
+        System.out.println("api33 " + pick(Api33.class));
+        System.out.println("executors " + pick(OnlyExecutors.class));
+        System.out.println("args3 " + args(Releases.class, 3));
+        System.out.println("args4 " + args(Api33.class, 4));
+    }
+}
+"#;
+
+/// `addInsets` reads the dump on every capture, and a dump it can't read or parse leaves `insets`
+/// out of the display and nothing else.
+#[test]
+fn the_java_server_reads_the_dump_on_every_capture_and_survives_one_it_cannot_read() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let shown = dir.join("dumpsys-window-displays-nocutout-api36.txt");
+    let shown = shown.to_str().expect("utf-8 path");
+    let hidden = hidden_status_bar_dump(&dir);
+    let hidden = hidden.to_str().expect("utf-8 path");
+    let out = run_harness_with(&tools, &java, "SimeeUiInsetsReadHarness", &[shown, hidden, shown, "throw", shown, "garbage"]);
+    let frames: Vec<Value> = out.lines().filter(|l| l.starts_with('{')).map(|l| serde_json::from_str(l).expect("json")).collect();
+    assert_eq!(frames.len(), 6, "{out}");
+    let bar = |i: usize| {
+        (frames[i]["insets"]["system_bars"]["visible"]["top"].clone(), frames[i]["insets"]["system_chrome"]["status_bar"].clone())
+    };
+    // Each capture is read afresh: the bar an app has just hidden is hidden in the next frame, and back.
+    assert_eq!(bar(0), (json!(48), json!("visible")));
+    assert_eq!(bar(1), (json!(0), json!("hidden")));
+    assert_eq!(bar(2), (json!(48), json!("visible")));
+    // A dump that can't be read, or parsed, leaves `insets` out; the display is still there.
+    for i in [3, 5] {
+        assert_eq!(frames[i], json!({"id": 0, "width": 720, "height": 1280, "rotation": 0}), "capture {i}");
+    }
+    // And the next capture is as good as ever.
+    assert_eq!(bar(4), (json!(48), json!("visible")));
+}
+
+/// The recorded no-cutout dump with the status bar hidden, as an immersive app leaves it: the three
+/// status bar sources (`4c6a....`: the bar, its mandatory gesture area and its tappable element)
+/// not visible. Edited from the recording, not recorded.
+fn hidden_status_bar_dump(dir: &Path) -> PathBuf {
+    hide(dir, &["id=4c6a"], "hidden-status")
+}
+
+/// The recorded no-cutout dump with the sources whose line has any of `ids` not visible, written
+/// to a file of the test's own.
+fn hide(dir: &Path, ids: &[&str], name: &str) -> PathBuf {
+    let text = std::fs::read_to_string(dir.join("dumpsys-window-displays-nocutout-api36.txt")).expect("recorded dump");
+    let edited: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if l.contains("InsetsSource") && ids.iter().any(|id| l.contains(id)) {
+                l.replace("visible=true", "visible=false")
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    assert_ne!(edited.join("\n"), text.trim_end(), "the recorded dump has no source with {ids:?}");
+    let path = std::env::temp_dir().join(format!("simee-insets-{name}-{}.txt", std::process::id()));
+    std::fs::write(&path, edited.join("\n")).expect("edited dump");
+    path
+}
+
+/// A hidden bar is not in `system_bars.visible`, `tappable_element` or `mandatory_system_gestures`,
+/// stays in `system_bars.stable`, and `system_chrome` says so.
+#[test]
+fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let edges = |top: i64, bottom: i64, left: i64, right: i64| json!({"top": top, "bottom": bottom, "left": left, "right": right});
+    let chrome = |visibility: &str, status: &str, nav: &str| json!({"visibility": visibility, "status_bar": status, "navigation_bar": nav});
+    let cases = [
+        (
+            "status",
+            vec!["id=4c6a"],
+            json!({
+                "system_bars": {"visible": edges(0, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "mandatory_system_gestures": edges(0, 64, 0, 0),
+                "tappable_element": edges(0, 0, 0, 0),
+                "system_chrome": chrome("partial", "hidden", "visible"),
+            }),
+        ),
+        (
+            "both",
+            vec!["id=4c6a", "id=8f190001", "id=8f190005", "id=8f190006"],
+            json!({
+                "system_bars": {"visible": edges(0, 0, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "mandatory_system_gestures": edges(0, 0, 0, 0),
+                "tappable_element": edges(0, 0, 0, 0),
+                "system_chrome": chrome("hidden", "hidden", "hidden"),
+            }),
+        ),
+    ];
+    for (name, ids, expected) in cases {
+        let path = hide(&dir, &ids, name);
+        let out =
+            run_harness_with(&tools, &java, "SimeeUiInsetsHarness", &[path.to_str().expect("utf-8 path"), "0", "720", "1280", "none"]);
+        let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{name}: {e}: {out}"));
+        for (field, want) in expected.as_object().expect("object") {
+            assert_eq!(&got[field], want, "{name}: {field}");
+        }
+        // What is hidden for the bars is not for the gesture areas or the cutout.
+        assert_eq!(got["system_gestures"], edges(0, 0, 60, 60), "{name}");
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiListenerHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            // The fewest arguments, and a Handler, whatever order the methods come in.
+            "releases [DisplayListener, Handler]",
+            "api33 [DisplayListener, Handler, long]",
+            "executors none",
+            // Added, removed and changed for the events, no private events, the shell's package.
+            "args3 [listener, null, 7]",
+            "args4 [listener, null, 7, com.android.shell]",
         ],
         "{text}"
     );

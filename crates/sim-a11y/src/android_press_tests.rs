@@ -254,6 +254,26 @@ fn a_hidden_bar_takes_nothing_and_system_windows_are_not_judged() {
 }
 
 #[test]
+fn a_dialog_is_judged_unless_it_is_a_system_window() {
+    for (origin, expected) in [
+        (Some("app"), Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        // A reader that doesn't say judges it as an app's.
+        (None, Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        (Some("system"), Ok((200, 20))),
+    ] {
+        let mut v = read(2);
+        with_insets(&mut v, 0);
+        place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+        let window = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["id"] == APP).expect("the app window");
+        window["kind"] = json!("alert");
+        if let Some(origin) = origin {
+            window["origin"] = json!(origin);
+        }
+        assert_eq!(press_point(&typed(&v), APP, CONTENT), expected, "origin {origin:?}");
+    }
+}
+
+#[test]
 fn a_moved_tap_stays_off_a_window_over_the_node() {
     let mut v = read(2);
     with_insets(&mut v, 0);

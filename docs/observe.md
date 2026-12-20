@@ -256,7 +256,7 @@ give is left out or null, never filled in:
 | `epoch`, `seq` | per host process: `seq` counts that process's stock reads |
 | `read_ms` | the host's round trip of the read (a dump doesn't time itself) |
 | `device_uptime_ms` | `/proc/uptime` before the dump |
-| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; no `insets` or `logical_*` (a dump gives neither) |
+| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; no `insets` (a dump gives none: the stock path reads none, #4568) |
 | `keyboard`, `automation`, `errors` | left out: a dump lists no input method window (`keyboard`'s stock path reads `dumpsys input_method`) |
 | `focus` | the first node the dump marks `focused` |
 | `windows` | the dump's windows: on API 36 the active window only (no status bar, navigation bar or keyboard) |
@@ -273,7 +273,7 @@ give is left out or null, never filled in:
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
-of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center and sends nothing; a point under a visible status bar or three-button navigation bar moves into the part of the node the bar leaves, and a node wholly under one is refused naming the bar, as AutoMobile's does, when the display has `insets` ([Display geometry](#display-geometry-android)); `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
+of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center and sends nothing; a point under a visible status bar or three-button navigation bar moves into the part of the node the bar leaves, and a node wholly under one is refused naming the bar, as AutoMobile's does, but only on a display with `insets`, which the native reader's frames have and the stock path's have not, so a stock `act` frame judges no bar until #4568 gives it insets ([Display geometry](#display-geometry-android)); `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
 `clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
@@ -565,7 +565,7 @@ Every observe frame is one envelope:
 | `source` | string | The reader: `uiautomation` (Android), `uiautomator` (Android's stock path) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
-| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `logical_width`, `logical_height` and `insets` where the reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read. |
+| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `insets` where the native reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read. |
 | `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
@@ -635,15 +635,17 @@ observation does. The stock path's dump gives none of it.
   `insets.display_cutout_info` is then `unknown` with no bounds, as AutoMobile's. A release whose hidden
   display listener can't be registered compares the two rotations only (the reader says so in its
   log); AutoMobile nulls the rotation then.
-- `logical_width` and `logical_height` are the display's logical size in its current rotation
-  (`DisplayInfo.logicalWidth` and `logicalHeight`), sent only where they differ from `width` and
-  `height`, the real size `getRealSize` gives. AutoMobile reads them as `maximumWindowMetrics`
-  (API 31+), which needs a window context the reader's shell process doesn't have.
+- There is no `logical_width` or `logical_height` (AutoMobile's logical size beside the real one, #4473).
+  `Display.getRealSize` (what `width` and `height` are) is already the logical size on every API the
+  reader supports: `DisplayInfo`'s `logicalWidth` and `logicalHeight`, with `wm size` applied and
+  turned with the rotation, and the pixels a tap is in. Another size to send would be the panel's
+  (`Display.Mode`'s physical size), which nothing in a frame is in, so the reader doesn't send one.
 - `insets` is AutoMobile's `ObservationInsetsInfo` in simee's names, API 30 and later (absent below, and
-  where the window manager can't be read in time). Every edge is `{top, bottom, left, right}` in the
+  where the window manager can't be read in time, or its dump can't be read or parsed: the frame is
+  sent without `insets`, and the reader says so once in its log). Every edge is `{top, bottom, left, right}` in the
   display's pixels as it shows (`units: "physical-pixels"`). `source` is `window-manager-dump`: the
   reader reads the `window` service's `dump displays` (what `dumpsys window displays` prints) in its
-  own process, at most once a second, and takes the `InsetsSource` lines of each display as
+  own process on every capture (a bar an app has just hidden is hidden in the frame, and the tap rule below judges by that), and takes the `InsetsSource` lines of each display as
   `WindowInsets` would: on each side the largest source of the type. The dump of API 35 and 36 is the
   recorded one; the older shapes are read by the same lines (`ITYPE_*` names, `mFrame=`) and are not
   recorded yet.
@@ -657,13 +659,18 @@ observation does. The stock path's dump gives none of it.
   | `tappable_element` | the part of the bars that takes touches: the bar's height on three-button navigation, 0 at the bottom on gesture navigation |
   | `system_chrome` | `{visibility, status_bar, navigation_bar}`: `visible` or `hidden` for each bar, and `partial` for the pair when one shows |
 
+A hidden bar (an immersive app) reads as not visible: it leaves `system_bars.visible` and
+`tappable_element`, stays in `system_bars.stable`, and `system_chrome` says `hidden` for it (`partial`
+for the pair when one shows). The read costs a binder dump of the window manager per observe; no
+number is claimed for it (docs/benchmarks-pending.md).
+
 A tap on an Android node is judged against `system_bars.visible` (the tap point, under [The stock path](#the-stock-path-android);
 `sim_a11y::android_bars`, AutoMobile's `resolveAppTapUnderSystemBar`): the point is left alone when
 its row is clear of the bars. A point under the status bar or the navigation bar moves to the middle
 of the rows of the node's visible box the bars leave, and a node wholly under the status bar, or under
 a navigation bar whose `tappable_element.bottom` is above 0, is refused naming the bar and nothing is
 sent. A gesture navigation bar takes no touch, so a node inside it is tapped where it is. Only the
-windows of an app (`app` and `alert` windows, not SystemUI's) are judged, only on a display with
+windows of an app (`app` windows and `alert` windows that aren't `TYPE_SYSTEM` ones, not SystemUI's) are judged, only on a display with
 `insets`, and there is no option to turn it off, as in AutoMobile. A coordinate `tap` has no node box
 to move within and is not judged.
 
@@ -682,6 +689,7 @@ to move within and is not judged.
 | `focused` | boolean | The window has input focus. |
 | `title` | string or null | The window's title, when the platform gives one. |
 | `pip` | boolean | The window is in picture-in-picture. |
+| `origin` | string, absent unless `kind` is `alert` | Android: the kind the window had before its tree showed a dialog, `app` or `system` (`TYPE_SYSTEM`). The tap rule under the bars skips an `alert` whose origin is `system`. Sent, not hashed. |
 | `truncation` | array of strings, absent when empty | Android: why the reader left part of this window's tree out (#4463): `max_depth`, `max_nodes`, `max_children`, `root_timeout` (the call for its root took over 1 500 ms, so it has no tree), `read_busy` (the read couldn't start: every pool worker is stuck, so it has no tree) or `window_list_timeout` (the window list did, and this is the active window alone). Sent, not hashed. |
 | `hash` | string | The window's structural hash (see [Hashing](#hashing)). |
 | `incomplete` | string | Android: why `root` is null: `null_root` (the framework gave no root: the app blocks accessibility, or the window is closing), `read_failed` (reading it threw), or `root_timeout` or `read_busy` (the read timed out or never started, also in its `truncation`). Absent when the window has a root. Not hashed. |
