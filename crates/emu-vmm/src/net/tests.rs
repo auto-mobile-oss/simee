@@ -1305,18 +1305,72 @@ fn a_seeded_half_loss_drops_exactly_the_seeds_pattern() {
     assert_eq!(received(&server, Duration::from_millis(500)), kept);
 }
 
-/// A host port nobody holds now (it can be taken again before it is used; tests retry nothing).
-/// A loopback port free for both TCP and UDP. A port free for TCP can still refuse UDP: Windows
-/// answers WSAEACCES (10013) for ports in its excluded ranges, which a test redirecting both
-/// protocols on one port number would hit at random.
+/// Tries to find a port that `next` offers and `can_bind` accepts, in at most `tries` offers.
+/// `None` when every offer was refused.
+fn search_port(tries: usize, mut next: impl FnMut() -> u16, mut can_bind: impl FnMut(u16) -> bool) -> Option<u16> {
+    (0..tries).map(|_| next()).find(|&port| can_bind(port))
+}
+
+/// A loopback port free for both TCP and UDP (it can be taken again before it is used; tests
+/// retry nothing). A port free for TCP can still refuse UDP: Windows answers WSAEACCES (10013)
+/// for ports in its excluded ranges, which are blocks of neighbouring ports, and hands out
+/// neighbouring ports. So the TCP listeners stay open during the search: a refused port is never
+/// offered again, and the search walks out of the block instead of circling in it.
 fn free_port() -> u16 {
-    for _ in 0..64 {
-        let port = TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
-        if UdpSocket::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
-    panic!("no loopback port free for both TCP and UDP in 64 tries")
+    const TRIES: usize = 1024;
+    let mut held = Vec::new();
+    let found = search_port(
+        TRIES,
+        || {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("addr").port();
+            held.push(listener);
+            port
+        },
+        |port| UdpSocket::bind(("127.0.0.1", port)).is_ok(),
+    );
+    found.unwrap_or_else(|| panic!("no loopback port free for both TCP and UDP in {TRIES} tries"))
+}
+
+/// A refused block of more than 64 neighbouring ports (Windows's excluded ranges) is walked out of.
+#[test]
+fn the_port_search_leaves_a_refused_block_of_neighbouring_ports() {
+    let mut offered = 49_000u16;
+    let found = search_port(
+        1024,
+        || {
+            offered += 1;
+            offered
+        },
+        |port| !(49_001..=49_200).contains(&port),
+    );
+    assert_eq!(found, Some(49_201));
+}
+
+/// With nothing available the search ends after its tries, not before and not never.
+#[test]
+fn the_port_search_gives_up_after_its_tries_when_nothing_is_available() {
+    let mut offers = 0;
+    assert_eq!(
+        search_port(
+            1024,
+            || {
+                offers += 1;
+                1
+            },
+            |_| false
+        ),
+        None
+    );
+    assert_eq!(offers, 1024);
+}
+
+/// The port `free_port` returns binds for TCP and for UDP once the search has let go of its listeners.
+#[test]
+fn a_free_port_binds_for_tcp_and_udp() {
+    let port = free_port();
+    TcpListener::bind(("127.0.0.1", port)).expect("tcp");
+    UdpSocket::bind(("127.0.0.1", port)).expect("udp");
 }
 
 fn tcp_redir(host_port: u16, guest_port: u16) -> sim_core::redir::Redir {
