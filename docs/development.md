@@ -1288,7 +1288,7 @@ a merge").
 `scripts/check.sh` (the pre-push hook) and `cargo xtask check` run the same way, fastest first:
 the linters, then the script tests only when a script, a workflow or a hook changed, then the docs-only exit, then fmt, clippy, rustdoc with `-D warnings` twice (CI's plain command, then with `--document-private-items`), the
 cross-clippies and the tests. The script tests are one step, `scripts/script-tests.sh`: it finds every
-`scripts/**/test-*.sh`, runs four at once (`--jobs N` or `SCRIPT_TESTS_JOBS`), prints each one's time and names every
+`scripts/**/test-*.sh`, runs four at once (`--jobs N` or `SCRIPT_TESTS_JOBS`), the ones in `script-tests-slow.txt` first (CI's `script-tests` job, docs/build.md "The `checks` job in lanes"), prints each one's time and names every
 failure, so a new `test-*.sh` runs with no line added. A test that can't run there goes in
 `scripts/script-tests-exceptions.txt` as `path|where it runs instead|why`; an entry missing a field or naming a
 file that is gone fails the run. A test with `# needs: TOOL` in its first lines (the `jq` ones) is skipped, with a
