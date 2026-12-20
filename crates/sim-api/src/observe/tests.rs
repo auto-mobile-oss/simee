@@ -1662,8 +1662,8 @@ fn observe_of_a_view_says_the_screens_identity_from_the_tree_it_read_and_none_wi
         let titled = observe(&mut fake, params.clone());
         assert_eq!(
             titled["screen_identity"],
-            json!({"tier": "pane_title", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
-                   "confidence": 0.7, "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
+            json!({"platform": "android", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
+                   "confidence": "medium", "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
             "{params}"
         );
     }
