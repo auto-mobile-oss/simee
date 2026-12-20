@@ -454,5 +454,8 @@ fn default_wait_cost() {
     println!("act: {plain:?} without, {waited:?} with wait_settled (median of 5, fake reader)");
     // Lead 200 ms + one 150 ms poll; the fake's reads are instant.
     assert!(waited - plain >= std::time::Duration::from_millis(340), "{plain:?} {waited:?}");
-    assert!(waited - plain < slept.max(std::time::Duration::from_millis(350)) + std::time::Duration::from_millis(100), "{plain:?} {waited:?} (the sleeps alone took {slept:?})");
+    assert!(
+        waited - plain < slept.max(std::time::Duration::from_millis(350)) + std::time::Duration::from_millis(100),
+        "{plain:?} {waited:?} (the sleeps alone took {slept:?})"
+    );
 }
