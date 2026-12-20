@@ -373,7 +373,7 @@ mod tests {
             let after = iterations.load(Ordering::Relaxed);
             first.get_or_insert((at_ns, after));
             last = Some((at_ns, before));
-            let ran = last.map_or(0, |(_, b)| b) - first.map_or(0, |(_, a)| a);
+            let ran = last.map_or(0, |(_, b)| b).saturating_sub(first.map_or(0, |(_, a)| a));
             if (i >= 10 && ran >= 20) || began.elapsed() > Duration::from_secs(8) {
                 break;
             }
