@@ -276,7 +276,51 @@ manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 
 recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
 since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
-HTML exists, and rust-cache deletes it.
+HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
+directory comes back on every restore, which costs minutes (next section, #3309).
+
+## rustdoc's restored output (#3309)
+
+`linux-lint` and `mac-cross-lint` spent 171-225 s of each 4.5-5.5 min job in `cargo doc` (pull
+request runs 50548053044 to 50567347646, 2026-12-19 and 20, 8-CPU Namespace runners), against
+22 s in `linux` on 2026-12-05 and 55-58 s under #4291. The step is a constant: the same on every
+pull request, whatever it touches. Nothing in cargo's cache logic explains it, so the step was
+measured, on the `-lint-` entry that main had saved (a scratch workflow on a branch, runs
+50569778277, 50570947246 and 50570967500, 2026-12-20, `cargo doc --locked --workspace --no-deps
+--profile ci`, the same 55 `Documenting` lines in every variant):
+
+| Variant | 8-CPU Namespace | 4-CPU `ubuntu-latest` |
+|---|---|---|
+| After clippy, restored `target/doc` (what the jobs ran) | 230 s | 158 s |
+| Without clippy first | 233 s | 272 s (one run each; the 4-CPU runner varies by 70%) |
+| `-j1`, restored `target/doc` | 243 s | 355 s |
+| `rm -rf target/doc` first | 23 s | 39 s |
+| `rm -rf target/doc` first, `-j1` | n/a | 89 s |
+
+- **Cause.** The saved entry carries `target/doc`: 358 MB, 16,857 files, `search.index` 42 MB,
+  `trait.impl` 24 MB, `src` 81 MB. rustdoc merges every crate it documents into those cross-crate
+  files, and with them present each invocation waits for the others: a wrapper around rustdoc
+  logged 31 s of wall time and 3 s of CPU for each of the 55 crates, tiny ones such as
+  `simee-emu-gpumath` included, starting one every 4 s (8 CPUs) with the rest queued. That is
+  also why more CPUs didn't help (`-j1` was not slower than the default on 8) and why doc alone
+  costs what doc after clippy costs: clippy's metadata saves nothing, since the only shared work
+  is the 12-20 s of `Checking`. On an empty directory the same invocations took 0.1-3 s each.
+- **Fix.** Both jobs run `rm -rf target/doc` (and `target/aarch64-apple-darwin/doc`) before
+  `cargo doc`, and main deletes the same directories before it saves an entry, so a pull request
+  restores 358 MB less. Cargo documents all 55 crates again whether or not the directory is there
+  (it checks that the HTML exists), so every pull request, push and merge group still documents
+  the whole workspace for both targets with `-D warnings`: only the merge is gone, not a crate.
+  The self-hosted Macs already do this for the same reason (#1507).
+- **Guard.** `scripts/check-rustdoc-fresh.py` (the `checks` job; `scripts/test-check-rustdoc-fresh.sh`)
+  fails a job that uses `ci-setup` and runs `cargo doc` without a removal before the first one and
+  after the last. It fails the old `ci.yml` for both jobs.
+- **Not done, and why.** Documenting only the crates a pull request changes and their dependents
+  would re-document at most 55 crates in 23 s, and cargo's own freshness check already does it when
+  the saved entry is recent (it is not: the entry is saved once per key, 11 commits old in these
+  runs, so a change under `simee-core` dirties everything). A parallel doc job would run a
+  4-minute step beside a 2-minute one for a 20-second step. Documenting by `-p` shard changes
+  which features cargo unifies (`-p` selections resolve their own, see
+  `check-feature-unification.py`), so a shard could skip the docs of a feature another crate turns on.
 
 ## ci-setup in the Linux jobs (#4251)
 
