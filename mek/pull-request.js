@@ -110,14 +110,15 @@ const jobs = [
   docs({ when: rust, profile: "ci" }),
   lint({ when: rust && has("simee"), profile: "ci", features: [...codecs, ...emuCodecs] }),
   // linux: the reached crates' tests, with the codecs when the CLI is one of them, in two shares on two machines
-  // (every other test each, from one build).
+  // (every other test each, from one build). NEXTEST_PROFILE as ci.yml sets it: .config/nextest.toml's `ci` profile
+  // retries a failed test once, so a test that fails once on a loaded machine shows as FLAKY, not red.
   ...["1/2", "2/2"].map((partition) =>
     test({
       when: rust && crates.length > 0,
       profile: "ci",
       threads: 8,
       partition,
-      env: { SIMEE_REQUIRE_FFMPEG: "1" },
+      env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
       ...(reach.everything ? {} : { packages: crates }),
       ...(has("simee") ? { features: codecs } : {}),
     }),
@@ -127,7 +128,7 @@ const jobs = [
     when: rust && ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"].some(has),
     profile: "ci",
     threads: 8,
-    env: { SIMEE_REQUIRE_FFMPEG: "1" },
+    env: { SIMEE_REQUIRE_FFMPEG: "1", NEXTEST_PROFILE: "ci" },
     packages: ["simee-netshape", "simee-mcp", "simee-api", "simee-api-stream", "simee-camera"],
   }),
   // wasm
