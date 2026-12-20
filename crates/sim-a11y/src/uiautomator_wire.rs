@@ -9,7 +9,7 @@
 //!   node id. A path names a position, so a key outlives no change above it.
 //! - Windows are the dump's window roots. A dump names no window id, type, layer, title or focus:
 //!   `id` is FNV-1a of the window's display, package and root class in 31 bits (the next free id on a
-//!   clash); `kind` is `alert` by the native rule (the dialog's resource ids), `system` for SystemUI's
+//!   clash); `kind` is `alert` by the native rule (the dialog's resource ids), `system` for SystemUI's (and its `com.android.systemui.*` siblings', #4503)
 //!   package and `app` otherwise; `layer` counts down from the first window listed; `active` and
 //!   `focused` are the window holding the focused node, else the first app window. `pid` and `title`
 //!   are null and `pip` false, as natively for `pid`.
@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 use super::act::{Act, Acted};
 use super::uiautomator::{parse_bounds, role_for_class};
-use super::wire::{self, Node, ObserveFrame, Window};
+use super::wire::{self, ObserveFrame};
 use super::{Bounds, Role};
 
 /// The frames' `source`.
@@ -141,7 +141,7 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
             focus = Some((i, key));
         }
         let bounds = root.attribute("bounds").and_then(parse_bounds).unwrap_or_default();
-        let base = if package.as_deref() == Some(SYSTEM_UI) { "system" } else { "app" };
+        let base = if package.as_deref().is_some_and(super::android_press::is_system_ui) { "system" } else { "app" };
         let kind = if identifiers.iter().any(|id| dialog_id(id)) { "alert" } else { base };
         let mut w = Map::new();
         w.insert("id".into(), json!(id));
@@ -190,8 +190,6 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
     wire::derive_into(&mut frame)?;
     Ok(frame)
 }
-
-const SYSTEM_UI: &str = "com.android.systemui";
 
 /// The id a stock frame gives a window before clashes: FNV-1a 64 of `<display>/<package>/<root
 /// class>`, in 31 bits, so the same window keeps it from one read to the next.
@@ -428,10 +426,9 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
             "unsupported: stock set_text types with `input text`, which can't type {what}: use backend native, or tap the field and `type`"
         ));
     }
-    let b = visible_box(node, window).ok_or_else(|| format!("node {} has no box on the screen to touch", act.key))?;
     // Off the keyboard and any window over the node's (#4460), not the center of its box.
     let place = frame.windows.iter().position(|w| w.id == act.window).expect("the window was found above");
-    let (cx, cy) = super::android_press::tap_point(frame, place, window, node).map_err(|b| b.reason())?;
+    let ((cx, cy), b) = super::android_press::tap_target(frame, place, window, node).map_err(|b| b.reason())?;
     let tap = format!("input tap {cx} {cy}");
     let lines = match act.performs.as_str() {
         "click" | "focus" => vec![tap],
@@ -442,6 +439,7 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
                 node.native.get("class").and_then(Value::as_str).is_some_and(|c| c.contains("Horizontal") || c.contains("ViewPager"));
             let (near, far) =
                 if horizontal { (b.x + b.width / 4, b.x + b.width * 3 / 4) } else { (b.y + b.height / 4, b.y + b.height * 3 / 4) };
+            // Inside the part of the node a finger reaches: on the screen and off any window over it.
             // Forward shows what is after: the finger moves from the far edge toward the near one.
             let (from, to) = if forward { (far, near) } else { (near, far) };
             if horizontal {
@@ -478,15 +476,6 @@ pub fn plan(frame: &ObserveFrame, act: &Act) -> Result<StockInput, String> {
 
 /// Every action the stock path performs (`clear_text` is `set_text` with no text).
 pub const STOCK_ACTIONS: &[&str] = &["click", "focus", "long_click", "scroll_forward", "scroll_backward", "set_text", "clear_text"];
-
-/// The part of `node` on its window, so a touch lands on what is shown.
-fn visible_box(node: &Node, window: &Window) -> Option<Bounds> {
-    let b = node.bounds?;
-    let w = window.bounds;
-    let (left, top) = (b.x.max(w.x), b.y.max(w.y));
-    let (right, bottom) = ((b.x + b.width).min(w.x + w.width), (b.y + b.height).min(w.y + w.height));
-    (right > left && bottom > top).then(|| Bounds::from_corners(left, top, right, bottom))
-}
 
 /// `text` cut so no piece holds `%s`, which `input text` types as a space: the `%` ends one piece
 /// and the `s` starts the next. Empty text is no piece.
