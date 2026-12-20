@@ -571,6 +571,61 @@ hosted runners, not quiet-host):
 Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
 50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
 
+## The `linux` job on Fly: test threads and incremental compilation (#3309, 2026-12-20)
+
+`linux` on a pull request ran 171 to 273 s (median 254 s over the 14 green pull-request runs of
+2026-12-20 before this change, all on Fly runners): about 130 s of build and 94 s of tests. Runners
+are `performance-8x` machines (8 CPUs, AMD EPYC) that keep `target` on a volume. Two changes, each
+kept because a measurement supports it:
+
+- **Test threads, 8 to 16.** Run on one runner after one build, on the same 13,041 tests (PR #4598,
+  run 50584953674): 8 threads 92.3 s, 16 threads 58.1 s and 58.0 s, 32 threads 51.6 s and 52.1 s,
+  48 threads 52.1 s. Most tests wait rather than compute (the `compute` test group keeps one per
+  CPU). 16 is two per CPU, the ratio the file's comment already described for four CPUs; going to 32
+  saves 6 s more and raises the chance a timing-sensitive test flakes. Sixteen applies only on a Fly
+  runner: the hosted and Namespace runs keep eight, which was not measured at more.
+- **Incremental compilation on the Fly runners.** Nearly every run recompiled 27 to 29 of the 55
+  workspace crates (`Compiling simee-*` in the log): each job checks out another pull request's
+  merge commit onto the volume, so cargo rebuilds the crates either side touched and everything
+  above them. `CARGO_INCREMENTAL: 0` (workflow-wide, and `[profile.ci] incremental = false`) is right
+  for a runner that restores a cache. With `CARGO_INCREMENTAL=1` set on the test step on a Fly
+  runner (the environment variable overrides the profile) rustc reuses what in those crates did not
+  change. The first job on a runner after the switch builds everything once, and its `target`
+  grows by about 8.6 GB; the next job grows it by about 3 GB, and the one after that does not (the
+  one runner followed through three jobs: 19.3, 27.9, 31.1, 31.0 GB). rustc keeps one session per crate and collects
+  the older one, so it is bounded; `ci/fly-runner/job-started.sh` still removes the least recently
+  used `target` at 80% of a 150 GB volume.
+
+Each "after" run below changed `sim-core` (a new `pub fn` appended to `lib.rs`, the change that
+rebuilds the most), on PR #4598, `linux` job, build and test seconds from the log
+(`Compiling` line of the step to `Starting N tests`, and nextest's `Summary`):
+
+| | job | build | tests | crates compiled | `target` before | run |
+|---|---|---|---|---|---|---|
+| before, median of 14 | 254 s (171 to 273) | 130 s (53 to 141) | 93.5 s (89 to 105) | 28 (2 in one run) | n/a | e.g. 50583248486, 50581464132 |
+| after, warm | 148 s | 58 s | 61 s | 27 | 27.9 GB | 50586804656 |
+| after, warm | 159 s | 68 s | 61 s | 27 | 31.1 GB | 50587652724 |
+| after, warm | 172 s | 81 s | 63 s | 28 | 38.3 GB | 50588418954 |
+| after, first job on a runner | 246 s | 154 s | 61 s | 54 | 19.3 GB | 50586159383 |
+| after, first job on a runner | 257 s | 163 s | 66 s | 54 | 29.7 GB | 50587150200 |
+| after, first job on a runner | 240 s | 152 s | 60 s | 54 | 28.0 GB | 50587975821 |
+
+Warm runs are the second and later job on a runner after the switch, cold ones the first (`target`
+rebuilt with incremental state). Three warm runs have a median of 159 s, against 254 s. That is
+less than the 150 s aimed for, and it is measured with a deliberately wide change in a quiet pool: a real
+pull request alternates with others' on a runner, so the median needs to be read from `pr-wall-time.py`
+again after a week of merges. A cold first job costs what a job cost before.
+
+**Run only the tests a change reaches (not done).** `ci-scope.py changes --base <parent>` over the
+last 50 commits of main (2026-12-20): `tests=all` for 32, and a subset for 18, of which 2 touch no
+crate (documents) and 9 name 4 to 11 crates; the other 7 name 29 to 30 of the 55. So about one pull
+request in five could skip much of the 94 s, and the ones that could are mostly the cheap ones.
+A gate would also have to be right about feature unification (`-p` selections build dependencies
+with other features than `--workspace`). Not done; main still runs every test after the merge.
+
+**Not measured.** Link time of the 136 test binaries, split from compile time (the cargo
+`--timings` report), and thread counts between 16 and 32.
+
 ## Comparing a CI change
 
 GitHub runner, not quiet-host: these numbers never enter [benchmarks.md](benchmarks.md). For a

@@ -1775,6 +1775,9 @@ again.
   machines run with `IDLE_SECONDS=0` and never stop. Before
   every job, the runner's job-started hook deletes the least recently used `target` while the
   volume is over 80% full.
+  `linux` builds there with `CARGO_INCREMENTAL=1` and sixteen test threads (docs/build.md "The
+  `linux` job on Fly"): the volume's `target` holds incremental state, about 3 GB more than
+  without, and the first job after a runner's `target` is removed rebuilds everything.
 - **Managing them.** `scripts/ci/fly-runners.sh` does the work: `image` builds and pushes the
   image, `add N` creates N machines with their volumes and registers them with a one-hour
   registration token, `update IMAGE` moves every machine to a new image, `start` starts the
