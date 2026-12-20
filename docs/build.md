@@ -311,21 +311,32 @@ measured, on the `-lint-` entry that main had saved (a scratch workflow on a bra
   (it checks that the HTML exists), so every pull request, push and merge group still documents
   the whole workspace for both targets with `-D warnings`: only the merge is gone, not a crate.
   The self-hosted Macs already do this for the same reason (#1507).
-- **Result.** Pull request run 50571797054 (2026-12-20, the same 8-CPU runners, this change):
-  `linux-lint` 121 s against 274-313 s before (six runs, 50548053044 to 50567347646), its `cargo doc`
-  step 24 s against 195-225 s; `mac-cross-lint` 114 s against 261-311 s, its step 22 s against
-  171-207 s. Clippy and the rest of each job did not move (47 s and 25 s; 43 s and 30 s). `linux`'s
-  test step (216-231 s) is now the longest of the required jobs a pull request waits for.
-  Reproduce the step times with `gh run view <id> --json jobs` (`scripts/ci/pr-wall-time.py`
-  gives each job's run time).
+- **Result.** Job and `cargo doc` step times from `gh api repos/<repo>/actions/runs/<id>/jobs`
+  (`started_at` and `completed_at` of the job and the step), 2026-12-19 and 20. Before: the 19
+  pull request runs from 50543099422 to 50567347646 that ran the jobs, all on 8-CPU Namespace
+  runners; and the 10 pushes to main from 50544193442 to 50567780564, on 4-CPU `ubuntu-latest`
+  (a push also saves the cache entry, so those carry the trim step). After: this change's pull
+  request runs 50571797054 (Namespace) and 50572876403 (`ubuntu-latest`: the pool was full).
+
+  | Job (step) | Before, Namespace, median [range] | After, Namespace | Before, `ubuntu-latest` (main), median [range] | After, `ubuntu-latest` |
+  |---|---|---|---|---|
+  | `linux-lint` | 297 s [267-314] | 121 s | 516 s [278-571] | 205 s |
+  | its `cargo doc` | 209 s [191-225] | 24 s | 380 s [162-433] | 48 s |
+  | `mac-cross-lint` | 286 s [261-373] | 114 s | 438 s [351-591] | 157 s |
+  | its `cargo doc` | 192 s [171-233] | 22 s | 295 s [233-477] | 34 s |
+
+  Clippy and the rest of each job did not move on the same runner type (Namespace: 47 s and 25 s,
+  43 s and 30 s; `ubuntu-latest` is slower for all of them, clippy 83 s and 62 s). `linux`'s test
+  step (216-231 s on Namespace) is now the longest of the required jobs a pull request waits for.
 - **Guard.** `scripts/check-rustdoc-fresh.py` (the `checks` job; `scripts/test-check-rustdoc-fresh.sh`)
   fails a job that uses `ci-setup` and runs `cargo doc` without a removal before the first one and
   after the last. It fails the old `ci.yml` for both jobs.
 - **Not done, and why.** Documenting only the crates a pull request changes and their dependents
   would re-document at most 55 crates in 23 s, and cargo's own freshness check already does it when
   the saved entry is recent (it is not: the entry is saved once per key, 11 commits old in these
-  runs, so a change under `simee-core` dirties everything). A parallel doc job would run a
-  4-minute step beside a 2-minute one for a 20-second step. Documenting by `-p` shard changes
+  runs, so a change under `simee-core` dirties everything). A parallel doc job would have moved a
+  200 s step to another runner, two more jobs for scope, plan and pool routing, to leave a 23 s
+  step. Documenting by `-p` shard changes
   which features cargo unifies (`-p` selections resolve their own, see
   `check-feature-unification.py`), so a shard could skip the docs of a feature another crate turns on.
 
@@ -385,7 +396,7 @@ workspace crates among them. A pull request "touches" a crate when `compare/main
 names a file under its `crates/` or `apps/` directory.
 
 | Runs | `linux` | Compiling (lines / workspace crates) | `mediamtx` | Compiling (lines / workspace crates) |
-|---|---|---|---|---|
+  |---|---|---|---|---|
 | Before, touches `sim-core` | 297 s [255-365] (17) | 35 / 24 | 156 s [135-181] (16) | 129 / 20 |
 | Before, leaves `sim-core` alone (none touched one crate only) | 272 s [260-335] (5) | 35 / 24 | 167 s [146-221] (5) | 129 / 20 |
 | Before, all | 289 s [255-365] (22) | 35 / 24 | 157 s [135-221] (21) | 129 / 20 |
