@@ -279,6 +279,78 @@ where
     }
 }
 
+/// A wait that ended on a calm app ([`wait_calm`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calm {
+    /// From the start of the wait until the app had been calm for the hold.
+    pub waited: Duration,
+    /// Frame reports read.
+    pub polls: u64,
+}
+
+/// The time under which a failed [`wait_calm`] read is blamed on the wait running out, not on adb:
+/// an adb `dumpsys` takes tens of ms, so a read given less fails as a timeout.
+pub const MIN_READ: Duration = Duration::from_millis(50);
+
+/// `wait_idle`'s jank criterion (#4477): polls `read` every `every` and returns once it has said
+/// calm for `hold` running, or fails at `timeout`. `read` is told how much of the wait is left, and answers whether the app's frame report
+/// is calm ([`crate::frames::JankCriterion`]); `None` is no report yet (not drawn), which is not
+/// calm. `stop` says why to end early (canceled). The poll interval is a floor: each read is an
+/// adb shell and takes as long as it takes.
+pub fn wait_calm<R, S>(
+    mut read: R,
+    mut stop: S,
+    clock: &mut impl Clock,
+    every: Duration,
+    hold: Duration,
+    timeout: Duration,
+) -> Result<Calm, String>
+where
+    R: FnMut(Duration) -> Result<Option<bool>, String>,
+    S: FnMut() -> Option<String>,
+{
+    let start = clock.now();
+    // As AutoMobile: the hold counts from the start of the wait or the last poll that wasn't calm.
+    let (mut calm_since, mut polls, mut reported) = (start, 0u64, false);
+    let ran_out = |reported: bool| {
+        if reported {
+            format!("the app kept janking: its frame report was never calm for {} ms within {} ms", hold.as_millis(), timeout.as_millis())
+        } else {
+            format!("the app has no frame report after {} ms: it isn't running or hasn't drawn yet", timeout.as_millis())
+        }
+    };
+    loop {
+        if let Some(why) = stop() {
+            return Err(why);
+        }
+        // What is left of the wait: the most one read may take (a read at the deadline gets 1 ms).
+        let left = timeout.saturating_sub(clock.now().saturating_duration_since(start)).max(Duration::from_millis(1));
+        let seen = match read(left) {
+            Ok(seen) => seen,
+            // A read that began with too little left failed because the wait ran out: say what the
+            // reads before it saw, not "adb timed out after 1ms".
+            Err(_) if left < MIN_READ => return Err(ran_out(reported)),
+            Err(e) => return Err(e),
+        };
+        polls += 1;
+        let now = clock.now();
+        reported |= seen.is_some();
+        match seen {
+            Some(true) => {
+                if now.saturating_duration_since(calm_since) >= hold {
+                    return Ok(Calm { waited: now.saturating_duration_since(start), polls });
+                }
+            }
+            _ => calm_since = now,
+        }
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= timeout {
+            return Err(ran_out(reported));
+        }
+        clock.sleep(every.min(timeout - elapsed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,5 +719,111 @@ mod tests {
         let mut probe = Counted::new(read, stop, clock, POLL);
         assert_eq!(wait_idle(&mut probe, QUIET, TIMEOUT, COUNTED), Err("device went away".to_owned()));
         assert!(probe.reads <= 2 + 200 / 16, "{}", probe.reads);
+    }
+
+    /// A clock that only moves when slept on.
+    struct Ticking {
+        now: Instant,
+    }
+
+    impl Clock for Ticking {
+        fn now(&self) -> Instant {
+            self.now
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.now += d;
+        }
+    }
+
+    fn calm_after(script: &[Option<bool>], hold: u64, timeout: u64) -> Result<Calm, String> {
+        let mut clock = Ticking { now: Instant::now() };
+        let mut reads = script.iter().copied().chain(std::iter::repeat(script[script.len() - 1]));
+        wait_calm(|_| Ok(reads.next().expect("endless")), || None, &mut clock, ms(17), ms(hold), ms(timeout))
+    }
+
+    #[test]
+    fn a_calm_app_is_idle_once_calm_for_the_hold() {
+        // Reads at 0, 17, 34, 51, 68 ms: the hold counts from the start, 60 ms passed at the fifth.
+        let c = calm_after(&[Some(true)], 60, 1000).expect("calm");
+        assert_eq!((c.waited, c.polls), (ms(68), 5));
+    }
+
+    #[test]
+    fn a_janky_read_restarts_the_hold() {
+        let c = calm_after(&[Some(true), Some(true), Some(false), Some(true)], 60, 1000).expect("calm");
+        // The janky read at 34 ms restarts the hold; held at the read 68 ms later, 102 ms.
+        assert_eq!((c.waited, c.polls), (ms(102), 7));
+    }
+
+    #[test]
+    fn a_wait_that_never_calms_fails_and_says_why() {
+        let e = calm_after(&[Some(false)], 60, 200).expect_err("janks");
+        assert!(e.contains("kept janking") && e.contains("200 ms"), "{e}");
+        let e = calm_after(&[None], 60, 200).expect_err("no report");
+        assert!(e.contains("no frame report"), "{e}");
+    }
+
+    #[test]
+    fn each_read_is_given_only_what_is_left_of_the_wait() {
+        let mut clock = Ticking { now: Instant::now() };
+        let mut lefts = Vec::new();
+        let _ = wait_calm(
+            |left| {
+                lefts.push(left);
+                Ok(Some(false))
+            },
+            || None,
+            &mut clock,
+            ms(17),
+            ms(60),
+            ms(40),
+        );
+        // Polls to the deadline; the last read, at it, gets the 1 ms floor.
+        assert_eq!(lefts, [ms(40), ms(23), ms(6), ms(1)]);
+    }
+
+    #[test]
+    fn an_app_that_completes_its_hold_late_in_the_wait_is_idle() {
+        // Always calm, with a wait barely longer than the hold.
+        let mut clock = Ticking { now: Instant::now() };
+        let c = wait_calm(|_| Ok(Some(true)), || None, &mut clock, ms(17), ms(60), ms(100)).expect("calm");
+        assert_eq!(c.waited, ms(68));
+        // Calm from 120 ms (reads at 17 ms steps): the hold completes at 187 of 200 ms, on a read given 13 ms.
+        let mut clock = Ticking { now: Instant::now() };
+        let mut n = 0;
+        let late = |_: Duration| {
+            n += 1;
+            Ok(Some(n > 8))
+        };
+        let c = wait_calm(late, || None, &mut clock, ms(17), ms(60), ms(200));
+        assert_eq!(c.map(|c| c.waited), Ok(ms(187)));
+    }
+
+    #[test]
+    fn a_wait_that_runs_out_answers_from_its_reads_not_a_starved_one() {
+        let adb = || "adb timed out after 1ms".to_owned();
+        // Never calm, and the last read, at the deadline, times out.
+        let mut clock = Ticking { now: Instant::now() };
+        let janks = |left: Duration| if left < MIN_READ { Err(adb()) } else { Ok(Some(false)) };
+        let e = wait_calm(janks, || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
+        assert!(e.contains("kept janking"), "{e}");
+        // No report ever.
+        let mut clock = Ticking { now: Instant::now() };
+        let silent = |left: Duration| if left < MIN_READ { Err(adb()) } else { Ok(None) };
+        let e = wait_calm(silent, || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("no report");
+        assert!(e.contains("no frame report"), "{e}");
+        // A failed read with plenty left is the adb error.
+        let mut clock = Ticking { now: Instant::now() };
+        let e = wait_calm(|_| Err(adb()), || None, &mut clock, ms(17), ms(60), ms(1000));
+        assert_eq!(e, Err(adb()));
+    }
+
+    #[test]
+    fn a_calm_wait_stops_when_told_and_reports_read_errors() {
+        let mut clock = Ticking { now: Instant::now() };
+        let e = wait_calm(|_| Ok(Some(false)), || Some("canceled".to_owned()), &mut clock, ms(17), ms(60), ms(1000));
+        assert_eq!(e, Err("canceled".to_owned()));
+        let e = wait_calm(|_| Err("adb gone".to_owned()), || None, &mut clock, ms(17), ms(60), ms(1000));
+        assert_eq!(e, Err("adb gone".to_owned()));
     }
 }

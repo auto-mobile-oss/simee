@@ -11,6 +11,11 @@
 //! report yet (just launched, not drawn) is waited for, not a failure, and without a `bundle_id`
 //! a different app coming to the front is activity: the wait follows it
 //! ([`sim_core::idle::StockCount`], #2622).
+//!
+//! `criterion: jank` (#4477) swaps what counts as still: not "no frames for `quiet_ms`" but
+//! AutoMobile's reading of the app's `dumpsys gfxinfo` ([`sim_core::frames::JankCriterion`]) held
+//! for `quiet_ms` (60 ms by default), after zeroing the app's stats. It reads gfxinfo, so it is
+//! stock-only and Android-only; the native side is #4556.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -33,13 +38,85 @@ pub const STOCK_POLL: Duration = Duration::from_millis(50);
 /// whether it answers with the still screen (`screenshot`, default false). The same on both
 /// platforms.
 pub(crate) fn options(p: &Value) -> Result<(Duration, Duration, bool), String> {
-    let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(300), opt_u64(p, "timeout_ms").unwrap_or(10_000));
+    // `criterion: jank` holds for 60 ms unless told otherwise, not the frames default of 300.
+    let default_quiet = if Criterion::parse(p)? == Criterion::Jank { JANK_HOLD.as_millis() as u64 } else { 300 };
+    let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(default_quiet), opt_u64(p, "timeout_ms").unwrap_or(10_000));
     if timeout_ms < quiet_ms {
         return Err(format!(
             "timeout_ms ({timeout_ms}) is shorter than quiet_ms ({quiet_ms}): the screen can't be still for the quiet period within it"
         ));
     }
     Ok((Duration::from_millis(quiet_ms), Duration::from_millis(timeout_ms), opt_bool(p, "screenshot")?.unwrap_or(false)))
+}
+
+/// What counts as a still screen (`criterion`): `frames` (the default) is no frame for `quiet_ms`;
+/// `jank` (Android, stock) is AutoMobile's thresholds on the app's `dumpsys gfxinfo` (#4477).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Criterion {
+    Frames,
+    Jank,
+}
+
+impl Criterion {
+    pub(crate) fn parse(p: &Value) -> Result<Criterion, String> {
+        match str_param(p, "criterion") {
+            None | Some("frames") => Ok(Criterion::Frames),
+            Some("jank") => Ok(Criterion::Jank),
+            Some(other) => Err(format!("criterion is frames or jank, not `{other}`")),
+        }
+    }
+}
+
+/// `criterion: jank`'s poll interval, as AutoMobile's (`AwaitIdle.ts`).
+pub const JANK_POLL: Duration = Duration::from_millis(17);
+/// How long the app must stay calm under `criterion: jank` when `quiet_ms` isn't given.
+pub const JANK_HOLD: Duration = Duration::from_millis(60);
+
+/// A setup step's failure, as the wait running out when the step began with the budget nearly
+/// spent or used all of it: a clear error, not adb's "timed out after 1ms".
+fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> String {
+    if timeout.saturating_sub(begun.elapsed()) < sim_core::idle::MIN_READ {
+        format!("{step} used the whole timeout_ms ({} ms) before the wait began ({e})", timeout.as_millis())
+    } else {
+        e
+    }
+}
+
+/// Android's `wait_idle {criterion: jank}`: zeroes the app's gfxinfo stats, then reads them every
+/// [`JANK_POLL`] until [`sim_core::frames::JankCriterion`] has called them calm for `quiet_ms`
+/// (default [`JANK_HOLD`]); the stats are zeroed first, so an input sent before is counted and
+/// `after_input` doesn't apply. Stock only: nothing else reports jank, so `backend: native` is refused
+/// and `auto` runs stock.
+pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
+    if sim_core::backend::Requested::parse(str_param(p, "backend"))? == sim_core::backend::Requested::Native {
+        return Err("wait_idle criterion jank reads the app's `dumpsys gfxinfo`, which only the stock path has (backend: stock or auto; the native side is #4556)"
+            .to_owned());
+    }
+    let (hold, timeout, _) = options(p)?;
+    // The foreground check and the reset count against `timeout_ms` too.
+    let begun = Instant::now();
+    let adb = d.adb(android)?;
+    let package = match str_param(p, "bundle_id") {
+        Some(b) => b.to_owned(),
+        None => adb
+            .foreground_package_within(timeout)
+            .map_err(|e| setup_error(e, begun, timeout, "the foreground check"))?
+            .ok_or("no app is in the foreground; give `bundle_id`")?,
+    };
+    let left = timeout.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
+    adb.reset_frame_stats(&package, left).map_err(|e| setup_error(e, begun, timeout, "the frame stats reset"))?;
+    let timeout = timeout.saturating_sub(begun.elapsed());
+    let mut criterion = sim_core::frames::JankCriterion::default();
+    // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.
+    let read = |left: Duration| Ok(adb.frame_stats_if_any(&package, left)?.map(|s| criterion.calm(&s)));
+    let calm = sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)?;
+    Ok(json!({
+        "waited_ms": calm.waited.as_millis() as u64,
+        "polls": calm.polls,
+        "criterion": "jank",
+        "bundle_id": package,
+        "backend_used": "stock",
+    }))
 }
 
 /// When simee last finished sending input to each device (by UDID or AVD name), from any
@@ -186,6 +263,24 @@ pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value, input: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_criterion_is_frames_unless_jank_is_asked_for() {
+        assert_eq!(Criterion::parse(&json!({})), Ok(Criterion::Frames));
+        assert_eq!(Criterion::parse(&json!({"criterion": "frames"})), Ok(Criterion::Frames));
+        assert_eq!(Criterion::parse(&json!({"criterion": "jank"})), Ok(Criterion::Jank));
+        assert!(Criterion::parse(&json!({"criterion": "calm"})).expect_err("refused").contains("frames or jank"));
+    }
+
+    #[test]
+    fn jank_holds_60_ms_by_default_so_a_short_timeout_is_not_refused() {
+        let jank = |v: Value| options(&v);
+        assert!(options(&json!({"timeout_ms": 100})).is_err(), "frames: 100 < 300");
+        let (hold, timeout, _) = jank(json!({"criterion": "jank", "timeout_ms": 100})).expect("100 >= 60");
+        assert_eq!((hold, timeout), (JANK_HOLD, Duration::from_millis(100)));
+        assert!(jank(json!({"criterion": "jank", "timeout_ms": 59})).expect_err("under the hold").contains("shorter than quiet_ms (60)"));
+        assert!(jank(json!({"criterion": "jank", "quiet_ms": 200, "timeout_ms": 100})).is_err());
+    }
 
     #[test]
     fn a_timeout_under_its_quiet_period_is_refused_up_front() {
