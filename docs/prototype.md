@@ -50,6 +50,73 @@ this crate accepts because the check that rejects them is not ported yet.
 mismatch and on a fixture that now matches but is still listed
 (`PROTOTYPE_CORPUS_REPORT=1 cargo test -p simee-prototype --test corpus` rewrites it).
 
+## The `map` node on Android
+
+iOS draws a `map` node with MapKit. On Android ProtoViewer draws it with MapLibre Native (#4098),
+in its own Gradle module, `ondevice/android/prototype-map-maplibre`, on the owner's conditions of
+2026-12-20: an optional module for ProtoViewer and apps stamped from it, never in CtrlProxy; a plain
+offline style; no bundled tile source or key; the APK size measured before the dependency merged.
+
+- **Who links it.** `protoviewer` does. `control-proxy` never does: `verifyCtrlProxyHasNoMapRenderer`
+  resolves its runtime classpath and fails on `org.maplibre.*` or the module, and
+  `PrototypeRuntimeIsolationTest` fails if MapLibre loads on its classpath or it registers `map` or
+  advertises a `prototype_platform_map*` capability. The app shell template does not link it yet (#4684).
+- **What it advertises.** A host that registers `PrototypeMapModule(MapLibrePrototypeEngine())`
+  advertises `prototype_platform_map_v1` and `prototype_platform_map_maplibre_v1` (a module's
+  `additionalCapabilities`, so only a host that registers the module advertises them). ProtoViewer
+  does. A host without the module refuses a spec with a `map` node as before:
+  `Unsupported capabilities: prototype_platform_map_v1`, and a `backend: "google"` map stays refused
+  (`prototype_platform_map_google_v1`) everywhere.
+- **What draws what.** MapLibre draws the base map, the camera and the polylines. Compose draws each
+  marker over it at the point MapLibre projects its coordinate to, so a marker is a real
+  accessibility node: its title is its label, its role is button, and its test tag is
+  `<node id>/marker/<marker id>`, as on iOS. A marker with `icon.asset` draws that asset, a marker with
+  an icon name draws that Material icon, and one with neither draws a pin; `heading` rotates the
+  icon and `animateMs` glides a moved marker.
+- **Camera and fit.** The camera is the authored `camera` or the object `/data` holds at
+  `camera.data`. `fit: markers` or `route` frames those points with 32 dp of padding, at least
+  0.002 degrees across so one marker does not zoom to the pole, after the camera, so the fit wins as on
+  iOS. The contract's zoom counts 256-point tiles and MapLibre's 512-point ones, so MapLibre gets
+  `zoom - 1`.
+- **A marker tap.** It runs the node's `onMarkerTap`, bound to the marker's data row, and every
+  `emit` it runs, nested ones in `onSuccess`, `onError` and timers included, carries
+  `markerId` in its context beside the authored entries (`PrototypeMapTap.stamp`). A simulated
+  `map.markerTap {markerId}` runs the spec's `platform.on["map.markerTap"]` handlers through the same
+  stamp, so the field is filled the same way; `markerId` must be a non-blank string of at most 256
+  characters, else the simulation is refused.
+- **No network.** The style (`PlainMapStyle`) is a flat background with no source, sprite or glyph
+  URL. `mapStyle: "streets"` draws the same plain style with the "Offline map" chip iOS shows without
+  network consent, because the contract names no tile source and none is bundled. Two locks sit
+  behind that: MapLibre is told it is offline (`MapLibre.setConnected(false)`), and its HTTP client is
+  replaced by one that fails every request before a connection opens (`BlockedMapNetwork`).
+- **Lifecycle.** One native map per `map` node, built when the node enters the composition and
+  released when it leaves it (a screen change, the module closing, the activity going away on
+  rotation, which composes a fresh one). `PrototypeMapLifecycle` forwards the host's lifecycle to the
+  `MapView` in order and ends it once: pause, stop, destroy, and nothing after.
+- **License.** MapLibre Native is BSD-2-Clause. ProtoViewer's strict license check allows it
+  (`license-config/licenses/BSD-2-Clause.json`), its notices screen lists it, and `ondevice/NOTICE`
+  names it. Its manifest permissions for location and Wi-Fi state are removed from the merged
+  manifest; the module needs neither.
+
+| Measured, `:protoviewer:assembleRelease` (R8 on, debug-signed), one ABI per build | Without | With | Grows by |
+| --- | --- | --- | --- |
+| arm64-v8a | 6,851,019 B (6.53 MiB) | 20,229,804 B (19.29 MiB) | +13,378,785 B (+12.76 MiB) |
+| armeabi-v7a | 6,848,293 B (6.53 MiB) | 16,804,184 B (16.03 MiB) | +9,955,891 B (+9.49 MiB) |
+| x86 | 6,849,373 B (6.53 MiB) | 20,593,936 B (19.64 MiB) | +13,744,563 B (+13.11 MiB) |
+| x86_64 | 6,851,168 B (6.53 MiB) | 20,816,014 B (19.85 MiB) | +13,964,846 B (+13.32 MiB) |
+
+Measured 2026-12-20 on a 4-core x86_64 Linux VM (JDK 21, Android SDK 37.1) with `cd ondevice/android &&
+./gradlew --no-daemon -Pandroid.injected.build.abi=<abi> :protoviewer:assembleRelease`, the size of
+`protoviewer/build/intermediates/apk/release/protoviewer-release.apk`; "without" is the same command
+on main before the module. `libmaplibre.so` (9.6 to 13.7 MB, stored uncompressed) is nearly all of it.
+These are APK bytes, not Play's per-device download size, and not a row of `docs/benchmarks.md`:
+it is a size, measured once, for the owner's condition, not a speed claim.
+
+Not drawn on Android yet: `onCameraIdle` (the camera written back to `/data` at idle) and
+`showUserLocation` (#4683), and the stamped app shell template (it links no HTTP stack by an explicit
+rule and MapLibre brings OkHttp, so a map-capable template needs the owner's call, #4684). The
+emulator checks are in the pull request of #4098 as exact steps and run after the merge.
+
 ## Not yet
 
 The contract walk is complete; what is missing is the semantic modules AutoMobile runs after it

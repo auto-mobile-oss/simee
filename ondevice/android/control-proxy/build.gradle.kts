@@ -289,6 +289,40 @@ configurations
     }
   }
 
+// CtrlProxy never links the map renderer (#4098): MapLibre Native is ProtoViewer's and the app
+// shell's, behind :prototype-map-maplibre. PrototypeRuntimeIsolationTest checks the same on the
+// test classpath; this resolves what ships.
+val ctrlProxyRuntimeComponents = providers.provider {
+  listOf("debugRuntimeClasspath", "releaseRuntimeClasspath")
+    .flatMap { configuration ->
+      configurations.getByName(configuration).incoming.resolutionResult.allComponents.map {
+        component ->
+        when (val id = component.id) {
+          is ProjectComponentIdentifier -> "project ${id.buildTreePath}"
+          else -> id.displayName
+        }
+      }
+    }
+    .distinct()
+    .sorted()
+}
+
+val verifyCtrlProxyHasNoMapRenderer =
+  tasks.register("verifyCtrlProxyHasNoMapRenderer") {
+    group = "verification"
+    description = "Verifies CtrlProxy's runtime classpath holds no MapLibre and no map renderer."
+    inputs.property("resolvedComponents", ctrlProxyRuntimeComponents)
+    doLast {
+      val components = inputs.properties.getValue("resolvedComponents") as List<*>
+      val forbidden = components.map { it.toString() }.filter {
+        it.startsWith("org.maplibre.") || it == "project :prototype-map-maplibre"
+      }
+      check(forbidden.isEmpty()) { "CtrlProxy links the map renderer: $forbidden" }
+    }
+  }
+
+tasks.named("check") { dependsOn(verifyCtrlProxyHasNoMapRenderer) }
+
 // Existing CtrlProxy unit-test CI entry points must continue to run every extracted test.
 tasks
   .matching { it.name.startsWith("test") && it.name.endsWith("UnitTest") }

@@ -192,7 +192,7 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
 - **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
   since they read files beside it by relative path. JVM modules run on the JUnit Platform
   (`bazel/android/testing/ShardedTestRunner.java`); Android modules run under Robolectric on the SDKs
-  their tests ask for. The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
+  their tests ask for. The nine modules CI's Gradle job tested and `prototype-map-maplibre` run in CI; the others' `:tests` are
   `manual`. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
   test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
   rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable

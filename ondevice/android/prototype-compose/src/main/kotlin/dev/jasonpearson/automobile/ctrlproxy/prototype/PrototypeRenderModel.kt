@@ -84,6 +84,8 @@ data class PrototypeRenderNode(
   val isError: Boolean = false,
   /** A `chart`'s points and summary read against the current `/data`; null for other roles. */
   val chart: PrototypeChartModel? = null,
+  /** A `map`'s camera, markers and routes read against the current `/data`; null otherwise. */
+  val map: PrototypeMapModel? = null,
   val list: PrototypeLazyListModel? = null,
   /**
    * How long this node waits before its `visibleWhen` enter starts (#15247): its parent's stagger
@@ -309,7 +311,9 @@ internal class PrototypeNodeMapping(
     val role = prototypeNodeRole(node)
     val chart = (node as? PrototypeChartNode)?.let { PrototypeChart.model(it, data) }
     // A chart's label is its summary, so `observe` reports what it draws (#14209).
-    val text = chart?.summary ?: prototypeNodeText(node, state, localState, inPager)
+    val map = (node as? PrototypeMapNode)?.let { PrototypeMap.model(it, data) }
+    val text =
+      chart?.summary ?: map?.summary ?: prototypeNodeText(node, state, localState, inPager)
     val visibleEntries =
       if (
         node is PrototypeSearchBarNode &&
@@ -428,6 +432,7 @@ internal class PrototypeNodeMapping(
         spans =
           (node as? PrototypeTextNode)?.let { mapPrototypeTextSpans(it, localState, inPager) },
         chart = chart,
+        map = map,
         keyframeTrigger =
           node.keyframes?.let { frames ->
             val trigger = frames["trigger"] as? JsonObject

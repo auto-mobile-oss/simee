@@ -25,6 +25,7 @@ android_app_module(
     deps = [
         "//ondevice/android/protocol",
         "//ondevice/android/prototype-compose",
+        "//ondevice/android/prototype-map-maplibre",
         "//ondevice/android/prototype-saved",
         "@maven//:androidx_activity_activity_compose",
         "@maven//:androidx_compose_foundation_foundation",

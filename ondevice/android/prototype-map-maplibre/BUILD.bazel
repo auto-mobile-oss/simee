@@ -1,0 +1,19 @@
+load("//bazel/android:defs.bzl", "android_lib_module")
+
+# Mirrors build.gradle.kts (docs/bazel.md "On-device Android").
+android_lib_module(
+    package = "dev.jasonpearson.automobile.prototype.map.maplibre",
+    opt_ins = ["dev.jasonpearson.automobile.ctrlproxy.prototype.InternalAutoMobilePrototypeApi"],
+    exports = ["//ondevice/android/prototype-compose"],
+    test_deps = [
+        "@maven//:junit_junit",
+        "@maven//:org_jetbrains_kotlinx_kotlinx_serialization_json",
+    ],
+    deps = [
+        "@maven//:androidx_core_core_ktx",
+        "@maven//:androidx_lifecycle_lifecycle_runtime_ktx",
+        "@maven//:com_squareup_okhttp3_okhttp",
+        "@maven//:org_maplibre_gl_android_sdk",
+        "@maven//:org_maplibre_gl_android_sdk_geojson",
+    ],
+)

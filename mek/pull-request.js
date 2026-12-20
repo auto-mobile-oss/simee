@@ -205,6 +205,7 @@ await Promise.all([
       "//ondevice/android/protoviewer:tests",
       "//ondevice/android/prototype-app-shell:tests",
       "//ondevice/android/prototype-compose:tests",
+      "//ondevice/android/prototype-map-maplibre:tests",
       "//ondevice/android/prototype-saved:tests",
       "//ondevice/android/test-plan-validation:tests",
     ],

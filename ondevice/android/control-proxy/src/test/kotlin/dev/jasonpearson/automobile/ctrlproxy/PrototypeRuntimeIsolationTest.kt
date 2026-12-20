@@ -149,6 +149,28 @@ class PrototypeRuntimeIsolationTest {
   }
 
   @Test
+  fun `CtrlProxy's classpath holds no MapLibre and registers no map module`() {
+    // MapLibre Native is ProtoViewer's and the app shell's (#4098); a CtrlProxy that linked it
+    // would carry its native libraries in the accessibility service's APK.
+    assertFalse(
+      "MapLibre is on CtrlProxy's classpath",
+      System.getProperty("java.class.path").orEmpty().lowercase().contains("maplibre"),
+    )
+    for (name in listOf("org.maplibre.android.MapLibre", "org.maplibre.android.maps.MapView")) {
+      try {
+        Class.forName(name, false, javaClass.classLoader)
+        org.junit.Assert.fail("$name loads in CtrlProxy")
+      } catch (_: ClassNotFoundException) {
+        // Expected: the class is not here.
+      }
+    }
+    assertFalse(registered(overlay).contains("map"))
+    assertFalse(registered(saved).contains("map"))
+    val advertised = overlay.registry.capabilities + saved.registry.capabilities
+    assertEquals(emptySet<String>(), advertised.filter { it.startsWith("prototype_platform_map") }.toSet())
+  }
+
+  @Test
   fun `service blocked modules and per call capabilities are not advertised`() {
     assertAdvertisement(overlay, SERVICE_MODULES + debugModules)
   }
@@ -250,6 +272,10 @@ class PrototypeRuntimeIsolationTest {
     private fun capabilities(module: JsonObject): List<String> =
       listOf(module.getValue("capability").jsonPrimitive.content) +
         module.getValue("calls").jsonObject.values.mapNotNull {
+          it.jsonObject["capability"]?.jsonPrimitive?.content
+        } +
+        // A map's backends (`prototype_platform_map_maplibre_v1`): CtrlProxy advertises none.
+        (module["backends"]?.jsonObject?.values.orEmpty()).mapNotNull {
           it.jsonObject["capability"]?.jsonPrimitive?.content
         }
 

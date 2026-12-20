@@ -46,6 +46,14 @@ interface PrototypePlatformModule {
   val name: String
   val capability: String
 
+  /**
+   * Capabilities beyond [capability] that this instance provides, such as the map backend its
+   * engine draws (`prototype_platform_map_maplibre_v1`). Advertised with [capability], so a host
+   * that registers no such module advertises none.
+   */
+  val additionalCapabilities: Set<String>
+    get() = emptySet()
+
   fun availability(): PlatformAvailability
 
   suspend fun call(call: PlatformCall): PlatformCallResult
@@ -75,7 +83,8 @@ class PrototypePlatformRegistry(modules: List<PrototypePlatformModule>) {
     require(this.modules.all { it.name.isNotBlank() && '/' !in it.name && '.' !in it.name })
   }
 
-  val capabilities: Set<String> = this.modules.map { it.capability }.toSortedSet()
+  val capabilities: Set<String> =
+    this.modules.flatMap { listOf(it.capability) + it.additionalCapabilities }.toSortedSet()
 
   internal fun module(call: String): PrototypePlatformModule? = modules.firstOrNull {
     it.name == call.substringBefore('.')

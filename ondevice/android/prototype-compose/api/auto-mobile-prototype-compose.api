@@ -278,6 +278,7 @@ public final class dev.jasonpearson.automobile.prototype.PrototypeClipboardModul
   public dev.jasonpearson.automobile.prototype.PlatformAvailability$Ready availability();
   public void close();
   public java.lang.Object call(dev.jasonpearson.automobile.prototype.PlatformCall, kotlin.coroutines.Continuation<? super dev.jasonpearson.automobile.prototype.PlatformCallResult>);
+  public java.util.Set<java.lang.String> getAdditionalCapabilities();
   public java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
   public boolean getSupportsSimulation();
   public dev.jasonpearson.automobile.prototype.PlatformAvailability availability();
@@ -372,6 +373,7 @@ public final class dev.jasonpearson.automobile.prototype.PrototypePlatform {
 }
 Compiled from "PrototypePlatform.kt"
 public final class dev.jasonpearson.automobile.prototype.PrototypePlatformModule$DefaultImpls {
+  public static java.util.Set<java.lang.String> getAdditionalCapabilities(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
   public static java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PrototypePlatformModule, dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
   public static boolean getSupportsSimulation(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
 }
@@ -379,6 +381,7 @@ Compiled from "PrototypePlatform.kt"
 public interface dev.jasonpearson.automobile.prototype.PrototypePlatformModule {
   public abstract java.lang.String getName();
   public abstract java.lang.String getCapability();
+  public default java.util.Set<java.lang.String> getAdditionalCapabilities();
   public abstract dev.jasonpearson.automobile.prototype.PlatformAvailability availability();
   public abstract java.lang.Object call(dev.jasonpearson.automobile.prototype.PlatformCall, kotlin.coroutines.Continuation<? super dev.jasonpearson.automobile.prototype.PlatformCallResult>);
   public default java.lang.Object simulate(dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation<? super java.lang.Boolean>);
@@ -387,6 +390,7 @@ public interface dev.jasonpearson.automobile.prototype.PrototypePlatformModule {
   public abstract kotlinx.coroutines.flow.Flow<dev.jasonpearson.automobile.prototype.PlatformEvent> getEvents();
   public abstract kotlinx.coroutines.flow.StateFlow<kotlinx.serialization.json.JsonObject> getState();
   public abstract void close();
+  public static java.util.Set access$getAdditionalCapabilities$jd(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
   public static java.lang.Object access$simulate$jd(dev.jasonpearson.automobile.prototype.PrototypePlatformModule, dev.jasonpearson.automobile.prototype.PlatformEvent, kotlin.coroutines.Continuation);
   public static boolean access$getSupportsSimulation$jd(dev.jasonpearson.automobile.prototype.PrototypePlatformModule);
 }

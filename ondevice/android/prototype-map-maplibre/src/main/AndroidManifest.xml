@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      MapLibre's AAR declares location and Wi-Fi permissions for components this renderer never
+      uses: the map draws a plain offline style and the location module owns the user's position.
+      Removing them keeps an app from asking for more than it needs. INTERNET and
+      ACCESS_NETWORK_STATE stay: the library's connectivity receiver reads the active network on
+      every broadcast, even when it is told to stay offline, and throws without the second.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
+</manifest>

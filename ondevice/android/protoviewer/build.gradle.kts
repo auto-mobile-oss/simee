@@ -88,6 +88,8 @@ kotlin {
 
 dependencies {
   implementation(projects.prototypeCompose)
+  // The optional map renderer (#4098): the only module that links MapLibre Native.
+  implementation(projects.prototypeMapMaplibre)
   implementation(projects.prototypeSaved)
   implementation(projects.protocol)
   implementation(libs.okhttp) // Existing transport dependency; no alternate HTTP stack.
@@ -133,6 +135,7 @@ val verifyProtoViewerDependencies =
           "project :protoviewer",
           "project :prototype-saved",
           "project :prototype-compose",
+          "project :prototype-map-maplibre",
           "project :protocol",
         )
       val forbidden = dependencies.filter { id ->
@@ -161,7 +164,8 @@ aboutLibraries {
   }
   license {
     strictMode = com.mikepenz.aboutlibraries.plugin.StrictMode.FAIL
-    allowedLicenses.addAll("Apache-2.0")
+    // BSD-2-Clause is MapLibre Native's (#4098); its text is in license-config/licenses.
+    allowedLicenses.addAll("Apache-2.0", "BSD-2-Clause")
   }
   // Strict mode accepts a library that declares no license at all; this rejects it.
   library { requireLicense = true }

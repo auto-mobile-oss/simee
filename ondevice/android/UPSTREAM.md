@@ -9,6 +9,7 @@ These modules were imported from AutoMobile (`auto-mobile-oss/auto-mobile`) at c
 | `protocol` | the wire protocol shared by CtrlProxy, the SDK and the host |
 | `prototype-compose`, `prototype-saved` | the prototype renderer and the saved-prototype store CtrlProxy links |
 | `prototype-app-shell`, `protoviewer` | the template app prototypes are stamped into, and ProtoViewer, the standalone app that opens saved prototypes (#2527) |
+| `prototype-map-maplibre` | not imported: simee's own (#4098), the optional `map` node renderer on MapLibre Native; ProtoViewer links it, CtrlProxy never does |
 | `auto-mobile-sdk` | the in-app SDK CtrlProxy links for navigation events |
 | `control-proxy-baselineprofile` | the baseline profile generator CtrlProxy packages (never runs in CI) |
 | `junit-runner`, `test-plan-validation` | the JUnit runner CtrlProxy's tests use, and the plan validator under it |

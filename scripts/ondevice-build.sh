@@ -104,7 +104,7 @@ out=$(cd "$out" && pwd)
 # touches. A change to the build, the catalog, the shared data or build-logic touches all of them;
 # a module's tests also run when a module it depends on changes.
 test_modules() {
-  local all="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
+  local all="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-map-maplibre prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
   if [[ -z $changed_since ]]; then
     echo "$all"
     return
@@ -124,6 +124,7 @@ test_modules() {
   local edges="protocol:prototype-compose protocol:prototype-saved protocol:prototype-app-shell protocol:protoviewer protocol:auto-mobile-sdk protocol:control-proxy
     prototype-compose:prototype-saved prototype-compose:prototype-app-shell prototype-compose:protoviewer
     prototype-compose:control-proxy prototype-saved:protoviewer prototype-saved:control-proxy
+    protocol:prototype-map-maplibre prototype-compose:prototype-map-maplibre prototype-map-maplibre:protoviewer
     auto-mobile-sdk:control-proxy test-plan-validation:junit-runner test-plan-validation:control-proxy
     junit-runner:control-proxy" e grew=1
   while ((grew)); do
@@ -165,7 +166,7 @@ build_android() {
       case $m in
         protocol | test-plan-validation | junit-runner) tasks+=(":$m:test") ;;
         prototype-app-shell) tasks+=(":$m:testBaseDebugUnitTest") ;; # its one flavor, `base`
-        control-proxy | prototype-compose | prototype-saved | protoviewer | auto-mobile-sdk) tasks+=(":$m:testDebugUnitTest") ;;
+        control-proxy | prototype-compose | prototype-saved | prototype-map-maplibre | protoviewer | auto-mobile-sdk) tasks+=(":$m:testDebugUnitTest") ;;
         *) ;;
       esac
     done

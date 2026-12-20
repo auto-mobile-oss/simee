@@ -858,7 +858,7 @@ private fun PrototypeNode.bound(instance: RepeatInstance): PrototypeNode {
         shared = shared,
         visibleWhen = visibleWhen,
       )
-    // Contract only (#14309): no renderer draws a map yet.
+    // A map binds its markers to their own data rows when drawn and tapped (PrototypeMapTap, #4098).
     is PrototypeMapNode ->
       copy(
         semantics = semantics,
@@ -1221,3 +1221,24 @@ private fun shieldPrototypeRowScalar(scalar: PrototypeScalar): PrototypeScalar =
   else scalar
 
 internal fun unshieldPrototypeRowText(text: String): String = text.replace("{$ROW_SHIELD", "{")
+
+/**
+ * A data row bound to its repeat alias outside a repeat, for what a row owns beyond its place in
+ * the tree: a map marker's fields and the actions its tap runs (#4098). [source] is the row as
+ * `/data` holds it; [item] its scalar members.
+ */
+internal class PrototypeRowBinding(
+  alias: String,
+  item: Map<String, PrototypeScalar>,
+  index: Int,
+  source: JsonObject = JsonObject(item.mapValues { EmitContextResolver.scalar(it.value) }),
+) {
+  private val instance = RepeatInstance(alias, item, index, source)
+
+  /** [text] with `{alias.field}` and `{index}` replaced; an unknown field stays as written. */
+  fun interpolate(text: String): String = instance.interpolate(text)
+
+  /** [actions] with the same replacements in every field a repeat row binds. */
+  fun actions(actions: List<PrototypeAction>): List<PrototypeAction> =
+    actions.map { it.bound(instance) }
+}
