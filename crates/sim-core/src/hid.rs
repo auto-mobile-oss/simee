@@ -369,13 +369,21 @@ pub struct KeyEvent {
     pub direction: Direction,
 }
 
+/// The error for the character at 1-based `position` of typed text that has no key. It names the
+/// position and never the character or its code point: what a caller types may be a password, and
+/// an error reaches replies, logs and the audit log.
+pub fn no_key_message(position: usize) -> String {
+    format!("character {position} has no key on the US layout")
+}
+
 /// The key reports that type `text` on the US layout, in order: each character's key down and
-/// up, with left shift pressed around it when the character needs shift. `Err` is the first
-/// character that has no key ([`keystroke`]), before anything is sent.
-pub fn key_events(text: &str) -> Result<Vec<KeyEvent>, char> {
+/// up, with left shift pressed around it when the character needs shift. `Err` is the 1-based
+/// position of the first character that has no key ([`keystroke`]), before anything is sent. It is
+/// a position, never the character: the text may be a password ([`no_key_message`]).
+pub fn key_events(text: &str) -> Result<Vec<KeyEvent>, usize> {
     let mut out = Vec::with_capacity(text.len() * 2);
-    for c in text.chars() {
-        let stroke = keystroke(c).ok_or(c)?;
+    for (i, c) in text.chars().enumerate() {
+        let stroke = keystroke(c).ok_or(i + 1)?;
         let mut push = |usage, direction| out.push(KeyEvent { usage, direction });
         if stroke.shift {
             push(KEY_LEFT_SHIFT, Direction::Down);
@@ -625,7 +633,8 @@ mod tests {
             ]
         );
         assert_eq!(key_events("").expect("nothing"), []);
-        assert_eq!(key_events("ok é"), Err('é'), "refused whole, naming the character");
+        assert_eq!(key_events("ok é"), Err(4), "refused whole, naming the position");
+        assert_eq!(no_key_message(4), "character 4 has no key on the US layout");
     }
 
     #[test]
