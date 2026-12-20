@@ -169,6 +169,9 @@ jobs:
       # No dependency is built with other features by the commands the Linux jobs run in turn (#4293).
       - run: scripts/test-check-feature-unification.sh
       - run: python3 -I scripts/check-feature-unification.py
+      # A job that restores a cache entry deletes rustdoc's output before `cargo doc` (#3309): 200 s against 23 s.
+      - run: scripts/test-check-rustdoc-fresh.sh
+      - run: python3 -I scripts/check-rustdoc-fresh.py
       - run: python3 scripts/check-porting-map.py
       - run: python3 -I scripts/check-fixture-provenance.py
       # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
@@ -363,6 +366,14 @@ jobs:
       # Broken intra-doc links and links to private items (#611). Linux's view: docs of macOS-only code aren't compiled here.
       # `--profile ci` everywhere CI runs rustdoc: it reuses clippy's dependency builds, where the `dev`
       # default built them all again in target/debug, which rust-cache saved too (#1977).
+      # The restored `target/doc` goes first (#3309): rustdoc merges each crate into the cross-crate
+      # files already there (search index, trait and type impls), and with the 358 MB a saved entry
+      # carried every one of the 55 invocations took 31 s for 3 s of CPU, 202-233 s in all against
+      # 23 s on an empty directory (docs/build.md "rustdoc's restored output"). Cargo documents every
+      # crate again either way: it checks that the crate's HTML exists, and the warnings are the check.
+      - name: Start rustdoc's output fresh
+        run: rm -rf target/doc
+        if: steps.scope.outputs.run == 'true'
       - run: RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --profile ci
         if: steps.scope.outputs.run == 'true'
       # `tls` and `inspect` are default features of `simee` (#714), so every workspace build has
@@ -406,6 +417,11 @@ jobs:
           cargo clippy --locked --workspace --all-targets --features simee/openh264,simee/hevc,simee/vp9,simee/av1,simee-emu/openh264,simee-emu/hevc,simee-emu/vp9,simee-emu/av1 --profile ci --message-format=json -- -D warnings > "$m.3.json"
           "$bin" prune --profile-dir target/ci "$m".?.json
           du -sm target | sed 's/^/target after the trim, MB: /'
+      # The entry carries no rustdoc output (#3309): the next run deletes it before `cargo doc`, so
+      # saving it only made the entry bigger to restore. After the trim, which runs `cargo doc` again.
+      - name: Leave rustdoc's output out of the cache entry
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        run: rm -rf target/doc
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
@@ -539,20 +555,12 @@ jobs:
       # every test.
       - name: Every workspace test (pull request)
         if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        env:
+          CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
         run: |
-          nproc; lscpu | grep -i 'model name'; df -h /work | tail -1; du -sm target | cat
-          date +%T
-          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo test --no-run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci 2> "$RUNNER_TEMP/fp.log"; wc -l "$RUNNER_TEMP/fp.log"
-          date +%T
-          grep -v ' Fresh\|Compiling' "$RUNNER_TEMP/fp.log" | cut -c1-420 | head -100 || true
-          echo "diag-only: not running the tests twice"
-      - name: EXP threads
-        if: github.event_name == 'pull_request'
-        run: |
-          for t in 16; do
-            echo "== threads $t"
-            cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads $t 2>&1 | grep -E 'Summary|FAIL|Starting' | head -8
-          done
+          date +%T; du -sm target | cat
+          cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 16
+          date +%T; du -sm target | cat
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
@@ -1103,6 +1111,12 @@ jobs:
           --config 'target.aarch64-apple-darwin.rustflags=["--cfg","simee_no_apple_sdk"]'
           --config 'env.LIBSQLITE3_SYS_USE_PKG_CONFIG="1"'
           --all-targets --profile ci -- -D warnings
+      # The restored rustdoc output goes first, as in `linux-lint` (#3309): 171-207 s for 55 crates
+      # against a few seconds of CPU each, because rustdoc merges every crate into the cross-crate
+      # files already in the directory.
+      - name: Start rustdoc's output fresh
+        if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.lint == 'true')
+        run: rm -rf target/doc target/aarch64-apple-darwin/doc
       # The macOS-only crates' docs aren't built by `linux` (#637, #1386); the same flags as the clippy above.
       - if: steps.scope.outputs.run == 'true' && (steps.scope.outputs.lint == 'true')
         env:
@@ -1137,6 +1151,10 @@ jobs:
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-apple-darwin/ci "$m.1.json" "$m.2.json"
           "$bin" prune --profile-dir desktop/target/ci --profile-dir desktop/target/aarch64-apple-darwin/ci "$m.3.json"
           du -sm target desktop/target | sed 's/^/after the trim, MB: /'
+      # No rustdoc output in the entry (#3309), as in `linux-lint`; after the trim, which runs `cargo doc` again.
+      - name: Leave rustdoc's output out of the cache entry
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        run: rm -rf target/doc target/aarch64-apple-darwin/doc
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:
