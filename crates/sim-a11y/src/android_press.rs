@@ -48,6 +48,22 @@ pub struct Cover {
     pub bounds: Bounds,
 }
 
+impl Cover {
+    /// The window as an error names it: `the alert window 11 `Title` (package), at (x, y) WxH`.
+    pub fn describe(&self) -> String {
+        let what = match (&self.title, &self.app) {
+            (Some(t), Some(a)) => format!(" `{t}` ({a})"),
+            (Some(t), None) => format!(" `{t}`"),
+            (None, Some(a)) => format!(" ({a})"),
+            (None, None) => String::new(),
+        };
+        format!(
+            "the {} window {}{what}, at ({}, {}) {}x{}",
+            self.kind, self.window, self.bounds.x, self.bounds.y, self.bounds.width, self.bounds.height
+        )
+    }
+}
+
 impl Blocked {
     /// Why, in a sentence that names what covers the node.
     pub fn reason(&self) -> String {
@@ -55,18 +71,12 @@ impl Blocked {
             Blocked::Gone => "the node isn't in the frame any more: observe again".to_owned(),
             Blocked::OffScreen => "the node has no box on the screen to tap: show_on_screen or scroll to it, then observe again".to_owned(),
             Blocked::Covered(c) => {
-                let what = match (&c.title, &c.app) {
-                    (Some(t), Some(a)) => format!(" `{t}` ({a})"),
-                    (Some(t), None) => format!(" `{t}`"),
-                    (None, Some(a)) => format!(" ({a})"),
-                    (None, None) => String::new(),
-                };
                 // What is left of the node is covered by this window; others (the keyboard) may cover
                 // the rest, so it says what covers, not how much.
                 format!(
-                    "the node is covered by the {} window {}{what}, at ({}, {}) {}x{}; no part of it is left to tap and nothing was sent (dismiss it, \
+                    "the node is covered by {}; no part of it is left to tap and nothing was sent (dismiss it, \
                      or scroll the node clear, then observe again)",
-                    c.kind, c.window, c.bounds.x, c.bounds.y, c.bounds.width, c.bounds.height
+                    c.describe()
                 )
             }
             Blocked::UnderBar { bar, at } => format!(

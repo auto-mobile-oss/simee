@@ -91,6 +91,10 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   looked for among the nodes the frame holds but doesn't show, and among what an AutoMobile view
   dropped as `covered`; a selector that names nothing at all is still `no element matches`, and so
   is a `waitFor` that looks (a covered node isn't there to see).
+  The stock `uiautomator` dump on API 36 reads the active window only, so a window under a dialog is
+  not in the frame to find: a `tapOn` that misses there answers `no element matches in the window on top,
+  <the window>: a uiautomator dump reads only that window, so a window under it isn't searched`. The
+  native reader lists every window and is not affected.
 - **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) looks every
   selector up as plans did before: the first node in reading order, topmost window first, whose own
   text or id equals the selector's, case-sensitively and as written (`text` reads label, value and
