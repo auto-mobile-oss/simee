@@ -22,13 +22,25 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// listener is gone and a connection that used it stays open. No socket listens on it, so a connect
 /// is reset on every OS, and while the connection holds the number a `bind(0)` in another test or
 /// process is never given it (a port freed by dropping a listener could be, #4534). Hold the sockets
-/// to the end of the test. (A socket bound and never listening isn't one: macOS drops the SYN, so
+/// to the end of the test. It returns once a connect to the port has been refused. (A socket bound and never listening isn't one: macOS drops the SYN, so
 /// a connect times out.)
 fn refusing_port() -> ((TcpStream, TcpStream), u16) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
     let (server, _) = listener.accept().expect("accept");
+    drop(listener);
+    // Tests that are threads of one process fork children (a fake adb binary, say), and a child holds
+    // a copy of the listener until it execs: a connect in that gap succeeds. Wait for a refusal.
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tried = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), Duration::from_secs(3));
+        match tried {
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => break,
+            other => assert!(Instant::now() < give_up, "port {port} wasn't refused 10 s after its listener was dropped: {other:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     ((client, server), port)
 }
 
@@ -716,8 +728,11 @@ fn a_refusing_port_refuses_at_once_and_is_never_handed_out() {
     // Windows retries a refused connect for about two seconds.
     let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(500) };
     assert!(started.elapsed() < bound, "refused after {:?}", started.elapsed());
-    let listeners: Vec<TcpListener> = (0..2000).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind")).collect();
-    assert!(listeners.iter().all(|l| l.local_addr().expect("addr").port() != port), "handed the held port {port}");
+    // One at a time: a held listener is a descriptor, and a default macOS shell allows 256.
+    for _ in 0..2000 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        assert_ne!(listener.local_addr().expect("addr").port(), port, "handed the held port");
+    }
 }
 
 #[test]
