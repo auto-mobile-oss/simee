@@ -7,4 +7,4 @@
 - **MCP toolsets:** `host`
 - **Parameters:** `run`
 
-Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`. Refused for a run that is not running. Needs no device
+Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. Needs no device

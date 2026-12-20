@@ -3,8 +3,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "devices"
+        "readOnlyHint": true
       },
       "description": "List devices (platform, form factor, sub-platform, links); an Android AVD this host can't boot (another architecture, API 28 and older) also has `boot_blocker`: why, and an `emu -provision <api>` to try (EMU_ALLOW_OLD_IMAGES=1 clears it). Read-only.\n\nPlatforms: Android, iOS. Parameters: booted?, platform?(android|ios), form_factor?; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
@@ -202,8 +201,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "boot"
+        "readOnlyHint": false
       },
       "description": "Boot, wait for it. iOS: env (launchd's), shaped (net shaper), settle (CPU quiet), profile (daemons off), ready ui (+SpringBoard readable). Android: audio on host; camera_back/front link cameras; balloon frees guest memory, balloon_mib MiB held once settled; cold, wipe_data, gpu, memory_mb, cores: emu flags. companions: linked too, phone first. admission: refuse fails unless admitted, wait waits. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, companions?(false), timeout_s?, admission?(ignore|refuse|wait), admission_timeout_s?, ready?; iOS: env?, shaped?, settle?, settle_cpu_pct?, settle_window_s?, settle_foreground?(true), settle_timeout_s?, settle_trace?(false), profile?(slim|automobile), set?; Android: audio?(false), camera_back?, camera_front?, balloon?, balloon_mib?, cold?, wipe_data?, gpu?, memory_mb?, cores?. Toolsets: core, lifecycle.",
       "inputSchema": {
@@ -482,8 +480,7 @@
         "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "shutdown"
+        "readOnlyHint": false
       },
       "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
@@ -535,8 +532,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "screen"
+        "readOnlyHint": true
       },
       "description": "Screen size in pixels: the space tap, swipe and touch take, upright as screenshot is (iOS panel: unturned). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car); iOS: set?, panel?. Toolsets: core, observe.",
       "inputSchema": {
@@ -595,8 +591,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "screenshot"
+        "readOnlyHint": true
       },
       "description": "The screen as an image, a full-size PNG by default. To read it, ask for max_size 1024 and format jpeg: far fewer bytes. width and height are the full size; a resized image adds image_width and image_height (image coordinates times width / image_width). tap and swipe take `screen`'s units (a folded foldable: the guest's layout). Read-only.\n\nPlatforms: Android, iOS. Parameters: device, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?. Toolsets: core, observe.",
       "inputSchema": {
@@ -706,10 +701,9 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "tap"
+        "readOnlyHint": false
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -733,6 +727,10 @@
               "carplay",
               "car"
             ],
+            "type": "string"
+          },
+          "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
           },
           "hold_ms": {
@@ -779,7 +777,6 @@
             "type": "number"
           },
           "y": {
-            "description": "device pixels",
             "type": "number"
           }
         },
@@ -809,10 +806,9 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "swipe"
+        "readOnlyHint": false
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -851,6 +847,10 @@
               "right"
             ]
           },
+          "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
+            "type": "string"
+          },
           "panel": {
             "type": "boolean"
           },
@@ -885,15 +885,12 @@
             "type": "number"
           },
           "x2": {
-            "description": "device pixels",
             "type": "number"
           },
           "y1": {
-            "description": "device pixels",
             "type": "number"
           },
           "y2": {
-            "description": "device pixels",
             "type": "number"
           }
         },
@@ -925,8 +922,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "button"
+        "readOnlyHint": false
       },
       "description": "Press a hardware button of the device's form factor (Siri Remote, Android TV D-pad; Apple Watch home is the crown), held hold_ms (default Android 8, iOS 80; iPhone and iPad home and lock 10). siri: iPhone/iPad refuse it on legacy input (crashes backboardd). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, button(home|lock|side|siri|apple-pay|action | back|volume-up|volume-down|recents|menu|up|down|left|right|select|play-pause), hold_ms?; Android: backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
@@ -1009,8 +1005,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "type"
+        "readOnlyHint": false
       },
       "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
@@ -1091,8 +1086,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "key"
+        "readOnlyHint": false
       },
       "description": "Press a key by HID usage (iOS: down and up 3 ms apart); on Android also any KEYCODE_* or combination (android_keycode: HOME, 26, CTRL+C), held for long_press (1 s) or hold_ms. Native needs API 34+ and a key qwerty2.kl maps (not META or WAKEUP); stock is `adb shell input`. Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, usage | android_keycode; Android: modifiers?, long_press?, hold_ms?, backend?(auto|native|stock); iOS: set?, repair?. Toolsets: core, input.",
       "inputSchema": {
@@ -1191,8 +1185,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true,
-        "readOnlyHint": false,
-        "title": "open_url"
+        "readOnlyHint": false
       },
       "description": "Open a URL (Android: `am start` VIEW). Acts on the device.\n\nPlatforms: Android, iOS. Parameters: device, url; iOS: route?(auto|app), bundle_id?, set?. Toolsets: core, apps.",
       "inputSchema": {
@@ -1242,8 +1235,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "install"
+        "readOnlyHint": false
       },
       "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
@@ -1320,8 +1312,7 @@
         "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "uninstall"
+        "readOnlyHint": false
       },
       "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
@@ -1386,8 +1377,7 @@
         "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "launch"
+        "readOnlyHint": false
       },
       "description": "Launch an app; restart false fronts it. malloc_stack_logging: mem_leaks (Android: root). wait_foreground: 30 s. nav_reader: native only (#4139). Caution: runs code, restarts or replaces state, or writes files; repeating it can differ.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, flags?, user?, wait_foreground?, backend?(auto|native|stock). Toolsets: core, apps.",
       "inputSchema": {
@@ -1513,8 +1503,7 @@
         "destructiveHint": true,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "terminate"
+        "readOnlyHint": false
       },
       "description": "Terminate an app (Android: `am force-stop`). Destructive: deletes or overwrites data; not recovered.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
@@ -1573,8 +1562,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "apps"
+        "readOnlyHint": true
       },
       "description": "Installed bundle ids (third-party apps; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; all?. Toolsets: core, apps.",
       "inputSchema": {
@@ -1616,8 +1604,7 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "appearance"
+        "readOnlyHint": false
       },
       "description": "Light or dark UI (Android also auto), or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, mode?(light|dark|auto) | follow_host?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
@@ -1679,8 +1666,7 @@
         "destructiveHint": false,
         "idempotentHint": true,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "location"
+        "readOnlyHint": false
       },
       "description": "Simulated location. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude, longitude; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
@@ -1731,8 +1717,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "logs"
+        "readOnlyHint": true
       },
       "description": "Log lines (default 1m): iOS's unified log; Android's console and logcat (info+), up to lines (1000), by bundle_id, tag, min_level (V..F). stream: a kept stream (iOS: stop_stream ends it). regex filters lines. backend, since (Unix ms), buffer (comma-separated main, system, crash, events, radio; default all) or clear (empties them) read once, with backend_used (Android: buffers, cleared, on every path). Native: simee's agent on logd (Android 30+), CoreSimulator (iOS). Stock: adb logcat, simctl. Read-only. A long list pages: give `limit` (at most 1000), then pass `next_cursor` back as `cursor`; without either, the whole list.\n\nPlatforms: Android, iOS. Parameters: device, last?, stream?(false), since?, regex?, backend?(auto|native|stock); iOS: predicate?, stop_stream?(false), set?; Android: lines?, bundle_id?, tag?, min_level?, buffer?, clear?(false). Toolsets: core, observe.",
       "inputSchema": {
@@ -1912,8 +1897,7 @@
     {
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "info"
+        "readOnlyHint": true
       },
       "description": "Paths and identity, with the device's links. Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?. Toolsets: core, lifecycle.",
       "inputSchema": {
@@ -2147,8 +2131,7 @@
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false,
-        "readOnlyHint": false,
-        "title": "rotate"
+        "readOnlyHint": false
       },
       "description": "Rotate 90° clockwise, or to an orientation (iOS). Android: lock or user_rotation (clockwise) set the auto-rotate lock instead; iOS refuses them. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, orientation?(portrait|landscape-right|portrait-upside-down|landscape-left; iOS); Android: lock?, user_rotation?(0-3); iOS: via?(auto|relay|sweep), set?. Toolsets: core, input.",
       "inputSchema": {
@@ -2251,8 +2234,7 @@
       },
       "annotations": {
         "openWorldHint": false,
-        "readOnlyHint": true,
-        "title": "Device view"
+        "readOnlyHint": true
       },
       "description": "Open a live view of a device: its screen, refreshed about once a second, with tap, swipe, type and button controls (an MCP App; a client without app support gets the screen size). Read-only.\n\nPlatforms: Android, iOS. Toolsets: core, observe.",
       "inputSchema": {

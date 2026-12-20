@@ -112,6 +112,24 @@ pub fn start_bound() -> Option<std::rc::Rc<StartBound>> {
     START_BOUND.with(|b| b.borrow().clone())
 }
 
+thread_local! {
+    static ANSWER_BOUND: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with every `observe` this thread makes waiting `limit` for its answer, not
+/// [`ANSWER_LIMIT`]. A read that runs out fails like any failed read: the kept connection it ran on
+/// is dropped by the caller (`Conns`), so a late answer is never taken for the next read's.
+pub fn with_answer_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ANSWER_BOUND.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(ANSWER_BOUND.with(|b| b.replace(Some(limit))));
+    f()
+}
+
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -618,7 +636,23 @@ impl Adb {
             let mut next_check = Instant::now() + check_every;
             let mut gone_seen = false;
             loop {
-                let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
+                let text = match self.shell(&format!("cat {log} 2>/dev/null; true"), query) {
+                    Ok(text) => text,
+                    // One adb error doesn't end a start that would have succeeded: ask again until
+                    // the deadline or a cancel, then say what adb said last.
+                    Err(e) => {
+                        if bound.as_ref().is_some_and(|b| (b.canceled)()) {
+                            let _ = self.shell(&format!("rm -f {log}"), query);
+                            return Err("canceled while the UI server was starting".into());
+                        }
+                        if Instant::now() >= deadline {
+                            let _ = self.shell(&format!("rm -f {log}"), query);
+                            return Err(format!("the UI server couldn't start: reading its log failed until the deadline: {e}"));
+                        }
+                        std::thread::sleep(POLL);
+                        continue;
+                    }
+                };
                 let outcome = match parse_start(&text) {
                     Some(Ok((pid, api))) => {
                         let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
@@ -735,16 +769,35 @@ impl Adb {
 
     /// The server another caller started (it won the socket) once it serves: probed until its pid
     /// file names a live server of this version (`Some`), no server process runs any more (`None`:
-    /// it exited without serving), or `deadline`.
+    /// it exited without serving), or `deadline`. One adb error doesn't end the wait: the probe is
+    /// asked again after a pause until the deadline or a cancel, and the last error is named.
     fn await_other_start(&self, version: &str, deadline: Instant, why: &str) -> Result<Option<UiServer>, String> {
+        let bound = start_bound();
         loop {
-            let probe = parse_probe(&self.shell(&probe_script(), self.deadlines.query)?);
+            let canceled = || bound.as_ref().is_some_and(|b| (b.canceled)());
+            let out = match self.shell(&probe_script(), self.deadlines.query) {
+                Ok(out) => out,
+                Err(e) => {
+                    if canceled() {
+                        return Err("canceled while the UI server was starting".into());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "the UI server couldn't start: {why}; probing for the server that holds it failed until the deadline: {e}"
+                        ));
+                    }
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+            };
+            let probe = parse_probe(&out);
             match probe.running {
                 Some((pid, v, true)) if v == version => return Ok(Some(UiServer { pid, api: probe.api, reused: true })),
                 Some((pid, v, true)) => {
                     return Err(format!("the UI server couldn't start: a server of another version ({v}, pid {pid}) holds its socket"));
                 }
                 _ if !probe.starting => return Ok(None),
+                _ if canceled() => return Err("canceled while the UI server was starting".into()),
                 _ if Instant::now() >= deadline => return Err(format!("the UI server couldn't start: {why}")),
                 _ => std::thread::sleep(POLL),
             }
@@ -963,12 +1016,12 @@ impl UiClient {
         }
     }
 
-    /// The next message by `deadline`, or why not.
-    fn expect(&mut self, what: &str, deadline: Instant) -> Result<Message, String> {
+    /// The next message by `deadline` (`limit` after the request went out), or why not.
+    fn expect(&mut self, what: &str, deadline: Instant, limit: Duration) -> Result<Message, String> {
         match self.recv(deadline)? {
             Some(Message::Error { code, msg }) => Err(format!("the UI server refused `{what}` ({code}): {msg}")),
             Some(m) => Ok(m),
-            None => Err(format!("the UI server didn't answer `{what}` within {ANSWER_LIMIT:?}")),
+            None => Err(format!("the UI server didn't answer `{what}` within {limit:?}")),
         }
     }
 
@@ -976,9 +1029,11 @@ impl UiClient {
     /// field the server sent kept.
     pub fn observe_value(&mut self) -> Result<Value, String> {
         self.send(Request::Observe)?;
-        let deadline = Instant::now() + ANSWER_LIMIT;
+        // The limit in force is the thread's `with_answer_limit`, else `ANSWER_LIMIT`: the error names it.
+        let limit = ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT);
+        let deadline = Instant::now() + limit;
         loop {
-            match self.expect("observe", deadline)? {
+            match self.expect("observe", deadline, limit)? {
                 Message::Observe(v) => return Ok(v),
                 // A diff or an event from an earlier watch on this connection: not the answer.
                 Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
@@ -997,8 +1052,25 @@ impl UiClient {
         self.send(Request::Ping)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
-            if let Message::Pong { up } = self.expect("ping", deadline)? {
+            if let Message::Pong { up } = self.expect("ping", deadline, ANSWER_LIMIT)? {
                 return Ok(up);
+            }
+        }
+    }
+
+    /// Whether the frame `epoch`/`seq` is still the screen (#4470): the reader's own, and no content
+    /// change seen since its read began. Nothing is performed on the device, so a connection that
+    /// failed is the caller's to retry on a new one.
+    pub fn frame_current(&mut self, epoch: &str, seq: u64) -> Result<wire::FrameAnswer, String> {
+        let frame = wire::frame_request(epoch, seq)?;
+        self.stream.write_all(&frame).map_err(|e| format!("couldn't send `frame` to the UI server: {e}"))?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.expect("frame", deadline, ANSWER_LIMIT)? {
+                Message::Frame(answer) => return Ok(answer),
+                // A diff or an event from an earlier watch on this connection: not the answer.
+                Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
+                other => return Err(format!("the UI server answered `frame` with {other:?}")),
             }
         }
     }
@@ -1009,7 +1081,7 @@ impl UiClient {
         self.send(Request::Watch)?;
         let deadline = Instant::now() + ANSWER_LIMIT;
         loop {
-            match self.expect("watch", deadline)? {
+            match self.expect("watch", deadline, ANSWER_LIMIT)? {
                 Message::Observe(v) => {
                     let frame = whole(&v)?;
                     return Ok(Watch { frame, client: self, resyncing: false, after_resync: false });

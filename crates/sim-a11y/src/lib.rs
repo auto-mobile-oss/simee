@@ -25,6 +25,7 @@ pub mod ios_act;
 pub mod ios_automation;
 pub mod ios_ax;
 pub mod ios_dupes;
+pub mod ios_identity;
 pub mod ios_owner;
 pub mod ios_wire;
 pub mod keyboard;
@@ -33,6 +34,7 @@ pub mod screen;
 pub mod uiautomator;
 pub mod uiautomator_wire;
 pub mod watch;
+pub mod window_insets;
 pub mod wire;
 pub mod xcui_debug;
 

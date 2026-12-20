@@ -52,6 +52,18 @@ for one in desktop_mac streaming_mac ondevice; do
   expect "$one alone runs lint-test" "$p" lint-test true
 done
 
+# A pull request reaches the Mac only with the `ci:mac` label or a macOS-only path (mac-pr-scope.sh, #4220).
+p=$(plan pull_request "" "$(jq -c '.pr_mac="false"' <<<"$mac")")
+expect "a pull request without the label or a Mac-only path skips lint-test" "$p" lint-test false
+p=$(plan pull_request "" "$(jq -c '.pr_mac="true"' <<<"$mac")")
+expect "a pull request with the label or a Mac-only path runs lint-test" "$p" lint-test true
+p=$(plan pull_request "" "$(jq -c '.pr_mac="true"' <<<"$none")")
+expect "pr_mac alone starts nothing (the Mac scopes still decide)" "$p" lint-test false
+for ev in merge_group schedule workflow_dispatch; do
+  p=$(plan "$ev" "" "$(jq -c '.pr_mac="true"' <<<"$mac")")
+  expect "$ev with pr_mac=true runs lint-test" "$p" lint-test true
+done
+
 # A push: `lint-test` never runs here (post-merge-mac.yml does), whatever the scopes say.
 p=$(plan push "" "$(jq -c '.mac="true"' <<<"$none")")
 expect "a push skips lint-test even when mac=true" "$p" lint-test false
@@ -132,7 +144,7 @@ done
 lt=$(block lint-test | grep -E '^    if:')
 check "lint-test's if: excludes a push" "$([[ $lt == *"github.event_name != 'push'"* ]] && echo ok || echo no)"
 check "lint-test's if: reads the scopes the plan reads, and not on a push" "$(
-  [[ $(grep -o 'outputs\.[a-z_]*' <<<"$lt" | sort -u | tr '\n' ' ') == "outputs.desktop_mac outputs.mac outputs.ondevice outputs.streaming_mac " ]] && echo ok || echo "$lt"
+  [[ $(grep -o 'outputs\.[a-z_]*' <<<"$lt" | sort -u | tr '\n' ' ') == "outputs.desktop_mac outputs.mac outputs.ondevice outputs.pr_mac outputs.streaming_mac " ]] && echo ok || echo "$lt"
 )"
 for j in lint-intel emu-release; do
   check "$j's if: is schedule or a dispatch" "$(has "$j" "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch'" && echo ok || echo no)"

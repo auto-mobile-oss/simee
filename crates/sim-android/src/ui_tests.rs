@@ -116,6 +116,22 @@ fn a_closed_connection_says_so() {
 
 const PONG: &str = r#"{"t":"pong","up":1}"#;
 
+/// #4470: the question names the frame, and the answer says whether it is still the screen; a stray
+/// frame is skipped, and a server that doesn't know the op (an older build) refuses in its own words.
+#[test]
+fn a_frame_question_is_answered_with_whether_the_frame_is_current() {
+    let stream = fake_server(|op| match op {
+        "frame" => vec![PONG.into(), r#"{"t":"frame","current":false,"epoch":"e1","seq":9}"#.into()],
+        _ => vec![],
+    });
+    let mut client = UiClient::new(stream).expect("client");
+    let answer = client.frame_current("e1", 4).expect("answer");
+    assert_eq!((answer.current, answer.epoch.as_str(), answer.seq), (false, "e1", 9));
+    let stream = fake_server(|_| vec![r#"{"t":"error","code":"bad_request","msg":"unknown op `frame`"}"#.into()]);
+    let err = UiClient::new(stream).expect("client").frame_current("e1", 4).expect_err("an older server");
+    assert!(err.contains("(bad_request)") && err.contains("unknown op"), "{err}");
+}
+
 #[test]
 fn an_action_answers_whether_the_framework_accepted_it() {
     use sim_a11y::act::{Act, Acted, Global};
@@ -488,7 +504,7 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 9] = [
+const HARNESSES: [(&str, &str); 10] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
@@ -498,6 +514,7 @@ const HARNESSES: [(&str, &str); 9] = [
     ("SimeeUiGeometryHarness", GEOMETRY_HARNESS),
     ("SimeeUiInsetsReadHarness", INSETS_READ_HARNESS),
     ("SimeeUiListenerHarness", LISTENER_HARNESS),
+    ("SimeeUiFrameHarness", FRAME_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -632,13 +649,19 @@ public final class SimeeUiFrameworkHarness {
         String[] kept = state(exit).split("\n");
         System.out.println("kept " + kept.length + " " + kept[0] + " " + kept[kept.length - 1]);
         // The host's script writes its own temp file beside it; this writer's is another, and leaves none behind.
+        // `exit.new`, the name the two writers once shared, is taken here (a directory: it can't be written
+        // as a file), so a writer that still used it would write nothing.
         java.io.File hostTemp = new java.io.File(dir, "exit.host77.new");
         java.nio.file.Files.write(hostTemp.toPath(), "host-line\n".getBytes("UTF-8"));
+        java.io.File shared = new java.io.File(dir, "exit.new");
+        shared.mkdir();
         SimeeUi.ownPid = "300";
         SimeeUi.recordExit("300");
         java.util.TreeSet<String> names = new java.util.TreeSet<>(java.util.Arrays.asList(dir.list()));
-        System.out.println("files " + names + " " + state(hostTemp).trim());
+        String[] lines = state(exit).split("\n");
+        System.out.println("files " + names + " " + state(hostTemp).trim() + " " + lines[lines.length - 1]);
         hostTemp.delete();
+        shared.delete();
         pid.delete();
         exit.delete();
         dir.delete();
@@ -669,7 +692,7 @@ fn the_java_server_tells_a_dead_framework_binder_from_a_live_one() {
             "both framework 4242,framework 5555",
             "reused framework 5555",
             "kept 8 framework 104 framework 111",
-            "files [exit, exit.host77.new, pid] host-line"
+            "files [exit, exit.host77.new, exit.new, pid] host-line framework 300"
         ]
     );
 }
@@ -835,7 +858,8 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "guard ok slow-skipped stuck-skipped other-ok",
             "pool reused quarantined-after-done read-after-quarantine",
             "full tttttttt skipped-rejected",
-            "discard ok",
+            "discard windows 4 in order true nodes 1",
+            "late skipped 1 2 true",
             "incomplete null_root read_failed root_timeout read_busy",
             "text null 3 8226 plain",
         ],
@@ -935,6 +959,7 @@ public final class SimeeUiBudgetHarness {
         System.out.println("pool " + pool);
         System.out.println("full " + full());
         System.out.println("discard " + discards());
+        System.out.println("late " + lateReads());
         System.out.println("incomplete " + SimeeUi.incompleteReason(false, null) + " " + SimeeUi.incompleteReason(true, null) + " "
                 + SimeeUi.incompleteReason(false, "root_timeout") + " " + SimeeUi.incompleteReason(false, "read_busy"));
         System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
@@ -982,13 +1007,94 @@ public final class SimeeUiBudgetHarness {
         }
     }
 
-    /** A late result that isn't a node (a window list of strings here) is walked and let go without a throw. */
+    /**
+     * A read that finishes after it timed out is let go of by whoever comes second: the caller when the
+     * worker was done by the time it gave up (the `afterTimeout` hook waits for that), the worker when
+     * it finishes after.
+     */
+    static String lateReads() {
+        try {
+            // The pool is full of the workers `full` left stuck: wait for them.
+            awaitIdle();
+            java.util.List<Object> windows = new java.util.ArrayList<>();
+            SimeeUi.windowRecycler = windows::add;
+            Object first = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            SimeeUi.afterTimeout = () -> {
+                try {
+                    Thread.sleep(400);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            SimeeUi.Read<Object> r = SimeeUi.guarded(30, 50, 5000, () -> {
+                Thread.sleep(150);
+                return first;
+            });
+            String out = (r.skipped ? "skipped " : "read ") + windows.size();
+            SimeeUi.afterTimeout = () -> {};
+            Object second = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            SimeeUi.guarded(31, 50, 5000, () -> {
+                Thread.sleep(150);
+                return second;
+            });
+            for (int i = 0; i < 100 && windows.size() < 2; i++) {
+                Thread.sleep(20);
+            }
+            return out + " " + windows.size() + " " + (windows.get(0) == first && windows.get(1) == second);
+        } catch (Exception e) {
+            return "error " + e;
+        }
+    }
+
+    /** The framework's classes can't be built on a JVM (their constructors say "Stub!"): an instance without one. */
+    @SuppressWarnings("unchecked")
+    static <T> T blank(Class<T> type) throws Exception {
+        // By name: `--release 8` doesn't show `sun.misc`.
+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field f = unsafe.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (T) unsafe.getMethod("allocateInstance", Class.class).invoke(f.get(null), type);
+    }
+
+    /** A `SparseArray` of the lists it is given, by their keys. */
+    static final class Lists extends android.util.SparseArray<Object> {
+        int[] keys;
+        Object[] lists;
+
+        @Override
+        public int size() {
+            return keys.length;
+        }
+
+        @Override
+        public Object valueAt(int i) {
+            return lists[i];
+        }
+    }
+
+    /**
+     * A late result is let go of whatever its shape: a window, a node, a list of them, and the
+     * per-display lists `getWindowsOnAllDisplays` answers (a `SparseArray` of lists, #4565); a
+     * value that is none of those is walked past without a throw.
+     */
     static String discards() {
         try {
-            SimeeUi.discard(java.util.Arrays.asList("a", "b"));
+            java.util.List<Object> windows = new java.util.ArrayList<>();
+            int[] nodes = {0};
+            SimeeUi.windowRecycler = windows::add;
+            SimeeUi.nodeRecycler = n -> nodes[0]++;
+            android.view.accessibility.AccessibilityWindowInfo[] w = new android.view.accessibility.AccessibilityWindowInfo[4];
+            for (int i = 0; i < w.length; i++) {
+                w[i] = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            }
+            SimeeUi.discard(java.util.Arrays.asList("a", w[0]));
+            Lists all = blank(Lists.class);
+            all.keys = new int[] {0, 3};
+            all.lists = new Object[] {java.util.Arrays.asList(w[1]), java.util.Arrays.asList(w[2], blank(android.view.accessibility.AccessibilityNodeInfo.class), w[3])};
+            SimeeUi.discard(all);
             SimeeUi.discard("plain");
             SimeeUi.discard(null);
-            return "ok";
+            return "windows " + windows.size() + " in order " + windows.equals(java.util.Arrays.asList(w)) + " nodes " + nodes[0];
         } catch (Exception e) {
             return "error " + e;
         }
@@ -1317,6 +1423,7 @@ case "$1" in
     case "$2" in
       "echo api "*)
         n=$(( $(cat "$D/probes" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/probes"
+        if [ -f "$D/proberr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/probe.$n" ]; then cat "$D/probe.$n"; else cat "$D/probe"; fi ;;
       *"setsid app_process"*) cat "$D/launched" 2>/dev/null ;;
       "tr "*)
@@ -1327,6 +1434,7 @@ case "$1" in
       "grep -m1 'model name'"*) cat "$D/cpuinfo" 2>/dev/null ;;
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
+        if [ -f "$D/logerr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/log.$n" ]; then cat "$D/log.$n"; else cat "$D/log" 2>/dev/null; fi ;;
       "i=0; while "*)
         n=$(( $(cat "$D/waits" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/waits"
@@ -1358,6 +1466,11 @@ exit 0
     fn calls(&self) -> Vec<String> {
         let text = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
         text.lines().map(|l| l.trim_start_matches("-s emulator-5554 ").to_owned()).collect()
+    }
+
+    /// How many times the fake counted `what` (`probes`, `cats`): adb calls of that kind so far.
+    fn count(&self, what: &str) -> u32 {
+        std::fs::read_to_string(self.dir.join(what)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
     }
 
     /// The start log each `app_process` call wrote to.
@@ -1727,6 +1840,105 @@ fn a_silent_death_is_noticed_in_seconds_whatever_the_budget() {
     assert!(err.contains("its process had exited"), "{err}");
 }
 
+/// #4599: one adb error while the start reads its log (`error: device offline`, the text adb's
+/// client prints for a transport that dropped) is asked again, not the end of a start that serves.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_reading_the_start_log_is_retried() {
+    let d = FakeDevice::new("logerr");
+    d.set("probe", "api 36\npushed\n");
+    d.set("launched", "4242\n");
+    d.set("logerr.1", "");
+    d.set("log", "simee-ui ready pid=4242 api=36 version=x\n");
+    let served = d.adb.ui_start_with(&no_build).expect("served after one adb error");
+    assert_eq!(served.pid, 4242, "{served:?}");
+    assert_eq!(d.start_logs().len(), 1, "one launch: {:?}", d.calls());
+}
+
+/// #4599: a log that never reads ends at the start's deadline with the last adb error, and a
+/// cancel ends it at once.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_that_lasts_ends_at_the_deadline_with_its_text_and_a_cancel_ends_it() {
+    let d = FakeDevice::new("logerr-lasts");
+    d.set("probe", "api 36\npushed\n");
+    for n in 1..=200 {
+        d.set(&format!("logerr.{n}"), "");
+    }
+    let bound = StartBound { deadline: Instant::now() + Duration::from_millis(400), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never reads");
+    assert!(err.contains("device offline"), "{err}");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let started = Instant::now();
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled") && started.elapsed() < Duration::from_secs(10), "{err}");
+}
+
+/// A retry pauses: while the start's log can't be read, each ask follows the last by `POLL`, so
+/// the asks over the time the retry lasted number at most one per pause, not as many as the host
+/// can make.
+#[cfg(unix)]
+#[test]
+fn reading_the_start_log_again_pauses_between_asks() {
+    let d = FakeDevice::new("logerr-pause");
+    d.set("probe", "api 36\npushed\n");
+    for n in 1..=2000 {
+        d.set(&format!("logerr.{n}"), "");
+    }
+    let began = Instant::now();
+    let bound = StartBound { deadline: began + Duration::from_millis(600), canceled: Box::new(|| false) };
+    with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never reads");
+    let took = began.elapsed();
+    let asks = u128::from(d.count("cats"));
+    assert!(asks >= 2, "the start asked again: {asks}");
+    assert!(asks <= took.as_millis() / POLL.as_millis() + 2, "{asks} asks in {took:?}: no pause of {POLL:?} between them");
+}
+
+/// The winner's server is probed while the loser waits for it. One adb error there is asked again,
+/// not the end of a start that would have found the server.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_probing_the_other_start_is_retried() {
+    let d = FakeDevice::new("other-err");
+    d.set("probe.1", "api 36\npushed\n");
+    d.set("proberr.2", "");
+    d.set("probe", &format!("api 36\npid 812 {}\nalive\npushed\n", version()));
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    assert_eq!(d.adb.ui_start_with(&no_build), Ok(UiServer { pid: 812, api: 36, reused: true }));
+    assert_eq!(d.count("probes"), 3, "the failed probe was asked again: {:?}", d.calls());
+}
+
+/// Errors that last end the wait at the deadline, with the last one named and a pause between
+/// asks; a cancel ends it at once.
+#[cfg(unix)]
+#[test]
+fn adb_errors_that_last_end_the_wait_for_the_other_start_and_a_cancel_ends_it() {
+    let d = FakeDevice::new("other-err-lasts");
+    d.set("probe.1", "api 36\npushed\n");
+    for n in 2..=2000 {
+        d.set(&format!("proberr.{n}"), "");
+    }
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    let began = Instant::now();
+    let bound = StartBound { deadline: began + Duration::from_millis(600), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never probes");
+    let took = began.elapsed();
+    assert!(err.contains("device offline") && err.contains("socket"), "{err}");
+    let asks = u128::from(d.count("probes")) - 1;
+    assert!(asks >= 2 && asks <= took.as_millis() / POLL.as_millis() + 2, "{asks} probes in {took:?}");
+
+    let d = FakeDevice::new("other-err-cancel");
+    d.set("probe.1", "api 36\npushed\n");
+    for n in 2..=2000 {
+        d.set(&format!("proberr.{n}"), "");
+    }
+    d.set("log", "simee-ui error socket: the abstract socket @simee-ui is taken\n");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let started = Instant::now();
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled") && started.elapsed() < Duration::from_secs(10), "{err}");
+}
+
 /// A caller's own bound (a `waitFor`'s remaining time, a cancel) cuts a start short.
 #[cfg(unix)]
 #[test]
@@ -1973,7 +2185,8 @@ fn the_exit_file_names_the_servers_that_left_with_the_framework() {
     assert!(!exit_names("started 812\n", 812));
     let script = exit_mark_script(812);
     assert!(script.contains("tail -n 7") && script.contains("echo 'framework 812'") && script.contains("mv -f"), "{script}");
-    // The host's temp file is its own shell's, not the server's `simee-ui.exit.new`, which the Java writer uses (#4562).
+    // The host's temp file is its own shell's (`.host$$.new`), not the bare `.new` the Java writer once shared with it
+    // (it now writes `.<pid>.new`, the harness above) (#4562).
     assert!(script.contains(&format!("{EXIT_FILE}.host$$.new")) && !script.contains(&format!("{EXIT_FILE}.new")), "{script}");
 }
 
@@ -2312,6 +2525,153 @@ public final class SimeeUiInsetsReadHarness {
 }
 "#;
 
+/// The frame a coordinate gesture names (#4470): which accessibility events change what a frame
+/// shows (AutoMobile's `advancesFrameContext`), and when a frame is current.
+const FRAME_HARNESS: &str = r#"
+import android.view.accessibility.AccessibilityEvent;
+
+public final class SimeeUiFrameHarness {
+    static String yn(boolean b) {
+        return b ? "current" : "stale";
+    }
+
+    /** A read that began now (`event` makes a content change land during it), of a screen with no windows. */
+    static SimeeUi.Obs read(boolean event) {
+        SimeeUi.Obs o = new SimeeUi.Obs();
+        o.changesAtStart = SimeeUi.CHANGES.get();
+        if (event) {
+            SimeeUi.noteChange();
+        }
+        o.seq = SimeeUi.numbered(o.changesAtStart);
+        o.displays = "[]";
+        o.structural = 7;
+        return o;
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> T blank(Class<T> type) throws Exception {
+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field f = unsafe.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (T) unsafe.getMethod("allocateInstance", Class.class).invoke(f.get(null), type);
+    }
+
+    /** What a client has been sent, as the JSON it will write. */
+    @SuppressWarnings("unchecked")
+    static java.util.List<String> queued(SimeeUi.Client c) throws Exception {
+        java.lang.reflect.Field f = SimeeUi.Client.class.getDeclaredField("queue");
+        f.setAccessible(true);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (SimeeUi.Client.Frame frame : (java.util.ArrayDeque<SimeeUi.Client.Frame>) f.get(c)) {
+            out.add(frame.json);
+        }
+        return out;
+    }
+
+    public static void main(String[] a) throws Exception {
+        StringBuilder types = new StringBuilder();
+        for (int t : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED,
+                AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED,
+                AccessibilityEvent.TYPE_ANNOUNCEMENT, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED}) {
+            types.append(SimeeUi.changesFrame(t) ? 'y' : 'n');
+        }
+        System.out.println("types " + types);
+
+        String epoch = SimeeUi.EPOCH;
+        // Five reads have been made and nothing has changed.
+        SimeeUi.SEQ.set(5);
+        System.out.println("fresh " + yn(SimeeUi.current(epoch, 5)) + " " + yn(SimeeUi.current(epoch, 3)) + " " + yn(SimeeUi.current("another-epoch", 5)) + " " + yn(SimeeUi.current(epoch, 6)));
+        // A content change makes every read so far stale, and a read after it is current.
+        SimeeUi.noteChange();
+        System.out.println("changed " + yn(SimeeUi.current(epoch, 5)) + " " + yn(SimeeUi.current(epoch, 3)));
+        long after = SimeeUi.numbered(SimeeUi.CHANGES.get());
+        System.out.println("read after " + after + " " + yn(SimeeUi.current(epoch, after)) + " " + yn(SimeeUi.current(epoch, 5)));
+        // A change while a read is under way: that read is stale from the start.
+        long began = SimeeUi.CHANGES.get();
+        SimeeUi.noteChange();
+        long during = SimeeUi.numbered(began);
+        System.out.println("during " + during + " " + yn(SimeeUi.current(epoch, during)));
+        long next = SimeeUi.numbered(SimeeUi.CHANGES.get());
+        System.out.println("next " + next + " " + yn(SimeeUi.current(epoch, next)) + " " + yn(SimeeUi.current(epoch, during)));
+        System.out.println("epoch " + (epoch.length() == 16));
+
+        // What UiAutomation tells the server: a content event counts, a click doesn't (no one is watching here).
+        android.view.accessibility.AccessibilityEvent event = blank(android.view.accessibility.AccessibilityEvent.class);
+        long counted = SimeeUi.CHANGES.get();
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        SimeeUi.LISTENER.onAccessibilityEvent(event);
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_VIEW_CLICKED;
+        SimeeUi.LISTENER.onAccessibilityEvent(event);
+        System.out.println("listener " + (SimeeUi.CHANGES.get() - counted) + " " + yn(SimeeUi.current(epoch, next)));
+
+        // A watch whose re-read is identical: an event marked the frame its watchers hold stale, and the
+        // identical read makes it current again; an event during the read, or after it, does not.
+        SimeeUi.Watch.uptime = () -> 1000L;
+        SimeeUi.Obs held = read(false);
+        SimeeUi.Watch.base = held;
+        SimeeUi.Watch.lastStructural = 7;
+        SimeeUi.Client watcher = new SimeeUi.Client(null);
+        SimeeUi.watchers.add(watcher);
+        System.out.println("held " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.noteChange();
+        System.out.println("event " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.fire();
+        System.out.println("identical " + yn(SimeeUi.current(epoch, held.seq)) + " base " + (SimeeUi.Watch.base == held));
+        SimeeUi.noteChange();
+        System.out.println("again " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(true);
+        SimeeUi.Watch.fire();
+        System.out.println("during " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.fire();
+        System.out.println("quiet " + yn(SimeeUi.current(epoch, held.seq)));
+
+        // A watcher that joins gets the held frame's seq, which is current when the screen is the same.
+        SimeeUi.noteChange();
+        SimeeUi.Client joiner = new SimeeUi.Client(null);
+        joiner.watching = true;
+        SimeeUi.Watch.join(joiner);
+        String sent = queued(joiner).get(0);
+        System.out.println("joiner " + sent.contains("\"seq\":" + held.seq + ",") + " " + yn(SimeeUi.current(epoch, held.seq)));
+
+        // The first watcher: an event that comes while its join reads is skipped by the listener (no one
+        // watches yet), so the join schedules a read itself; a lone watcher that resyncs does the same.
+        SimeeUi.watchers.clear();
+        SimeeUi.Watch.base = null;
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        int[] scheduled = {0};
+        SimeeUi.Watch.poster = (r, delay) -> scheduled[0]++;
+        SimeeUi.Watch.reader = () -> {
+            SimeeUi.Obs o = new SimeeUi.Obs();
+            o.changesAtStart = SimeeUi.CHANGES.get();
+            SimeeUi.LISTENER.onAccessibilityEvent(event);
+            o.seq = SimeeUi.numbered(o.changesAtStart);
+            o.displays = "[]";
+            o.structural = 7;
+            return o;
+        };
+        SimeeUi.Client first = new SimeeUi.Client(null);
+        first.watching = true;
+        SimeeUi.Watch.join(first);
+        System.out.println("first " + scheduled[0] + " " + SimeeUi.Watch.pending + " " + SimeeUi.watchers.contains(first));
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.Watch.join(first);
+        System.out.println("resync " + scheduled[0] + " " + SimeeUi.Watch.pending);
+        // No event during the read: nothing is scheduled.
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.join(first);
+        System.out.println("quiet join " + scheduled[0] + " " + SimeeUi.Watch.pending);
+    }
+}
+"#;
+
 /// The window-listener overload `SimeeUi` registers: which of several `registerDisplayListener`
 /// shapes it takes (a `Handler` one, never an `Executor` one of the same arity) and what it passes.
 const LISTENER_HARNESS: &str = r#"
@@ -2325,6 +2685,19 @@ import java.util.List;
 import java.util.concurrent.Executor;
 
 public final class SimeeUiListenerHarness {
+    /** A `DisplayManagerGlobal` that lists two displays and keeps the listener it is given. */
+    public static final class Fake {
+        DisplayListener registered;
+
+        public int[] getDisplayIds() {
+            return new int[] {0, 1};
+        }
+
+        public void registerDisplayListener(DisplayListener l, Handler h) {
+            registered = l;
+        }
+    }
+
     /** The overloads of API 29 to 36 that matter: the `Handler` ones and the `Executor` ones. */
     public static final class Releases {
         public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
@@ -2382,6 +2755,42 @@ public final class SimeeUiListenerHarness {
         System.out.println("executors " + pick(OnlyExecutors.class));
         System.out.println("args3 " + args(Releases.class, 3));
         System.out.println("args4 " + args(Api33.class, 4));
+
+        // The baseline taken when the listener registers: a first change event on a display that
+        // never turned counts nothing, one that did counts once, and with no baseline the first
+        // event counts whatever it says (what a server did before it took one).
+        String[] state = {"720x1280/0", "1080x600/0", "800x600/0"};
+        SimeeUi.DisplayWatch w = new SimeeUi.DisplayWatch();
+        w.stateOf = id -> state[id];
+        w.baseline(new int[] {0, 1});
+        w.changed(0, false);
+        w.changed(1, false);
+        System.out.println("quiet " + w.generation(0) + " " + w.generation(1));
+        state[1] = "600x1080/1";
+        w.changed(1, false);
+        w.changed(1, false);
+        System.out.println("turned " + w.generation(0) + " " + w.generation(1));
+        SimeeUi.DisplayWatch cold = new SimeeUi.DisplayWatch();
+        cold.stateOf = id -> state[id];
+        cold.changed(0, false);
+        System.out.println("cold " + cold.generation(0));
+        // The listener as the server registers it: the baseline is taken on the way, and the listener counts.
+        state[0] = "720x1280/0";
+        state[1] = "1080x600/0";
+        SimeeUi.DisplayWatch attached = new SimeeUi.DisplayWatch();
+        attached.stateOf = id -> state[id];
+        Fake fake = new Fake();
+        System.out.println("attach " + attached.attach(Fake.class, fake, null) + " " + (fake.registered != null));
+        fake.registered.onDisplayChanged(0);
+        fake.registered.onDisplayChanged(1);
+        System.out.println("attached quiet " + attached.generation(0) + " " + attached.generation(1));
+        state[1] = "600x1080/1";
+        fake.registered.onDisplayChanged(1);
+        System.out.println("attached turned " + attached.generation(0) + " " + attached.generation(1));
+        // A display added later is counted, and its first change after that isn't a second one.
+        w.changed(2, true);
+        w.changed(2, false);
+        System.out.println("added " + w.generation(2));
     }
 }
 "#;
@@ -2491,6 +2900,43 @@ fn the_java_server_reads_hidden_bars_from_a_recorded_dump_with_them_hidden() {
     }
 }
 
+/// #4470: a frame is current until a content-changing event is seen, whatever else happens; a read
+/// that a change overlaps is stale from the start; another epoch or a read not yet made never is.
+#[test]
+fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiFrameHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            // Content, window state, windows, text and scroll events; not a click, focus, notification or announcement.
+            "types yyyyynnnnn",
+            "fresh current current stale stale",
+            "changed stale stale",
+            "read after 6 current stale",
+            "during 7 stale",
+            "next 8 current stale",
+            "epoch true",
+            "listener 1 stale",
+            "held current",
+            "event stale",
+            "identical current base true",
+            "again stale",
+            "during stale",
+            "quiet current",
+            "joiner true current",
+            "first 1 true true",
+            "resync 2 true",
+            "quiet join 2 false",
+        ],
+        "{text}"
+    );
+}
+
 #[test]
 fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
     let Some((tools, java)) = host_jdk() else {
@@ -2509,7 +2955,36 @@ fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
             // Added, removed and changed for the events, no private events, the shell's package.
             "args3 [listener, null, 7]",
             "args4 [listener, null, 7, com.android.shell]",
+            "quiet 0 0",
+            "turned 0 1",
+            "cold 1",
+            "attach true true",
+            "attached quiet 0 0",
+            "attached turned 0 1",
+            "added 1",
         ],
         "{text}"
     );
+}
+
+#[test]
+fn an_answer_limit_cuts_a_read_a_silent_server_never_answers_and_ends_with_its_scope() {
+    let stream = fake_server(|_| vec![]);
+    let mut client = UiClient::new(stream).expect("client");
+    let start = Instant::now();
+    let e = with_answer_limit(Duration::from_millis(60), || client.observe_value()).expect_err("no answer");
+    assert!(e.contains("didn't answer `observe`"), "{e}");
+    assert!(e.contains("within 60ms"), "the error names the limit that applied, not ANSWER_LIMIT: {e}");
+    assert!(!e.contains("15s"), "{e}");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    assert_eq!(ANSWER_BOUND.with(std::cell::Cell::get), None, "the limit ends with its scope");
+}
+
+#[test]
+fn an_observe_without_a_limit_scope_names_the_default_answer_limit() {
+    let stream = fake_server(|_| vec![]);
+    let mut client = UiClient::new(stream).expect("client");
+    // The default limit is 15 s: stand in for it by checking the text `expect` builds from its limit.
+    let e = client.expect("observe", Instant::now() - Duration::from_millis(1), ANSWER_LIMIT).expect_err("late");
+    assert!(e.contains("within 15s"), "{e}");
 }

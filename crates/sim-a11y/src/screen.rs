@@ -220,10 +220,11 @@ fn first_package(n: &A11yNode) -> Option<&str> {
     native_str(n, "package").filter(|p| !p.is_empty()).or_else(|| n.children.iter().find_map(first_package))
 }
 
-/// Where a screen's identity came from, most trustworthy first (#4475). AutoMobile's tiers are the
+/// Where a detected screen's key came from, most trustworthy first (#4475). AutoMobile's tiers are the
 /// SDK's route (high confidence), then `[package, paneTitle]` (medium); simee has no SDK route here
 /// yet. [`identity`] falls back to the inferred fingerprint for a screen the [`Detector`] must key;
-/// what a frame says ([`identity_frame`], `screen_identity`) is AutoMobile's: none without a pane title.
+/// what a frame says ([`identity_frame`], `screen_identity`) is AutoMobile's [`ScreenIdentity`]: none
+/// without a signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityTier {
@@ -241,21 +242,70 @@ pub enum IdentitySource {
     Heuristic,
 }
 
-/// What a pane-title identity was made of (AutoMobile's `components`, in snake case).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IdentityComponents {
-    /// The app's package: AutoMobile's `bundleId`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bundle_id: Option<String>,
-    /// The pane title: AutoMobile's `navigationTitle`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub navigation_title: Option<String>,
+/// The platform an identity was read on, AutoMobile's `ScreenIdentity.platform`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityPlatform {
+    Android,
+    Ios,
 }
 
-/// What a screen is, with how far to trust it: a key two reads of one screen share and two screens
-/// don't, in the tier that gave it.
+/// How far to trust an identity, AutoMobile's words (`ScreenIdentity.confidence`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityConfidence {
+    High,
+    Medium,
+    Low,
+}
+
+/// What an identity was made of (AutoMobile's `components`, in snake case): Android's pane title is
+/// `bundle_id` and `navigation_title`; iOS's are `IosScreenIdentity`'s signals ([`crate::ios_identity`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityComponents {
+    /// The app's package or bundle id: AutoMobile's `bundleId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    /// The pane title (Android) or the navigation bar's title (iOS): AutoMobile's `navigationTitle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_title: Option<String>,
+    /// iOS: the selected tab's label or identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_tab: Option<String>,
+    /// iOS: the class of the alert or sheet showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modal_class: Option<String>,
+    /// iOS: the first text of the alert, sheet or popover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modal_title: Option<String>,
+    /// iOS: `popover` when a popover is showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+    /// iOS: the focused element's identifier, else its label, else its class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_element_id: Option<String>,
+    /// iOS: true when the software keyboard is up, absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard_visible: Option<bool>,
+}
+
+/// What an observe frame says its screen is (`screen_identity`): AutoMobile's `ScreenIdentity`
+/// (`{platform, source, confidence, key, components}`) in snake case. A key two reads of one screen
+/// share and two screens don't, with how far to trust it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenIdentity {
+    pub platform: IdentityPlatform,
+    pub source: IdentitySource,
+    pub confidence: IdentityConfidence,
+    /// Android: AutoMobile's `[["package", p], ["paneTitle", t]]`. iOS: its `makeKey` of the signals.
+    pub key: String,
+    pub components: IdentityComponents,
+}
+
+/// What the [`Detector`] keeps of a screen: its key in the tier that gave it, which has the inferred
+/// fingerprint as a last tier a frame's [`ScreenIdentity`] doesn't (a navigation graph needs a key for every screen).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScreenKey {
     pub tier: IdentityTier,
     pub source: IdentitySource,
     /// `PaneTitle`: AutoMobile's `[["package", p], ["paneTitle", t]]` (package empty when no node
@@ -271,33 +321,50 @@ fn is_default(c: &IdentityComponents) -> bool {
     *c == IdentityComponents::default()
 }
 
-/// The confidence of an identity from a pane title (AutoMobile's "medium") and from the inferred fingerprint.
+/// The confidence of a key from a pane title (AutoMobile's "medium") and from the inferred fingerprint.
 pub const PANE_TITLE_IDENTITY_CONFIDENCE: f64 = 0.7;
 pub const FINGERPRINT_IDENTITY_CONFIDENCE: f64 = 0.5;
 
-/// AutoMobile's identity for `package` showing `pane_title` (`deriveAndroidScreenIdentity`'s second
-/// tier): `[["package", package], ["paneTitle", pane_title]]`, medium confidence.
+fn pane_title_key_string(package: &str, pane_title: &str) -> String {
+    serde_json::json!([["package", package], ["paneTitle", pane_title]]).to_string()
+}
+
+fn pane_title_components(package: &str, pane_title: &str) -> IdentityComponents {
+    IdentityComponents { bundle_id: Some(package.to_owned()), navigation_title: Some(pane_title.to_owned()), ..Default::default() }
+}
+
+/// AutoMobile's Android identity for `package` showing `pane_title` (`deriveAndroidScreenIdentity`'s
+/// second tier): `[["package", package], ["paneTitle", pane_title]]`, medium confidence.
 pub fn pane_title_identity(package: &str, pane_title: &str) -> ScreenIdentity {
     ScreenIdentity {
-        tier: IdentityTier::PaneTitle,
+        platform: IdentityPlatform::Android,
         source: IdentitySource::Heuristic,
-        key: serde_json::json!([["package", package], ["paneTitle", pane_title]]).to_string(),
-        confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
-        components: IdentityComponents { bundle_id: Some(package.to_owned()), navigation_title: Some(pane_title.to_owned()) },
+        confidence: IdentityConfidence::Medium,
+        key: pane_title_key_string(package, pane_title),
+        components: pane_title_components(package, pane_title),
     }
 }
 
-/// The identity of the screen whose app window root is `root`: its pane title's, else its
+/// The key of the screen whose app window root is `root`: its pane title's, else its
 /// fingerprint's (a screen the [`Detector`] keeps needs a key; a frame's own has none without a pane
 /// title, [`identity_frame`]).
-pub fn identity(root: &A11yNode) -> ScreenIdentity {
+pub fn identity(root: &A11yNode) -> ScreenKey {
     identity_of(root, &fingerprint(root))
 }
 
-fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenIdentity {
+fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenKey {
     match &fp.pane_title {
-        Some(title) => pane_title_identity(first_package(root).unwrap_or_default(), title),
-        None => ScreenIdentity {
+        Some(title) => {
+            let package = first_package(root).unwrap_or_default();
+            ScreenKey {
+                tier: IdentityTier::PaneTitle,
+                source: IdentitySource::Heuristic,
+                key: pane_title_key_string(package, title),
+                confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
+                components: pane_title_components(package, title),
+            }
+        }
+        None => ScreenKey {
             tier: IdentityTier::Fingerprint,
             source: IdentitySource::Heuristic,
             key: fp.hash.clone(),
@@ -307,11 +374,11 @@ fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenIdentity {
     }
 }
 
-/// The identity of an observe frame's screen, as AutoMobile's observe result says it
+/// The identity of an Android observe frame's screen, as AutoMobile's observe result says it
 /// (`screenIdentity`): the pane title of the foreground app window ([`foreground_app_window`]) under
 /// the primary window's package; `None` without a package, an app window with a tree or a pane
 /// title, as AutoMobile has none then and never guesses from text a scroll can move. Not
-/// [`identity`]'s fingerprint fallback.
+/// [`identity`]'s fingerprint fallback. (iOS: [`crate::ios_identity`].)
 pub fn identity_frame(frame: &ObserveFrame) -> Option<ScreenIdentity> {
     let window = foreground_app_window(frame)?;
     let package = identity_package(frame.primary_window.as_ref(), window.app.as_deref())?;
@@ -445,7 +512,7 @@ pub struct Screen {
     pub fingerprint: ScreenFingerprint,
     pub name: ScreenName,
     /// The tier that identified the screen when it was first seen ([`identity`]).
-    pub identity: ScreenIdentity,
+    pub identity: ScreenKey,
     pub visits: u32,
 }
 
@@ -465,7 +532,7 @@ pub struct Transition {
 pub struct Detector {
     screens: Vec<Screen>,
     current: Option<usize>,
-    pending: Option<(ScreenFingerprint, ScreenName, ScreenIdentity, u32)>,
+    pending: Option<(ScreenFingerprint, ScreenName, ScreenKey, u32)>,
     settle: u32,
 }
 

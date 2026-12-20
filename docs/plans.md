@@ -18,7 +18,12 @@ simee plan-cancel <run>
   [Finding an element](#finding-an-element).
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
-  then the run ends `canceled`. A `waitFor` in progress stops polling at once. A run started by
+  then the run ends `canceled`. A `waitFor` in progress stops polling at once, and so does every
+  read a step's call makes (a tap's alert check and settle wait can start the UI server, minutes in
+  software mode): a call a cancel cuts is an `interrupted` step, never `passed`, whose error says
+  whether the call was sent (`it was not sent` only when certain, else `may or may not have been
+  sent`, with what the step's earlier calls and retries sent). A cancel before a tap's gesture stops
+  the gesture. A run started by
   another process (the CLI) is reached through a `cancel` file beside its `record.json`.
 - The record is kept in memory (the last 64 runs of a process) and in
   `<state dir>/broker/plans/<run>/record.json`, with each failure capture beside it
@@ -86,6 +91,10 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   looked for among the nodes the frame holds but doesn't show, and among what an AutoMobile view
   dropped as `covered`; a selector that names nothing at all is still `no element matches`, and so
   is a `waitFor` that looks (a covered node isn't there to see).
+  The stock `uiautomator` dump on API 36 reads the active window only, so a window under a dialog is
+  not in the frame to find: a `tapOn` that misses there answers `no element matches in the window on top,
+  <the window>: a uiautomator dump reads only that window, so a window under it isn't searched`. The
+  native reader lists every window and is not affected.
 - **Going back.** `exact: true` on `plan_run` or `plan_suite` (`simee plan-run --exact`) looks every
   selector up as plans did before: the first node in reading order, topmost window first, whose own
   text or id equals the selector's, case-sensitively and as written (`text` reads label, value and
@@ -100,6 +109,32 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
 - **A hint** (a placeholder) names an input field when no text matches: an Android `editable` node or
   text field, an iOS text field. No other node's hint counts.
+- **`preTapStability: true`** on a `tapOn` (#4561, AutoMobile's option of that name; Android only)
+  reads the element again before the tap until two reads in a row agree on its bounds (every edge
+  within 3 px), then taps the center of the visible part in the last frame, with the same covered-window
+  checks as a plain tap. The step's own look is not one of the two reads. It polls 150 ms apart for
+  2.5 s of reading and at least 8 reads (both), raised to 10 s and 32 reads while a progress bar or
+  shimmer shows; a run of agreeing reads at the deadline gets two more reads to finish. Each read
+  after the first gets 800 ms (AutoMobile's refresh timeout) on the native reader; a read that runs
+  out is a failed read, and 12 in a row end it. A target that is gone, covered or moving at the end
+  fails the step and sends no tap (never the coordinates of the first look); one whose resource id
+  changes between reads fails as a stale target. A cancel stops it, whenever it comes, as `canceled`
+  with no tap sent. A `doubleTap` waits before its first tap only, so the two stay inside the
+  double-tap window. As in AutoMobile the key is read on Android only: on iOS, and on a tap at `x`
+  and `y` (another tool there, which doesn't take it), it is listed among the step's ignored keys
+  and the tap goes as it would without it. With the option absent the step reads once and taps, as before.
+- **`ensureTap: true`** on a `tapOn` (#4630, AutoMobile's option of that name; Android only) is
+  `preTapStability: true` and `retryIfNoChange: true` together, and it wins over both: a step that sets
+  either to `false` beside it gets both on, as in AutoMobile, and the two keys are read, not ignored.
+  `ensureTap: false` is as if absent: `preTapStability` stands as written, and `retryIfNoChange` is not
+  read yet (it is listed among the ignored keys). The retry is `tap`'s `retry_if_no_change`: the tap reads
+  the screen before it, judges it 300 ms after, and taps once more, 100 ms later and at the same point, only
+  when nothing in the tree (bounds and text included) changed; a tree that can't be read is no retry. The
+  point can't be one the element left: an unchanged tree has the element where the first tap hit it. A
+  `longPress` keeps its hold on the retry. A `doubleTap` takes the wait before its first tap and no
+  retry (`tap` would send one tap again, not the pair, and nothing may come between the two). Like
+  `preTapStability`, the key is not read on iOS or on a tap at `x` and `y`: it is listed among the step's
+  ignored keys and the tap goes as it would without it.
 - Scrolling until an element shows is `lookFor`, below.
 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)

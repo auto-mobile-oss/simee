@@ -275,6 +275,7 @@ pub mod trait_bit {
 mod kind {
     pub const APPLICATION: i64 = 1;
     pub const WINDOW: i64 = 2;
+    pub const SHEET: i64 = 5;
     pub const ALERT: i64 = 7;
     pub const BUTTON: i64 = 9;
     pub const RADIO: i64 = 10;
@@ -666,13 +667,25 @@ fn any(n: &RawNode, pred: &dyn Fn(&RawNode) -> bool) -> bool {
     pred(n) || n.children.iter().any(|c| any(c, pred))
 }
 
+/// The views of an alert controller: a node of one of these classes is an alert whatever its
+/// element type says (the recorded location prompt's view is a plain group, type 3).
+const ALERT_VIEW_CLASSES: [&str; 2] = ["_UIAlertControllerView", "_UIAlertControllerPhoneTVMacView"];
+
+/// Whether a node is an alert: an alert element (type 7) or an alert controller's view. The one rule
+/// for "this is an alert", for the window kind ([`WindowKind::Alert`]) and the frame's `screen_identity`
+/// (`ios_identity`, which names it from the node's `native.automation_type` and `native.class`).
+pub(crate) fn is_alert_view(automation_type: Option<i64>, class: Option<&str>) -> bool {
+    automation_type == Some(kind::ALERT) || class.is_some_and(|c| ALERT_VIEW_CLASSES.contains(&c))
+}
+
+/// Whether a node is an action sheet element (type 5).
+pub(crate) fn is_sheet_type(automation_type: Option<i64>) -> bool {
+    automation_type == Some(kind::SHEET)
+}
+
 /// A window showing an alert: SpringBoard's alert window, or an alert controller's view anywhere in it.
 fn is_alert(w: &RawNode) -> bool {
-    fn class(n: &RawNode) -> &str {
-        n.class.as_deref().unwrap_or("")
-    }
-    class(w) == "SBAlertItemWindow"
-        || any(w, &|n| n.kind == Some(kind::ALERT) || matches!(class(n), "_UIAlertControllerView" | "_UIAlertControllerPhoneTVMacView"))
+    w.class.as_deref() == Some("SBAlertItemWindow") || any(w, &|n| is_alert_view(n.kind, n.class.as_deref()))
 }
 
 fn is_keyboard(w: &RawNode) -> bool {
@@ -840,17 +853,38 @@ pub fn is_secure(automation_type: Option<i64>, traits: u64, class: Option<&str>)
 /// placeholder out as its value. Text is kept as read, whitespace included. A secure field's value
 /// is one `•` per grapheme and null when empty; empty is decided before masking, so a secure
 /// field showing its placeholder is empty too.
+///
+/// Typed text that equals the placeholder reads empty as well: the helper's `value`, `placeholder` and
+/// `traits` are the same for it as for an empty field, so nothing tells them apart (no capture has a field
+/// typed with its own placeholder; a simulator may show a signal). A limit of the data, documented in
+/// docs/automobile-observe.md.
 fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
     let text = raw.value.as_deref();
     let input = secure || role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));
     if !input {
         return text.and_then(clean);
     }
-    let shown = text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v });
     if secure {
-        return shown.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.graphemes(true).count()));
+        return mask_secure(text, raw.placeholder.as_deref());
     }
-    shown.map(str::to_owned)
+    text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v }).map(str::to_owned)
+}
+
+/// The marker a secure field carries in `native.flags`, the same Android's readers use: what a
+/// selector, `set_text`'s field check and the duplicate rule ask for.
+pub fn password_flags() -> Value {
+    json!(["password"])
+}
+
+/// `native.automation_type` of a secure field (`secureTextField`), for a reader that has no traits
+/// or class for [`is_secure`] to ask.
+pub const SECURE_AUTOMATION_TYPE: i64 = kind::SECURE_TEXT_FIELD;
+
+/// A secure field's value as every iOS reader says it: one `•` per grapheme, null when the field is
+/// empty. Empty is decided before masking: a value equal to the placeholder is the placeholder
+/// showing, so that field is empty too.
+pub fn mask_secure(value: Option<&str>, placeholder: Option<&str>) -> Option<String> {
+    value.filter(|v| !v.is_empty() && placeholder != Some(*v)).map(|v| "\u{2022}".repeat(v.graphemes(true).count()))
 }
 
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
@@ -940,8 +974,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
         native.insert("automation_type".into(), json!(k));
     }
     if secure {
-        // The same marker Android's readers use (`native.flags` holds `password`).
-        native.insert("flags".into(), json!(["password"]));
+        native.insert("flags".into(), password_flags());
     }
     if let Some(c) = raw.window_context.filter(|&c| c != 0) {
         native.insert("window_context".into(), json!(c));

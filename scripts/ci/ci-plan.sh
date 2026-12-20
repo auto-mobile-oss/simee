@@ -70,6 +70,9 @@ elif is mac || is desktop_mac || is streaming_mac || is ondevice; then
 fi
 if ! asked lint-test; then
   add lint-test false "a dispatch that names other jobs"
+elif [[ $mac == true && $event == pull_request && $(out pr_mac) == false ]]; then
+  # No `ci:mac` label and no macOS-only path (scripts/ci/mac-pr-scope.sh): post-merge-mac.yml runs it (#4220).
+  add lint-test false "a pull request without the ci:mac label or a macOS-only path: post-merge-mac.yml runs the Mac job"
 elif [[ $mac == true ]]; then
   add lint-test true "the change reaches the Mac"
 elif [[ $event == push ]]; then

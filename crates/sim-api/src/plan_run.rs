@@ -28,6 +28,8 @@
 //! - A swipe or scroll with `lookFor` (#4461) is `sim_core::selector::scroll_search`: swipes across
 //!   the scroll container until the element shows, the same way on both platforms. The search reads
 //!   this run's clock for `maxTime` and its cancel flag between swipes, as a `waitFor` does.
+//! - A `tapOn` with `preTapStability` (#4561, Android) reads the element again until two reads agree on
+//!   its bounds before it taps: `sim_core::selector::stable_tap`, under this run's cancel and clock.
 //!
 //! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
 //! one device the call names).
@@ -44,7 +46,7 @@ use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::selector as lookup;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::{Intent, Query};
+use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
@@ -422,7 +424,7 @@ fn read_file(state: &Option<PathBuf>, run: &str) -> Result<Option<Value>, String
     }
 }
 
-/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling), then the
+/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling, and the reads a call makes give way), then the
 /// run ends `canceled`. A run of this process gets its flag set; a run of another live process gets
 /// a `cancel` file beside its record, which that process's executor checks.
 pub(crate) fn cancel(state: &Option<PathBuf>, p: &Value) -> Result<Value, String> {
@@ -521,6 +523,7 @@ pub(crate) fn execute_on(
         exact: req.exact,
         around: req.around.clone(),
         neighbors: (None, None),
+        sent: Sent::default(),
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -667,6 +670,33 @@ struct Port<'a> {
     around: Map<String, Value>,
     /// The methods just before and after the call being sent, in its step (`StepPort::surrounded_by`).
     neighbors: (Option<String>, Option<String>),
+    /// What this step has sent so far, retries and earlier taps of a double tap included.
+    sent: Sent,
+}
+
+/// The calls of one step that went out: sure (answered) and unsure (failed in a way that leaves it
+/// open that the gesture landed).
+#[derive(Default, Clone, Copy)]
+struct Sent {
+    sure: u32,
+    unsure: u32,
+}
+
+impl Sent {
+    /// What a cancel's message adds about the calls before the one it cut.
+    fn earlier(self) -> String {
+        match (self.sure, self.unsure) {
+            (0, 0) => String::new(),
+            (sure, 0) => format!("; {sure} earlier call(s) of this step were sent"),
+            (0, unsure) => format!("; {unsure} earlier call(s) of this step may have been sent"),
+            (sure, unsure) => format!("; {sure} earlier call(s) of this step were sent and {unsure} may have been"),
+        }
+    }
+}
+
+/// Methods that read the device and change nothing: a cancel or an error in one sends no gesture.
+fn is_read(method: &str) -> bool {
+    matches!(method, "observe" | "screenshot")
 }
 
 impl Port<'_> {
@@ -706,6 +736,31 @@ impl Port<'_> {
         self.dispatch.call(method, &Value::Object(args))
     }
 
+    /// [`Port::send`] for a gesture or node action. Its own reads (the alert check before and the
+    /// wait after, `act_around`) can start the UI server too, so they run under this run's cancel,
+    /// as a `waitFor`'s observe does, and under `within_ms` when given. What goes out is counted
+    /// for the step.
+    fn send_bounded(&mut self, method: &str, args: Value, within_ms: Option<u64>) -> Result<Value, String> {
+        let bound = self.start_bound(within_ms);
+        let answer = sim_android::ui::with_start_bound(bound, || self.send(method, args));
+        if !is_read(method) {
+            match &answer {
+                Ok(_) => self.sent.sure += 1,
+                Err(e) if !e.starts_with(sim_android::ui::NOT_SENT) => self.sent.unsure += 1,
+                Err(_) => {}
+            }
+        }
+        answer
+    }
+
+    /// The bound a read under this run gets: its cancel, and `within_ms` of time when given.
+    fn start_bound(&self, within_ms: Option<u64>) -> sim_android::ui::StartBound {
+        // With no time given, the start keeps its own budget and only the cancel is added.
+        let limit = within_ms.map_or(Duration::from_secs(24 * 3600), |ms| Duration::from_millis(ms.max(1)));
+        let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
+        sim_android::ui::StartBound { deadline: Instant::now() + limit, canceled: Box::new(move || watch.poll()) }
+    }
+
     fn observe(&mut self) -> Result<Value, PortError> {
         self.send("observe", json!({})).map_err(PortError::Failed)
     }
@@ -714,19 +769,11 @@ impl Port<'_> {
     /// software mode, #4389), and, with `within_ms`, to that much time (a `waitFor`'s timeout, a
     /// search's `maxTime`). A cancel ends the run `canceled`: `doing` says what it interrupted.
     fn observe_within(&mut self, within_ms: Option<u64>, doing: &str) -> Result<Value, PortError> {
-        // With no time given, the start keeps its own budget and only the cancel is added.
-        let limit = within_ms.map_or(Duration::from_secs(24 * 3600), |ms| Duration::from_millis(ms.max(1)));
-        let bound = sim_android::ui::StartBound {
-            deadline: Instant::now() + limit,
-            canceled: Box::new({
-                let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
-                move || watch.poll()
-            }),
-        };
+        let bound = self.start_bound(within_ms);
         match sim_android::ui::with_start_bound(bound, || self.observe()) {
             Err(_) if self.watch.poll() => {
                 self.stopped_wait = true;
-                Err(PortError::Interrupted(format!("canceled while {doing}")))
+                Err(PortError::Interrupted(format!("canceled while {doing}{}", self.sent.earlier())))
             }
             frame => frame,
         }
@@ -761,14 +808,65 @@ impl StepPort for Port<'_> {
     }
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
-        self.send(method, args).map_err(PortError::Failed)
+        if is_read(method) {
+            // A read sends nothing, but a cancel that cuts it ends the step `interrupted` and the run
+            // `canceled` (once: no retry), with what the step's earlier calls sent. The failure
+            // capture isn't this: it goes through `capture` and never ends the run.
+            let earlier = self.sent.earlier();
+            return match self.send_bounded(method, args, None) {
+                Err(_) if self.watch.poll() => {
+                    self.stopped_wait = true;
+                    Err(PortError::Interrupted(format!("canceled during {method}{earlier}")))
+                }
+                answer => answer.map_err(PortError::Failed),
+            };
+        }
+        // A cancel anywhere in the call ends the step `canceled`, never passed, and says whether the
+        // gesture went out. Only what is certain is "not sent": a cancel checked before the call, or
+        // an error that says it (`NOT_SENT`). Any other error may follow a gesture that landed.
+        let earlier = self.sent.earlier();
+        if self.watch.poll() {
+            self.stopped_wait = true;
+            return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent{earlier}")));
+        }
+        let answer = self.send_bounded(method, args, None);
+        if !self.watch.poll() {
+            return answer.map_err(PortError::Failed);
+        }
+        self.stopped_wait = true;
+        Err(PortError::Interrupted(match answer {
+            Ok(_) => format!("canceled during {method}: it was already sent, observe before retrying{earlier}"),
+            Err(e) if e.starts_with(sim_android::ui::NOT_SENT) => format!("canceled during {method}: it was not sent ({e}){earlier}"),
+            Err(e) => format!("canceled during {method}: it may or may not have been sent ({e}); observe before retrying{earlier}"),
+        }))
+    }
+
+    fn capture(&mut self, method: &str) -> Result<Value, PortError> {
+        // A cancel here ends the capture, never the failure it follows.
+        self.send_bounded(method, json!({}), None).map_err(PortError::Failed)
+    }
+
+    fn step_started(&mut self) {
+        self.sent = Sent::default();
     }
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector } => {
+            Resolve::Element { selector, stable, retry } => {
                 let query = self.query(selector)?;
+                // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
+                // only: elsewhere the tap goes as it would without them, and iOS refuses the retry parameter.
+                let android = self.dispatch.platform() == Some(PlanPlatform::Android);
+                let stable = *stable && android;
+                if *retry && android {
+                    // `tap` reads the screen before the tap and judges it 300 ms after: only an unchanged
+                    // screen (nodes and bounds as they were) is tapped again, at the same point.
+                    args.insert("retry_if_no_change".into(), json!(true));
+                }
                 let frame = self.observe_within(None, "looking for the element")?;
+                if stable {
+                    return self.stable_point(selector, &query, &frame_of(&frame)?, args);
+                }
                 let (x, y) = tap_point(&frame, &query)
                     .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
                     .ok_or_else(|| not_found(selector))?;
@@ -782,7 +880,7 @@ impl StepPort for Port<'_> {
                 loop {
                     if self.watch.poll() {
                         self.stopped_wait = true;
-                        return Err(PortError::Interrupted("canceled while waiting".into()));
+                        return Err(PortError::Interrupted(format!("canceled while waiting{}", self.sent.earlier())));
                     }
                     // The observe may start the UI server, which can take minutes in software mode:
                     // it gets only what's left of the step's timeout, and gives way to a cancel.
@@ -836,6 +934,52 @@ impl StepPort for Port<'_> {
 }
 
 impl Port<'_> {
+    /// A tap's `preTapStability` (#4561): reads the element again until two reads agree on its
+    /// bounds (`sim_core::selector::stable_tap`), then fills `x` and `y` from the last frame. Each
+    /// read is under this run's cancel; a cancel sends nothing, and says so.
+    fn stable_point(
+        &mut self,
+        selector: &Map<String, Value>,
+        query: &Query,
+        first: &ObserveFrame,
+        args: &mut Map<String, Value>,
+    ) -> Result<(), PortError> {
+        let mut reader = Holding { port: self };
+        let done = stable_tap::wait_stable(&mut reader, query, first);
+        let name = Value::Object(selector.clone());
+        match done {
+            Ok(stable) => {
+                args.insert("x".into(), json!(stable.point.0));
+                args.insert("y".into(), json!(stable.point.1));
+                Ok(())
+            }
+            Err(stable_tap::Failure::Canceled) => {
+                self.stopped_wait = true;
+                // What was sent before this wait (a retried double tap's first tap) is said, not "nothing".
+                let sent = match self.sent.earlier() {
+                    e if e.is_empty() => ": nothing was sent".to_owned(),
+                    e => format!(": no tap was sent for this element, but{}", &e[1..]),
+                };
+                Err(PortError::Interrupted(format!("canceled while waiting for the element to hold still{sent}")))
+            }
+            Err(stable_tap::Failure::Selector(e)) => Err(lookup_error(selector, &e)),
+            Err(stable_tap::Failure::Stale { was, now }) => Err(PortError::Failed(format!(
+                "selector {name}: stale tap target: the element read again has id {} where it had `{was}`; observe again before acting",
+                now.map_or_else(|| "none".to_owned(), |n| format!("`{n}`"))
+            ))),
+            Err(stable_tap::Failure::NoFrames { count, last }) => Err(PortError::Failed(format!(
+                "selector {name}: tap aborted: the screen could not be read {count} times in a row ({last}); the UI server may need a restart"
+            ))),
+            Err(stable_tap::Failure::Unstable { polls, last }) => {
+                let why = last.map_or_else(String::new, |l| format!(" Last read: {l}"));
+                Err(PortError::Failed(format!(
+                    "selector {name}: tap aborted: could not re-find the element with stable bounds after {polls} reads (refusing to tap where it was first seen). \
+                     The UI may still be updating (a list, the keyboard, a loading overlay or an animation).{why}"
+                )))
+            }
+        }
+    }
+
     /// [`StepPort::search`]'s work: the step's answer, and `swipes` set to what was sent even when
     /// the search fails, so the record shows what was tried.
     fn searching(&mut self, method: &str, resolve: &Resolve, swipes: &mut u32) -> Result<Value, PortError> {
@@ -853,14 +997,27 @@ impl Port<'_> {
             max_unchanged: max_unchanged.unwrap_or(default.max_unchanged),
         };
         let req = scroll_search::Request { target, direction: way, container, limits };
-        let mut probe = Probe { port: self, method, canceled: false, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
+        let before_search = self.sent;
+        let mut probe =
+            Probe { port: self, method, canceled: false, cut: None, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
         let done = scroll_search::search(&mut probe, &req);
         let canceled = probe.canceled;
+        let cut = probe.cut.take();
+        // Swipes that failed in a way that leaves it open that they landed, since the search began.
+        let unsure = self.sent.unsure - before_search.unsure;
         let what = format!("element {}", Value::Object(look_for.clone()));
+        // Says what the search really did: "has scrolled" only for a swipe that was answered, "may
+        // have landed" for one that failed unsure, and "nothing was sent" only when every call
+        // counted is sure not to have gone out. The cut swipe's own error stays in.
         let interrupted = |sent: u32| {
-            PortError::Interrupted(format!(
-                "canceled while looking for {what} after {sent} swipes: the screen has scrolled, observe before retrying"
-            ))
+            let moved = match (sent, unsure) {
+                (0, 0) => ": nothing was sent".to_owned(),
+                (_, 0) => ": the screen has scrolled, observe before retrying".to_owned(),
+                (0, u) => format!("; {u} may have landed: the screen may have scrolled, observe before retrying"),
+                (_, u) => format!("; {u} more may have landed: the screen has scrolled, observe before retrying"),
+            };
+            let cut = cut.as_ref().map_or_else(String::new, |e| format!(" (the swipe that was cut: {e})"));
+            PortError::Interrupted(format!("canceled while looking for {what} after {sent} swipes{moved}{cut}{}", before_search.earlier()))
         };
         match done {
             // A swipe or an observe a cancel cut short fails the search; the cancel is the reason,
@@ -890,6 +1047,37 @@ impl Port<'_> {
     }
 }
 
+/// The stability loop's view of the device: this run's observe, clock and cancel.
+struct Holding<'a, 'p> {
+    port: &'a mut Port<'p>,
+}
+
+impl stable_tap::Reader for Holding<'_, '_> {
+    fn observe(&mut self) -> Result<ObserveFrame, String> {
+        let message = |e: PortError| match e {
+            PortError::Failed(m) | PortError::Interrupted(m) => m,
+        };
+        // The server is up (the step's own look read it): a read gets AutoMobile's 800 ms, and one that
+        // runs out is a failed read. Its connection is dropped, so a late answer can't pass for the next.
+        let bound = Duration::from_millis(stable_tap::READ_LIMIT_MS);
+        let frame = sim_android::ui::with_answer_limit(bound, || self.port.observe_within(None, "waiting for the element to hold still"))
+            .map_err(message)?;
+        frame_of(&frame).map_err(message)
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        self.port.clock.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.port.clock.sleep_ms(ms);
+    }
+
+    fn canceled(&mut self) -> bool {
+        self.port.watch.poll()
+    }
+}
+
 /// How long a search swipe's stroke takes: slow, so the list doesn't fling past the element
 /// (AutoMobile's `lookFor` limits its speed the same way). A `scroll` has no fling to slow.
 const SEARCH_SWIPE_MS: u64 = 600;
@@ -900,6 +1088,8 @@ struct Probe<'a, 'p> {
     method: &'a str,
     /// The run's cancel was seen during the search.
     canceled: bool,
+    /// The error of the swipe a cancel cut, as the device answered it.
+    cut: Option<String>,
     /// The search's `maxTime` as an instant: an observe that starts the UI server gives up there.
     ends_at: Instant,
 }
@@ -922,10 +1112,13 @@ impl Surface for Probe<'_, '_> {
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
         }
-        let sent = self.port.send(self.method, args).map(|_| ());
+        let left = self.ends_at.saturating_duration_since(Instant::now()).as_millis() as u64;
+        let sent = self.port.send_bounded(self.method, args, Some(left)).map(|_| ());
         if sent.is_err() {
             // A swipe the device refused because the run was canceled is a cancel, not a failure.
-            self.canceled();
+            if self.canceled() {
+                self.cut = sent.as_ref().err().cloned();
+            }
         }
         sent
     }

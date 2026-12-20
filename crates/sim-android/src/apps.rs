@@ -363,7 +363,9 @@ impl Adb {
     pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
         match self.uninstall_for(package, user) {
             Ok(()) => Ok(true),
-            Err(e) if user.is_some() && sim_core::already::pm_uninstall_not_installed_for_user(&e) => Ok(false),
+            Err(e) if matches!(user, Some(sim_core::intent::User::Id(id)) if sim_core::already::pm_uninstall_not_installed_for_user(&e, *id)) => {
+                Ok(false)
+            }
             Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed_for(package, user)? => Ok(false),
             Err(e) => Err(e),
         }
@@ -375,7 +377,7 @@ impl Adb {
             return self.is_installed(package, user);
         }
         let (_, out) = self.shell_output("pm list users", self.deadlines.query)?;
-        for u in sim_core::android_users::parse_list(&out)? {
+        for u in sim_core::android_users::parse_list_exact(&out)? {
             if self.is_installed(package, Some(&sim_core::intent::User::Id(u.id)))? {
                 return Ok(true);
             }
@@ -1484,6 +1486,35 @@ mod tests {
                 "shell pm uninstall --user 10 com.missing.app",
             ]
         );
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    /// `pm list users` prints `UserInfo{10:a}b:1030}`; the row isn't dropped, so the app that user
+    /// still has keeps `uninstall` from answering `already`. A row that can't be read is an error.
+    #[test]
+    fn a_user_whose_name_has_a_brace_is_asked_about_and_an_unreadable_row_is_an_error() {
+        let f = fixture("already-brace");
+        std::fs::write(f.root.join("sdk/platform-tools/users.list"), "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:a}b:1030}\n")
+            .expect("users");
+        let err = f.adb.uninstall_if_installed("com.brace.app", None).expect_err("installed for user 10: a real failure");
+        assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
+        assert!(f.calls.calls().contains(&"shell pm path --user 10 com.brace.app".to_owned()), "{:?}", f.calls.calls());
+        std::fs::write(
+            f.root.join("sdk/platform-tools/users.list"),
+            "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{ten:Work:1030}\n",
+        )
+        .expect("users");
+        let err = f.adb.uninstall_if_installed("com.missing.app", None).expect_err("a row simee can't read");
+        assert!(err.contains("UserInfo{ten:Work:1030}"), "{err}");
+        std::fs::remove_dir_all(&f.root).ok();
+    }
+
+    /// Another user's `not installed for 10` is not the answer for user 1.
+    #[test]
+    fn not_installed_for_another_user_is_not_already_uninstalled() {
+        let f = fixture("already-other-user");
+        let err = f.adb.uninstall_if_installed("com.missing.app", Some(&sim_core::intent::User::Id(1))).expect_err("another user's text");
+        assert!(err.contains("not installed for 10"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
 

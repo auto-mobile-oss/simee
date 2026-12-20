@@ -1285,7 +1285,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "plan_cancel",
         "run",
-        "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`. Refused for a run that is not running. \
+        "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. \
          Needs no device",
     ),
     (
@@ -1428,12 +1428,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (
@@ -2433,10 +2433,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
          AutoMobile's pick of the app in front), a11y_focus ({window, node}: the node with accessibility focus, focus being input \
          focus), window_state (the last window-state event), foreground_activity (package/class of the activity in front, \
-         null until the reader has seen one) and screen_identity (AutoMobile's screenIdentity: {tier: pane_title, source: heuristic, key, \
-         confidence: 0.7, components: {bundle_id, navigation_title}}, the foreground app window's accessibility pane title under the \
-         primary window's package, read from the tree already read; null when the app sets none, as AutoMobile has none then; Android only, \
-         iOS frames have none, #4569; watch frames and diffs say it too), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). \
+         null until the reader has seen one), and a window with no root says why in incomplete (null_root, read_failed, root_timeout or read_busy). Both platforms' frames and diffs say \
+         screen_identity, AutoMobile's screenIdentity {platform: android|ios, source: heuristic, confidence: high|medium|low, key, components}, read from the tree \
+         already read: Android's [package, paneTitle] of the foreground app window (medium); iOS's navigation title, selected tab, \
+         alert or popover, focused element and keyboard (high with a title or modal, else medium); null with no signal. Android's stock uiautomator read \
+         always has null: a dump carries no pane title, so it can't know the app set one. \
          display (Android: an id from displays, active or all) cuts the frame to the windows AutoMobile's capture reads for one \
          display (its own and, on display 0 while one of them is focused or active, the keyboard and SystemUI windows of the \
          others; the nodes as read; view {name: raw, display}); active is AutoMobile's target display (0 while it has a focused or \
@@ -2482,9 +2483,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
          automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
-         (a change in a window it doesn't read is no diff; a feed of active whose display moved answers reset: true): its frames and diffs are \
+         (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is no diff; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
          observe's",
     ),
     (
@@ -7438,7 +7439,36 @@ pub(crate) mod tests {
         let port = listener.local_addr().expect("addr").port();
         assert!(adb_server_listening(Some(&port.to_string())));
         drop(listener);
-        assert!(!adb_server_listening(Some(&port.to_string())));
+        // A listener dropped here would be held on by any child another test thread forked and has
+        // not yet exec-ed, and the port would keep answering until then: the closed port comes from
+        // a child that bound it and exited, so no process of this test ever held a listener on it.
+        let closed = closed_port();
+        assert!(!adb_server_listening(Some(&closed.to_string())));
+    }
+
+    const CLOSED_PORT_FILE: &str = "SIMEE_CLOSED_PORT_FILE";
+
+    /// A loopback port nothing listens on, from a child process that bound it, wrote it down and exited.
+    fn closed_port() -> u16 {
+        let dir = sim_core::scratch::Scratch::new("closed-port");
+        let file = dir.path().join("port");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args(["--exact", "methods::tests::closed_port_child", "--test-threads=1"])
+            .env(CLOSED_PORT_FILE, &file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn");
+        assert!(status.success(), "the child that picks the port failed: {status}");
+        std::fs::read_to_string(&file).expect("the child wrote its port").trim().parse().expect("a port")
+    }
+
+    /// The child of [`closed_port`]: binds an unused port, writes it down, and exits.
+    #[test]
+    fn closed_port_child() {
+        let Some(file) = std::env::var_os(CLOSED_PORT_FILE) else { return };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        std::fs::write(file, listener.local_addr().expect("addr").port().to_string()).expect("write");
     }
 
     #[test]
@@ -7534,8 +7564,10 @@ pub(crate) mod tests {
         let err = |s: &mut Session, method: &str, params: Value| call(s, method, &params).expect_err(method);
         // `type` with `mode: keys` on text with no US key fails before `clear` empties the field (#1120).
         let before = fake.console.lock().expect("console").clone();
-        let refused = err(&mut s, "type", json!({"device": FOLD, "text": "a\u{e9}", "mode": "keys", "clear": true}));
-        assert!(refused.contains("no key for"), "{refused}");
+        let refused = err(&mut s, "type", json!({"device": FOLD, "text": "pw\u{e9}secret", "mode": "keys", "clear": true}));
+        assert!(refused.contains("character 3 has no key on the US layout"), "{refused}");
+        // What the caller typed is a password to the log: the refusal says where, not what.
+        assert!(["\u{e9}", "e9", "233", "secret", "pw"].iter().all(|leak| !refused.contains(leak)), "the refusal repeats typed text");
         assert!(err(&mut s, "type", json!({"device": FOLD, "text": "a", "mode": "ime"})).contains("keys, paste or auto"));
         // `type` and `select` take `backend` on iOS only (#2435): Android's one path refuses it.
         for (method, params) in
@@ -9886,9 +9918,11 @@ pub(crate) mod tests {
         let env = emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") };
         let mut android = sim_android::Android::new(env);
         android.running_dir = Some(root.join("running"));
-        android.create("fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
-        android.create("watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
-        android.create("car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
+        // Park records are the process's, keyed by AVD name, and the probes park devices: names no
+        // other test uses, so a test that names its fake `fold` never finds this one parked (#4541).
+        android.create("sweep-fold", "system-images;android-36;google_apis;arm64-v8a", Some(FormFactor::Foldable)).expect("create");
+        android.create("sweep-watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
+        android.create("sweep-car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
         // The app methods run adb: the fake one, so the probe never reaches a host's.
         sim_android::testing::fake_adb(&android);
         // The tooling methods read the SDK's repository manifests: fresh ones in the download cache
@@ -9913,7 +9947,7 @@ pub(crate) mod tests {
         // dispatcher and the fake adb, so the sweep's time is process spawns, not shared state.
         // Methods are grouped by the device they need, each device advertised before its group runs.
         let (mut probed, mut unprobed) = (Vec::new(), Vec::new());
-        for device in ["fold", "watch", "car"] {
+        for device in ["sweep-fold", "sweep-watch", "sweep-car"] {
             let (alone, group): (Vec<&str>, Vec<&str>) = METHODS
                 .iter()
                 .map(|(method, ..)| *method)
@@ -9921,9 +9955,9 @@ pub(crate) mod tests {
                 .filter(|method| {
                     device
                         == match *method {
-                            "rotary" | "wear" => "watch",
-                            "vehicle" => "car",
-                            _ => "fold",
+                            "rotary" | "wear" => "sweep-watch",
+                            "vehicle" => "sweep-car",
+                            _ => "sweep-fold",
                         }
                 })
                 .partition(|method| PROBED_ALONE.contains(method));

@@ -84,7 +84,7 @@ declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a h
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
-stdin closes, after answering the requests it has in flight (waiting at most 10 s).
+stdin closes, after answering the requests it has in flight (waiting at most 10 s), then finishes the recordings it holds (up to 600 s, logged on stderr).
 
 ### Conformance
 
@@ -322,8 +322,13 @@ fails on either rule:
   `appearance`'s `follow_host`, #2463, which with #3051's growth brings the list to about 32,638
   bytes, 62 under it, and by 200 for `tap`'s `wait_settled`, `retry_if_no_change` and `system_alerts` and
   `swipe`'s `system_alerts` (with the mode's choices in the schema), #4465 and #4471, after the effect and
-  long-running sentences every tool carries were shortened by about 190 bytes: the list stands at 32,870,
-  30 under it);
+  long-running sentences every tool carries were shortened by about 190 bytes: the list stood at 32,870,
+  30 under it; `tap`'s and `swipe`'s `frame` (#4470) then fit with no raise: it is a string in the schema (the API
+  also takes `{epoch, seq}`) with a one-line description, and what repeated was cut: the coordinates sentence lost
+  "upright", and "device pixels" is said on a point's first coordinate (`x`, `x1`), not on each of `y`, `x2` and `y2`
+  as well; #4614: #4605 and #4591 each fit alone and not together (32,918), so a tool's `title` is said once
+  (on the tool for 2025-06-18 on, in its annotations for 2025-03-26, which has none on the tool), not in both: the list
+  stands at 32,534, 366 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

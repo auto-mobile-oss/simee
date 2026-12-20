@@ -6,6 +6,7 @@
                                          # software-mode.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py mac-only-dirs    # the macOS-only crates' directories (a pull request's Mac path rule)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
                                          # the nextest filterset a pull request's macOS run adds
                                          # (-E): the tests that can behave differently there
@@ -461,7 +462,18 @@ class Crate:
                      for h, lines in self.sections if h == "bin" for ln in lines if ln.startswith("path")]
 
     def deps(self, dev=False):
-        """[(dependency name, target cfg or None)] from the build, normal (and dev) sections."""
+        """((dependency name, target cfg or None), ...) from the build, normal (and dev) sections.
+        Kept per `dev` while the `[workspace.dependencies]` renames it resolves against are the
+        same (the other input, `sections`, is fixed when the crate is read); a tuple, so no caller
+        can edit it."""
+        renames = workspace_packages()
+        cache = self.__dict__.setdefault("_deps", {})
+        got = cache.get(dev)
+        if got is None or got[0] != renames:
+            got = cache[dev] = (dict(renames), tuple(self._read_deps(dev)))
+        return got[1]
+
+    def _read_deps(self, dev):
         kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if dev else ())
         out = []
         for h, lines in self.sections:
@@ -719,6 +731,18 @@ def macos_crates(crates):
 # The crates that are the macOS service or hypervisor boundary: Linux builds a stub or less of them
 # and their tests run against the real thing only on the Mac, so every test of them runs there.
 MAC_ONLY_CRATES = ("simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream")
+
+
+def cmd_mac_only_dirs():
+    """The directories of MAC_ONLY_CRATES, one per line: what only a Mac can tell apart from Linux
+    (scripts/ci/mac-pr-scope.sh starts `lint-test` on a pull request for a change in one)."""
+    crates = workspace()
+    for n in MAC_ONLY_CRATES:
+        if n not in crates:
+            print("ci-scope: mac-only-dirs: no crate %s in the workspace" % n, file=sys.stderr)
+            return 1
+        print(crates[n].dir)
+    return 0
 
 
 def module_paths(root, env):
@@ -1022,8 +1046,20 @@ def linux_closure(packages):
     return seen
 
 
+_gated = {}
+
+
 def gated_spans(text, env, overrides=None):
-    """[(start, end)] of the items whose #[cfg] is surely off on env."""
+    """((start, end), ...) of the items whose #[cfg] is surely off on env. Kept per text, env and
+    overrides by value (nothing else it reads varies), so a changed file or target is a new key;
+    a tuple, so no caller can edit it."""
+    key = (text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _gated:
+        _gated[key] = tuple(_gated_spans(text, env, overrides))
+    return _gated[key]
+
+
+def _gated_spans(text, env, overrides):
     spans = []
     for start, end, inner, is_inner, item in attributes(text):
         if is_inner or not re.match(r"cfg\s*\(", inner):
@@ -1036,10 +1072,22 @@ def gated_spans(text, env, overrides=None):
     return spans
 
 
+_included = {}
+
+
 def includes(f, env, overrides=None):
-    """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
-    items gated off there; None is a path ci-scope can't read (not a string literal)."""
+    """((path or None, line), ...) for what f's include_str!/include_bytes! read on env outside the
+    items gated off there; None is a path ci-scope can't read (not a string literal). Kept per
+    path, text, env and overrides by value (the path names the files read, the text is what it
+    holds now); a tuple, so no caller can edit it."""
     text = scan(f)[2]
+    key = (f, text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _included:
+        _included[key] = tuple(_includes(f, text, env, overrides))
+    return _included[key]
+
+
+def _includes(f, text, env, overrides):
     if "include_" not in text:
         return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None
@@ -1728,6 +1776,8 @@ def main(argv):
         return cmd_check()
     if cmd == "mac-filter":
         return cmd_mac_filter(args)
+    if cmd == "mac-only-dirs":
+        return cmd_mac_only_dirs()
     if cmd == "changes":
         return cmd_changes(args)
     if cmd == "range":

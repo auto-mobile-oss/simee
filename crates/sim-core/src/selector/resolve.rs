@@ -151,6 +151,9 @@ pub enum Error {
     /// A tap's selector names only a node that a window over it hides (#4527): nothing of it can
     /// be pressed. The cover is the window on top.
     Covered(Cover),
+    /// A tap's selector finds nothing in a frame that holds only the window on top, because the
+    /// device's stock dump reads no other (#4527): a node under that window may exist, unseen.
+    NotSearched(Cover),
 }
 
 impl fmt::Display for Error {
@@ -162,6 +165,12 @@ impl fmt::Display for Error {
                 write!(f, "{count} elements match, and the selector is unique: {}; add `index` or narrow it", candidates.join("; "))
             }
             Error::Covered(cover) => f.write_str(&Blocked::Covered(cover.clone()).reason()),
+            Error::NotSearched(top) => write!(
+                f,
+                "no element matches in the window on top, {}: a uiautomator dump reads only that window, so a window under it isn't searched \
+                 (dismiss the window on top, or read with the native backend, which lists every window)",
+                top.describe()
+            ),
         }
     }
 }
@@ -748,7 +757,12 @@ fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
 fn legacy_hits(flat: &[Flat<'_>], q: &Query, ios: bool) -> Vec<usize> {
     // An empty field (iOS sends `""` for one, #4494) is no name.
     let same = |have: &[Option<&str>], want: &str| !want.is_empty() && have.iter().flatten().any(|h| *h == want);
-    let named = |n: &Node, t: &String| same(&[n.label.as_deref(), n.value.as_deref(), native_str_raw(n, "text")], t);
+    // A password's value and text are bullets the reader masked: a selector naming bullets must not
+    // match it by them, as in the other paths (its label still names it).
+    let named = |n: &Node, t: &String| {
+        let masked = password(n);
+        same(&[n.label.as_deref(), n.value.as_deref().filter(|_| !masked), native_str_raw(n, "text").filter(|_| !masked)], t)
+    };
     let mut pool: Vec<usize> = (0..flat.len())
         .filter(|&i| {
             let n = flat[i].node;
@@ -815,7 +829,10 @@ pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result
     match found {
         // Only a selector that finds nothing: an `index` past the last of several is not a cover.
         Err(Error::NotFound) if intent == Intent::Tap && resolve_all(frame, q, intent).is_ok_and(|all| all.is_empty()) => {
-            Err(covered::covering(frame, q).map_or(Error::NotFound, Error::Covered))
+            Err(covered::covering(frame, q)
+                .map(Error::Covered)
+                .or_else(|| covered::only_on_top(frame).map(Error::NotSearched))
+                .unwrap_or(Error::NotFound))
         }
         found => found,
     }

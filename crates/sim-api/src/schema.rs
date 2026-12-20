@@ -187,6 +187,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
+        "frame" if matches!(method, "tap" | "swipe") => Str,
         "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
@@ -946,7 +948,9 @@ const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
-    if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
+    // Said once per point (on its first coordinate), as the description says it for the call: the
+    // `tools/list` is in every agent's context (docs/mcp.md "Size budget").
+    if IN_PIXELS.contains(&method) && matches!(name, "x" | "x1" | "to_x") {
         return Some("device pixels");
     }
     if method == "scroll" && matches!(name, "dx" | "dy") {
@@ -1053,6 +1057,10 @@ fn property(method: &str, param: &Param) -> Value {
     }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
+    }
+    // tap and swipe (#4470): what an agent passes (an observe frame's `epoch:seq`) and what happens to a stale one.
+    if param.name == "frame" && matches!(method, "tap" | "swipe") {
+        notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
     // Two backends (#2428): one note for every method that takes it.
     if param.name == "backend" {
@@ -1394,6 +1402,87 @@ mod tests {
         let mut p = p.clone();
         p["bundle_id"] = json!("com.example.app");
         p
+    }
+
+    /// Parameter names that read as text a person typed or a message's content. A method's
+    /// parameter with one of these names is either removed from the audit log, a recording's
+    /// export and a plan's record ([`sim_core::redact::content_fields`]) or listed with its reason in
+    /// [`sim_core::redact::REVIEWED`], so a new one can't ship unredacted by accident (#4625).
+    const TEXTY: &[&str] = &[
+        "text",
+        "title",
+        "body",
+        "value",
+        "values",
+        "message",
+        "phrase",
+        "content",
+        "payload",
+        "extras",
+        "args",
+        "params",
+        "command",
+        "commands",
+        "answer",
+        "query",
+        "q",
+        "note",
+        "data",
+        "input",
+        "sql",
+        "expect",
+        "edit",
+        "ops",
+        "usage",
+        "android_keycode",
+        "pin",
+        "password",
+        "old",
+        "number",
+        "url",
+        "uri",
+        "where",
+        "arg",
+        "spec",
+        "patch",
+        "rules",
+        "script",
+        "predicate",
+        "label",
+        "base64",
+        "plan",
+    ];
+
+    #[test]
+    fn every_text_like_parameter_is_redacted_or_reviewed() {
+        use sim_core::redact::{REVIEWED, is_content_field};
+        let mut loose = Vec::new();
+        let mut used = std::collections::BTreeSet::new();
+        for (method, ..) in METHODS {
+            let s = schema(method);
+            for name in s["properties"].as_object().expect("properties").keys() {
+                if !TEXTY.contains(&name.as_str()) || is_content_field(method, name) {
+                    continue;
+                }
+                match REVIEWED.iter().position(|(m, p, _)| m == method && p == name) {
+                    Some(i) => {
+                        used.insert(i);
+                    }
+                    None => loose.push(format!("{method}.{name}")),
+                }
+            }
+        }
+        assert!(
+            loose.is_empty(),
+            "text-like parameters neither redacted nor reviewed: {loose:?}. Add each to `content_fields` in crates/sim-core/src/redact.rs \
+             (bump RULES), or to `REVIEWED` there with the reason it stays in the log"
+        );
+        let stale: Vec<_> =
+            REVIEWED.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, (m, p, _))| format!("{m}.{p}")).collect();
+        assert!(stale.is_empty(), "REVIEWED names parameters that are redacted now or no longer exist: {stale:?}");
+        for (m, p, why) in REVIEWED {
+            assert!(!why.is_empty(), "{m}.{p} needs a reason");
+        }
     }
 
     /// Every `default` a schema advertises is what the server does when the key is left out (#223:

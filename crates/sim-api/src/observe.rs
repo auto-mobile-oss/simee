@@ -91,6 +91,7 @@ use sim_core::platform::Platform;
 use sim_core::ui_events::{Dedupe, Kind, UiEvent};
 
 use sim_core::backend::Requested;
+use sim_core::frame_stamp::{Prints, Stamp};
 
 use crate::params::{need_str, opt_bool, str_param};
 
@@ -188,6 +189,10 @@ pub fn reader_error(why: String) -> String {
 pub enum Change {
     /// A diff frame (already applied to [`Stream::frame`]).
     Diff(Value),
+    /// A diff with no changes that moves [`Stream::frame`] to a newer read (#4470): a view that the
+    /// reader's change didn't touch still names the read the reader is on. It wakes nobody: the feed
+    /// keeps it and gives it with the next answer.
+    Carry(Value),
     /// [`Stream::frame`] was replaced whole: diffs before it don't lead to it.
     Reset,
     /// A transient UI event (#3048): it changes no frame.
@@ -257,6 +262,25 @@ pub trait Reader: Send {
     fn act_stock(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
         let _ = (device, act);
         Err(coded(code::UNSUPPORTED, "this platform's stock tools have no node actions"))
+    }
+    /// Whether the frame `stamp` (an observe frame's `epoch` and `seq`) is still the screen
+    /// (#4470): the reader's own, and no content change seen since its read began. Only Android's
+    /// reader counts them.
+    fn frame_current(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        let _ = (device, stamp);
+        Err(coded(code::UNSUPPORTED, "frames aren't checked on this platform's devices yet"))
+    }
+    /// The stock path's [`Reader::frame_current`]: no events to count, so a fresh stock read is
+    /// compared with what the stamped read looked like (`sim_core::frame_stamp::Prints`). A stamp
+    /// that isn't one of this process's recent stock reads is not current.
+    fn frame_current_stock(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        let _ = (device, stamp);
+        Err(coded(code::UNSUPPORTED, "frames aren't checked on this platform's devices yet"))
+    }
+    /// Whether `stamp` names a read of the stock path (only that path can vouch for it).
+    fn is_stock_frame(&self, stamp: &Stamp) -> bool {
+        let _ = stamp;
+        false
     }
     /// Runs a global action (#2115).
     fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
@@ -602,6 +626,38 @@ impl Reader for AndroidReader {
         self.action(device, |c| c.global(global))
     }
 
+    fn frame_current(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        // Nothing is performed, so a server that went away under the question (the framework
+        // restarted) is started anew and asked again: its epoch is another, and the answer is no.
+        let ask = |this: &mut Self| {
+            ANDROID_CONNS.with(
+                device,
+                || this.connect(device),
+                |c| c.frame_current(&stamp.epoch, stamp.seq).map(|answer| answer.current).map_err(reader_error),
+            )
+        };
+        match ask(self) {
+            Err(e) if sim_android::ui::server_gone(&e) => ask(self),
+            other => other,
+        }
+    }
+
+    fn frame_current_stock(&mut self, device: &str, stamp: &Stamp) -> Result<bool, String> {
+        if !self.is_stock_frame(stamp) {
+            return Ok(false);
+        }
+        let (adb, sdk) = self.ready(device)?;
+        let Some(then) = stock_prints().get(&adb.serial, stamp) else { return Ok(false) };
+        let now = released(device, &adb, sdk, || stock_observe(&adb))?;
+        // The read recorded what it looked like under its own stamp.
+        let now = Stamp::of_frame(&now).and_then(|s| stock_prints().get(&adb.serial, &s));
+        Ok(now == Some(then))
+    }
+
+    fn is_stock_frame(&self, stamp: &Stamp) -> bool {
+        stamp.epoch == stock_epoch()
+    }
+
     fn observe_stock(&mut self, device: &str) -> Result<Value, String> {
         let (adb, sdk) = self.ready(device)?;
         released(device, &adb, sdk, || stock_observe(&adb))
@@ -688,7 +744,14 @@ fn stock_epoch() -> &'static str {
     })
 }
 
-/// One stock read of the device `adb` reaches, as an observe frame.
+/// What the last stock reads looked like, for [`Reader::frame_current_stock`].
+fn stock_prints() -> MutexGuard<'static, Prints> {
+    static PRINTS: Mutex<Prints> = Mutex::new(Prints::new());
+    PRINTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One stock read of the device `adb` reaches, as an observe frame; what it looked like is kept
+/// under its `epoch` and `seq` (#4470).
 fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     let (printed, took) = adb.stock_read().map_err(reader_error)?;
     let read = sim_a11y::uiautomator_wire::StockRead {
@@ -698,7 +761,11 @@ fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
         captured_ns: sim_hostclock::mono_ns(),
         read_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
     };
-    sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))
+    let frame = sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))?;
+    if let (Some(stamp), Ok(typed)) = (Stamp::of_frame(&frame), ObserveFrame::from_value(&frame)) {
+        stock_prints().record(&adb.serial, stamp, sim_core::act_settle::Snapshot::of(&typed).fingerprint());
+    }
+    Ok(frame)
 }
 
 /// The UI server on the device `adb` reaches, as a hand-off stops and starts it.
@@ -896,7 +963,10 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
 /// display or the reader's frame cut to one. The frame it holds is the view of the reader's, and
 /// each change the reader makes is the diff between the view before and the view after, so the
 /// diffs a caller applies lead from one view to the next. A reader's diff that changes nothing the
-/// view shows (a wrapper the rules prune moved, a window of another display) isn't a change here.
+/// view shows (a wrapper the rules prune moved, a window of another display) is no change of the
+/// view, but the read it moved the reader to is the one a gesture's `frame` must name to stay
+/// current (#4470): the view takes it and the change is a [`Change::Carry`], which the feed keeps
+/// without waking a caller and gives with the next answer (merged with the ones before it).
 struct ViewStream {
     inner: Box<dyn Stream>,
     key: ViewKey,
@@ -923,7 +993,7 @@ impl Stream for ViewStream {
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
         match self.inner.next(timeout)? {
             None => Ok(None),
-            Some(event @ Change::Event(_)) => Ok(Some(event)),
+            Some(event @ (Change::Event(_) | Change::Carry(_))) => Ok(Some(event)),
             Some(Change::Reset) => {
                 self.view = self.next_view()?;
                 Ok(Some(Change::Reset))
@@ -937,13 +1007,14 @@ impl Stream for ViewStream {
                     return Ok(Some(Change::Reset));
                 }
                 let diff = self.view.diff(&next);
-                if diff.is_empty() {
-                    // Nothing the view shows changed: the view held stays as it is, and so does
-                    // the read the next diff leads from.
+                let carry = diff.is_empty();
+                if carry && next.seq() == self.view.seq() {
                     return Ok(None);
                 }
                 self.view = next;
-                serde_json::to_value(&diff).map(|d| Some(Change::Diff(d))).map_err(|e| format!("couldn't write a diff: {e}"))
+                let diff = serde_json::to_value(&diff).map_err(|e| format!("couldn't write a diff: {e}"))?;
+                // Nothing the view shows changed: it moves to the read the reader is on, with no changes.
+                Ok(Some(if carry { Change::Carry(diff) } else { Change::Diff(diff) }))
             }
         }
     }
@@ -1418,12 +1489,16 @@ struct Feed {
 struct FeedState {
     /// The whole frame as of `head`.
     frame: Frame,
-    /// Each kept diff with its position (base + 1, base + 2, ...) and size, oldest first.
-    diffs: VecDeque<(u64, usize, Value)>,
+    /// Each kept diff with its position (base + 1, base + 2, ...), size and whether it only moves
+    /// the caller to a newer read (a settled carry: no change to wake anyone for), oldest first.
+    diffs: VecDeque<(u64, usize, Value, bool)>,
     bytes: usize,
     capacity: usize,
     /// The position of the last change (a diff or a reset).
     head: u64,
+    /// The carries since the last position, merged into one diff: `frame` is already on the read it
+    /// names, and it is given (taking a position) with the next answer, or before the next diff.
+    carry: Option<Value>,
     /// The position of the last reset: a cursor before it can't be brought forward by diffs.
     base: u64,
     used: Instant,
@@ -1444,17 +1519,51 @@ struct FeedState {
 }
 
 impl FeedState {
+    /// A carry moves the whole frame (a fresh watch starts from it) and waits, merged with those
+    /// before it, for the next answer: it takes no position and wakes no one.
+    fn carry(&mut self, diff: Value, frame: Frame) {
+        match &mut self.carry {
+            None => self.carry = Some(diff),
+            Some(held) => {
+                // One diff from where the first started to where the last ended.
+                for field in ["seq", "captured_ns", "device_uptime_ms", "read_ms"] {
+                    if let Some(v) = diff.get(field) {
+                        held[field] = v.clone();
+                    }
+                }
+                // What led to each read is what led to the merged one: none is left out.
+                if let Some(more) = diff.get("causes").and_then(Value::as_array) {
+                    merge_causes(held, more);
+                }
+            }
+        }
+        self.frame = frame;
+    }
+
+    /// Gives the carry waiting, if there is one, a position (before the diff or the answer that
+    /// follows it, so every caller who reads past it holds the read the next diff leads from).
+    fn settle(&mut self) {
+        if let Some(diff) = self.carry.take() {
+            self.queue(diff, true);
+        }
+    }
+
     fn push(&mut self, diff: Value, frame: Frame) {
+        self.settle();
+        self.queue(diff, false);
+        self.frame = frame;
+    }
+
+    fn queue(&mut self, diff: Value, carried: bool) {
         let size = json_len(&diff);
         self.head += 1;
         self.bytes += size;
-        self.diffs.push_back((self.head, size, diff));
+        self.diffs.push_back((self.head, size, diff, carried));
         while self.bytes > self.capacity {
-            let Some((seq, size, _)) = self.diffs.pop_front() else { break };
+            let Some((seq, size, ..)) = self.diffs.pop_front() else { break };
             self.bytes -= size;
             self.dropped = seq;
         }
-        self.frame = frame;
     }
 
     /// A transient UI event takes the next position, unless it repeats one just kept. It moves no
@@ -1474,6 +1583,7 @@ impl FeedState {
     }
 
     fn reset(&mut self, frame: Frame) {
+        self.carry = None;
         self.head += 1;
         self.base = self.head;
         self.diffs.clear();
@@ -1494,7 +1604,9 @@ impl FeedState {
         self.head != at
             && (!self.reaches(at)
                 || at < self.events_dropped
-                || self.diffs.back().is_some_and(|(seq, ..)| *seq > at)
+                // A settled carry moves a caller to a newer read, which is no change to wake one for:
+                // another caller's answer gave it its position (#4612).
+                || self.diffs.iter().rev().take_while(|(seq, ..)| *seq > at).any(|(.., carried)| !carried)
                 || self.events.iter().rev().take_while(|(seq, _)| *seq > at).any(|(_, e)| kinds.contains(&e.kind)))
     }
 }
@@ -1507,6 +1619,7 @@ impl Feed {
             bytes: 0,
             capacity,
             head: 0,
+            carry: None,
             base: 0,
             used: Instant::now(),
             waiting: 0,
@@ -1577,6 +1690,10 @@ impl Feed {
             let mut wake = true;
             match got {
                 Ok(Some((Change::Diff(diff), frame))) => state.push(diff, frame),
+                Ok(Some((Change::Carry(diff), frame))) => {
+                    state.carry(diff, frame);
+                    wake = false;
+                }
                 Ok(Some((Change::Reset, frame))) => state.reset(frame),
                 Ok(Some((Change::Event(event), _))) => wake = state.event(*event),
                 Ok(None) => wake = false,
@@ -1639,9 +1756,15 @@ impl Feed {
         };
         let whole = |state: &FeedState| vec![state.frame.to_value()];
         let at = match cursor.map(parse_cursor) {
-            None => return answer(&state, whole(&state), false),
+            None => {
+                state.settle();
+                return answer(&state, whole(&state), false);
+            }
             Some(Some((feed, at))) if feed == id && at <= state.head => at,
-            Some(_) => return answer(&state, whole(&state), true),
+            Some(_) => {
+                state.settle();
+                return answer(&state, whole(&state), true);
+            }
         };
         if !state.news(at, kinds) && !state.ended && !wait.is_zero() {
             let deadline = Instant::now() + wait;
@@ -1660,12 +1783,47 @@ impl Feed {
             // What it kept went when it ended: nothing after `at` is left to give.
             return answer(&state, Vec::new(), false);
         }
+        // The answer ends the caller's wait (a change, or its time): the carry waiting goes with it.
+        state.settle();
         if !state.reaches(at) {
             return answer(&state, whole(&state), true);
         }
-        let frames = state.diffs.iter().filter(|(seq, ..)| *seq > at).map(|(.., d)| d.clone()).collect();
+        let frames = state.diffs.iter().filter(|(seq, ..)| *seq > at).map(|(_, _, d, _)| d.clone()).collect();
         answer(&state, frames, false)
     }
+}
+
+/// `more`'s `causes` folded into `held`'s, as [`sim_a11y::watch::Causes::merge`] folds them: each cause
+/// once with its counts added, in the order first seen, and past [`sim_a11y::watch::Causes::MAX`]
+/// distinct ones the rest only counted in the `more` entry.
+fn merge_causes(held: &mut Value, more: &[Value]) {
+    const MORE: &str = "more";
+    let is_more = |c: &Value| c["source"] == MORE;
+    let count = |c: &Value| c["count"].as_u64().unwrap_or(0);
+    let mut causes: Vec<Value> = held.get("causes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut dropped: u64 = causes.iter().filter(|c| is_more(c)).map(count).sum();
+    causes.retain(|c| !is_more(c));
+    for c in more {
+        if is_more(c) {
+            dropped += count(c);
+            continue;
+        }
+        let same = |other: &Value| {
+            let (Some(a), Some(b)) = (c.as_object(), other.as_object()) else { return false };
+            a.len() == b.len() && a.iter().all(|(k, v)| k == "count" || b.get(k) == Some(v))
+        };
+        if let Some(found) = causes.iter_mut().find(|other| same(other)) {
+            found["count"] = (count(found) + count(c)).into();
+        } else if causes.len() < sim_a11y::watch::Causes::MAX {
+            causes.push(c.clone());
+        } else {
+            dropped += count(c);
+        }
+    }
+    if dropped > 0 {
+        causes.push(json!({"source": MORE, "count": dropped}));
+    }
+    held["causes"] = causes.into();
 }
 
 /// The bytes of `value` as JSON, counted without building them.

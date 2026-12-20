@@ -21,6 +21,7 @@ mod covered;
 mod resolve;
 pub use resolve::{Error, Intent, Matching, Mode, Query, Resolved, Strategy, normalize_quotes, resolve, resolve_all};
 pub mod scroll_search;
+pub mod stable_tap;
 
 #[cfg(test)]
 mod covered_tests;

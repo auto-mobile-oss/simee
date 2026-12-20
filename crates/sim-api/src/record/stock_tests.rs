@@ -56,6 +56,10 @@ struct Adb {
     interrupted: Mutex<HashSet<String>>,
     /// A pull of a file whose name has this in it waits until it is cleared.
     hold_pull: Mutex<Option<String>>,
+    /// A pull panics, as a bug in a stop would.
+    panic_pull: std::sync::atomic::AtomicBool,
+    /// A pull of a file whose name has this in it panics.
+    panic_pull_of: Mutex<Option<String>>,
 }
 
 impl Adb {
@@ -81,6 +85,8 @@ impl Screen for FakeScreen {
     }
 
     fn pull(&self, remote: &str, local: &Path) -> Result<(), String> {
+        assert!(!self.0.panic_pull.load(Ordering::SeqCst), "the fake pull panics");
+        assert!(!self.0.panic_pull_of.lock().unwrap().as_deref().is_some_and(|p| remote.contains(p)), "the fake pull of one take panics");
         while self.0.hold_pull.lock().unwrap().as_deref().is_some_and(|h| remote.contains(h)) {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -561,4 +567,127 @@ fn record_stock_stop_by_id_during_a_lapse_stop_waits_for_it() {
         assert_eq!(m.id, id);
         assert!(!m.state.is_live(), "{:?}", m.state);
     }
+}
+
+/// A stop that panics leaves the being-stopped list: the take is not "running" for good, a waiter
+/// gets an error, and the server's exit has nothing to wait for.
+#[test]
+fn record_stock_a_panic_in_a_stop_does_not_leave_the_take_stopping() {
+    let rig = Rig::new();
+    let (started, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    rig.adb.panic_pull.store(true, Ordering::SeqCst);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.rec.stop_stock(&id)));
+    assert!(stopped.is_err(), "the stop panicked");
+    assert!(!rig.rec.is_stock_take(&id), "a take whose stop panicked is not still being stopped");
+    assert!(rig.rec.wait_for_stops(Duration::from_secs(30)), "nothing is left for the server's exit to wait for");
+}
+
+/// The server's exit waits for a lapse stop that is still running, and gives up at its bound.
+#[test]
+fn record_stock_shutdown_waits_for_a_running_stop_up_to_its_bound() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    *rig.adb.hold_pull.lock().unwrap() = Some(id.clone());
+    rig.at(31, from);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !rig.rec.is_stock_take(&id) || rig.rec.stock_take(&id).is_some() {
+        assert!(Instant::now() < deadline, "the lapse stop never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Held at its pull: a short bound runs out with the stop still running.
+    assert!(!rig.rec.wait_for_stops(Duration::from_millis(100)), "the wait gave up at its bound");
+    assert!(rig.rec.is_stock_take(&id), "the stop is still running");
+    // Released, the wait returns once the stop is done, well inside a generous bound.
+    let waiter = {
+        let rec = rig.rec.clone();
+        std::thread::spawn(move || rec.wait_for_stops(Duration::from_secs(120)))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!waiter.is_finished(), "the wait holds while the stop runs");
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    assert!(waiter.join().unwrap(), "the wait ended when the stop finished");
+    assert!(!rig.rec.is_stock_take(&id));
+}
+
+/// A stop outlasts the old 60 s shutdown wait (a stock stop was measured at 135 s and more).
+#[test]
+fn record_stock_shutdown_wait_covers_a_stop_that_takes_minutes() {
+    assert!(SHUTDOWN_WAIT >= Duration::from_secs(240), "{SHUTDOWN_WAIT:?}");
+}
+
+/// The service manager kills a server that outlives its stop timeout: that has to cover the calls'
+/// drain and then the wait for running stops, or the wait is cut short by the manager.
+#[test]
+fn the_service_stop_timeout_covers_the_drain_and_the_shutdown_wait() {
+    let needed = crate::DRAIN + SHUTDOWN_WAIT;
+    assert!(Duration::from_secs(sim_core::host_service::STOP_TIMEOUT_S) > needed, "{needed:?}");
+}
+
+/// A take handed to its lapse stop is not the newest one a device names: `record_mark` by device
+/// goes to the take still running, and to none when the only one is lapsing.
+#[test]
+fn record_stock_a_lapsing_take_is_not_the_newest_on_its_device() {
+    let rig = Rig::new();
+    let (first, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    std::thread::sleep(Duration::from_millis(5));
+    let (second, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (old, new) = (first["id"].as_str().unwrap().to_owned(), second["id"].as_str().unwrap().to_owned());
+    rig.rec.stock_take(&new).unwrap().lapsing.store(true, Ordering::SeqCst);
+    let marked = rig.call("record_mark", json!({"device": "pixel", "label": "now"})).unwrap();
+    let ids: Vec<&str> = marked["marked"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [old.as_str()], "{marked}");
+    rig.rec.stock_take(&old).unwrap().lapsing.store(true, Ordering::SeqCst);
+    let none = rig.call("record_mark", json!({"device": "pixel", "label": "now"}));
+    assert!(none.is_err(), "no running take is left: {none:?}");
+}
+
+/// The server's exit stops every live take and waits for a lapse stop already running, together
+/// and under one deadline: it returns when all are finished.
+#[test]
+fn record_stock_stop_all_finishes_live_takes_and_a_running_lapse_stop() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (lapsing, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (live, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (lapsing, live) = (lapsing["id"].as_str().unwrap().to_owned(), live["id"].as_str().unwrap().to_owned());
+    *rig.adb.hold_pull.lock().unwrap() = Some(lapsing.clone());
+    rig.at(31, from);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.stock_take(&lapsing).is_some() {
+        assert!(Instant::now() < deadline, "the lapse stop never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let r = rig.clone();
+    let exit = std::thread::spawn(move || r.rec.stop_all_stock());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!exit.is_finished(), "the exit waits for the lapse stop");
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    exit.join().unwrap();
+    assert!(!rig.rec.is_stock_take(&lapsing) && !rig.rec.is_stock_take(&live));
+    assert!(!rig.rec.read(&live).unwrap().1.state.is_live(), "the live take was finished");
+}
+
+/// A stop that panics during the server's exit doesn't hold the exit for its whole bound, and a
+/// second take stopping normally beside it is still finished and kept.
+#[test]
+fn record_stock_stop_all_returns_promptly_when_one_stop_panics() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (bad, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (good, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (bad, good) = (bad["id"].as_str().unwrap().to_owned(), good["id"].as_str().unwrap().to_owned());
+    *rig.adb.panic_pull_of.lock().unwrap() = Some(bad.clone());
+    let r = rig.clone();
+    let started = Instant::now();
+    let exit = std::thread::spawn(move || r.rec.stop_all_stock());
+    while !exit.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the exit is still waiting on the panicked stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exit.join().unwrap();
+    assert!(!rig.rec.is_stock_take(&bad) && !rig.rec.is_stock_take(&good), "no take is left stopping");
+    assert!(!rig.rec.read(&good).unwrap().1.state.is_live(), "the normal take was finished");
+    assert!(rig.rec.read(&good).is_ok(), "and kept");
 }

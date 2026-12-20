@@ -434,6 +434,17 @@ check "setup: the nightly run on this repository is accepted" "$(is test "$statu
 mac GITHUB_EVENT_NAME=schedule GITHUB_REPOSITORY=someone/simee setup
 check "setup: refuses a nightly run on another repository" "$(is test "$status" -ne 0)"
 
+mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main HEAD_REPO= PR_AUTHOR= GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone setup
+check "setup: a push to main on this repository is accepted (post-merge-mac.yml)" "$(is test "$status" -eq 0)"
+mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=someone/simee setup
+check "setup: refuses a push to main of another repository" "$(is test "$status" -ne 0)"
+mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/work setup
+check "setup: refuses a push to another branch" "$(is test "$status" -ne 0)"
+mac GITHUB_EVENT_NAME=push GITHUB_REF=refs/pull/1/merge setup
+check "setup: refuses a push to a pull request ref" "$(is test "$status" -ne 0)"
+mac GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main setup
+check "setup: refuses a dispatch even on main" "$(is test "$status" -ne 0)"
+
 kept="$work/runner-work/simee-ci.noindex/target/lint-test/release/kept"
 stale="$work/runner-work/simee-ci.noindex/target/lint-test/doc/trait.impl/core/marker/trait.Send.js"
 mkdir -p "$(dirname "$kept")" "$(dirname "$stale")"
@@ -614,6 +625,48 @@ check "ci.yml: fmt and docs-scripts are one checks job, beside runner-scope" "$(
 action="$root/.github/actions/rust-toolchain/action.yml"
 # shellcheck disable=SC2016 # $COMPONENTS is matched literally
 check "rust-toolchain: on the Mac it checks, never installs" "$(is grep -qF 'run: bash scripts/ci/self-hosted-mac.sh toolchain $COMPONENTS' "$action")"
+
+# --- post-merge-mac.yml (#4220): a push to main takes a free Mac, else hosted ---
+
+# The workflow's `route` job runs the same script with no MAC_QUEUE_READ_TOKEN: it never waits in a
+# queue for a Mac, and it counts no pull request runs.
+runners "$(runner simee-mac-1 online false simee-mac)" "$(runner simee-mac-2 online true simee-mac)"
+route
+check "a push with a Mac online and idle: self-hosted" "$(is routes self-hosted)"
+runners "$(runner simee-mac-1 online true simee-mac)" "$(runner simee-mac-2 online true simee-mac)"
+route
+check "a push with every Mac busy (no queue token): hosted" "$(is all_hosted)"
+check "a push with every Mac busy counts no queue" "$(is test -z "$(grep 'workflows/.*/runs' "$FAKE_GH_LOG")")"
+runners "$(runner simee-mac-1 offline false simee-mac)" "$(runner simee-mac-2 offline false simee-mac)"
+route
+check "a push with the Macs offline: hosted" "$(is all_hosted)"
+runners
+route
+check "a push with no runner at all: hosted" "$(is all_hosted)"
+runners "$(runner simee-mac-1 online false simee-mac)"
+route ELIGIBLE=
+check "a run the workflow's expression leaves out (a fork, a dispatch): hosted" "$(is all_hosted)"
+
+pm="$root/.github/workflows/post-merge-mac.yml"
+pm_job() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$pm"; }
+pm_route=$(pm_job route | grep -v "^ *#")
+pm_eligible=$(grep -E '^      - id: route$' -A1 <<<"$pm_route" | sed -n 's/^        if: //p')
+check "post-merge-mac.yml: the route step has one eligibility expression" "$(is test "$(grep -c . <<<"$pm_eligible")" = 1)"
+check "post-merge-mac.yml: the output applies the same expression" "$(is test "$(grep -cF "\${{ ($pm_eligible) && " "$pm")" = 1)"
+check "post-merge-mac.yml: only a push to main of this repository is eligible" "$(is test "$pm_eligible" = "vars.SIMEE_MAC_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'push' && github.ref == 'refs/heads/main'")"
+check "post-merge-mac.yml: no pull request, fork or dispatch event in the expression" "$(is test -z "$(grep -E 'pull_request|dispatch|fork' <<<"$pm_eligible")")"
+check "post-merge-mac.yml: the runner-listing secret is named once, in route" "$(is test "$(grep -c 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' "$pm")" = 1 -a -n "$(grep 'secrets.SIMEE_MAC_RUNNER_READ_TOKEN' <<<"$pm_route")")"
+check "post-merge-mac.yml: route passes no queue token" "$(is test -z "$(grep MAC_QUEUE_READ_TOKEN <<<"$pm_route")")"
+check "post-merge-mac.yml: route checks out the routing script alone" "$(is grep -qx '          sparse-checkout: scripts/ci/mac-pool-routing.sh' <<<"$pm_route")"
+check "post-merge-mac.yml: route runs no other script" "$(is test "$(grep -c 'run:' <<<"$pm_route")" = 1)"
+# shellcheck disable=SC2016 # a workflow expression, matched literally
+check "post-merge-mac.yml: lint-test reads the gated output" "$(is test "$(grep -cF "runs-on: \${{ needs.route.outputs.lint_test == 'self-hosted' && fromJSON('[\"self-hosted\",\"simee-mac\"]') || 'macos-26' }}" "$pm")" = 1)"
+check "post-merge-mac.yml: only lint-test can run on the owner's Mac" "$(is test "$(grep -c 'simee-mac' <<<"$(grep -E '^    runs-on:' "$pm")")" = 1)"
+check "post-merge-mac.yml: lint-test waits for route" "$(is grep -qE '^    needs: \[scope, route\]' <<<"$(pm_job lint-test)")"
+check "post-merge-mac.yml: lint-test is split in two halves" "$(is grep -qx '        part: \[crates, apps\]' <<<"$(pm_job lint-test)")"
+check "post-merge-mac.yml: the Mac's setup and cleanup steps are there" "$(is test "$(grep -c 'uses: ./.github/actions/self-hosted-mac' "$pm")" = 2)"
+check "post-merge-mac.yml: the route job can't write anything" "$(is test -z "$(grep -E 'issues: write|contents: write' "$pm")")"
+check "main-red.yml reports a red Post-merge Mac" "$(is grep -qx '      - Post-merge Mac' "$root/.github/workflows/main-red.yml")"
 
 # --- jq 1.6 ---
 # jq 1.6 (Ubuntu 22.04's) rejects a variable named after one of its keywords (`$label`), so a

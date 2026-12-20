@@ -8,13 +8,13 @@ use sim_a11y::wire::ObserveFrame;
 
 use super::*;
 
-const SETTINGS: &str = include_str!("../../testdata/observe/android-settings-api36.json");
+pub(super) const SETTINGS: &str = include_str!("../../testdata/observe/android-settings-api36.json");
 const DIALOG: &str = include_str!("../../../sim-a11y/testdata/a11y-observe-android-api36-permission.json");
 
 /// The Settings screen, and over it the permission dialog, stretched to the screen's width over the
 /// band of the "Network & internet" row: the rows are as wide as the screen, so a narrower dialog
 /// would leave their ends showing, and a taller one would cover "Connected devices" too.
-fn with_dialog() -> Value {
+pub(super) fn with_dialog() -> Value {
     let mut raw: Value = serde_json::from_str(SETTINGS).expect("settings");
     let dialog: Value = serde_json::from_str(DIALOG).expect("dialog");
     let mut window = dialog["windows"][0].clone();
@@ -28,13 +28,13 @@ fn with_dialog() -> Value {
     raw
 }
 
-fn typed(v: &Value) -> ObserveFrame {
+pub(super) fn typed(v: &Value) -> ObserveFrame {
     ObserveFrame::from_value(v).expect("frame")
 }
 
 /// Every node of window `window` named `text` loses `visible_to_user`, as a device may send a node
 /// another window hides.
-fn hide(raw: &mut Value, window: usize, text: &str) {
+pub(super) fn hide(raw: &mut Value, window: usize, text: &str) {
     fn walk(n: &mut Value, text: &str) {
         if n["native"]["text"] == text {
             n["native"]["flags"] = json!(["enabled", "important"]);
@@ -129,4 +129,41 @@ fn the_view_that_dropped_the_covered_row_names_the_dialog() {
     names_the_dialog(&covered_by(tap(&f, json!({"text": "Network & internet"})).expect_err("refused")));
     assert_eq!(tap(&f, json!({"text": "No such row anywhere"})).expect_err("none"), Error::NotFound);
     assert!(tap(&f, json!({"text": "Connected devices"})).is_ok_and(|r| r.tap_point(&f).is_ok()), "a row the dialog doesn't cover");
+}
+
+// ---- a device that reads no window under the one on top ---------------------------------------
+
+/// `READ` on an API 36 emulator showing Camera's location prompt: a dump holds that window alone.
+const STOCK_PROMPT: &str = include_str!("../../../sim-a11y/testdata/a11y-uiautomator-read-api36-permission.txt");
+
+fn stock_prompt() -> ObserveFrame {
+    use sim_a11y::uiautomator_wire::{StockRead, observe_frame, split_read};
+    let read = StockRead { device: "emulator-5554".into(), epoch: "stock-0001".into(), seq: 1, captured_ns: 1, read_ms: 1 };
+    typed(&observe_frame(&split_read(STOCK_PROMPT), &read).expect("frame"))
+}
+
+#[test]
+fn a_miss_in_a_stock_dump_says_windows_under_the_one_on_top_are_not_searched() {
+    let f = stock_prompt();
+    assert_eq!(f.windows.len(), 1);
+    let err = tap(&f, json!({"text": "Network & internet"})).expect_err("under the prompt");
+    let Error::NotSearched(top) = &err else { panic!("{err:?}") };
+    assert_eq!((top.kind.as_str(), top.app.as_deref()), ("alert", Some("com.google.android.permissioncontroller")));
+    let said = err.to_string();
+    assert!(said.starts_with("no element matches"), "{said}");
+    assert!(said.contains(&format!("alert window {}", top.window)) && said.contains("com.google.android.permissioncontroller"), "{said}");
+    assert!(said.contains("isn't searched"), "{said}");
+}
+
+#[test]
+fn only_a_tap_on_a_stock_dump_says_so() {
+    let f = stock_prompt();
+    let q = Query::from_json(json!({"text": "Network & internet"}).as_object().expect("object")).expect("query");
+    assert_eq!(resolve(&f, &q, Intent::Inspect).expect_err("a look"), Error::NotFound, "waitFor is unchanged");
+    // The native reader lists every window, so a miss there is a plain miss.
+    let mut native = with_dialog();
+    native["windows"].as_array_mut().expect("windows").remove(1);
+    assert_eq!(tap(&typed(&native), json!({"text": "Network & internet"})).expect_err("none"), Error::NotFound);
+    // A node the dump does hold is tapped as before.
+    assert!(tap(&f, json!({"text": "Allow"})).is_ok() || tap(&f, json!({"text": "Don’t allow"})).is_ok());
 }

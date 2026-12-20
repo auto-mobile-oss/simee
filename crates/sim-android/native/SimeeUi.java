@@ -9,12 +9,13 @@
 // serves frames on the abstract socket `simee-ui`.
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests are
-// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, and the actions (#2115)
+// {"op":"observe"|"watch"|"unwatch"|"ping"|"release"}, {"op":"frame","epoch","seq"} (is that frame still
+// the screen, #4470), and the actions (#2115)
 // {"op":"act","window","key","action","bundle","expect"?} and {"op":"global","action","id"}, answered
 // {"t":"acted","accepted","offered"?} or an error ("stale" when the window or key is gone). It answers in the observe/watch wire format
 // v1 (docs/observe.md): observe frames and diff frames, told apart by "frame", with every envelope
 // field but `device` and `captured_ns`, which only the host knows and the client stamps on receipt.
-// Its own replies carry "t": "pong", "unwatched", "released", "acted" or "error". `sim_core::a11y::wire` is
+// Its own replies carry "t": "pong", "frame", "unwatched", "released", "acted" or "error". `sim_core::a11y::wire` is
 // the Rust side: the same hash, and the receiver that applies the diffs.
 //
 // A frame's nodes and windows are built once as values (`obj()`: sorted maps, lists, strings,
@@ -221,6 +222,10 @@ public final class SimeeUi {
     /** This reader instance: a `seq` means something only within it. */
     static final String EPOCH = epoch();
     static final AtomicLong SEQ = new AtomicLong();
+    /** Content-changing accessibility events seen since this reader started (AutoMobile's `frameContext` counter, #4470). */
+    static final AtomicLong CHANGES = new AtomicLong();
+    /** The newest `seq` a content change has made stale: a frame above it has seen every change so far. */
+    static final AtomicLong STALE_UPTO = new AtomicLong();
     static final Map<Integer, String> ACTIONS = new HashMap<>();
     /**
      * The fields hashed (docs/observe.md "Hashing", `wire::NODE_HASHED` and `WINDOW_HASHED`), less
@@ -241,6 +246,110 @@ public final class SimeeUi {
     static final CopyOnWriteArrayList<Client> watchers = new CopyOnWriteArrayList<>();
     /** An `onEvent` is posted and hasn't run: further events need no other. */
     static final AtomicBoolean EVENT_POSTED = new AtomicBoolean();
+
+    /**
+     * AutoMobile's `advancesFrameContext`: the events that change what a frame shows, whether or not
+     * anyone watches (a frame read before the last client left must not pass after it comes back).
+     */
+    static boolean changesFrame(int eventType) {
+        switch (eventType) {
+            case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED:
+            case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED:
+            case AccessibilityEvent.TYPE_WINDOWS_CHANGED:
+            case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED:
+            case AccessibilityEvent.TYPE_VIEW_SCROLLED:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static void raise(AtomicLong mark, long to) {
+        for (long now = mark.get(); now < to && !mark.compareAndSet(now, to); now = mark.get()) {
+            // Another thread raised it: look again.
+        }
+    }
+
+    /** A content change was seen: every frame read so far is stale. */
+    static void noteChange() {
+        CHANGES.incrementAndGet();
+        raise(STALE_UPTO, SEQ.get());
+    }
+
+    /**
+     * The `seq` of a read that began when `changesAtStart` events had been seen. When another has been
+     * seen since, something changed while it was read and the frame may hold part of it: it is stale
+     * from the start.
+     */
+    static long numbered(long changesAtStart) {
+        long seq = SEQ.incrementAndGet();
+        if (CHANGES.get() != changesAtStart) {
+            raise(STALE_UPTO, seq);
+        }
+        return seq;
+    }
+
+    /** A frame a later, identical read vouched for: it is current while `CHANGES` is still `at`. */
+    static final class Revalidated {
+        final long seq;
+        final long at;
+
+        Revalidated(long seq, long at) {
+            this.seq = seq;
+            this.at = at;
+        }
+    }
+
+    static volatile Revalidated revalidated;
+
+    /**
+     * A read that began at `read.changesAtStart` found the screen as `held` (the frame the watchers
+     * hold) shows it: when nothing has changed since that read began, `held` is the screen again,
+     * though an event marked it stale, and its `seq` is current once more. (A new `seq` can't be
+     * sent without a diff the watchers would have to apply, so the held one is vouched for.)
+     */
+    static void unchanged(Obs held, Obs read) {
+        if (CHANGES.get() == read.changesAtStart) {
+            revalidated = new Revalidated(held.seq, read.changesAtStart);
+        }
+    }
+
+    /**
+     * Whether the frame `epoch`/`seq` is still the screen: it is this reader's, it was sent, and no
+     * content change was seen since its read began. A read that ends having seen a change is marked
+     * stale itself (`extract`), so a change during a read is never missed, only (rarely) over-counted.
+     */
+    static boolean current(String epoch, long seq) {
+        if (!EPOCH.equals(epoch) || seq > SEQ.get()) {
+            return false;
+        }
+        Revalidated again = revalidated;
+        return seq > STALE_UPTO.get() || again != null && again.seq == seq && again.at == CHANGES.get();
+    }
+
+    /** An event's type (replaced by a test: an `AccessibilityEvent` can't be built on a JVM). */
+    static java.util.function.ToIntFunction<AccessibilityEvent> typeOf = AccessibilityEvent::getEventType;
+
+    /** What UiAutomation tells this server of every accessibility event, on its own thread. */
+    static final UiAutomation.OnAccessibilityEventListener LISTENER = new UiAutomation.OnAccessibilityEventListener() {
+        @Override
+        public void onAccessibilityEvent(AccessibilityEvent event) {
+            int type = typeOf.applyAsInt(event);
+            if (changesFrame(type)) {
+                noteChange();
+            }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
+            }
+            if (watchers.isEmpty()) {
+                return;
+            }
+            Events.offer(event);
+            if (EVENT_POSTED.compareAndSet(false, true)) {
+                work.post(Watch::onEvent);
+            }
+        }
+    };
 
     static String epoch() {
         String hex = Long.toHexString(new SecureRandom().nextLong());
@@ -295,21 +404,7 @@ public final class SimeeUi {
         watch.start();
         work = new Handler(watch.getLooper());
         Events.start();
-        ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
-            @Override
-            public void onAccessibilityEvent(AccessibilityEvent event) {
-                if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                    windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
-                }
-                if (watchers.isEmpty()) {
-                    return;
-                }
-                Events.offer(event);
-                if (EVENT_POSTED.compareAndSet(false, true)) {
-                    work.post(Watch::onEvent);
-                }
-            }
-        });
+        ua.setOnAccessibilityEventListener(LISTENER);
         writePidFile(version);
         System.out.println("simee-ui ready pid=" + android.os.Process.myPid() + " api=" + Build.VERSION.SDK_INT + " version=" + version);
         System.out.flush();
@@ -1055,17 +1150,33 @@ public final class SimeeUi {
         boolean abandoned;
     }
 
+    /** How `discard` lets go of a window or a node (replaced by a test: `recycle` is the framework's own call). */
+    static java.util.function.Consumer<AccessibilityWindowInfo> windowRecycler = w -> recycle(w);
+    static java.util.function.Consumer<AccessibilityNodeInfo> nodeRecycler = n -> recycle(n);
+
+    /**
+     * Lets go of what a read gave back after its caller stopped waiting: a node, a window, a list of
+     * them, or the per-display window lists `getWindowsOnAllDisplays` answers (API 30-32 recycle them).
+     */
     static void discard(Object late) {
         if (late instanceof AccessibilityNodeInfo) {
-            recycle((AccessibilityNodeInfo) late);
+            nodeRecycler.accept((AccessibilityNodeInfo) late);
         } else if (late instanceof AccessibilityWindowInfo) {
-            recycle((AccessibilityWindowInfo) late);
+            windowRecycler.accept((AccessibilityWindowInfo) late);
         } else if (late instanceof List) {
             for (Object item : (List<?>) late) {
                 discard(item);
             }
+        } else if (late instanceof SparseArray) {
+            SparseArray<?> all = (SparseArray<?>) late;
+            for (int i = 0; i < all.size(); i++) {
+                discard(all.valueAt(i));
+            }
         }
     }
+
+    /** Runs when a read has just missed its time, before it is given up on (a test finishes the worker here). */
+    static Runnable afterTimeout = () -> {};
 
     /**
      * `QuarantiningWindowReadGuard.read`: `body` on a worker, given `WINDOW_READ_MS` (`timeoutMs`).
@@ -1104,6 +1215,7 @@ public final class SimeeUi {
         try {
             return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
         } catch (TimeoutException e) {
+            afterTimeout.run();
             synchronized (slot) {
                 slot.abandoned = true;
                 if (slot.done) {
@@ -1135,6 +1247,8 @@ public final class SimeeUi {
 
     static final class Obs {
         long seq;
+        /** `CHANGES` when the read began. */
+        long changesAtStart;
         long up;
         long ms;
         String displays;
@@ -1149,6 +1263,7 @@ public final class SimeeUi {
     static Obs extract() {
         synchronized (EXTRACT) {
             long start = SystemClock.uptimeMillis();
+            long changesAtStart = CHANGES.get();
             // The read's rotation is vouched for only if no display changed from here to its end (#4473).
             WATCH.start();
             Map<Integer, Long> displayChanges = generations();
@@ -1318,7 +1433,8 @@ public final class SimeeUi {
             obs.structural = structural.h;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
-            obs.seq = SEQ.incrementAndGet();
+            obs.changesAtStart = changesAtStart;
+            obs.seq = numbered(changesAtStart);
             return obs;
         }
     }
@@ -2206,8 +2322,19 @@ public final class SimeeUi {
      */
     static final class DisplayWatch {
         final Map<Integer, AtomicLong> generations = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Each display's size and rotation as the last event or the baseline saw them. */
         final Map<Integer, String> last = new java.util.concurrent.ConcurrentHashMap<>();
         volatile Handler handler;
+        /** A display's size and rotation as a change is judged by, null when it can't be read (replaced by a test). */
+        java.util.function.Function<Integer, String> stateOf = id -> {
+            Display d = realDisplay(id);
+            if (d == null) {
+                return null;
+            }
+            Point size = new Point();
+            d.getRealSize(size);
+            return size.x + "x" + size.y + "/" + d.getRotation();
+        };
         boolean tried;
 
         AtomicLong counter(int id) {
@@ -2234,36 +2361,46 @@ public final class SimeeUi {
                 Object manager = global.getMethod("getInstance").invoke(null);
                 HandlerThread thread = new HandlerThread("simee-ui-display");
                 thread.start();
-                Handler h = new Handler(thread.getLooper());
-                android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
-                    @Override
-                    public void onDisplayAdded(int id) {
-                        changed(id, true);
-                    }
-
-                    @Override
-                    public void onDisplayRemoved(int id) {
-                        last.remove(id);
-                        changed(id, true);
-                    }
-
-                    @Override
-                    public void onDisplayChanged(int id) {
-                        changed(id, false);
-                    }
-                };
-                Method register = registerOverload(global.getMethods());
-                if (register == null) {
+                if (!attach(global, manager, new Handler(thread.getLooper()))) {
                     thread.quit();
-                    return;
                 }
-                Object[] args = registerArgs(register, listener, h);
-                register.invoke(manager, args);
-                handler = h;
             } catch (Throwable t) {
                 System.out.println("simee-ui doesn't count display changes: " + describe(t));
                 System.out.flush();
             }
+        }
+
+        /**
+         * Takes each display's state, then registers the listener on `manager` (a `DisplayManagerGlobal`)
+         * with `h`; false when this release has no overload to register through.
+         */
+        boolean attach(Class<?> global, Object manager, Handler h) throws Exception {
+            android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int id) {
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayRemoved(int id) {
+                    last.remove(id);
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayChanged(int id) {
+                    changed(id, false);
+                }
+            };
+            Method register = registerOverload(global.getMethods());
+            if (register == null) {
+                return false;
+            }
+            // What each display is now, so the first event on one that never turned changes nothing.
+            baseline(displayIds(global, manager));
+            register.invoke(manager, registerArgs(register, listener, h));
+            handler = h;
+            return true;
         }
 
         /**
@@ -2312,19 +2449,42 @@ public final class SimeeUi {
             return args;
         }
 
+        /** The ids of the displays there are now (`DisplayManagerGlobal.getDisplayIds`), none when this release won't say. */
+        static int[] displayIds(Class<?> global, Object manager) {
+            try {
+                return (int[]) global.getMethod("getDisplayIds").invoke(manager);
+            } catch (Throwable t) {
+                try {
+                    return (int[]) global.getMethod("getDisplayIds", boolean.class).invoke(manager, false);
+                } catch (Throwable u) {
+                    return new int[0];
+                }
+            }
+        }
+
+        /** Records each display's state, unless an event already has: the first change event on a display that never turned counts nothing. */
+        void baseline(int[] ids) {
+            for (int id : ids) {
+                try {
+                    String now = stateOf.apply(id);
+                    if (now != null) {
+                        last.putIfAbsent(id, now);
+                    }
+                } catch (RuntimeException e) {
+                    // This display has no baseline: its first change counts, as it did.
+                }
+            }
+        }
+
         /** A display event: counted unless a change left the display's size and rotation as they were. */
         void changed(int id, boolean always) {
-            Display d = always ? null : realDisplay(id);
+            String now = stateOf.apply(id);
             if (!always) {
-                Point size = new Point();
-                if (d == null) {
+                if (now == null || now.equals(last.put(id, now))) {
                     return;
                 }
-                d.getRealSize(size);
-                String now = size.x + "x" + size.y + "/" + d.getRotation();
-                if (now.equals(last.put(id, now))) {
-                    return;
-                }
+            } else if (now != null) {
+                last.put(id, now);
             }
             counter(id).incrementAndGet();
         }
@@ -2606,15 +2766,21 @@ public final class SimeeUi {
             if (scheduled || !pending || watchers.isEmpty()) {
                 return;
             }
-            long now = SystemClock.uptimeMillis();
+            long now = uptime.getAsLong();
             long elapsed = lastStart < 0 ? INTERVAL_MS : now - lastStart;
             long wait = Math.max(QUICK_MS, INTERVAL_MS - elapsed);
             if (animating) {
                 wait = Math.max(wait, animationEnd - now);
             }
             scheduled = true;
-            work.postDelayed(Watch::fire, wait);
+            poster.accept(Watch::fire, wait);
         }
+
+        /** The read and the clock the watch uses (replaced by a test: neither runs on a JVM). */
+        static java.util.function.Supplier<Obs> reader = SimeeUi::extract;
+        static java.util.function.LongSupplier uptime = SystemClock::uptimeMillis;
+        /** Runs `fire` on the watch thread after a delay (replaced by a test: there is no handler on a JVM). */
+        static java.util.function.BiConsumer<Runnable, Long> poster = (r, delay) -> work.postDelayed(r, delay);
 
         static void fire() {
             scheduled = false;
@@ -2622,10 +2788,10 @@ public final class SimeeUi {
             if (watchers.isEmpty()) {
                 return;
             }
-            lastStart = SystemClock.uptimeMillis();
+            lastStart = uptime.getAsLong();
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
                 broadcast(readError(e));
                 schedule();
@@ -2633,7 +2799,7 @@ public final class SimeeUi {
             }
             if (s.structural == lastStructural) {
                 animating = true;
-                animationEnd = SystemClock.uptimeMillis() + ANIMATION_MS;
+                animationEnd = uptime.getAsLong() + ANIMATION_MS;
             } else {
                 animating = false;
                 lastStructural = s.structural;
@@ -2642,6 +2808,9 @@ public final class SimeeUi {
             if (d != null) {
                 base = s;
                 broadcast(d);
+            } else if (base != null) {
+                // Nothing differs, but an event may have marked the frame the watchers hold stale.
+                unchanged(base, s);
             }
             schedule();
         }
@@ -2666,7 +2835,7 @@ public final class SimeeUi {
             }
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
                 c.send(readError(e));
                 return;
@@ -2680,12 +2849,20 @@ public final class SimeeUi {
                     base = s;
                     broadcast(d);
                 } else {
+                    // The joiner gets the base's seq, so the base must be current if the screen is.
+                    unchanged(base, s);
                     whole = asOf(base, s);
                 }
             }
             lastStructural = s.structural;
             if (c.send(full(whole))) {
                 watchers.addIfAbsent(c);
+                // An event that came while this read ran, with no one watching to schedule a read for it
+                // (the listener skips them then), would leave the frame just sent stale for good.
+                if (CHANGES.get() != s.changesAtStart) {
+                    pending = true;
+                    schedule();
+                }
             }
         }
 
@@ -3442,13 +3619,25 @@ public final class SimeeUi {
                 case "ping":
                     send("{\"t\":\"pong\",\"up\":" + SystemClock.uptimeMillis() + "}");
                     break;
+                case "frame": {
+                    String epoch = request.optString("epoch", "");
+                    long seq = request.optLong("seq", -1);
+                    if (epoch.isEmpty() || seq < 0) {
+                        send(error("bad_request", "`frame` needs the `epoch` and `seq` of an observe frame"));
+                        break;
+                    }
+                    StringBuilder sb = new StringBuilder("{\"t\":\"frame\",\"current\":").append(current(epoch, seq)).append(",\"epoch\":");
+                    J.quote(sb, EPOCH);
+                    send(sb.append(",\"seq\":").append(SEQ.get()).append('}').toString());
+                    break;
+                }
                 case "release":
                     send("{\"t\":\"released\"}");
                     drain(DRAIN_MS);
                     release();
                     break;
                 default:
-                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, release, act, global"));
+                    send(error("bad_request", "unknown op `" + op + "`: observe, watch, unwatch, ping, frame, release, act, global"));
             }
         }
     }

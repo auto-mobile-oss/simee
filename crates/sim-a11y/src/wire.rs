@@ -151,6 +151,20 @@ impl Request {
     }
 }
 
+/// The request that asks whether the frame `epoch`/`seq` is still the screen (#4470), as a frame.
+pub fn frame_request(epoch: &str, seq: u64) -> Result<Vec<u8>, String> {
+    encode_frame(json!({ "op": "frame", "epoch": epoch, "seq": seq }).to_string().as_bytes())
+}
+
+/// The reader's answer to `frame`: whether the frame asked about is current (the reader's own, and no
+/// content change seen since its read began), with the reader's epoch and its newest `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FrameAnswer {
+    pub current: bool,
+    pub epoch: String,
+    pub seq: u64,
+}
+
 /// One frame from the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -168,6 +182,8 @@ pub enum Message {
     Pong {
         up: u64,
     },
+    /// The answer to a `frame` request ([`frame_request`]).
+    Frame(FrameAnswer),
     Unwatched,
     Released,
     /// The answer to an `act` or a `global` request ([`super::act`]).
@@ -182,6 +198,7 @@ pub enum Message {
 enum Reply {
     Error { code: String, msg: String },
     Pong { up: u64 },
+    Frame { current: bool, epoch: String, seq: u64 },
     Unwatched,
     Released,
     Acted { accepted: bool, offered: Option<bool> },
@@ -251,6 +268,7 @@ impl Message {
         Ok(match serde_json::from_value(value).map_err(|e| bad(&e))? {
             Reply::Error { code, msg } => Message::Error { code, msg },
             Reply::Pong { up } => Message::Pong { up },
+            Reply::Frame { current, epoch, seq } => Message::Frame(FrameAnswer { current, epoch, seq }),
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
             Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
@@ -465,12 +483,13 @@ pub struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
-    /// `max_children`, `root_timeout`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
+    /// `max_children`, `root_timeout`, `read_busy`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     pub hash: String,
     /// Why `root` is null (`null_root`: the framework gave no root, as for a window whose app
-    /// blocks accessibility or that is closing; `read_failed`: reading it threw). Absent when the
+    /// blocks accessibility or that is closing; `read_failed`: reading it threw; `root_timeout` or
+    /// `read_busy`: the read timed out or never started, also in `truncation`). Absent when the
     /// window has a root. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
@@ -519,8 +538,8 @@ pub struct ObserveFrame {
     /// Android: `<package>/<class>` of the activity in front (`automobile::foreground_activity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activity: Option<String>,
-    /// Android: AutoMobile's `screenIdentity` (`screen::identity_frame`): `[package, paneTitle]` of the
-    /// foreground app window, `null` when the app sets no pane title.
+    /// AutoMobile's `screenIdentity`: Android's `[package, paneTitle]` of the foreground app window
+    /// (`screen::identity_frame`), iOS's signals (`ios_identity`); `null` when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_identity: Option<ScreenIdentity>,
     /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
@@ -935,11 +954,19 @@ fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> 
         .collect()
 }
 
-/// Puts `screen_identity` in an Android observe frame's JSON, from the frame's own `primary_window`
+/// Puts `screen_identity` in an observe frame's JSON. iOS: AutoMobile's `deriveIosScreenIdentity`
+/// ([`super::ios_identity`]). Android: from the frame's own `primary_window`
 /// and windows (so a view that overrides the primary window stamps it again after): AutoMobile's
 /// `[package, paneTitle]` ([`screen::pane_title_identity`]), `null` when there is none. Read from
 /// the nodes the frame already has, in one pre-order walk of one window.
 pub fn stamp_screen_identity(observe: &mut Value) {
+    if observe.get("platform").and_then(Value::as_str) == Some("ios") {
+        let identity = super::ios_identity::identity(observe);
+        if let Some(members) = observe.as_object_mut() {
+            members.insert("screen_identity".into(), json!(identity));
+        }
+        return;
+    }
     if observe.get("platform").and_then(Value::as_str) != Some("android") {
         return;
     }
@@ -1793,7 +1820,8 @@ impl Frame {
 
     /// Puts `primary_window`, `a11y_focus`, `foreground_activity` and `screen_identity` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
-    /// for the diff that led here. An iOS frame has none of them.
+    /// for the diff that led here. An iOS frame has none of them: its reader sends `screen_identity`
+    /// (`ios_wire::observe_frame`) and the frames' own diff carries it.
     pub fn refresh_derived(&mut self) -> Derived {
         if self.head.get("platform").and_then(Value::as_str) != Some("android") {
             return Derived::default();

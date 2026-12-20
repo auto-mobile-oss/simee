@@ -198,6 +198,11 @@ stream (`logs` with `stream`; its in-device `log stream` is signaled, not left t
 socket and its camera feed sockets, and exits 130 (SIGINT) or 143 (SIGTERM). It keeps listening
 until it has removed its socket, so another `simee serve` can't take the path meanwhile. A second
 signal exits at once. From the signal on, `call_cancelled` is true for every call in the process.
+A recording's stop that is running (a stock recording's lease stop on its own thread: the pull and the
+remux can take 135 s or more) is waited for, up to 600 s, and the exit logs which recordings it is
+finishing, and again if the wait runs out (to stderr: in `simee mcp` stdout is the protocol). The host
+service units (`simee host`) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
+kills it, above the 10 s and the 600 s together.
 
 A shutdown leaves alone the devices the server didn't start, but it can stop or delete ones it
 did:
@@ -3193,10 +3198,10 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
 
 `system_alert {device, press?, backend?}` (Android; iOS answers `unsupported` until #2449) reads the alert on top of the screen: an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
 
-## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`)
+## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`, `frame`)
 
-Android's `act`, `tap` and `swipe` take three optional parameters (#4465, #4471), ported from AutoMobile's
-server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`). A call that names none of
+Android's `act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
+server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`), and `tap` and `swipe` one more, `frame` (#4470, below). A call that names none of
 them, on a host where no device has a policy, sends the gesture and reads nothing, as before. Each
 answers in its own field and never fails a gesture that was sent: a read that fails is `error` in the
 field. iOS refuses them naming the parameter; its reader is the accessibility helper (which settles on the
@@ -3250,7 +3255,37 @@ routed call, so the wait isn't ported yet (#4465).
   listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
   so a front end that keeps no server passes `system_alerts` on the action.
 
-These apply to the main display's gestures: a call with `display: car` ignores them.
+- `frame` (`tap` and `swipe`, #4470): `{epoch, seq}` as an observe frame gives them, or AutoMobile's `"epoch:seq"`
+  (the MCP schema types it as that string, to keep the core `tools/list` within its budget). A
+  coordinate gesture is computed from a frame; if the screen changed since, it lands on whatever is there now.
+  AutoMobile's CtrlProxy stamps a `frameContext` (`epoch:counter`, advanced per content change) and refuses a tap,
+  swipe or text entry whose stamp isn't the current one (`FrameContextGate.kt`, `StaleFrameRejector.kt`); this is
+  the same, opt-in: **a call with no `frame` is sent as before**. Right before the gesture (after the alert policy
+  and the pre-tap read, so what they did is part of the screen it lands on) the path asks whether the frame is
+  current, and when it isn't answers `stale: Stale frame context for input/tap; observe a fresh frame before
+  retrying` (`input/swipe` for a swipe) and sends nothing. Native (`auto` for a frame the UI reader gave) asks the
+  reader, which advances a mark on every `TYPE_WINDOW_CONTENT_CHANGED`, `TYPE_WINDOW_STATE_CHANGED`,
+  `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED` and `TYPE_VIEW_SCROLLED` event, watched or not (AutoMobile's
+  `advancesFrameContext`): a frame is current while it is the reader's own (`epoch`) and above the mark. A read
+  that a change overlaps is stale from the start; a watch's re-read that finds the screen identical makes the frame
+  its watchers hold current again, and so does the read a joining watcher causes. A watcher that is first, or a lone one
+  that resyncs, gets a read scheduled when an event came while its join read (the listener skips events while no one
+  watches). A `view` or `display` watch carries the reader's newer read to its watcher when the reader moved on
+  without changing what the view shows: the feed keeps it and gives it with the next answer (the
+  next diff, or the answer when a blocked `watch` times out), as one diff with no changes for all the reads since: it never
+  ends a blocked wait, so a screen that changes outside the view every second doesn't wake the caller each time. A fresh
+  watch starts from the read the reader is on. `simee watch --count` prints such a diff and doesn't count it. Stock (`backend: stock`, and `auto` for a frame of a stock read,
+  whose `epoch` is the host process's) has no events: it takes one more `uiautomator` dump and calls the frame
+  current when it looks the same as the stamped read did (`sim_core::act_settle::Snapshot`'s fingerprint,
+  remembered for the last 32 stock reads), so a change that reverted is not seen and a stamp this process never
+  read, or has forgotten, is stale. A path can't vouch for the other's frames (`native` on a stock frame, `stock`
+  on a reader's: stale), and a reader that can't start refuses with its own reason rather than send unvouched.
+  Answers `frame {epoch, seq, current: true, via}` (`via`: `reader` or `uiautomator`). A frame is checked on any
+  display. Limits: a screen that changes all the time (a clock ticking, an animation) never has a current frame,
+  as in AutoMobile; the reader learns of a change when its event arrives, so a tap sent in the instant between a
+  change and its event still goes out; `act` takes no `frame` (its node `key` is refused when stale), nor does iOS.
+
+These apply to the main display's gestures: a call with `display: car` ignores them, except `frame`.
 
 ## Accessibility tree (`a11y_tree`, `a11y_element`)
 

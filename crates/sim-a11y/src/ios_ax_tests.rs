@@ -1045,3 +1045,52 @@ fn a_class_named_secure_text_field_is_secure_in_the_read_and_in_the_check() {
     assert!(super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UIKit.UISecureTextField")));
     assert!(!super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UITextField")));
 }
+
+/// Every way a node is secure that either rule has known: the automation type, the private trait and a
+/// class named `SecureTextField` (`sim-core`'s `node_text` field check has the same table in its tests).
+const SECURE_NODES: [(Option<i64>, u64, Option<&str>); 8] = [
+    (Some(kind::SECURE_TEXT_FIELD), 0, None),
+    (Some(kind::SECURE_TEXT_FIELD), 0, Some("UITextField")),
+    (Some(0), 1 << 24, Some("WebAccessibilityObjectWrapper")),
+    (Some(kind::TEXT_FIELD), 0, Some("UISecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("UIKit.UISecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("_UISecureTextField")),
+    (None, 0, Some("SecureTextField")),
+    (Some(kind::TEXT_FIELD), 0, Some("XCUIElementTypeSecureTextField")),
+];
+
+#[test]
+fn a_secure_value_is_in_no_output_whichever_rule_names_the_field_secure() {
+    for (ty, traits, class) in SECURE_NODES {
+        let n = raw(
+            json!({"type": ty, "traits": traits | trait_bit::TEXT_ENTRY, "class": class, "value": "hunter2", "placeholder": "Password"}),
+        );
+        assert!(super::is_secure(ty, traits, class), "{ty:?} {traits} {class:?}");
+        assert_eq!(n.native["flags"], json!(["password"]), "{class:?}");
+        assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()), "{class:?}");
+        assert!(!serde_json::to_string(&n).expect("json").contains("hunter2"), "{class:?}: the value is nowhere in the node");
+    }
+    // Neighbors: a plain field, a search field and a web input keep their text.
+    for class in ["UITextField", "UISearchBarTextField", "WebAccessibilityObjectWrapper", "UITextView"] {
+        let n = raw(json!({"type": kind::TEXT_FIELD, "class": class, "value": "hunter2"}));
+        assert!(!super::is_secure(Some(kind::TEXT_FIELD), 0, Some(class)), "{class}");
+        assert_eq!(n.value.as_deref(), Some("hunter2"), "{class}");
+    }
+}
+
+#[test]
+fn typed_text_equal_to_the_placeholder_reads_empty_because_the_data_cannot_tell_it_apart() {
+    // iOS 27.2 reads an empty field's placeholder out as its value, with the same traits as a field holding
+    // that text (`a11y-axserver-keyboard-ios27.2.json` is an empty field, recorded; no capture has a field
+    // typed with its own placeholder): nothing in `value`, `placeholder` or `traits` differs, so the read
+    // takes the likelier case, an empty field. A user who typed exactly the placeholder reads "" (#4503).
+    let empty = raw(json!({"type": kind::TEXT_FIELD, "traits": trait_bit::TEXT_ENTRY, "value": "Search", "placeholder": "Search"}));
+    let typed = raw(json!({"type": kind::TEXT_FIELD, "traits": trait_bit::TEXT_ENTRY, "value": "Search", "placeholder": "Search"}));
+    assert_eq!(empty.value, typed.value);
+    assert_eq!(typed.value.as_deref(), Some(""));
+    // A secure field the same way, and never its text either way.
+    let secure = raw(json!({"type": kind::SECURE_TEXT_FIELD, "value": "Password", "placeholder": "Password"}));
+    assert_eq!(secure.value, None);
+    // Text that only differs by case or space is text.
+    assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "search", "placeholder": "Search"})).value.as_deref(), Some("search"));
+}

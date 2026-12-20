@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sim_core::already::StoppedCleanup;
 use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
 use sim_core::device::DeviceState;
@@ -4039,25 +4040,63 @@ fn keep_vision(key: VisionKey, state: VisionState) {
 
 /// What goes with a device that has stopped: its camera feed and `vision`'s state.
 fn after_stop(udid: &str) {
-    run_cleanups(udid, &STOPPED_CLEANUPS[1..]);
+    run_stopped_cleanups(udid, false, &mut run_cleanup);
 }
 
 /// The answer to `shutdown` of a device that is off already (#4205): `{already: true}` after the
 /// same cleanups a shutdown runs (the hinge, the camera feed, `vision`'s state), so a device that
 /// stopped some other way doesn't keep them (#4446).
 fn already_off(udid: &str) -> Value {
-    run_cleanups(udid, &STOPPED_CLEANUPS);
+    already_off_with(udid, &mut run_cleanup)
+}
+
+/// [`already_off`] with the cleanups it runs handed to `run`.
+fn already_off_with(udid: &str, run: &mut dyn FnMut(StoppedCleanup, &str)) -> Value {
+    run_stopped_cleanups(udid, true, run);
     sim_core::already::answer()
 }
 
-/// What `shutdown` of an off device cleans up, by name, in order.
-type Cleanup = (&'static str, fn(&str));
+/// Which cleanups follow a stop is `sim_core::already::stopped_cleanups`' choice, which Linux tests.
+fn run_stopped_cleanups(udid: &str, was_off: bool, run: &mut dyn FnMut(StoppedCleanup, &str)) {
+    for step in sim_core::already::stopped_cleanups(was_off) {
+        run(*step, udid);
+    }
+}
 
-const STOPPED_CLEANUPS: [Cleanup; 3] = [("hinge", end_hinge), ("camera", crate::camera::ios_stopped), ("vision", forget_vision)];
+/// What each [`StoppedCleanup`] does. A test swaps it for one that records which ran
+/// ([`cleanup_effects`]), since the real ones need a device's input worker or a camera feed.
+#[derive(Clone, Copy)]
+struct CleanupEffects {
+    hinge: fn(&str),
+    camera: fn(&str),
+    vision: fn(&str),
+}
 
-fn run_cleanups(udid: &str, steps: &[Cleanup]) {
-    for (_, step) in steps {
-        step(udid);
+const CLEANUP_EFFECTS: CleanupEffects = CleanupEffects { hinge: end_hinge, camera: crate::camera::ios_stopped, vision: forget_vision };
+
+#[cfg(test)]
+thread_local! {
+    /// [`with_cleanup_effects`]'s effects for this thread.
+    static CLEANUP_EFFECTS_PIN: std::cell::Cell<Option<CleanupEffects>> = const { std::cell::Cell::new(None) };
+}
+
+fn cleanup_effects() -> CleanupEffects {
+    #[cfg(test)]
+    if let Some(pinned) = CLEANUP_EFFECTS_PIN.with(std::cell::Cell::get) {
+        return pinned;
+    }
+    CLEANUP_EFFECTS
+}
+
+fn run_cleanup(step: StoppedCleanup, udid: &str) {
+    run_cleanup_with(&cleanup_effects(), step, udid);
+}
+
+fn run_cleanup_with(effects: &CleanupEffects, step: StoppedCleanup, udid: &str) {
+    match step {
+        StoppedCleanup::Hinge => (effects.hinge)(udid),
+        StoppedCleanup::Camera => (effects.camera)(udid),
+        StoppedCleanup::Vision => (effects.vision)(udid),
     }
 }
 
@@ -7019,19 +7058,60 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 mod tests {
     #[test]
     fn shutting_down_a_device_that_is_off_runs_the_hinge_camera_and_vision_cleanups() {
-        // Dropping a step from the list fails here; each step is the function the normal path calls.
-        let names: Vec<&str> = super::STOPPED_CLEANUPS.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["hinge", "camera", "vision"]);
-        // `run_cleanups` calls every step with the device's UDID, in order.
-        static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        fn a(u: &str) {
-            SEEN.lock().expect("seen").push(format!("a {u}"));
+        use sim_core::already::StoppedCleanup::{Camera, Hinge, Vision};
+        // `already_off` itself: dropping a step from what it runs fails here.
+        let mut seen = Vec::new();
+        let answer = super::already_off_with("U", &mut |step, udid| seen.push((step, udid.to_owned())));
+        assert_eq!(answer, sim_core::already::answer());
+        assert_eq!(seen, [(Hinge, "U".to_owned()), (Camera, "U".to_owned()), (Vision, "U".to_owned())]);
+        // The stop that follows a real shutdown has ended the hinge already.
+        let mut after = Vec::new();
+        super::run_stopped_cleanups("U", false, &mut |step, _| after.push(step));
+        assert_eq!(after, [Camera, Vision]);
+    }
+
+    thread_local! {
+        static RAN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Effects that only say which of them ran, for which device.
+    fn recording() -> super::CleanupEffects {
+        fn ran(name: &str, udid: &str) {
+            RAN.with(|r| r.borrow_mut().push(format!("{name} {udid}")));
         }
-        fn b(u: &str) {
-            SEEN.lock().expect("seen").push(format!("b {u}"));
+        super::CleanupEffects { hinge: |u| ran("hinge", u), camera: |u| ran("camera", u), vision: |u| ran("vision", u) }
+    }
+
+    fn ran() -> Vec<String> {
+        RAN.with(|r| std::mem::take(&mut *r.borrow_mut()))
+    }
+
+    /// Each step does its own cleanup and no other: an arm of `run_cleanup` that does nothing, or
+    /// another's work, fails here.
+    #[test]
+    fn each_stopped_cleanup_runs_its_own_effect_only() {
+        use sim_core::already::StoppedCleanup::{Camera, Hinge, Vision};
+        ran();
+        for (step, name) in [(Hinge, "hinge"), (Camera, "camera"), (Vision, "vision")] {
+            super::run_cleanup_with(&recording(), step, "U");
+            assert_eq!(ran(), [format!("{name} U")]);
         }
-        super::run_cleanups("U", &[("a", a as fn(&str)), ("b", b)]);
-        assert_eq!(*SEEN.lock().expect("seen"), ["a U", "b U"]);
+    }
+
+    /// `already_off` and `after_stop` themselves, through `run_cleanup` and its arms: a closure that
+    /// skips the hinge or the camera, or an arm that does nothing, fails here.
+    #[test]
+    fn a_shutdown_runs_the_cleanups_of_its_case_end_to_end() {
+        ran();
+        super::CLEANUP_EFFECTS_PIN.with(|p| p.set(Some(recording())));
+        let answer = super::already_off("U");
+        let off = ran();
+        super::after_stop("U");
+        let stopped = ran();
+        super::CLEANUP_EFFECTS_PIN.with(|p| p.set(None));
+        assert_eq!(answer, sim_core::already::answer());
+        assert_eq!(off, ["hinge U", "camera U", "vision U"], "a device that was off had nothing ended yet");
+        assert_eq!(stopped, ["camera U", "vision U"], "a stop ended the hinge before it");
     }
 
     #[test]

@@ -15,8 +15,9 @@
 //! AutoMobile judges an app control drawn under the bars ([`crate::android_bars`], #4464): moved
 //! into the part of the node the bars leave, or [`Blocked::UnderBar`] when none is left. It applies
 //! to the windows of an app (kind `app`, or an `alert` that isn't a `TYPE_SYSTEM` window: its
-//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave. The stock
-//! path's frame has no `insets`, so it judges nothing (#4568).
+//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave: the native
+//! reader's always on API 30+, the stock path's when its window manager dump came whole and matched
+//! the frame (#4568, [`crate::window_insets`]), and a display without them judges nothing.
 
 use crate::Bounds;
 use crate::android_bars::{self, Bar, Decision};
@@ -48,6 +49,22 @@ pub struct Cover {
     pub bounds: Bounds,
 }
 
+impl Cover {
+    /// The window as an error names it: `the alert window 11 `Title` (package), at (x, y) WxH`.
+    pub fn describe(&self) -> String {
+        let what = match (&self.title, &self.app) {
+            (Some(t), Some(a)) => format!(" `{t}` ({a})"),
+            (Some(t), None) => format!(" `{t}`"),
+            (None, Some(a)) => format!(" ({a})"),
+            (None, None) => String::new(),
+        };
+        format!(
+            "the {} window {}{what}, at ({}, {}) {}x{}",
+            self.kind, self.window, self.bounds.x, self.bounds.y, self.bounds.width, self.bounds.height
+        )
+    }
+}
+
 impl Blocked {
     /// Why, in a sentence that names what covers the node.
     pub fn reason(&self) -> String {
@@ -55,16 +72,12 @@ impl Blocked {
             Blocked::Gone => "the node isn't in the frame any more: observe again".to_owned(),
             Blocked::OffScreen => "the node has no box on the screen to tap: show_on_screen or scroll to it, then observe again".to_owned(),
             Blocked::Covered(c) => {
-                let what = match (&c.title, &c.app) {
-                    (Some(t), Some(a)) => format!(" `{t}` ({a})"),
-                    (Some(t), None) => format!(" `{t}`"),
-                    (None, Some(a)) => format!(" ({a})"),
-                    (None, None) => String::new(),
-                };
+                // What is left of the node is covered by this window; others (the keyboard) may cover
+                // the rest, so it says what covers, not how much.
                 format!(
-                    "the node is covered: the {} window {}{what} is drawn over all of it, at ({}, {}) {}x{}; nothing was sent (dismiss it, \
+                    "the node is covered by {}; no part of it is left to tap and nothing was sent (dismiss it, \
                      or scroll the node clear, then observe again)",
-                    c.kind, c.window, c.bounds.x, c.bounds.y, c.bounds.width, c.bounds.height
+                    c.describe()
                 )
             }
             Blocked::UnderBar { bar, at } => format!(
@@ -89,6 +102,14 @@ pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i32,
 
 /// [`press_point`] for a node already found in window `own` (the `place`th of `frame`).
 pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) -> Result<(i32, i32), Blocked> {
+    tap_target(frame, place, own, node).map(|(point, _)| point)
+}
+
+/// [`tap_point`] with the clear box the point is in: the part of the node that shows (on its
+/// display and window) and nothing covers, the piece of it holding the point. A scroll swipes
+/// inside it (#4503), so it starts and ends where a finger reaches the node, not under a window
+/// over it or outside the screen.
+pub fn tap_target(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) -> Result<((i32, i32), Bounds), Blocked> {
     let screen = frame.displays.iter().find(|d| d.id == own.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
     let mut visible = node.bounds.and_then(|b| intersect(b, own.bounds)).ok_or(Blocked::OffScreen)?;
     if let Some(s) = screen {
@@ -136,7 +157,8 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     };
     let point = if clear(&left, center) { Some(center) } else { largest(&left) };
     if let Some(point) = point {
-        return bar_safe(frame, own, visible, point, &left).map_err(|(bar, at)| Blocked::UnderBar { bar, at });
+        let point = bar_safe(frame, own, visible, point, &left).map_err(|(bar, at)| Blocked::UnderBar { bar, at })?;
+        return Ok((point, left.iter().find(|r| r.contains(point.0, point.1)).copied().unwrap_or(visible)));
     }
     // Named for what holds the node's center: the topmost cover with a node there, else the one
     // that covers most of the node.
@@ -158,6 +180,13 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     }))
 }
 
+/// Whether `package` is SystemUI's or one of its siblings (`com.android.systemui.accessibility.accessibilitymenu`,
+/// `com.android.systemui.xr`...): AutoMobile's `isSystemUiPackage` is a prefix test (#4571), and the bars
+/// sit above an app's windows, not these.
+pub(crate) fn is_system_ui(package: &str) -> bool {
+    package.starts_with("com.android.systemui")
+}
+
 /// `point` judged against the bars of `own`'s display ([`android_bars::resolve`]): the point itself
 /// when no bar takes it, else one in the part of `visible` the bars leave, kept off what covers the
 /// node (`left` is the clear pieces of `visible`); `Err` names the bar a node wholly under takes.
@@ -174,7 +203,7 @@ fn bar_safe(
         "app" => true,
         "alert" => own.origin.as_deref() != Some("system"),
         _ => false,
-    } && own.app.as_deref() != Some("com.android.systemui");
+    } && !own.app.as_deref().is_some_and(is_system_ui);
     let Some(display) = frame.displays.iter().find(|d| d.id == own.display).filter(|_| app_window) else { return Ok(point) };
     let Some(insets) = &display.insets else { return Ok(point) };
     match android_bars::resolve(insets, display.height, visible, point) {

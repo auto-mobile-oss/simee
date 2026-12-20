@@ -175,6 +175,24 @@ fn a_secure_field_is_named_by_its_label_and_never_by_its_bullets() {
 }
 
 #[test]
+fn the_legacy_lookup_never_matches_a_secure_fields_bullets() {
+    // The same field as above, through the old lookup: its value and text are masked bullets.
+    let mut f = android(vec![button(json!({"flags": ["password", "enabled", "visible_to_user"], "text": "••••"}), 0)]);
+    f.platform = "ios".into();
+    let n = &mut f.windows[0].root.as_mut().expect("root").children[0];
+    n.role = sim_a11y::Role::TextField;
+    n.label = Some("Password".into());
+    n.value = Some("••••".into());
+    let legacy = |t: &str| query(json!({"text": t})).legacy().expect("legacy");
+    assert!(resolve(&f, &legacy("••••"), Intent::Inspect).is_err(), "bullets don't name it");
+    assert!(resolve(&f, &legacy("Password"), Intent::Inspect).is_ok(), "its label still does");
+    // Neighboring behavior: a field that isn't a password is still named by its value.
+    let n = &mut f.windows[0].root.as_mut().expect("root").children[0];
+    n.native.remove("flags");
+    assert!(resolve(&f, &legacy("••••"), Intent::Inspect).is_ok());
+}
+
+#[test]
 fn a_blank_text_is_refused() {
     let f = android(vec![button(json!({"text": "x"}), 0)]);
     assert!(matches!(find(&f, json!({"text": "   "}), Intent::Inspect), Err(Error::Invalid(_))));

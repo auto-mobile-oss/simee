@@ -58,6 +58,33 @@ fn a_node_wholly_under_the_keyboard_is_covered_by_it() {
     assert!(why.contains("keyboard window 15") && why.contains("nothing was sent"), "{why}");
 }
 
+/// #4503: a node the keyboard covers below and a dialog covers above is refused naming the window
+/// over its center, and the reason doesn't claim that window covers all of it.
+#[test]
+fn a_node_covered_by_a_dialog_and_the_keyboard_says_which_window_not_how_much() {
+    let mut v = read(2);
+    // The permission dialog's window, cut to 0..680 (the keyboard starts at 674), drawn over the app and the keyboard.
+    let mut dialog = read(1)["windows"][0].clone();
+    dialog["bounds"] = json!({"x": 0, "y": 0, "width": 720, "height": 680});
+    fn set(n: &mut Value, b: Value) {
+        n["bounds"] = b.clone();
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            if c["bounds"]["width"] == 684 {
+                set(c, b.clone());
+            }
+        }
+    }
+    set(&mut dialog["root"], json!({"x": 0, "y": 0, "width": 720, "height": 680}));
+    v["windows"].as_array_mut().expect("windows").insert(0, dialog);
+    place(&mut v, APP, CONTENT, (100, 600, 200, 200));
+    let err = press_point(&typed(&v), APP, CONTENT).expect_err("covered");
+    let Blocked::Covered(c) = &err else { panic!("{err:?}") };
+    assert_eq!((c.window, c.kind.as_str()), (KEYBOARD, "keyboard"), "the window over the node's center");
+    let why = err.reason();
+    assert!(why.contains("covered by the keyboard window 15") && why.contains("nothing was sent"), "{why}");
+    assert!(!why.contains("all of it"), "the dialog covers the rest: {why}");
+}
+
 #[test]
 fn a_dialog_over_a_button_moves_the_tap_off_the_dialog() {
     let mut v = read(2);
@@ -251,6 +278,28 @@ fn a_hidden_bar_takes_nothing_and_system_windows_are_not_judged() {
     v["windows"].as_array_mut().expect("windows").insert(1, bar);
     let key = v["windows"][1]["root"]["key"].as_str().expect("the root's key").to_owned();
     assert_eq!(press_point(&typed(&v), 41, &key), Ok((360, 24)));
+}
+
+/// #4571: AutoMobile's `isSystemUiPackage` is a prefix test, so SystemUI's sibling packages (the
+/// accessibility menu's windows, `com.android.systemui.xr`...) own the bar band as SystemUI does.
+#[test]
+fn every_package_that_starts_with_systemui_is_left_unjudged() {
+    for (package, expected) in [
+        ("com.example.app", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        ("com.android.systemui", Ok((200, 20))),
+        ("com.android.systemui.accessibility.accessibilitymenu", Ok((200, 20))),
+        ("com.android.systemui.xr", Ok((200, 20))),
+        // A package that only contains it, or ends with it, isn't SystemUI's.
+        ("com.example.com.android.systemui", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        ("com.android", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+    ] {
+        let mut v = read(2);
+        with_insets(&mut v, 0);
+        place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+        let window = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["id"] == APP).expect("the app window");
+        window["app"] = json!(package);
+        assert_eq!(press_point(&typed(&v), APP, CONTENT), expected, "package {package}");
+    }
 }
 
 #[test]

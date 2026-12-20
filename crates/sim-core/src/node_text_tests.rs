@@ -141,3 +141,49 @@ fn the_field_is_found_by_key_or_by_focus() {
     assert_eq!((w, k.as_str(), f.text.as_str()), (7, "search[0]", "wifi"));
     assert!(read_back(&json!({"focus": null, "windows": []}), 3, "k").is_none());
 }
+
+#[test]
+fn every_secure_node_the_read_masks_is_secure_to_the_field_check() {
+    // The table `sim-a11y`'s read tests use: a type, the private trait, or a class named `SecureTextField`
+    // (#4503). One rule answers both, so the stricter one is the only one.
+    let secure = [
+        (50, 0_u64, None),
+        (50, 0, Some("UITextField")),
+        (0, 1 << 24, Some("WebAccessibilityObjectWrapper")),
+        (49, 0, Some("UISecureTextField")),
+        (49, 0, Some("UIKit.UISecureTextField")),
+        (49, 0, Some("_UISecureTextField")),
+        (0, 0, Some("SecureTextField")),
+        (49, 0, Some("XCUIElementTypeSecureTextField")),
+    ];
+    for (kind, traits, class) in secure {
+        let mut n = node(Some("hunter2"), None, false, kind);
+        n["native"]["traits"] = json!(traits);
+        n["native"]["class"] = json!(class);
+        let f = Field::from_node(&n).expect("field");
+        assert!(f.secure, "{kind} {traits} {class:?}");
+    }
+    for class in ["UITextField", "UISearchBarTextField", "WebAccessibilityObjectWrapper", "UITextView"] {
+        let mut n = node(Some("hello"), None, false, 49);
+        n["native"]["class"] = json!(class);
+        assert!(!Field::from_node(&n).expect("field").secure, "{class}");
+    }
+}
+
+#[test]
+fn the_stock_ios_readers_secure_fields_are_secure_to_the_field_check() {
+    // #4622: `xcui_debug` and the legacy AX reader give no traits or class, so they carry the type and flag.
+    let xcui = "Element subtree:\n →Application, 0x1, pid: 7\n    Window, 0x2, {{0.0, 0.0}, {100.0, 200.0}}\n      SecureTextField, 0x3, {{1.0, 2.0}, {50.0, 20.0}}, value: 'zebra-Quartz-42'\n";
+    let tree = crate::a11y::xcui_debug::parse(xcui).expect("parses");
+    let ax = crate::a11y::ax::AxElement {
+        role: "AXSecureTextField".into(),
+        value: Some("zebra-Quartz-42".into()),
+        frame: Some(crate::a11y::ax::AxFrame { x: 1.0, y: 2.0, width: 50.0, height: 20.0 }),
+        ..Default::default()
+    };
+    for root in [tree, crate::a11y::ax::convert(&ax, 1.0)] {
+        let json = serde_json::to_value(&root).expect("json");
+        let field = [&json, &json["children"][0]["children"][0]].into_iter().find(|n| n["role"] == "text_field").expect("the field");
+        assert!(Field::from_node(field).expect("field").secure, "{field}");
+    }
+}
