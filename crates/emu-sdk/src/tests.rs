@@ -647,12 +647,11 @@ fn the_current_host_matches_the_build_target() {
 
 #[test]
 fn a_missing_host_tool_says_what_to_install() {
-    let dir = std::env::temp_dir().join(format!("emu-sdk-missing-tool-{}", std::process::id()));
+    let dir = scratch("missing-tool");
     let mut sdk = Sdk::new(&dir).expect("sdk");
     sdk.quiet = true;
     sdk.curl = "/nonexistent/curl".into();
     let err = sdk.manifest("https://example.invalid/repository2-3.xml").expect_err("no curl").to_string();
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(err.contains("`/nonexistent/curl` not found: install curl"), "{err}");
 }
 
@@ -669,7 +668,8 @@ fn allocated(meta: &std::fs::Metadata) -> Option<u64> {
 
 #[test]
 fn write_sparse_skips_zero_blocks_and_keeps_contents() {
-    let path = std::env::temp_dir().join(format!("emu-sdk-sparse-{}.img", std::process::id()));
+    let dir = scratch("sparse");
+    let path = dir.join("a.img");
     // 3 MiB: crosses the copy buffer, with data at a buffer edge and a short non-zero tail.
     let mut data = vec![0u8; 3 * (1 << 20) + 100];
     data[5 * 4096 + 7] = 1;
@@ -681,16 +681,14 @@ fn write_sparse_skips_zero_blocks_and_keeps_contents() {
     drop(file);
     let back = std::fs::read(&path).expect("read");
     let allocated = allocated(&std::fs::metadata(&path).expect("meta"));
-    let _ = std::fs::remove_file(&path);
     assert_eq!(back, data, "contents unchanged");
     assert_eq!((len, written), (data.len() as u64, 3 * 4096 + 100), "only the four non-zero blocks");
     if let Some(bytes) = allocated {
         assert!(bytes < 64 * 1024, "{bytes} bytes allocated for 3 MiB");
     }
 
-    let empty = std::env::temp_dir().join(format!("emu-sdk-sparse-empty-{}.img", std::process::id()));
+    let empty = dir.join("empty.img");
     let (len, written) = write_sparse(&[][..], &std::fs::File::create(&empty).expect("create")).expect("empty");
-    let _ = std::fs::remove_file(&empty);
     assert_eq!((len, written), (0, 0));
 }
 
@@ -737,7 +735,7 @@ fn installs_system_images_with_sparse_disks() {
 #[test]
 fn tag_variants_are_found_on_whichever_site_lists_them() {
     // `android-wear-signed` images live on the `android-wear` site; there's no site of their own.
-    let dir = std::env::temp_dir().join(format!("emu-sdk-sites-{}", std::process::id()));
+    let dir = scratch("sites");
     let mut sdk = Sdk::new(&dir).expect("sdk");
     sdk.quiet = true;
     sdk.curl = "/nonexistent/curl".into(); // offline: only cached manifests load
@@ -758,7 +756,6 @@ fn tag_variants_are_found_on_whichever_site_lists_them() {
     let found = sdk.find_system_image("34", "android-wear-signed", "arm64-v8a", HOST).map(|d| d.path);
     let listed = sdk.system_image_manifests(Some("android-wear-signed")).map(|m| m.len());
     let missing = sdk.find_system_image("34", "android-tv", "arm64-v8a", HOST).map(|d| d.path);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found.expect("found"), "system-images;android-34-ext9;android-wear-signed;arm64-v8a");
     assert_eq!(listed.expect("listed"), 1, "the TV site isn't cached, so it's skipped");
     assert!(missing.is_err());
