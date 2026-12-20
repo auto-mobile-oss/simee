@@ -54,7 +54,8 @@ pub struct WatchArgs {
     /// A UDID, AVD name, adb serial or `booted`.
     #[arg(default_value = "booted")]
     pub device: String,
-    /// Stop after this many frames (the first, whole one included).
+    /// Stop after this many frames (the first, whole one included). A diff with no changes (a
+    /// feed's way of moving a watcher to the reader's newer read) is printed and not counted.
     #[arg(long)]
     pub count: Option<u64>,
     /// How long one poll waits for a change, in ms (the method's most is 60000).
@@ -248,6 +249,11 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     Ok(())
 }
 
+/// A diff frame that changes nothing but the read it names (`DiffFrame::is_empty`).
+fn changes_nothing(frame: &Value) -> bool {
+    frame["frame"] == "diff" && serde_json::from_value::<sim_a11y::wire::DiffFrame>(frame.clone()).is_ok_and(|d| d.is_empty())
+}
+
 pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<()> {
     if a.count == Some(0) {
         bail!("`--count 0` would print nothing: give 1 or more, or leave it out");
@@ -273,7 +279,9 @@ pub fn watch(a: WatchArgs, call: Call<'_>, out: &mut dyn Write, err: &mut dyn Wr
         }
         for frame in answer["frames"].as_array().into_iter().flatten() {
             writeln!(out, "{}", serde_json::to_string(frame)?)?;
-            printed += 1;
+            if !changes_nothing(frame) {
+                printed += 1;
+            }
             if a.count.is_some_and(|n| printed >= n) {
                 out.flush()?;
                 return stop(call, &params, &answer);
@@ -611,6 +619,25 @@ mod tests {
         assert_eq!(out.lines().count(), 2);
         assert_eq!(s.calls.last().expect("a stop").1, json!({"device": "pixel", "cursor": "4:2", "stop": true}));
         assert!(Script::new(vec![]).run(&["watch", "--count", "0"]).is_err());
+    }
+
+    #[test]
+    fn count_leaves_out_diffs_that_change_nothing() {
+        let carry = |seq: u64| {
+            json!({"wire": 1, "frame": "diff", "epoch": "e", "seq": seq, "base_seq": seq - 1,
+                   "windows": {"added": [], "removed": [], "changed": []}})
+        };
+        let mut s = Script::new(vec![
+            Ok(json!({"cursor": "4:0", "frames": [whole(1)]})),
+            Ok(json!({"cursor": "4:2", "frames": [carry(2), diff(3)]})),
+            Ok(json!({"cursor": "4:3", "frames": [carry(4), carry(5), diff(6)]})),
+            Ok(json!({"cursor": "4:3", "frames": [], "ended": true})),
+        ]);
+        let (out, _) = s.run(&["watch", "pixel", "--count", "3"]).expect("watch");
+        let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).expect("a JSON line")).collect();
+        // Every frame is printed (a caller applying them needs the carries), three of them count.
+        assert_eq!(lines, [whole(1), carry(2), diff(3), carry(4), carry(5), diff(6)]);
+        assert_eq!(s.calls.last().expect("a stop").1["stop"], true);
     }
 
     #[test]

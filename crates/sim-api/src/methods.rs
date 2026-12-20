@@ -1428,12 +1428,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (
@@ -2482,9 +2482,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
          automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
-         (a change in a window it doesn't read is no diff; a feed of active whose display moved answers reset: true): its frames and diffs are \
+         (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is no diff; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, merged and sent with the next answer (never ending a wait), that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
          observe's",
     ),
     (

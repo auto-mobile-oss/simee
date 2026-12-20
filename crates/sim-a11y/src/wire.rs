@@ -151,6 +151,20 @@ impl Request {
     }
 }
 
+/// The request that asks whether the frame `epoch`/`seq` is still the screen (#4470), as a frame.
+pub fn frame_request(epoch: &str, seq: u64) -> Result<Vec<u8>, String> {
+    encode_frame(json!({ "op": "frame", "epoch": epoch, "seq": seq }).to_string().as_bytes())
+}
+
+/// The reader's answer to `frame`: whether the frame asked about is current (the reader's own, and no
+/// content change seen since its read began), with the reader's epoch and its newest `seq`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FrameAnswer {
+    pub current: bool,
+    pub epoch: String,
+    pub seq: u64,
+}
+
 /// One frame from the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
@@ -168,6 +182,8 @@ pub enum Message {
     Pong {
         up: u64,
     },
+    /// The answer to a `frame` request ([`frame_request`]).
+    Frame(FrameAnswer),
     Unwatched,
     Released,
     /// The answer to an `act` or a `global` request ([`super::act`]).
@@ -182,6 +198,7 @@ pub enum Message {
 enum Reply {
     Error { code: String, msg: String },
     Pong { up: u64 },
+    Frame { current: bool, epoch: String, seq: u64 },
     Unwatched,
     Released,
     Acted { accepted: bool, offered: Option<bool> },
@@ -251,6 +268,7 @@ impl Message {
         Ok(match serde_json::from_value(value).map_err(|e| bad(&e))? {
             Reply::Error { code, msg } => Message::Error { code, msg },
             Reply::Pong { up } => Message::Pong { up },
+            Reply::Frame { current, epoch, seq } => Message::Frame(FrameAnswer { current, epoch, seq }),
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
             Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
@@ -465,12 +483,13 @@ pub struct Window {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<String>,
     /// Why the reader left part of this window's tree out (`max_depth`, `max_nodes`,
-    /// `max_children`, `root_timeout`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
+    /// `max_children`, `root_timeout`, `read_busy`, `window_list_timeout`); empty when it read all of it. Sent, not hashed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub truncation: Vec<String>,
     pub hash: String,
     /// Why `root` is null (`null_root`: the framework gave no root, as for a window whose app
-    /// blocks accessibility or that is closing; `read_failed`: reading it threw). Absent when the
+    /// blocks accessibility or that is closing; `read_failed`: reading it threw; `root_timeout` or
+    /// `read_busy`: the read timed out or never started, also in `truncation`). Absent when the
     /// window has a root. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,

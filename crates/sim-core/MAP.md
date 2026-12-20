@@ -125,6 +125,7 @@
 - `form_factor.rs` (phone…vision, the support matrix and its reasons, reference profiles with screen, density, shape, fold and inputs, inference from Apple device types and Android AVD configs)
 - `Frame` and PNG encoding
 - `frame.rs` (captured frames and their PNG encoding, shared by every screenshot path (CLI, API, desktop))
+- `frame_stamp.rs` (the frame a coordinate gesture names, #4470, ported from AutoMobile's `frameContext` gate: `Stamp` of an observe frame's `epoch` and `seq` and its parse from `{epoch, seq}` or `"epoch:seq"`, AutoMobile's stale refusal, and `Prints`, the bounded record of stock reads' fingerprints the stock path compares a fresh read with; tests in `frame_stamp_tests.rs`)
 - `framebuffer.rs` (which framebuffer port is an Apple device's main display)
 - `fully_drawn.rs` (time to full display, #3789: ActivityManager's `Fully drawn <component>: +1s234ms` logcat line as `reports` for one package since a time, and `transition_active`, whether `dumpsys window`'s `SystemPerformanceHinter:` section holds a `reason=Transition` session; fixtures captured on API 35 in `testdata/fully-drawn/`)
 - `fuzzy.rs` (fuzzy matching for pickers (the desktop's device search): a query's terms against an item's fields, scored so the closest matches rank first)
