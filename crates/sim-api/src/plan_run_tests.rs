@@ -1274,7 +1274,7 @@ fn plan_run_a_cancel_in_an_observe_step_ends_canceled_once_even_with_retries() {
 
 /// A cancel in a retry's lookup says what the first attempt's tap may have done.
 #[test]
-fn plan_run_a_cancel_in_a_retrys_lookup_mentions_the_earlier_tap() {
+fn plan_run_a_cancel_in_a_retry_lookup_mentions_the_earlier_tap() {
     let d = dir("retry-lookup");
     let mut f = Fake {
         tap_failures: 1,
