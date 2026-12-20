@@ -2289,7 +2289,16 @@ mod tests {
         c.read_to_end(&mut body).expect("body");
         assert_eq!(body.len(), 20_000);
         drop(c); // a flow is logged once both directions close
-        std::thread::sleep(Duration::from_millis(200));
+        // Wait for the log to hold what this test made, however long a loaded host takes to log it.
+        let logged = |flows: &[Flow]| {
+            flows.iter().filter(|f| f.outcome == "ok").count() == 3
+                && flows.iter().any(|f| f.outcome == "refused")
+                && flows.last().is_some_and(|f| f.method == "SOCKS")
+        };
+        let t = Instant::now();
+        while !logged(&proxy.flows()) && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let flows = proxy.flows();
         assert_eq!(flows.iter().filter(|f| f.outcome == "ok").count(), 3);
         assert!(flows.iter().any(|f| f.outcome == "refused"));

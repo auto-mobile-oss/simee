@@ -311,12 +311,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_qemu_older_than_the_minimum_says_what_it_found() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("emu-old-qemu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("mkdir");
         let q = dir.join("qemu-system-x86_64");
-        std::fs::write(&q, "#!/bin/sh\necho 'QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg)'\n").expect("write");
-        std::fs::set_permissions(&q, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_core::script::write_script(&q, "echo 'QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg)'\n");
         let err = emu_vmm::soft::check_qemu(&q).expect_err("6.2 is too old").to_string();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(err.contains("QEMU 6.2") && err.contains("11.1 or newer"), "{err}");

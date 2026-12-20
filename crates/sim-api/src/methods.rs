@@ -4103,15 +4103,18 @@ pub(crate) fn scene_device(s: &mut Session, p: &Value) -> Result<Option<String>,
     scene_device_named(s, query, p).map(Some)
 }
 
-/// `p` with its `device` as the perf store keys it (see [`perf_store_key`]).
-fn perf_params(s: &mut Session, p: &Value) -> Value {
-    crate::perf::resolve_device(p, &mut |q| perf_store_key(s, q, p))
+/// `p` with its `device` as the perf store keys it (see [`perf_store_key`]), and a note saying so
+/// when a name or serial resolved to no single device and is filtered on as written.
+fn perf_params(s: &mut Session, p: &Value) -> (Value, Option<String>) {
+    let mut note = None;
+    let resolved = crate::perf::resolve_device(p, &mut |q| perf_store_key(s, q, p, &mut note));
+    (resolved, note)
 }
 
 /// The id the perf store files `query`'s records under, when `query` is a name or serial: from the
 /// AVD and simulator listings only (no adb probe, no device connection). A UDID or an AVD name is
 /// its own key and is never looked up; `None` leaves `query` as written (no match, or several).
-fn perf_store_key(s: &mut Session, query: &str, p: &Value) -> Option<String> {
+fn perf_store_key(s: &mut Session, query: &str, p: &Value, note: &mut Option<String>) -> Option<String> {
     let only = opt_platform(p).ok()?;
     if sim_core::device::is_udid(query) {
         return None;
@@ -4130,7 +4133,15 @@ fn perf_store_key(s: &mut Session, query: &str, p: &Value) -> Option<String> {
     }
     match select(&all, query) {
         Selection::One(i) => Some(all[i].udid.clone()),
-        _ => None,
+        Selection::None => {
+            *note =
+                Some(format!("device `{query}` names no simulator or AVD here: filtering on it as written (history outlives a device)"));
+            None
+        }
+        Selection::Ambiguous => {
+            *note = Some(format!("device `{query}` names several devices: filtering on it as written; give a UDID or AVD name"));
+            None
+        }
     }
 }
 
@@ -5863,7 +5874,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::perf::is_method(m) => {
             // Records are filed under a device's id (a UDID, an AVD name): a name or serial finds
             // them too. A device that no longer resolves filters on the literal value.
-            crate::perf::call(m, &perf_params(s, p))
+            let (resolved, note) = perf_params(s, p);
+            let mut out = crate::perf::call(m, &resolved)?;
+            if let (Some(note), Some(obj)) = (note, out.as_object_mut()) {
+                obj.insert("note".into(), json!(note));
+            }
+            Ok(out)
         }
         // Needs no device: reads a WAV file on the host.
         m if crate::transcribe::is_method(m) => crate::transcribe::call(m, p),
@@ -7291,17 +7307,24 @@ pub(crate) mod tests {
             })
             .expect("commit");
         for p in [json!({"device": "tp5 iPhone"}), json!({"device": "tp5 iPhone", "platform": "ios"}), json!({"device": udid})] {
-            let p = perf_params(&mut s, &p);
+            let (p, note) = perf_params(&mut s, &p);
+            assert_eq!(note, None, "{p}");
             assert_eq!(p["device"], json!(udid));
             let v = crate::perf::call_in(&store, "perf_records", &p, 0, &mut |_| Ok(())).expect("records");
             assert_eq!(v["records"].as_array().map(Vec::len), Some(1), "{p}");
         }
         // No match and several matches stay as written.
         for q in ["gone", "twin"] {
-            assert_eq!(perf_params(&mut s, &json!({"device": q}))["device"], json!(q));
+            let (p, note) = perf_params(&mut s, &json!({"device": q}));
+            assert_eq!(p["device"], json!(q));
+            assert!(note.is_some_and(|n| n.contains(q)), "{q}: a note says the name was filtered on as written");
         }
         // On `platform: android` no simulator is listed.
-        assert_eq!(perf_params(&mut s, &json!({"device": "tp5 iPhone", "platform": "android"}))["device"], json!("tp5 iPhone"));
+        let (p, note) = perf_params(&mut s, &json!({"device": "tp5 iPhone", "platform": "android"}));
+        assert_eq!(p["device"], json!("tp5 iPhone"));
+        assert!(note.is_some());
+        // A UDID is its own key: no lookup, no note.
+        assert_eq!(perf_params(&mut s, &json!({"kind": "hang"})).1, None);
     }
 
     #[test]

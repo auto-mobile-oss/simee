@@ -464,11 +464,16 @@ check "macOS: no pmset output at all stays unavailable" "$(has thermal=unavailab
 # --- the bounded wait --------------------------------------------------------------------------
 reset_host
 echo "13.00 1 1 1/1 1" >"$work/proc/loadavg"
+# The host quietens once the gate has said it is waiting: a fixed delay would let a slow first look
+# (a loaded runner) find the host already quiet and pass without waiting.
 (
-  sleep 1
+  for _ in $(seq 600); do
+    grep -qF 'waiting for a quiet host' "$work/wait.err" 2>/dev/null && break
+    sleep 0.1
+  done
   echo "0.10 1 1 1/1 1" >"$work/proc/loadavg"
 ) &
-out=$(BENCH_QUIET_WAIT=30 "$here/quiet.sh" gate 2>/dev/null)
+out=$(BENCH_QUIET_WAIT=30 "$here/quiet.sh" gate 2>"$work/wait.err")
 rc=$?
 wait
 check "a host that quietens within the wait passes, and says it waited" "$([ "$rc" = 0 ] && has 'passed after' "$out" && echo ok)"
@@ -478,7 +483,9 @@ t0=$(date +%s)
 BENCH_QUIET_WAIT=2 gate
 t1=$(date +%s)
 check "a host that stays busy is refused after the wait, not before or long after" "$([ "$rc" = 4 ] && [ $((t1 - t0)) -ge 2 ] && [ $((t1 - t0)) -le 20 ] && echo ok)"
-check "the refusal says how long it looked" "$(has 'looked for 2 s' "$err" && echo ok)"
+# A look on a loaded runner can span more than one whole second, so the count is at least the wait.
+looked=$(sed -n 's/.*looked for \([0-9][0-9]*\) s, BENCH_QUIET_WAIT=2).*/\1/p' <<<"$err")
+check "the refusal says how long it looked" "$([ -n "$looked" ] && [ "$looked" -ge 2 ] && echo ok)"
 
 # --- the record and the spread -----------------------------------------------------------------
 reset_host
