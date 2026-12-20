@@ -62,6 +62,18 @@ check "a missing exceptions file fails" "$([ $? = 1 ] && echo ok)"
 out=$(bash "$runner" --jobs 0 2>&1)
 check "--jobs 0 is a usage error (2)" "$([ $? = 2 ] && echo ok)"
 
+# The slow list: its tests start first, in its order, the rest after; an entry for a missing file fails.
+printf '# slow\nscripts/test-a.sh # a comment\n' >"$work/slow.txt"
+order=$(bash "$runner" --root "$work" --exceptions "$work/ex.txt" --slow "$work/slow.txt" --list | head -1)
+check "a slow test starts first" "$([ "$order" = scripts/test-a.sh ] && echo ok)"
+order=$(bash "$runner" --root "$work" --exceptions "$work/ex.txt" --slow "$work/none.txt" --list | head -1)
+check "without a slow list the order is by name" "$([ "$order" = scripts/sub/test-b.sh ] && echo ok)"
+order=$(bash "$runner" --root "$work" --exceptions "$work/ex.txt" --slow "$work/slow.txt" --list | wc -l)
+check "the slow list adds and drops no test" "$([ "$order" = 2 ] && echo ok)"
+printf 'scripts/gone.sh\n' >"$work/slow-gone.txt"
+out=$(bash "$runner" --root "$work" --exceptions "$work/ex.txt" --slow "$work/slow-gone.txt" --list 2>&1)
+check "a slow entry for a missing file fails and says so" "$([ $? = 1 ] && grep -q 'scripts/gone.sh' <<<"$out" && echo ok)"
+
 # The real list: valid, and every entry's test exists, so --list on this tree succeeds.
 check "this tree's exceptions are valid" "$(is bash "$runner" --list)"
 listed=$(bash "$runner" --list)

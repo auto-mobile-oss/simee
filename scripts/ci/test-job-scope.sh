@@ -32,10 +32,15 @@ table=(
   "the kvm smoke script|scripts/kvm-smoke.sh"
   "the KVM crate|crates/emu-kvm/src/vm.rs"
 )
+# The first row goes through `--base HEAD`, as the jobs' scope step does: it unpacks a second tree and
+# scopes both, 14 s against 6 s for the rest, which scope this tree alone. The base only adds the paths
+# the other tree has; with the base the head, the answer is the same (checked once, #3309).
 n=0
 for row in "${table[@]}"; do
   printf '%s\n' "${row#*|}" | tr ' ' '\n' >"$work/files.$n"
-  (cd "$root" && python3 scripts/ci-scope.py changes --base HEAD <"$work/files.$n" >"$work/scopes.$n" 2>/dev/null) &
+  base=()
+  [[ $n == 0 ]] && base=(--base HEAD)
+  (cd "$root" && python3 scripts/ci-scope.py changes ${base[@]+"${base[@]}"} <"$work/files.$n" >"$work/scopes.$n" 2>/dev/null) &
   n=$((n + 1))
 done
 wait

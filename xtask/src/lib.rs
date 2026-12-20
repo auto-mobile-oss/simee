@@ -320,7 +320,7 @@ pub fn docs_only(changed: &[String]) -> bool {
 }
 
 /// Whether the script tests (`scripts/script-tests.sh`) can see the change: a script, a workflow
-/// or a hook changed, or git couldn't say what changed. CI's `checks` job runs them too (its "Script tests" step).
+/// or a hook changed, or git couldn't say what changed. CI's `checks` job runs them too (the `script` lane of scripts/ci/checks.sh).
 pub fn touches_scripts(changed: &[String]) -> bool {
     changed.is_empty() || changed.iter().any(|f| f.starts_with("scripts/") || f.starts_with(".github/") || f.starts_with(".githooks/"))
 }
