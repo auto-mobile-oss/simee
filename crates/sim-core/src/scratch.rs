@@ -7,7 +7,8 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// A fresh, empty directory named `<tag>-<pid>-<n>`, removed with everything in it on drop.
+/// A fresh, empty directory named `<tag>-<pid>-<n>` (the next `n` when another process already
+/// holds the name), removed with everything in it on drop.
 #[derive(Debug)]
 pub struct Scratch(PathBuf);
 
@@ -19,10 +20,18 @@ impl Scratch {
 
     fn under(base: &Path, tag: &str) -> Scratch {
         static N: AtomicU32 = AtomicU32::new(0);
-        let dir = base.join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        Scratch(dir)
+        std::fs::create_dir_all(base).unwrap_or_else(|e| panic!("{}: {e}", base.display()));
+        // `create_dir` fails on a directory that exists, so a name another process holds is never
+        // taken or emptied: a sandbox that gives each test process its own pid namespace
+        // (Bazel's) can run two processes with the same pid against one temp directory.
+        loop {
+            let dir = base.join(format!("{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Scratch(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        }
     }
 
     /// Like [`Scratch::new`], but under `/tmp` when the host's temp directory is long: a test
@@ -88,6 +97,19 @@ mod tests {
         drop(a);
         assert!(!p.exists());
         assert!(b.is_dir());
+    }
+
+    #[test]
+    fn a_directory_another_process_holds_is_never_taken_or_emptied() {
+        // What a second test process with the same pid would find: the first name already there.
+        let base = Scratch::new("simee-scratch-held");
+        let held = base.join(format!("t-{}-0", std::process::id()));
+        std::fs::create_dir(&held).expect("held");
+        std::fs::write(held.join("theirs"), "x").expect("write");
+        let ours = Scratch::under(&base, "t");
+        assert_ne!(ours.path(), held);
+        assert!(held.join("theirs").is_file(), "the other process's directory is untouched");
+        assert_eq!(std::fs::read_dir(&ours).expect("dir").count(), 0);
     }
 
     #[test]

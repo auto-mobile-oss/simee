@@ -889,10 +889,9 @@ mod tests {
         crate::methods::call(&mut s, "pool_delete", &json!({"name": name, "confirm": true})).expect("pool_delete");
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("simee-pool-{tag}-{}", std::process::id()));
-        std::fs::remove_dir_all(&dir).ok();
-        dir
+    /// A directory of the test's own, whatever pid its process has (#4417), gone when it drops.
+    fn scratch(tag: &str) -> sim_core::scratch::Scratch {
+        sim_core::scratch::Scratch::new(&format!("simee-pool-{tag}"))
     }
 
     #[test]
