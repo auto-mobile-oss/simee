@@ -82,6 +82,17 @@ fn setup_error(e: String, begun: Instant, timeout: Duration, step: &str) -> Stri
     }
 }
 
+/// A frame report read's failure, told apart (#4653): an adb timeout of a read given `left`, which
+/// is all the wait had (under the adb query deadline, so that deadline wasn't what ended it), is the
+/// wait's own time running out; anything else, a hang past the query deadline included, is adb's.
+fn read_error(e: String, left: Duration, query: Duration) -> sim_core::idle::ReadError {
+    if sim_android::mem::timed_out(&e) && left <= query {
+        sim_core::idle::ReadError::CutShort
+    } else {
+        sim_core::idle::ReadError::Failed(e)
+    }
+}
+
 /// Android's `wait_idle {criterion: jank}`: zeroes the app's gfxinfo stats, then reads them every
 /// [`JANK_POLL`] until [`sim_core::frames::JankCriterion`] has called them calm for `quiet_ms`
 /// (default [`JANK_HOLD`]); the stats are zeroed first, so an input sent before is counted and
@@ -108,7 +119,10 @@ pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device,
     let timeout = timeout.saturating_sub(begun.elapsed());
     let mut criterion = sim_core::frames::JankCriterion::default();
     // Each read gets what is left of the wait, so a hung adb can't overrun `timeout_ms`.
-    let read = |left: Duration| Ok(adb.frame_stats_if_any(&package, left)?.map(|s| criterion.calm(&s)));
+    let read = |left: Duration| match adb.frame_stats_if_any(&package, left) {
+        Ok(stats) => Ok(stats.map(|s| criterion.calm(&s))),
+        Err(e) => Err(read_error(e, left, adb.deadlines.query)),
+    };
     let calm = sim_core::idle::wait_calm(read, canceled, &mut HostClock, JANK_POLL, hold, timeout)?;
     Ok(json!({
         "waited_ms": calm.waited.as_millis() as u64,
@@ -263,6 +277,22 @@ pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value, input: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_that_ran_out_of_the_waits_time_is_told_from_an_adb_failure() {
+        use sim_core::idle::ReadError::{CutShort, Failed};
+        let ms = Duration::from_millis;
+        let timeout = |t: &str| format!("`adb -s emulator-5590 shell dumpsys gfxinfo com.x` timed out after {t}ms; stopped it");
+        for left in [1, 59, 92, 120, 139, 3000] {
+            assert_eq!(read_error(timeout("92.49"), ms(left), ms(10_000)), CutShort, "left {left}");
+        }
+        // The adb query deadline ended it, not the wait: a hung adb.
+        assert_eq!(read_error(timeout("10000"), ms(30_000), ms(10_000)), Failed(timeout("10000")));
+        // Not a timeout.
+        for left in [1, 92, 3000] {
+            assert_eq!(read_error("adb: device offline".into(), ms(left), ms(10_000)), Failed("adb: device offline".into()));
+        }
+    }
 
     #[test]
     fn the_criterion_is_frames_unless_jank_is_asked_for() {
