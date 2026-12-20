@@ -43,26 +43,57 @@ jobs() { # id, then one "status label" per job
 
 echo '{"workflow_runs":[]}' >"$tmp/runs.json"
 check "idle pools: linux on Fly, four lints on Namespace" \
-  "linux_pool=fly ns_jobs=,mac-cross-lint,linux-lint,kvm-arm64-smoke,linux-tls-off, " "$(route)"
+  "linux_pool=fly ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off,linux-lint, " "$(route)"
 
 echo '{"workflow_runs":[{"id":1},{"id":9}]}' >"$tmp/runs.json"
 jobs 1 "in_progress simee-fly" "in_progress simee-fly" "in_progress simee-fly" "queued simee-fly" \
   "in_progress nscloud-ubuntu-26.04-amd64-8x16" "queued nscloud-ubuntu-26.04-amd64-8x16" "completed nscloud-x"
 check "Fly full: linux on Namespace, one lint left there" \
-  "linux_pool=ns ns_jobs=,mac-cross-lint, " "$(route)"
+  "linux_pool=ns ns_jobs=,kvm-arm64-smoke, " "$(route)"
 check "a bigger Namespace plan takes more" \
-  "linux_pool=ns ns_jobs=,mac-cross-lint,linux-lint,kvm-arm64-smoke,linux-tls-off,windows-cross-lint, " "$(route SIMEE_NS_POOL_SLOTS=20)"
+  "linux_pool=ns ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off,linux-lint,windows-cross-lint, " "$(route SIMEE_NS_POOL_SLOTS=20)"
 jobs 1 "in_progress simee-fly" "in_progress simee-fly" "in_progress simee-fly" "queued simee-fly" \
   "in_progress nscloud-a" "in_progress nscloud-a" "in_progress nscloud-a" "queued nscloud-a"
 check "both full: everything hosted" "linux_pool=hosted ns_jobs=, " "$(route)"
 check "Namespace off: no lint there" "linux_pool=hosted ns_jobs=, " "$(route SIMEE_NS_POOL_ENABLED=false)"
 jobs 9
-check "this run's own jobs don't count" "linux_pool=fly ns_jobs=,mac-cross-lint,linux-lint,kvm-arm64-smoke,linux-tls-off, " \
+check "this run's own jobs don't count" "linux_pool=fly ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off,linux-lint, " \
   "$(route GITHUB_RUN_ID=1)"
+
+# A running Namespace job counts as free when its usual run ends within the soon window (25 s).
+now="$(date +%s)"
+stamp() { date -u -d "@$((now - $1))" +%Y-%m-%dT%H:%M:%SZ; }
+namejobs() { # id, then one "status label name age" per job (age: seconds since it started)
+  local id=$1 out="" sep=""
+  shift
+  for j in "$@"; do
+    read -r st lab nm age <<<"$j"
+    out+="$sep{\"status\":\"$st\",\"labels\":[\"$lab\"],\"name\":\"$nm\",\"started_at\":\"$(stamp "$age")\"}"
+    sep=,
+  done
+  echo "{\"jobs\":[$out]}" >"$tmp/jobs-$id.json"
+}
+ns=nscloud-ubuntu-26.04-amd64-8x16
+namejobs 1 "in_progress $ns kvm-arm64-smoke 120" "in_progress $ns mac-cross-lint 100" \
+  "in_progress $ns linux-lint 95" "in_progress $ns linux-tls-off 105"
+check "four Namespace jobs about to end: their places are free" \
+  "linux_pool=fly ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off,linux-lint, " "$(route)"
+namejobs 1 "in_progress $ns kvm-arm64-smoke 60" "in_progress $ns mac-cross-lint 100" \
+  "in_progress $ns linux-lint 20" "in_progress $ns linux-tls-off 105"
+check "only the ones ending soon are free" "linux_pool=fly ns_jobs=,kvm-arm64-smoke,mac-cross-lint, " "$(route)"
+check "a zero window counts every running job" "linux_pool=fly ns_jobs=, " "$(route LINUX_POOL_NS_SOON_SECONDS=0)"
+namejobs 1 "queued $ns kvm-arm64-smoke 0" "in_progress $ns windows-cross-lint 500" \
+  "in_progress $ns linux 900" "in_progress $ns linux-lint 400"
+check "a queued job, an unknown job and one running long stay busy" "linux_pool=fly ns_jobs=, " "$(route)"
+namejobs 1 "in_progress simee-fly linux 250" "in_progress simee-fly linux 250" "in_progress simee-fly linux 250" \
+  "in_progress simee-fly linux 250"
+check "Fly jobs are never freed by their age" "linux_pool=ns ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off, " "$(route)"
 check "not eligible: earlier routes" "linux_pool= ns_jobs=, " "$(route ELIGIBLE=false)"
 check "a failed API call: earlier routes" "linux_pool= ns_jobs=, " "$(route STUB_FAIL=1)"
 echo 'not json' >"$tmp/jobs-1.json"
 check "an unreadable answer: earlier routes" "linux_pool= ns_jobs=, " "$(route)"
+check "a pull request of someone else: earlier routes" "linux_pool= ns_jobs=, " "$(route ELIGIBLE=)"
+check "a bad window: earlier routes" "linux_pool= ns_jobs=, " "$(route LINUX_POOL_NS_SOON_SECONDS=-1)"
 check "a bad count: earlier routes" "linux_pool= ns_jobs=, " "$(route SIMEE_NS_POOL_SLOTS=x)"
 
 ((fails == 0)) || exit 1

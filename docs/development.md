@@ -1717,8 +1717,12 @@ or running on each pool in the open pull request runs and fills the free places:
 
 - `linux` runs on Fly while a Fly runner is free (its `target` stays warm), else on Namespace while
   a place is free, else hosted.
-- `mac-cross-lint`, `linux-lint`, `kvm-arm64-smoke`, `linux-tls-off` and `windows-cross-lint`, in
-  that order, run on Namespace while places are free, else hosted.
+- `kvm-arm64-smoke`, `mac-cross-lint`, `linux-tls-off`, `linux-lint` and `windows-cross-lint`, in
+  that order (the job that loses most on a hosted runner first), run on Namespace while places are
+  free, else hosted. A running Namespace job whose usual time ends within 25 s counts as free, as its
+  place is by the time this run's jobs start (`LINUX_POOL_NS_SOON_SECONDS`). The measurements, and
+  what was left out, are in docs/build.md "Namespace places"; `scripts/ci/linux-pool-sim.py` replays
+  saved runs through the rules.
 
 Namespace's places are the repository variable `SIMEE_NS_POOL_SLOTS` (default 4: the trial plan
 runs about 4 of these machines at once; raise it on a paid plan), Fly's are `SIMEE_FLY_POOL_SLOTS`
