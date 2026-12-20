@@ -565,9 +565,9 @@ iOS trees have no pane title. `screen_identity` there is AutoMobile's `deriveIos
 | Signal (`components`) | Read from | Confidence |
 | --- | --- | --- |
 | `navigation_title` | the first label, static text or `_UINavigationBarTitleControl` under a navigation bar that has text, else the last bar's own label | `high` |
-| `modal_class`, `modal_title` | the first alert (`UIAlertController`) or action sheet (`UIActionSheet`), with the first text at or under it | `high` |
+| `modal_class`, `modal_title` | the first alert (`UIAlertController`) or action sheet (`UIActionSheet`, only a node that says so itself: type 5; a real `UIAlertController` sheet reads as `UIAlertController`), with the first text at or under it | `high` |
 | `presentation: "popover"`, `modal_title` | the node whose children include `PopoverDismissRegion`, with the first label among its other children | `high` |
-| `selected_tab` | the first selected node with the `tab` role, or a selected button inside a tab bar: its label, else its identifier | `medium` |
+| `selected_tab` | the first selected node with the `tab` role, a selected button inside a tab bar, or a selected item of the iPad's floating tab bar (`_UIFloatingTabBar`; its items are list items, element type 75, which AutoMobile's rule doesn't accept): its label, else its identifier. A selected list item elsewhere is no tab | `medium` |
 | `focused_element_id` | the first focused node that has one: its identifier, else its label, else its class (AutoMobile's runner has a `view-id` step between the identifier and the label; it is its own generated id, which means nothing to a caller, so it is left out) | `medium` |
 | `keyboard_visible` | the frame's own `keyboard.shown` | `medium` |
 
@@ -595,7 +595,10 @@ signal. **A frame with no signal is `null`**, never a guess.
 - **Alerts have the runner's names**: an alert (element type 7, or the view of an alert controller, `_UIAlertControllerView` or
   `_UIAlertControllerPhoneTVMacView`, which is what the helper reports a system alert as) is `UIAlertController`, a sheet (type 5) is
   `UIActionSheet`, and no frame says an `XCUIElementType*` name. The sheet type (5) is asked first, so an element of type 5 on an alert controller's view is a sheet. `UIPopoverPresentationController` isn't matched (the runner never emits it;
-  a popover is told by its dismiss region). A `UIAlertController`'s action sheet can't be told from its alert by class: only type 5 says sheet (what type a real sheet has is not recorded yet).
+  a popover is told by its dismiss region). A real `UIAlertController` action sheet can't be told from its alert: on iOS 27.2 its view is `_UIAlertControllerPhoneTVMacView` with element type 3, the same class and type as an alert's, with the same layout and action views (#4617), so it is named `UIAlertController` and only a node of type 5 (or of the class `UIActionSheet`) is a `UIActionSheet`. SwiftUI's `confirmationDialog` (a popover on iPhone) is a popover titled after its first label, as AutoMobile's rule gives.
+- **A navigation bar with only an identifier has no title**: AutoMobile's text is a node's `text`, never its resource id, and so is a frame's
+  (its `label`). The iPad's bar of a screen titled "Home" has `identifier: "Home"` and no title child; the screen is named by the selected
+  tab (`medium`), and without a selected tab it has no identity.
 - A class matches when `native.base_class` or `native.class` is the UIKit name, or, for navigation bars (21), static text (48), tab bars
   (22) and buttons (9), when `native.automation_type` is that element type's number. A node's text is its trimmed `label`
   (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).

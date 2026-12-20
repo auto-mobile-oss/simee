@@ -11,7 +11,10 @@
 //!   `UILabel` or static text (48) and has text; else the text of the last navigation bar that has any.
 //! - **Selected tab** (`findSelectedTab`, 173-200): the first selected node that has the `tab` role
 //!   or is a button (`UITabBarButton`, `UIButton`, element type 9) inside a tab bar (`UITabBar`, 22):
-//!   its text, else its identifier.
+//!   its text, else its identifier. Also, unlike the reference, a selected item (`_UIFloatingTabBarItemCell`,
+//!   a list item, element type 75) inside the iPad's floating tab bar (`_UIFloatingTabBar`, #4654): the
+//!   reference's runner names that cell `UITableViewCell` with the role `listitem`, which its rule never
+//!   accepts, so there an iPad's tab is not read. A selected list item outside that bar is no tab.
 //! - **Modal** (`findModal`, 202-223): the first alert or action sheet, with the first text at or under
 //!   it. Else a popover (`findPopover`, 225-255): the node whose children include
 //!   `PopoverDismissRegion`, with the first label or static text among that node's other children, as
@@ -51,12 +54,19 @@
 //!   are read after the host's.
 //!   A service whose host can't be found is keyed by the service itself, with only its own windows: a key that
 //!   never names a wrong app.
-//! - **Alerts are named by element type**: `UIAlertController` for an alert, `UIActionSheet` for a sheet
-//!   (`ElementLocator+Optimization.swift:52-53`); the runner never emits an `XCUIElementType*` name, so
+//! - **Alerts are named by element type**: `UIAlertController` for an alert (XCTest type 7), `UIActionSheet`
+//!   for a sheet (type 5) (`ElementLocator+Optimization.swift:52-53`); the runner never emits an `XCUIElementType*` name, so
 //!   neither does a frame, whichever rule matched (the node's element type 5 first, then 7, or an alert
 //!   controller's view class: [`ios_ax::is_alert_view`](crate::ios_ax), the rule that gives a window the kind
 //!   `alert`, as the recorded location prompt's views are plain groups). A node of the class
-//!   `UIAlertController`, `UIAlertView` or `UIActionSheet` counts too.
+//!   `UIAlertController`, `UIAlertView` or `UIActionSheet` counts too. **A real `UIAlertController` with the
+//!   action sheet style is named `UIAlertController`** (#4617): on iOS 27.2 its view is
+//!   `_UIAlertControllerPhoneTVMacView` with element type 3, as an alert's is, and nothing else in the tree
+//!   (class, layout, action views) tells the two apart. `UIActionSheet` is only produced for a node that says
+//!   so itself (type 5 or that class).
+//! - **A navigation bar with only an identifier has no title.** The reference's text is `text` or
+//!   `content-desc` (`textOf`, 72-74), never the resource id; a frame's text is its `label`, so a bar with
+//!   just `identifier: "Home"` (the iPad's, #4654) gives no title, and the tab alone is the identity.
 //! - **A node's `text` is its `label`** (`snapshot.label`, `ElementLocator+Snapshot.swift:521-544`),
 //!   trimmed; its resource id is its `identifier`.
 //!
@@ -87,6 +97,7 @@ mod xcui {
     pub const BUTTON: i64 = 9;
     pub const NAVIGATION_BAR: i64 = 21;
     pub const TAB_BAR: i64 = 22;
+    pub const CELL: i64 = 75;
     pub const STATIC_TEXT: i64 = 48;
 }
 
@@ -179,16 +190,28 @@ fn navigation_title<'a>(roots: &[Root<'a>]) -> Option<&'a str> {
     found.or(fallback)
 }
 
-fn selected_tab(n: &Value, in_tab_bar: bool, prune: bool) -> Option<&str> {
-    let in_bar = in_tab_bar || is_class(n, &["UITabBar"], Some(xcui::TAB_BAR));
+/// Where `selected_tab` is: inside a tab bar (`UITabBar`), or inside the iPad's floating one.
+#[derive(Clone, Copy, Default)]
+struct Bars {
+    tab: bool,
+    floating: bool,
+}
+
+fn selected_tab(n: &Value, bars: Bars, prune: bool) -> Option<&str> {
+    let bars = Bars {
+        tab: bars.tab || is_class(n, &["UITabBar"], Some(xcui::TAB_BAR)),
+        floating: bars.floating || is_class(n, &["_UIFloatingTabBar"], None),
+    };
     if n.get("selected").and_then(Value::as_bool) == Some(true) {
         let by_role = n.get("role").and_then(Value::as_str) == Some("tab");
-        let by_bar = in_bar && is_class(n, &["UITabBarButton", "UIButton"], Some(xcui::BUTTON));
-        if by_role || by_bar {
+        let by_bar = bars.tab && is_class(n, &["UITabBarButton", "UIButton"], Some(xcui::BUTTON));
+        // The floating tab bar's items are list items (cells), not buttons; a selected row elsewhere is no tab.
+        let by_floating = bars.floating && is_class(n, &["_UIFloatingTabBarItemCell"], Some(xcui::CELL));
+        if by_role || by_bar || by_floating {
             return text(n).or_else(|| text_member(n, "identifier"));
         }
     }
-    kids(n, prune).find_map(|c| selected_tab(c, in_bar, prune))
+    kids(n, prune).find_map(|c| selected_tab(c, bars, prune))
 }
 
 /// `(modal_class, modal_title, presentation)`.
@@ -346,7 +369,7 @@ pub fn identity(observe: &Value) -> Option<ScreenIdentity> {
     let components = IdentityComponents {
         bundle_id: Some(bundle),
         navigation_title: navigation_title(&roots).map(str::to_owned),
-        selected_tab: roots.iter().find_map(|r| selected_tab(r.node, false, r.prune)).map(str::to_owned),
+        selected_tab: roots.iter().find_map(|r| selected_tab(r.node, Bars::default(), r.prune)).map(str::to_owned),
         modal_class,
         modal_title,
         presentation,
