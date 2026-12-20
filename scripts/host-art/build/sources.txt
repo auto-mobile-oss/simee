@@ -1,4 +1,4 @@
-# AOSP repos host ART builds from (scripts/host-art/build/fetch.sh). repo path, the commit the tag points at, and the remote when it is not platform/<path>.
+# AOSP repos host ART builds from (scripts/host-art/build/fetch.sh). repo path, the commit the tag points at, the remote when it is not platform/<path> (- for that), and a tag of its own when it is not the one below: Conscrypt (external/conscrypt) is at the tag whose Java matches the system image's mainline Conscrypt, which is older than the framework's tag.
 tag android-16.0.0_r4
 base https://android.googlesource.com
 art 1690c6912a7972c9e62c39b48c706de9b8b18b4a
@@ -11,6 +11,7 @@ system/libziparchive 94db64a81930e4cc8bacca4010bf935f664c97e1
 system/logging 58dac317ea08b8f275ebd01ce864acab2de30b93
 system/unwinding dca355ef5ab1af481f2eb0f249a87ad2e43f9fff
 external/boringssl 1e3b727981831886a0910cd9e82d5bbee4cc7029
+external/conscrypt 156a72a6cf2c27ff27ca526942258af8ae6b13fd - android-16.0.0_r1
 external/cpu_features 76df2471cbea083fd15823ef051bbd85a7cddabb
 external/dlmalloc 01a95ac67e502c00c9d546c3ccee2a00313f90ee
 external/expat 79dde19a8fe1dfb580d39de37854221a6de5f09b

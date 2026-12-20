@@ -18,6 +18,19 @@ final class Windows {
     s.answer("addToDisplayAsUser", args -> {
       WindowManager.LayoutParams lp = (WindowManager.LayoutParams) args[1];
       Log.i("window added: " + lp.getTitle() + " type=" + lp.type);
+      // What the window manager tells a window once it has put it on screen: the app is visible and
+      // the window has focus (touch mode, as on a phone with no keyboard).
+      IWindow window = (IWindow) args[0];
+      Main.later(0, () -> {
+        try {
+          window.dispatchAppVisibility(true);
+          Object vri = Reflect.get(window, "mViewAncestor");
+          if (vri instanceof java.lang.ref.WeakReference) vri = ((java.lang.ref.WeakReference<?>) vri).get();
+          if (vri != null) Reflect.call(vri, "windowFocusChanged", true);
+        } catch (android.os.RemoteException e) {
+          throw new IllegalStateException(e);
+        }
+      });
       return 0;
     });
     s.answer("relayout", args -> {
@@ -36,7 +49,8 @@ final class Windows {
     s.ignore("remove", "setInsets", "finishDrawing", "pokeDrawLock", "updateRequestedVisibleTypes",
         "updateAnimatingTypes", "setOnBackInvokedCallbackInfo", "reportKeepClearAreasChanged",
         "reportSystemGestureExclusionChanged", "notifyImeWindowVisibilityChangedFromClient",
-        "clearTouchableRegion");
+        "clearTouchableRegion", "onRectangleOnScreenRequested", "updateTapExcludeRegion",
+        "reportDecorViewGestureInterceptionChanged", "relayoutAsync");
     session = s;
     return s;
   }

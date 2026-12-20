@@ -1,4 +1,4 @@
-# Classes whose every native method is a stub or a special (gen-natives.py). Found by running:
+# Classes whose every native method is a stub or a special (gen-natives.py), besides the ones it finds itself (every class the native runtime never names). Listed here: those with specials, and the ones whose stubs matter most.
 # the first UnsatisfiedLinkError names the class; layoutlib's libandroid_runtime registers none of these.
 android.os.Process
 android.os.Trace
@@ -7,3 +7,4 @@ android.graphics.BLASTBufferQueue
 android.view.InputChannel
 android.view.InputEventReceiver
 android.view.SurfaceControl
+com.android.internal.os.ApplicationSharedMemory

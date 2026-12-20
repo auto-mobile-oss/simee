@@ -2,6 +2,7 @@ package dev.simee.hostart;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Message;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Map;
@@ -34,6 +35,7 @@ final class Vsync {
 
   static long register(Object receiverRef) {
     long id = NEXT_ID.getAndIncrement();
+    Log.i("vsync receiver " + id + " registered");
     RECEIVERS.put(id, (WeakReference<?>) receiverRef);
     return id;
   }
@@ -50,6 +52,7 @@ final class Vsync {
   }
 
   static void schedule(long id) {
+    if (pulses < 3) Log.i("vsync asked by receiver " + id);
     // Choreographer asks from the main thread; the first ask of a tick arms it, the rest ride along.
     Handler h = handler();
     synchronized (Vsync.class) {
@@ -59,10 +62,24 @@ final class Vsync {
     long now = System.nanoTime();
     long due = paced ? Math.max(now, lastTick + INTERVAL_NS) : now;
     long delayMs = Math.max(0, (due - now) / 1_000_000);
-    h.postDelayed(() -> fire(id), delayMs);
+    if (pulses < 5) Log.i("vsync pulse due in " + delayMs + " ms");
+    // Asynchronous, as the native looper's vsync callback is: ViewRootImpl holds a sync barrier in the
+    // queue from scheduleTraversals until the traversal runs, and the traversal runs from this pulse.
+    Message m = Message.obtain(h, () -> fire(id));
+    m.setAsynchronous(true);
+    h.sendMessageDelayed(m, delayMs);
   }
 
   private static void fire(long id) {
+    try {
+      fire0(id);
+    } catch (Throwable t) {
+      Log.e("vsync pulse", t);
+      throw t;
+    }
+  }
+
+  private static void fire0(long id) {
     synchronized (Vsync.class) {
       armed = false;
     }
@@ -81,6 +98,8 @@ final class Vsync {
     Reflect.set(data, "frameTimelinesLength", 1);
     Reflect.set(data, "frameInterval", INTERVAL_NS);
     pulses++;
+    if (pulses < 5) Log.i("vsync pulse " + pulses);
+    Frames.onVsync(System.nanoTime());
     Reflect.call(r, "dispatchVsync", ts, 0L, frame++);
   }
 }

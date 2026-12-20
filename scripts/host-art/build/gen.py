@@ -65,10 +65,17 @@ class Gen:
             elif name in self.ov.get("stubs", {}):
                 self.props[name] = {"name": name, "stub": True}
             else:
-                self.props[name] = bp.merge(
+                merged = bp.merge(
                     self.bp.resolve(name, self.host, tuple(self.ov["codegen"].get(self.host.arch, []))),
                     self.ov.get("extra_props", {}).get(name, {}),
                 )
+                # A module another one depends on under a name this build serves with a different
+                # module (libcrypto, the FIPS build, is libcrypto_static here).
+                aliases = self.ov.get("aliases", {})
+                for k in ("shared_libs", "static_libs", "whole_static_libs", "header_libs"):
+                    if merged.get(k):
+                        merged[k] = [aliases.get(d.split("#")[0], d) for d in merged[k]]
+                self.props[name] = merged
         return self.props[name]
 
     def deps(self, name, keys=("shared_libs", "static_libs", "whole_static_libs", "header_libs")):

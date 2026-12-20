@@ -1,0 +1,5 @@
+# Names the framework loads with System.loadLibrary that this host has no library for (build.sh makes each an empty one).
+stats_jni
+framework-connectivity-tiramisu-jni
+framework-connectivity-jni
+media_jni

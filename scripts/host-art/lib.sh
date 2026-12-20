@@ -81,6 +81,15 @@ hart_setup() {
     jars+=("$f")
   done <"$fw/bootclasspath.txt"
 
+  # Jars of classes the image lacks (scripts/host-art/app/boot-extra), last on the boot classpath.
+  if [[ -n ${SIMEE_HOST_ART_BOOT_JARS:-} ]]; then
+    IFS=: read -ra extra_jars <<<"$SIMEE_HOST_ART_BOOT_JARS"
+    for j in "${extra_jars[@]}"; do
+      paths+=("$j")
+      jars+=("$j")
+    done
+  fi
+
   # layoutlib's data directory: the lib is <data>/linux/lib64/libandroid_runtime.so.
   if [[ -n $native && -z ${SIMEE_HOST_ART_FLAGS:-} ]]; then
     data=$(cd "$(dirname "$native")/../.." && pwd)
@@ -94,7 +103,7 @@ hart_setup() {
       }
       # Candidates: the lib's dotted class names, and its JNI names (android/util/Log), since some
       # registered classes (Log, SystemClock, Parcel) appear only in that form.
-      for c in $(strings "$native" | grep -E '^android([./][a-z]+)+[./][A-Z][A-Za-z$]*$' | tr / . | sort -u); do
+      for c in $(strings "$native" | grep -E '^(android|com[./]android[./]internal)([./][a-z]+)+[./][A-Z][A-Za-z$]*$' | tr / . | sort -u); do
         [[ $c == android.graphics.Graphics ]] && continue
         if accepts "$c" ""; then
           core+=("$c")
@@ -163,11 +172,12 @@ hart_exec() {
   done
   shift
   if [[ $own == 1 ]]; then
+    # LD_LIBRARY_PATH: System.loadLibrary finds libjavacrypto (Conscrypt's JNI) beside libart.
     ANDROID_DATA=$out/data ANDROID_ROOT=$art/root/system ANDROID_ART_ROOT=$art/root/art \
-      ANDROID_I18N_ROOT=$art/root/i18n ANDROID_TZDATA_ROOT=$art/root/tzdata \
-      ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} timeout 300 "$art/bin/dalvikvm" "${image[@]}" \
+      ANDROID_I18N_ROOT=$art/root/i18n ANDROID_TZDATA_ROOT=$art/root/tzdata LD_LIBRARY_PATH=$art/lib${SIMEE_HOST_ART_LD_LIBRARY_PATH:+:$SIMEE_HOST_ART_LD_LIBRARY_PATH} \
+      ANDROID_LOG_TAGS=${ANDROID_LOG_TAGS:-*:f} timeout ${SIMEE_HOST_ART_TIMEOUT:-300} "$art/bin/dalvikvm" "${image[@]}" \
       -Xbootclasspath:"$bcp" -Xbootclasspath-locations:"$loc" -XjdwpProvider:none \
-      "${rt[@]}" -cp "$@"
+      ${SIMEE_HOST_ART_EXTRA:-} "${rt[@]}" -cp "$@"
     return
   fi
   ANDROID_DATA=$out/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art \

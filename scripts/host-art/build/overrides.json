@@ -225,5 +225,8 @@
         "art/sigchainlib/sigchain.cc"
       ]
     }
+  },
+  "aliases": {
+    "libcrypto": "libcrypto_static"
   }
 }

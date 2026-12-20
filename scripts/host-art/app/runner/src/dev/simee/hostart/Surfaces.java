@@ -86,6 +86,7 @@ final class Surfaces {
   }
 
   static void update(long id, int w, int h) {
+    Log.i("window surface " + id + " update " + w + "x" + h);
     Queue q = QUEUES.get(id);
     if (q == null || w <= 0 || h <= 0) return;
     if (q.reader != null) {
@@ -101,6 +102,7 @@ final class Surfaces {
 
   static Object surface(long id) {
     Queue q = QUEUES.get(id);
+    Log.i("window surface " + id + " asked for its Surface: " + (q == null ? "no such queue" : q.surface));
     return q == null ? null : q.surface;
   }
 

@@ -7,3 +7,13 @@ android.graphics.BLASTBufferQueue.nativeCreate
 android.graphics.BLASTBufferQueue.nativeDestroy
 android.graphics.BLASTBufferQueue.nativeGetSurface
 android.graphics.BLASTBufferQueue.nativeUpdate
+com.android.internal.os.ApplicationSharedMemory.nativeCreate
+com.android.internal.os.ApplicationSharedMemory.nativeMap
+com.android.internal.os.ApplicationSharedMemory.nativeInit
+com.android.internal.os.ApplicationSharedMemory.nativeUnmap
+com.android.internal.os.ApplicationSharedMemory.nativeDupAsReadOnly
+com.android.internal.os.ApplicationSharedMemory.nativeSetLatestNetworkTimeUnixEpochMillisAtZeroElapsedRealtimeMillis
+com.android.internal.os.ApplicationSharedMemory.nativeGetLatestNetworkTimeUnixEpochMillisAtZeroElapsedRealtimeMillis
+com.android.internal.os.ApplicationSharedMemory.nativeGetSystemNonceBlock
+com.android.internal.os.ApplicationSharedMemory.nativeWriteSystemFeaturesCache
+com.android.internal.os.ApplicationSharedMemory.nativeReadSystemFeaturesCache

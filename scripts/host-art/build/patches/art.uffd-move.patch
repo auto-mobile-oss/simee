@@ -1,0 +1,30 @@
+diff --git a/runtime/gc/collector/mark_compact.cc b/runtime/gc/collector/mark_compact.cc
+index 43308e3..fe9008c 100644
+--- a/runtime/gc/collector/mark_compact.cc
++++ b/runtime/gc/collector/mark_compact.cc
+@@ -16,6 +16,25 @@
+ 
+ #include <fcntl.h>
+ #include <linux/userfaultfd.h>
++
++// Kernel headers before Linux 6.8 (Ubuntu 22.04) lack UFFDIO_MOVE; the ioctl numbers and the
++// struct are the kernel's ABI, so declare them here when the header doesn't.
++#ifndef UFFDIO_MOVE
++#include <sys/ioctl.h>
++struct uffdio_move {
++  __u64 dst;
++  __u64 src;
++  __u64 len;
++  __u64 mode;
++  __s64 move;
++};
++#define UFFDIO_MOVE_MODE_DONTWAKE ((__u64)1 << 0)
++#define UFFDIO_MOVE_MODE_ALLOW_SRC_HOLES ((__u64)1 << 1)
++#define UFFDIO_MOVE _IOWR(UFFDIO, 0x05, struct uffdio_move)
++#endif
++#ifndef UFFD_FEATURE_MOVE
++#define UFFD_FEATURE_MOVE (1 << 11)
++#endif
+ #include <poll.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>

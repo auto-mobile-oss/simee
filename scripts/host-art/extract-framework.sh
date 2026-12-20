@@ -28,17 +28,18 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 for apex in "$out"/system/apex/*.apex "$out"/system/apex/*.capex; do
   [[ -e $apex ]] || continue
-  name=$(basename "$apex")
-  name=${name%.*}
   rm -rf "${work:?}"/*
   # A compressed APEX wraps the real one as original_apex, whatever its extension (the Google APIs
   # images ship com.google.android.*.apex that way).
   if unzip -l "$apex" original_apex >/dev/null 2>&1; then
     unzip -q -o "$apex" original_apex -d "$work"
-    unzip -q -o "$work/original_apex" apex_payload.img -d "$work"
+    unzip -q -o "$work/original_apex" apex_payload.img apex_manifest.pb -d "$work"
   else
-    unzip -q -o "$apex" apex_payload.img -d "$work"
+    unzip -q -o "$apex" apex_payload.img apex_manifest.pb -d "$work"
   fi
+  # The APEX's name is the first field of its manifest (a protobuf string), not its file's name:
+  # com.google.android.art.apex holds com.android.art, and the boot classpath names that.
+  name=$(python3 -I -c 'import sys; d = open(sys.argv[1], "rb").read(); print(d[2 : 2 + d[1]].decode())' "$work/apex_manifest.pb")
   "$files" "$work/apex_payload.img" "$out/apex/$name" /javalib /etc/classpaths 2>/dev/null || true
 done
 

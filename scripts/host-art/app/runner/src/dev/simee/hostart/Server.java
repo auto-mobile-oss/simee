@@ -25,6 +25,7 @@ import java.util.Map;
  *   screenshot PATH             the top window's last frame as a PNG
  *   observe                     the view tree as JSON (accessibility nodes)
  *   idle [MS]                   waits until nothing is drawing for MS (default 200)
+ *   sample start|stop           per-frame costs: start, then stop answers the statistics as JSON
  *   top                         the top Activity's class and the stack depth
  *   stats                       frames, vsync pulses, fake service calls
  *   quit                        ends the process
@@ -126,6 +127,12 @@ final class Server {
       }
       case "stats":
         return "ok frames=" + Frames.total() + " vsync=" + Vsync.pulses + " " + calls();
+      case "sample":
+        if (p[0].equals("start")) {
+          Frames.startSampling();
+          return "ok";
+        }
+        return "ok " + Frames.stopSampling();
       case "quit":
         return "ok";
       default:

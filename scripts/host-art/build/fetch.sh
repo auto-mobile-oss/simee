@@ -19,16 +19,17 @@ dir=$(cd "$dir" && pwd)
 tag=$(sed -n 's/^tag //p' "$here/sources.txt")
 base=$(sed -n 's/^base //p' "$here/sources.txt")
 
-grep -v '^\(#\|tag \|base \|$\)' "$here/sources.txt" | while read -r repo commit remote; do
+grep -v '^\(#\|tag \|base \|$\)' "$here/sources.txt" | while read -r repo commit remote own_tag; do
+  [[ ${remote:-} == - ]] && remote=
   name=${repo//\//_}
   src=$dir/$repo
   if [[ ! -d $src/.git ]] || [[ $(git -C "$src" rev-parse HEAD) != "$commit" ]]; then
     rm -rf "$src"
     mkdir -p "$(dirname "$src")"
-    git clone -q --depth 1 --branch "$tag" "$base/${remote:-platform/$repo}" "$src" 2>/dev/null
+    git clone -q --depth 1 --branch "${own_tag:-$tag}" "$base/${remote:-platform/$repo}" "$src" 2>/dev/null
     got=$(git -C "$src" rev-parse HEAD)
     [[ $got == "$commit" ]] || {
-      echo "fetch.sh: $repo at $tag is $got, sources.txt pins $commit" >&2
+      echo "fetch.sh: $repo at ${own_tag:-$tag} is $got, sources.txt pins $commit" >&2
       exit 1
     }
   fi

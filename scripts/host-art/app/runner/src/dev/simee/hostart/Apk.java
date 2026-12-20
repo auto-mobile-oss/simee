@@ -76,7 +76,8 @@ final class Apk {
     ai.deviceProtectedDataDir = data.getPath();
     ai.credentialProtectedDataDir = data.getPath();
     ai.nativeLibraryDir = libs.getPath();
-    ai.uid = 10123;
+    // The process the app runs in is the host user's: its uid is the app's.
+    ai.uid = android.os.Process.myUid();
     ai.enabled = true;
     ai.processName = info.packageName;
     ai.flags |= ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_HAS_CODE;

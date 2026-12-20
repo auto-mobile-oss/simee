@@ -24,7 +24,7 @@ case $(uname -s)-$(uname -m) in
 esac
 tree=$("$here/fetch.sh" "$dir/src")
 python3 -I "$here/gen.py" --tree "$tree" --out "$dir/out" --os "$os" --arch "$arch" \
-  dalvikvm libjavacore libopenjdk libopenjdkjvm libicu_jni | { grep -v '^skipping' || true; } # gen.py's failure still fails the build
+  dalvikvm libjavacore libopenjdk libopenjdkjvm libicu_jni libjavacrypto | { grep -v '^skipping' || true; } # gen.py's failure still fails the build
 ninja -C "$dir/out"
 
 # R8 for D8 (Java 21 class files need a newer D8 than AOSP's prebuilt at the tag).
