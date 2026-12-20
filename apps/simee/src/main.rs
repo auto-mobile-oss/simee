@@ -14,6 +14,7 @@ mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
+mod host_test_cli;
 mod license_cli;
 mod log_cli;
 mod mcp_install;
@@ -1976,6 +1977,11 @@ enum Cmd {
         #[command(subcommand)]
         command: DemoCmd,
     },
+    /// An Android module's JUnit tests with no emulator and no KVM: on host ART, Android's runtime as a
+    /// process on this host (`--tests` the dex files, Linux x86_64), or through the project's Gradle
+    /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
+    /// summary; exits non-zero unless every test ran and passed.
+    HostTest(host_test_cli::HostTestArgs),
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -4738,6 +4744,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
+        Cmd::HostTest(a) => host_test_cli::run(a, &mut call, out)?,
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,

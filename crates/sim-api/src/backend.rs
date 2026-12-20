@@ -107,6 +107,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `cmd package` install session (#4387; pushed and `pm` on Android 6 and older; simee's emu). Stock: `adb install`, `install-multiple` and
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
+    // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host, the pinned prebuilt
+    // runtime and a JUnit runner over the dex files given). Stock: the project's Gradle unit test task and its JUnit XML reports.
+    ("host_test", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
     ("car_prepare", Platform::Android, Support::All, Support::All),
     // `push_file` and `pull_file` (#2475). Native: simee's own adb client's sync push and pull, and
@@ -402,6 +405,24 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // Which process the app got: each path starts it anew.
         "launch" => &["pid"],
         "app_links" => &["commands"],
+        // How long each took and each one's own bookkeeping: its processes and runtime, Gradle's command line and
+        // reports, what it printed, notes (stock's says an assumption failure reads as ignored), and a failure's stack frames
+        // (each runtime's own: the e2e test compares their first lines, the throwable and its message).
+        "host_test" => &[
+            "duration_ms",
+            "wall_ms",
+            "output",
+            "output_truncated",
+            "runtime",
+            "pids",
+            "shards",
+            "jobs",
+            "gradle",
+            "notes",
+            "timeout_s",
+            "current",
+            "stack",
+        ],
         // The `content` command line, or the provider call the agent made.
         "content" => &["command"],
         // What each path ran, and the media store's row ids (each run adds new rows).
@@ -507,6 +528,7 @@ mod tests {
                         include_str!("android_logs.rs"),
                         include_str!("add_files.rs"),
                         include_str!("android_widgets.rs"),
+                        include_str!("host_test.rs"),
                         include_str!("android_car_prepare.rs"),
                         include_str!("system_alert.rs"),
                         include_str!("record/mod.rs")

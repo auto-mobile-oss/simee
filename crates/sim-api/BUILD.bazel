@@ -9,6 +9,7 @@ simee_library(
     crate_features = ["inspect"],
     deps = [
         "//crates/emu-avd:simee-emu-avd",
+        "//crates/emu-hostart:simee-emu-hostart",
         "//crates/emu-proto:simee-emu-proto",
         "//crates/emu-sdk:simee-emu-sdk",
         "//crates/emu-sparse:simee-emu-sparse",
@@ -54,5 +55,6 @@ simee_library(
         "sdk_arm::tests::sdk_arm_writes_the_channel_file_through_run_as_shaped_like_the_golden",
         "demo_list::tests::the_shipped_clips_are_valid",
         "sdk_arm_ios::tests::sdk_arm_ios_disarm_removes_the_file_and_the_listener",
+        "host_test::tests::install_fetches_the_pinned_runtime_once_and_runs_on_it",
     ],
 )

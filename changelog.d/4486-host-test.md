@@ -1,0 +1,4 @@
+---
+kind: added
+---
+`host_test` (#4486): an Android module's JUnit tests with no emulator and no KVM, answered in the shape of an instrumentation run (`am instrument`'s status codes and summary line). Native runs them on host ART, Android's runtime as a process on a Linux x86_64 host, over the dex files you give it (`simee host-test --tests`, and `scripts/host-art/test-dex.py` makes them from a Gradle module); stock runs the project's Gradle unit test task and reads its JUnit XML reports. A test that calls `System.exit`, hangs or takes the runtime down is reported as that, never as a pass. The pinned runtime (R8's host ART 15) is fetched through `emu-sdk`'s verified download on `install: true`, and `framework: true` boots an API 35 system image's `android.*` with layoutlib's natives. New crate `simee-emu-hostart` (the launcher). docs/host-test.md.

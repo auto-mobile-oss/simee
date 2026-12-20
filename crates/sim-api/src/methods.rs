@@ -1329,6 +1329,25 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          A clip that needs a device or macOS is refused, naming what it needs. The same clip and quality give the same bytes. `out` must be a new .mp4 (`overwrite: true` replaces one); a relative `out` or `clip` is from the server's directory. `dry_run` plans the frames and writes nothing. Answers {clip, frames, fps, path, bytes}",
     ),
     (
+        "host_test",
+        "tests?, classpath?, filter?, timeout_s?(900), jobs?(1), framework?, api?(35), system_image?, install?, project?, module?, task?, cwd?, backend?(auto|native|stock)",
+        "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: \
+         {status: passed|failed|timeout|exit|crash|no_tests, passed, summary: `OK (3 tests)` or `FAILURES!!! Tests run: 3, Failures: 1`, tests, ok, failures, errors, ignored, \
+         assumption_failures, duration_ms, ending: {kind: completed|timeout|exit|crash, during?: {class, test}}, results: [{class, test, status: ok|failure|error|ignored|assumption_failure, \
+         code: 0|-2|-1|-3|-4 (`am instrument`'s status codes), current, duration_ms, stack?}], notes?, backend_used}. A run whose tests fail answers normally with `passed: false`; \
+         a test that calls `System.exit`, hangs past `timeout_s` or takes the runtime down is reported as that (`exit`, `timeout`, `crash`, with the test it was in) and never as a pass. \
+         Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 only; any other host answers `unsupported` and says why): `tests` are dex, \
+         jar or APK files holding the test classes (`scripts/host-art/test-dex.py` makes them from a Gradle module), `classpath` the dex the tests need (the app, its libraries, JUnit; a zip of \
+         Java class files is refused with the D8 command), `filter` `Class`, `Class#method` or `pkg.*` (`*` any run of characters), `jobs` how many processes share the classes (1: one process; \
+         more: one process lists the classes, then each shard runs side by side with its own deadline), `cwd` where the tests run (a module's own directory, as Gradle runs them). \
+         JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts the `api` (35) system image's android.* on the boot \
+         classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, \
+         about 92 MB of a 979 MB archive) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. \
+         Stock is the project's own Gradle unit test task: `project` (its directory), `module` (`:protocol`, `:playground:demos`), `task` (default `testDebugUnitTest` for an Android module, else `test`); it runs \
+         `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when `tests` is given and the host and runtime allow it, \
+         else stock when `project` and `module` are, and `backend_used` and `fallback_reason` say which. Runs the code in the files it is given: not a read. Needs no device. Long-running",
+    ),
+    (
         "pools",
         "name?",
         "Each device pool (#3435, docs/design/session-broker.md \"Pool\"): its settings from `<state dir>/broker/pools/<name>.json`, its members and their states \
@@ -3857,6 +3876,8 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
+    // A module's JUnit tests on host ART or Gradle, no device (`host_test.rs`, #4486).
+    "host_test",
     // The system alert on top of the screen, and pressing its button (#3433), and the policy that does it around actions (#4471).
     "system_alert",
     "system_alert_policy",
@@ -5911,6 +5932,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
         m if crate::demo_list::is_method(m) => crate::demo_list::call(s, m, p),
         m if crate::demo_render::is_method(m) => crate::demo_render::call(s, m, p),
+        // Runs a module's tests on host ART or through Gradle; no device (#4486).
+        m if crate::host_test::is_method(m) => crate::host_test::call(s, m, p),
         // Calls the table for `devices`, `farm_status`, `boot`, `reset` and `device_lease`; names no device itself (#3434).
         m if crate::session_broker::is_method(m) => crate::session_broker::call(s, m, p),
         // Resolves `device` itself, then asks the app's connection on the SDK channel (#3338).
@@ -9777,6 +9800,10 @@ pub(crate) mod tests {
     /// Methods the Android dispatcher serves that this test must not run, and why.
     const NOT_RUN_ON_ANDROID: &[(&str, &str)] = &[
         ("erase", "refuses a running device, and reads no parameters"),
+        (
+            "host_test",
+            "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime and a fake gradlew",
+        ),
         (
             "touch_latency",
             "every parameter is optional and it touches the screen for seconds, timed on display frames the fake emulator never sends: touch_latency.rs runs it on a fake display",

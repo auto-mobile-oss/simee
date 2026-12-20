@@ -27,6 +27,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "perf_record_compare",
     // Draws every frame of a clip in software and encodes them (#3605).
     "demo_render",
+    // Starts host ART processes (or Gradle) over a module's tests, each allowed up to `timeout_s` (900 by default), and installs the pinned runtime on the first call (#4486).
+    "host_test",
     // Waits up to 15 s for the DHU's handshake, and again after one server restart (#3353).
     "car_start",
     // Boots a device when none matching is running (#3434).

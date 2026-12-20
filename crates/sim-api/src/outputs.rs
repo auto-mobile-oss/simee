@@ -1316,6 +1316,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
     ),
     (
+        "host_test",
+        r#"{status: "passed"|"failed"|"timeout"|"exit"|"crash"|"no_tests", passed: boolean, summary: string, tests: number, ok: number, failures: number,
+            errors: number, ignored: number, assumption_failures: number, duration_ms: number,
+            ending: {kind: "completed"|"timeout"|"exit"|"crash", timeout_s?: number, exit_code?: number, signal?: number, during?: {class: string, test: string}},
+            results: [{class: string, test: string, status: "ok"|"failure"|"error"|"ignored"|"assumption_failure", code: number, current: number,
+            duration_ms: number, stack?: string}], notes?: [string], wall_ms: number, output: string, output_truncated: boolean, timeout_s: number,
+            runtime?: {release: string, profile: "jvm"|"framework", api: number|null, path: string}, pids?: [number], shards?: number, jobs?: number,
+            gradle?: {command: string, task: string, reports: number}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "demo_render",
         r#"{clip: string, quality: "draft"|"final", duration_s: number, state: "planned"|"finished", frames: number, fps: number, width: number,
             height: number, duration_ms: number, renderer: "software", rendered?: number, path?: string, bytes?: number, warnings: [string]}"#,

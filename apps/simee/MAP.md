@@ -11,6 +11,7 @@ CLI: argument parsing and output formatting over `sim-api`'s methods (`record_cl
 - `doctor.rs` (`simee doctor`: the `doctor` method's report as text, and `--fix` for the fixes that need no sudo or Apple ID)
 - `fast_args.rs` (#3017: the hot automation commands, `screenshot`, `tap`, `swipe`, `button`, `type`, `key`, `open-url`, `launch` and `terminate`, in their plain positional form parsed without building clap's whole tree, the same `Cli` clap gives; anything else goes to clap)
 - `generic_cli.rs` (#4204: every API method without a subcommand of its own, by its hyphenated name with its parameters as typed flags; `simee <method> --help`; a test names the methods no CLI name reaches)
+- `host_test_cli.rs` (`simee host-test`, #4486: the `host_test` method's flags, a line per test that didn't pass and `am instrument`'s summary, exit non-zero unless every test ran and passed)
 - `license_cli.rs` (the Android SDK license, #3029: a `needs_license` reply is shown, asked once on a terminal and repeated with `accept_android_sdk_license`, or refused naming `--accept-android-sdk-license`; `--yes` accepts no license)
 - `mcp_install.rs` (`simee mcp install <client>` and `simee mcp config <client>`: the stdio entry merged into (or printed for) each client's config file)
 - `log_cli.rs` (`--log-format`, `--log-sink`, `--log-level` and `--log-dir` of `simee serve` and `simee mcp`, #4242: resolved with `SIMEE_LOG_*` and installed as the process logger)

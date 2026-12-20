@@ -49,6 +49,7 @@ sim-bundle = { package = "simee-bundle", path = "crates/sim-bundle", version = "
 sim-rtc = { package = "simee-rtc", path = "crates/sim-rtc", version = "=0.5.1" }
 sim-encode = { package = "simee-encode", path = "crates/sim-encode", version = "=0.5.1" }
 emu-container = { package = "simee-emu-container", path = "crates/emu-container", version = "=0.5.1" }
+emu-hostart = { package = "simee-emu-hostart", path = "crates/emu-hostart", version = "=0.5.1" }
 emu-avd = { package = "simee-emu-avd", path = "crates/emu-avd", version = "=0.5.1" }
 emu-gfxstream = { package = "simee-emu-gfxstream", path = "crates/emu-gfxstream", version = "=0.5.1" }
 emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0.5.1" }
