@@ -186,34 +186,18 @@ index 5fc09b8..63d08c0 100644
    CHECK(mark_bitmap_.IsValid());
  }
  
-diff --git a/runtime/interpreter/mterp/nterp.cc b/runtime/interpreter/mterp/nterp.cc
-index 54edd75..339da34 100644
---- a/runtime/interpreter/mterp/nterp.cc
-+++ b/runtime/interpreter/mterp/nterp.cc
-@@ -35,7 +35,11 @@ namespace art HIDDEN {
- namespace interpreter {
- 
- bool IsNterpSupported() {
--#ifdef ART_USE_RESTRICTED_MODE
-+#if ART_HEAP_WINDOW
-+  // simee: nterp's assembly reads 32-bit references as addresses; the heap window needs the
-+  // switch interpreter until nterp adds the window base.
-+  return false;
-+#elif defined(ART_USE_RESTRICTED_MODE)
-   // TODO(Simulator): Support Nterp.
-   // Nterp uses the native stack and quick stack frame layout; this will be a complication
-   // for the simulator mode. We should use switch interpreter only for now.
 diff --git a/runtime/parsed_options.cc b/runtime/parsed_options.cc
-index 574b6fb..d2c52cf 100644
+index 574b6fb..b149f1e 100644
 --- a/runtime/parsed_options.cc
 +++ b/runtime/parsed_options.cc
-@@ -698,6 +698,10 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
+@@ -698,6 +698,11 @@ bool ParsedOptions::DoParse(const RuntimeOptions& options,
      use_default_bootclasspath = false;
    }
  
 +#if ART_HEAP_WINDOW
-+  // simee: compiled code (JIT, nterp) doesn't know the heap window yet: interpret only.
-+  args.Set(M::Interpret, true);
++  // simee: compiled code (the JIT) doesn't know the heap window yet: nterp, the assembly
++  // interpreter, does.
++  args.Set(M::UseJitCompilation, false);
 +#endif
    if (args.GetOrDefault(M::Interpret)) {
      if (args.Exists(M::UseJitCompilation) && *args.Get(M::UseJitCompilation)) {

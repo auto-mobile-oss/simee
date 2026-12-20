@@ -59,6 +59,10 @@
     ],
     "linux_glibc": {
       "cflags": [],
+      "c_cxx_flags": [
+        "-isystem",
+        "{shims}/shims/linux"
+      ],
       "ldflags": [
         "-fuse-ld=lld",
         "-Wl,-rpath,'$$ORIGIN'",

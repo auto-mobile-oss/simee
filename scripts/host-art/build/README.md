@@ -22,16 +22,31 @@ AOSP release, for platforms AOSP no longer builds it for (macOS) or simee wants 
   `shims/java`, compile-only stand-ins for other APEXes' classes, left out of the jar.
 - `build.sh <dir>`: fetch, generate, ninja, the boot jar. `run.sh <dir>/out [args]` runs
   dalvikvm with it; `smoke/smoke.sh <dir>` compiles `smoke/Hello.java` and checks its output.
+  The other `smoke/` scripts are in the heap window section below.
 
 The heap window (`patches/art.heap-window.patch`, `-DART_HEAP_WINDOW=1`, on for darwin): ART
 keeps heap references as 32 bits and maps the heap below 4 GB, which macOS arm64 reserves
 (`__PAGEZERO`; a smaller one gets the binary killed). With the window, MemMap picks a free 4
 GB-aligned 4 GB range at start, "low 4 GB" maps land in it, and a reference is the offset into
 it (truncate to compress, OR the base back to decompress; `reinterpret_cast32` and
-`PtrCompression` in `casts.h`). Compiled code doesn't know the base yet, so the runtime
-interprets only (switch interpreter: no JIT, no nterp). On Linux, `HOST_ART_CFLAGS=-DART_HEAP_WINDOW=1`
-builds the same: Hello and framework-smoke.sh give the same results as without it (19 of 20
-calls), the heap above 4 GB. Next: nterp, then the JIT, add the base.
+`PtrCompression` in `casts.h`). On Linux, `HOST_ART_CFLAGS=-DART_HEAP_WINDOW=1` builds the same;
+with darwin's read barrier flags too, `HOST_ART_CFLAGS="-DART_HEAP_WINDOW=1
+-DART_USE_READ_BARRIER=1 -DART_READ_BARRIER_TYPE_IS_BAKER=1 -DART_FORCE_USE_READ_BARRIER"`, it runs
+the Baker read barrier and `-Xgc:CC` as macOS does.
+
+nterp, ART's assembly interpreter, runs under the window (`patches/art.nterp-heap-window.patch`),
+for x86_64 and arm64; the JIT stays off (`parsed_options.cc` forces `-Xusejit:false`, #4576).
+Its assembly adds the window's base, read from the `Thread` (`THREAD_HEAP_WINDOW_BASE_OFFSET`),
+to a reference before it dereferences it, and a store of a reference truncates it back; runtime
+functions that take a pointer (the quick entrypoints nterp calls) get addresses. Null stays 0, and
+a null receiver's implicit check faults at the window's base. Every place is listed in
+docs/research/host-art-nterp.md. Without the flag every macro is empty:
+`smoke/asm-unchanged.sh <dir>` shows nterp's and the quick entrypoints' code, x86_64 and arm64,
+identical with and without the patch. Tests: `smoke/nterp-smoke.sh <dir> [flags]` runs
+`smoke/NterpSmoke.java` (every kind of reference access, null receivers, references across
+collections, exceptions through nterp frames) under `-Xint` and under nterp and compares the two;
+`smoke/nterp-bench.sh <dir> [runs]` times start, the smoke programs and the framework class pass
+under both.
 
 layoutlib-runtime 16.0.1 registers Parcel's natives as plain JNI: framework-smoke.sh needs
 `SIMEE_HOST_ART_PLAIN_JNI=<the graphics list>,android.os.Parcel` for Parcel to read back what it

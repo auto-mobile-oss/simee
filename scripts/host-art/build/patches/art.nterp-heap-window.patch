@@ -1,0 +1,1522 @@
+diff --git a/libartbase/base/mem_map.cc b/libartbase/base/mem_map.cc
+index b36b91a..064345b 100644
+--- a/libartbase/base/mem_map.cc
++++ b/libartbase/base/mem_map.cc
+@@ -168,6 +168,10 @@ static void InitHeapWindow() {
+   CHECK(r != MAP_FAILED) << "heap window: can't reserve 8 GB";
+   art_heap_window_base = RoundUp(reinterpret_cast<uintptr_t>(r), 4 * GB);
+   munmap(r, 8 * GB);
++  // The window's first pages stay unmapped: a null reference is the window base, so nterp's
++  // implicit null checks fault there, and an unmapped address is a SIGSEGV on every host (a
++  // PROT_NONE page would be a SIGBUS on macOS). MemMap never hands them out (LOW_MEM_START) and
++  // the heap's lowest address is above them.
+ }
+ #endif
+ 
+diff --git a/runtime/arch/arm64/asm_support_arm64.S b/runtime/arch/arm64/asm_support_arm64.S
+index 7b89707..83b9669 100644
+--- a/runtime/arch/arm64/asm_support_arm64.S
++++ b/runtime/arch/arm64/asm_support_arm64.S
+@@ -536,4 +536,51 @@
+     ret
+ .endm
+ 
++/*
++ * simee: ART_HEAP_WINDOW (see libartbase/base/casts.h). A reference held in a dex register, a
++ * field, an array element, a GcRoot or a quick argument register is the 32-bit offset of the
++ * object in the heap window; its address is the window's base plus that offset, and null stays
++ * 0. Loading a 32-bit reference (`ldr w`) zero-extends it, so the X register holds the offset.
++ * A reference is made an address only to dereference it (HEAP_ADD), or to pass it to a runtime
++ * function that takes a pointer (HEAP_ADD_OR_NULL); stores truncate (`str w`), which turns an
++ * address back into the offset. The base is read from the Thread (xSELF).
++ *
++ * Each macro takes the scratch X register it may clobber (never x18); none changes the flags.
++ * Without the window they expand to nothing.
++ */
++#if ART_HEAP_WINDOW
++// Loads the base of the heap window into `reg64`, for an access that adds it as a register
++// offset (`ldr w2, [x1, reg64]`: the base is the address of the offset 0 reference, null).
++.macro HEAP_BASE reg64
++    ldr \reg64, [xSELF, #THREAD_HEAP_WINDOW_BASE_OFFSET]
++.endm
++
++// `reg64` holds a reference that is not null: it becomes the object's address. Clobbers `tmp`.
++.macro HEAP_ADD reg64, tmp
++    ldr \tmp, [xSELF, #THREAD_HEAP_WINDOW_BASE_OFFSET]
++    add \reg64, \reg64, \tmp
++.endm
++
++// `reg64` (`reg32` is its low half) holds a reference that may be null: null stays 0. Clobbers
++// `tmp` unless the reference is null.
++.macro HEAP_ADD_OR_NULL reg32, reg64, tmp
++    cbz \reg32, .Lheap_null_\@
++    HEAP_ADD \reg64, \tmp
++.Lheap_null_\@:
++.endm
++
++// nterp loads a receiver's class with `[reference, base]` and no immediate, so that a null
++// receiver faults in the window's first page: it needs the class at offset 0 of an object.
++#if MIRROR_OBJECT_CLASS_OFFSET != 0
++#error "HEAP_BASE users expect the class at offset 0 of an object."
++#endif
++#else
++.macro HEAP_BASE reg64
++.endm
++.macro HEAP_ADD reg64, tmp
++.endm
++.macro HEAP_ADD_OR_NULL reg32, reg64, tmp
++.endm
++#endif
++
+ #endif  // ART_RUNTIME_ARCH_ARM64_ASM_SUPPORT_ARM64_S_
+diff --git a/runtime/arch/arm64/quick_entrypoints_arm64.S b/runtime/arch/arm64/quick_entrypoints_arm64.S
+index 9fbb9f4..32f94fb 100644
+--- a/runtime/arch/arm64/quick_entrypoints_arm64.S
++++ b/runtime/arch/arm64/quick_entrypoints_arm64.S
+@@ -384,6 +384,7 @@ NO_ARG_RUNTIME_EXCEPTION art_quick_throw_stack_overflow, artThrowStackOverflowFr
+     // Helper signature is always
+     // (method_idx, *this_object, *caller_method, *self, sp)
+ 
++    HEAP_ADD_OR_NULL w1, x1, xIP0         // simee: the receiver as an address (the frame keeps it)
+     mov    x2, xSELF                      // pass Thread::Current
+     mov    x3, sp
+     CALL_SYMBOL \cxx_name                 // (method_idx, this, Thread*, SP)
+@@ -467,6 +468,19 @@ SAVE_SIZE=8*8   // x4, x5, <padding>, x19, x20, x21, FP, LR saved.
+     mov sp, xFP
+     .cfi_def_cfa_register sp
+ 
++#if ART_HEAP_WINDOW
++    // simee: an Object* result is the offset in the heap window (nterp), or the address (the
++    // runtime's own code): the address. The thread register is the caller's again below.
++    ldr x10, [sp, #8]               // The shorty, saved from x5.
++    ldrb w10, [x10]
++    cmp w10, #'L'
++    bne 4f
++    mov w0, w0
++    cbz w0, 4f
++    HEAP_ADD x0, x9
++4:
++#endif
++
+     // Restore saved registers including value address and shorty address.
+     RESTORE_REG      x19,      24
+     RESTORE_TWO_REGS x20, x21, 32
+@@ -979,18 +993,22 @@ END art_quick_check_instance_of
+     // Helper macros for `art_quick_aput_obj`.
+ #ifdef USE_READ_BARRIER
+ #ifdef USE_BAKER_READ_BARRIER
+-.macro BAKER_RB_CHECK_GRAY_BIT_AND_LOAD wDest, xObj, offset, gray_slow_path_label
++// simee: with the heap window `xObj` is an address, and `wDest`/`xDest` end as the address of the
++// reference loaded (not null as far as the type checks of `art_quick_aput_obj` are concerned).
++.macro BAKER_RB_CHECK_GRAY_BIT_AND_LOAD wDest, xDest, xObj, offset, gray_slow_path_label
+     ldr wIP0, [\xObj, #MIRROR_OBJECT_LOCK_WORD_OFFSET]
+     tbnz wIP0, #LOCK_WORD_READ_BARRIER_STATE_SHIFT, \gray_slow_path_label
+     // False dependency to avoid needing load/load fence.
+     add \xObj, \xObj, xIP0, lsr #32
+     ldr \wDest, [\xObj, #\offset]                      // Heap reference = 32b; zero-extends to xN.
+     UNPOISON_HEAP_REF \wDest
++    HEAP_ADD \xDest, xIP0
+ .endm
+ 
+-.macro BAKER_RB_LOAD_AND_MARK wDest, xObj, offset, mark_function
++.macro BAKER_RB_LOAD_AND_MARK wDest, xDest, xObj, offset, mark_function
+     ldr \wDest, [\xObj, #\offset]                      // Heap reference = 32b; zero-extends to xN.
+     UNPOISON_HEAP_REF \wDest
++    HEAP_ADD_OR_NULL \wDest, \xDest, xIP0              // simee: the marking function takes the address.
+     // Save LR in a register preserved by `art_quick_read_barrier_mark_regNN`
+     // and unused by the `art_quick_aput_obj`.
+     mov x5, lr
+@@ -1040,10 +1058,20 @@ ENTRY art_quick_aput_obj
+ #endif  // USE_READ_BARRIER
+     ldr w3, [x0, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
++#if ART_HEAP_WINDOW
++    HEAP_BASE xIP0                                     // simee: x3, x4 are addresses from here on.
++    add x3, x3, xIP0
++#endif
+     ldr w3, [x3, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]  // Heap reference = 32b; zero-extends to x3.
+     UNPOISON_HEAP_REF w3
++#if ART_HEAP_WINDOW
++    add x3, x3, xIP0
++#endif
+     ldr w4, [x2, #MIRROR_OBJECT_CLASS_OFFSET]          // Heap reference = 32b; zero-extends to x4.
+     UNPOISON_HEAP_REF w4
++#if ART_HEAP_WINDOW
++    add x4, x4, xIP0
++#endif
+ #endif  // !defined(USE_READ_BARRIER) || defined(USE_BAKER_READ_BARRIER)
+     cmp w3, w4  // value's type == array's component type - trivial assignability
+     bne .Laput_obj_check_assignability
+@@ -1106,29 +1134,29 @@ ENTRY art_quick_aput_obj
+     CFI_RESTORE_STATE_AND_DEF_CFA sp, 0
+ .Laput_obj_gc_marking:
+     BAKER_RB_CHECK_GRAY_BIT_AND_LOAD \
+-        w3, x0, MIRROR_OBJECT_CLASS_OFFSET, .Laput_obj_mark_array_class
++        w3, x3, x0, MIRROR_OBJECT_CLASS_OFFSET, .Laput_obj_mark_array_class
+ .Laput_obj_mark_array_class_continue:
+     BAKER_RB_CHECK_GRAY_BIT_AND_LOAD \
+-        w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET, .Laput_obj_mark_array_element
++        w3, x3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET, .Laput_obj_mark_array_element
+ .Laput_obj_mark_array_element_continue:
+     BAKER_RB_CHECK_GRAY_BIT_AND_LOAD \
+-        w4, x2, MIRROR_OBJECT_CLASS_OFFSET, .Laput_obj_mark_object_class
++        w4, x4, x2, MIRROR_OBJECT_CLASS_OFFSET, .Laput_obj_mark_object_class
+ .Laput_obj_mark_object_class_continue:
+     cmp w3, w4  // value's type == array's component type - trivial assignability
+     bne .Laput_obj_check_assignability
+     b   .Laput_obj_store
+ 
+ .Laput_obj_mark_array_class:
+-    BAKER_RB_LOAD_AND_MARK w3, x0, MIRROR_OBJECT_CLASS_OFFSET, art_quick_read_barrier_mark_reg03
++    BAKER_RB_LOAD_AND_MARK w3, x3, x0, MIRROR_OBJECT_CLASS_OFFSET, art_quick_read_barrier_mark_reg03
+     b .Laput_obj_mark_array_class_continue
+ 
+ .Laput_obj_mark_array_element:
+     BAKER_RB_LOAD_AND_MARK \
+-        w3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET, art_quick_read_barrier_mark_reg03
++        w3, x3, x3, MIRROR_CLASS_COMPONENT_TYPE_OFFSET, art_quick_read_barrier_mark_reg03
+     b .Laput_obj_mark_array_element_continue
+ 
+ .Laput_obj_mark_object_class:
+-    BAKER_RB_LOAD_AND_MARK w4, x2, MIRROR_OBJECT_CLASS_OFFSET, art_quick_read_barrier_mark_reg04
++    BAKER_RB_LOAD_AND_MARK w4, x4, x2, MIRROR_OBJECT_CLASS_OFFSET, art_quick_read_barrier_mark_reg04
+     b .Laput_obj_mark_object_class_continue
+ #endif  // defined(USE_READ_BARRIER) && defined(USE_BAKER_READ_BARRIER)
+ END art_quick_aput_obj
+@@ -1507,6 +1535,7 @@ END \name
+     // Array classes are never finalizable or uninitialized, no need to check.
+     ldr    \wTemp0, [\xClass, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET] // Load component type
+     UNPOISON_HEAP_REF \wTemp0
++    HEAP_ADD \xTemp0, \xTemp1                                // simee: its address (heap window)
+     ldr    \wTemp0, [\xTemp0, #MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET]
+     lsr    \xTemp0, \xTemp0, #PRIMITIVE_TYPE_SIZE_SHIFT_SHIFT // Component size shift is in high 16
+                                                               // bits.
+@@ -1645,6 +1674,7 @@ END art_quick_implicit_suspend
+      .extern artQuickProxyInvokeHandler
+ ENTRY art_quick_proxy_invoke_handler
+     SETUP_SAVE_REFS_AND_ARGS_FRAME_WITH_METHOD_IN_X0
++    HEAP_ADD_OR_NULL w1, x1, xIP0                // simee: the receiver as an address
+     mov     x2, xSELF                            // pass Thread::Current
+     mov     x3, sp                               // pass SP
+     CALL_SYMBOL artQuickProxyInvokeHandler       // (Method* proxy method, receiver, Thread*, SP)
+@@ -1695,6 +1725,8 @@ END art_quick_imt_conflict_trampoline
+ 
+ ENTRY art_quick_resolution_trampoline
+     SETUP_SAVE_REFS_AND_ARGS_FRAME
++    HEAP_ADD_OR_NULL w1, x1, xIP0  // simee: the receiver as an address (ignored by a static call);
++                                   // the frame keeps the offset.
+     mov x2, xSELF
+     mov x3, sp
+     CALL_SYMBOL artQuickResolutionTrampoline  // (called, receiver, Thread*, SP)
+@@ -2120,13 +2152,26 @@ ENTRY \name
+     stp   d28, d29, [sp, #320]
+     stp   d30, d31, [sp, #336]
+ 
++    // simee: with the heap window the reference is an address, all 64 bits of it.
++#if ART_HEAP_WINDOW
++    .ifnc \wreg, w0
++      mov   x0, \xreg                   // Pass arg1 - obj from `xreg`
++    .endif
++#else
+     .ifnc \wreg, w0
+       mov   w0, \wreg                   // Pass arg1 - obj from `wreg`
+     .endif
++#endif
+     CALL_SYMBOL artReadBarrierMark      // artReadBarrierMark(obj)
++#if ART_HEAP_WINDOW
++    .ifnc \wreg, w0
++      mov   \xreg, x0                   // Return result into `xreg`
++    .endif
++#else
+     .ifnc \wreg, w0
+       mov   \wreg, w0                   // Return result into `wreg`
+     .endif
++#endif
+ 
+     // Restore core regs, except `xreg`, as `wreg` is used to return the
+     // result of this function (simply remove it from the stack instead).
+@@ -2160,6 +2205,8 @@ ENTRY \name
+     // Shift left by the forwarding address shift. This clears out the state bits since they are
+     // in the top 2 bits of the lock word.
+     lsl   \wreg, wIP0, #LOCK_WORD_STATE_FORWARDING_ADDRESS_SHIFT
++    // simee: the lock word holds the offset in the heap window; the result is the address.
++    HEAP_ADD \xreg, xIP0
+     ret
+ END \name
+ .endm
+@@ -2436,6 +2483,7 @@ END art_quick_read_barrier_mark_introspection
+ .extern artInvokePolymorphic
+ ENTRY art_quick_invoke_polymorphic
+     SETUP_SAVE_REFS_AND_ARGS_FRAME      // Save callee saves in case allocation triggers GC.
++    HEAP_ADD_OR_NULL w1, x1, xIP0       // simee: the receiver as an address
+     mov     x0, x1                      // x0 := receiver
+     mov     x1, xSELF                   // x1 := Thread::Current()
+     mov     x2, sp                      // x2 := SP
+@@ -2457,6 +2505,7 @@ END art_quick_invoke_polymorphic
+ ENTRY art_quick_invoke_polymorphic_with_hidden_receiver
+                                         // On entry: w0 := receiver
+     SETUP_SAVE_REFS_AND_ARGS_FRAME      // Save callee saves in case allocation triggers GC.
++    HEAP_ADD_OR_NULL w0, x0, xIP0       // simee: the receiver as an address
+     mov     x1, xSELF                   // x1 := Thread::Current()
+     mov     x2, sp                      // x2 := SP
+     CALL_SYMBOL artInvokePolymorphicWithHiddenReceiver // invoke with (receiver, thread, save_area)
+diff --git a/runtime/arch/x86_64/asm_support_x86_64.S b/runtime/arch/x86_64/asm_support_x86_64.S
+index bf0b958..a32aaf3 100644
+--- a/runtime/arch/x86_64/asm_support_x86_64.S
++++ b/runtime/arch/x86_64/asm_support_x86_64.S
+@@ -558,4 +558,46 @@ MACRO4(UNLOCK_OBJECT_FAST_PATH, obj, tmp, saved_rax, slow_unlock)
+     ret
+ END_MACRO
+ 
++/*
++ * simee: ART_HEAP_WINDOW (see libartbase/base/casts.h). A reference held in a dex register, a
++ * field, an array element or a quick argument register is the 32-bit offset of the object in
++ * the heap window; its address is the window's base plus that offset, and null stays 0. Loading
++ * a 32-bit reference zero-extends it, so the 64-bit register holds the offset. A reference is
++ * made an address only to dereference it (HEAP_ADD, or HREG for the address registers of an
++ * access), or to pass it to a runtime function that takes a pointer (HEAP_ADD_OR_NULL); stores
++ * truncate, which turns an address back into the offset. The base is read from the Thread (%gs).
++ * Without the window these expand to nothing, and HREG to the 32-bit register name.
++ */
++#if ART_HEAP_WINDOW
++// \reg64 holds a reference that is not null: it becomes the object's address.
++.macro HEAP_ADD reg64
++    addq    %gs:THREAD_HEAP_WINDOW_BASE_OFFSET, \reg64
++.endm
++
++// \reg64 (\reg32 is its low half) holds a reference that may be null: null stays 0.
++.macro HEAP_ADD_OR_NULL reg32, reg64
++    testl   \reg32, \reg32
++    jz      .Lheap_null_\@
++    addq    %gs:THREAD_HEAP_WINDOW_BASE_OFFSET, \reg64
++.Lheap_null_\@:
++.endm
++
++// \reg64 gets the base itself, for an address (\ref,\reg64) that leaves \ref a reference.
++.macro HEAP_BASE reg64
++    movq    %gs:THREAD_HEAP_WINDOW_BASE_OFFSET, \reg64
++.endm
++
++// An address register holding an object: the 64-bit register, which has been through HEAP_ADD.
++#define HREG(r32, r64) r64
++#else
++.macro HEAP_ADD reg64
++.endm
++.macro HEAP_ADD_OR_NULL reg32, reg64
++.endm
++.macro HEAP_BASE reg64
++.endm
++#define HREG(r32, r64) r32
++#endif
++
++
+ #endif  // ART_RUNTIME_ARCH_X86_64_ASM_SUPPORT_X86_64_S_
+diff --git a/runtime/arch/x86_64/quick_entrypoints_x86_64.S b/runtime/arch/x86_64/quick_entrypoints_x86_64.S
+index f34d8f5..5f0f3ff 100644
+--- a/runtime/arch/x86_64/quick_entrypoints_x86_64.S
++++ b/runtime/arch/x86_64/quick_entrypoints_x86_64.S
+@@ -317,6 +317,7 @@ MACRO1(INVOKE_TRAMPOLINE_BODY, cxx_name)
+     // Helper signature is always
+     // (method_idx, *this_object, *caller_method, *self, sp)
+ 
++    HEAP_ADD_OR_NULL %esi, %rsi                            // simee: the receiver as an address
+     movq %gs:THREAD_SELF_OFFSET, %rdx                      // pass Thread
+     movq %rsp, %rcx                                        // pass SP
+ 
+@@ -495,6 +496,13 @@ DEFINE_FUNCTION art_quick_invoke_stub
+     je .Lreturn_double_quick
+     cmpb LITERAL(70), (%r9)       // Test if result type char == 'F'.
+     je .Lreturn_float_quick
++#if ART_HEAP_WINDOW
++    cmpb LITERAL(76), (%r9)       // simee: an Object* result is the offset in the heap window
++    jne .Lstore_result_quick      // (nterp), or the address (the runtime's own code): the address.
++    movl %eax, %eax
++    HEAP_ADD_OR_NULL %eax, %rax
++.Lstore_result_quick:
++#endif
+     movq %rax, (%r8)              // Store the result assuming its a long, int or Object*
+     ret
+ .Lreturn_double_quick:
+@@ -588,6 +596,13 @@ DEFINE_FUNCTION art_quick_invoke_static_stub
+     je .Lreturn_double_quick2
+     cmpb LITERAL(70), (%r9)        // Test if result type char == 'F'.
+     je .Lreturn_float_quick2
++#if ART_HEAP_WINDOW
++    cmpb LITERAL(76), (%r9)        // simee: an Object* result is the offset in the heap window
++    jne .Lstore_result_quick2      // (nterp), or the address (the runtime's own code): the address.
++    movl %eax, %eax
++    HEAP_ADD_OR_NULL %eax, %rax
++.Lstore_result_quick2:
++#endif
+     movq %rax, (%r8)               // Store the result assuming its a long, int or Object*
+     ret
+ .Lreturn_double_quick2:
+@@ -1015,6 +1030,7 @@ END_FUNCTION art_quick_alloc_object_initialized_tlab
+ MACRO0(COMPUTE_ARRAY_SIZE_UNKNOWN)
+     movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%rdi), %ecx        // Load component type.
+     UNPOISON_HEAP_REF ecx
++    HEAP_ADD %rcx                                              // simee: its address (heap window)
+     movl MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(%rcx), %ecx // Load primitive type.
+     shrq MACRO_LITERAL(PRIMITIVE_TYPE_SIZE_SHIFT_SHIFT), %rcx  // Get component size shift.
+     movq %rsi, %r9
+@@ -1229,6 +1245,7 @@ DEFINE_FUNCTION art_quick_aput_obj
+     jz .Laput_obj_null
+     movl MIRROR_OBJECT_CLASS_OFFSET(%rdi), %ecx
+     UNPOISON_HEAP_REF ecx
++    HEAP_ADD %rcx  // simee: the class as an address (the arguments are addresses in the heap window).
+ #ifdef USE_READ_BARRIER
+     cmpl LITERAL(0), %gs:THREAD_IS_GC_MARKING_OFFSET
+     CFI_REMEMBER_STATE
+@@ -1241,7 +1258,11 @@ DEFINE_FUNCTION art_quick_aput_obj
+     POISON_HEAP_REF edx
+     movl %edx, MIRROR_OBJECT_ARRAY_DATA_OFFSET(%rdi, %rsi, 4)
+     movq %gs:THREAD_CARD_TABLE_OFFSET, %rdx
++#if ART_HEAP_WINDOW
++    shrq LITERAL(CARD_TABLE_CARD_SHIFT), %rdi  // simee: not just the low 32 bits of the address.
++#else
+     shrl LITERAL(CARD_TABLE_CARD_SHIFT), %edi
++#endif
+     movb %dl, (%rdx, %rdi)
+     ret
+ 
+@@ -1258,6 +1279,8 @@ DEFINE_FUNCTION art_quick_aput_obj
+     UNPOISON_HEAP_REF esi
+ .Laput_obj_check_assignability_call:
+     movl %ecx, %edi               // Pass arg1 = array's component type.
++    HEAP_ADD %rdi                 // simee: the types as addresses.
++    HEAP_ADD %rsi
+     SETUP_FP_CALLEE_SAVE_FRAME
+     call SYMBOL(artIsAssignableFromCode)  // (Class* a, Class* b)
+     RESTORE_FP_CALLEE_SAVE_FRAME  // Resore FP registers.
+@@ -1269,7 +1292,11 @@ DEFINE_FUNCTION art_quick_aput_obj
+     POISON_HEAP_REF edx
+     movl %edx, MIRROR_OBJECT_ARRAY_DATA_OFFSET(%rdi, %rsi, 4)
+     movq %gs:THREAD_CARD_TABLE_OFFSET, %rdx
++#if ART_HEAP_WINDOW
++    shrq LITERAL(CARD_TABLE_CARD_SHIFT), %rdi  // simee: not just the low 32 bits of the address.
++#else
+     shrl LITERAL(CARD_TABLE_CARD_SHIFT), %edi
++#endif
+     movb %dl, (%rdx, %rdi)
+     ret
+ 
+@@ -1292,9 +1319,11 @@ DEFINE_FUNCTION art_quick_aput_obj
+     call SYMBOL(art_quick_read_barrier_mark_reg01)  // Mark ECX
+     movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%rcx), %ecx
+     UNPOISON_HEAP_REF ecx
++    HEAP_ADD %rcx
+     call SYMBOL(art_quick_read_barrier_mark_reg01)  // Mark ECX
+     movl MIRROR_OBJECT_CLASS_OFFSET(%rdx), %eax
+     UNPOISON_HEAP_REF eax
++    HEAP_ADD %rax
+     call SYMBOL(art_quick_read_barrier_mark_reg00)  // Mark EAX
+     DECREASE_FRAME 8                        // Remove stack alignment.
+     cmpl %eax, %ecx
+@@ -1349,6 +1378,7 @@ GENERATE_FIELD_ENTRYPOINTS
+ DEFINE_FUNCTION art_quick_proxy_invoke_handler
+     SETUP_SAVE_REFS_AND_ARGS_FRAME_WITH_METHOD_IN_RDI
+ 
++    HEAP_ADD_OR_NULL %esi, %rsi             // simee: the receiver as an address
+     movq %gs:THREAD_SELF_OFFSET, %rdx       // Pass Thread::Current().
+     movq %rsp, %rcx                         // Pass SP.
+     call SYMBOL(artQuickProxyInvokeHandler) // (proxy method, receiver, Thread*, SP)
+@@ -1394,6 +1424,7 @@ END_FUNCTION art_quick_imt_conflict_trampoline
+ 
+ DEFINE_FUNCTION art_quick_resolution_trampoline
+     SETUP_SAVE_REFS_AND_ARGS_FRAME
++    HEAP_ADD_OR_NULL %esi, %rsi  // simee: the receiver as an address (ignored by a static call).
+     movq %gs:THREAD_SELF_OFFSET, %rdx
+     movq %rsp, %rcx
+     call SYMBOL(artQuickResolutionTrampoline) // (called, receiver, Thread*, SP)
+@@ -1853,6 +1884,7 @@ MACRO2(READ_BARRIER_MARK_REG, name, reg)
+     CFI_RESTORE_STATE_AND_DEF_CFA rsp, 16
+     // The overflow cleared the top bits.
+     sall LITERAL(LOCK_WORD_STATE_FORWARDING_ADDRESS_SHIFT), %eax
++    HEAP_ADD %rax  // simee: the lock word holds the offset in the heap window.
+     movq %rax, REG_VAR(reg)
+     POP_REG_NE rax, RAW_VAR(reg)
+     ret
+@@ -1961,6 +1993,7 @@ END_FUNCTION art_quick_osr_stub
+ DEFINE_FUNCTION art_quick_invoke_polymorphic
+                                                    // On entry: RDI := unused, RSI := receiver
+     SETUP_SAVE_REFS_AND_ARGS_FRAME                 // save callee saves
++    HEAP_ADD_OR_NULL %esi, %rsi                    // simee: the receiver as an address
+     movq %rsi, %rdi                                // RDI := receiver
+     movq %gs:THREAD_SELF_OFFSET, %rsi              // RSI := Thread (self)
+     movq %rsp, %rdx                                // RDX := pass SP
+@@ -1981,6 +2014,7 @@ END_FUNCTION art_quick_invoke_polymorphic
+ DEFINE_FUNCTION art_quick_invoke_polymorphic_with_hidden_receiver
+                                                         // On entry: RDI := receiver
+     SETUP_SAVE_REFS_AND_ARGS_FRAME                      // save callee saves
++    HEAP_ADD_OR_NULL %edi, %rdi                         // simee: the receiver as an address
+     movq %gs:THREAD_SELF_OFFSET, %rsi                   // RSI := Thread (self)
+     movq %rsp, %rdx                                     // RDX := pass SP
+     call SYMBOL(artInvokePolymorphicWithHiddenReceiver) // invoke with (receiver, self, SP)
+diff --git a/runtime/entrypoints/quick/quick_throw_entrypoints.cc b/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+index a3ac287..5d9fe24 100644
+--- a/runtime/entrypoints/quick/quick_throw_entrypoints.cc
++++ b/runtime/entrypoints/quick/quick_throw_entrypoints.cc
+@@ -84,7 +84,8 @@ extern "C" Context* artThrowNullPointerExceptionFromCode(Thread* self)
+ extern "C" Context* artThrowNullPointerExceptionFromSignal(uintptr_t addr, Thread* self)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+   ScopedQuickEntrypointChecks sqec(self);
+-  ThrowNullPointerExceptionFromDexPC(/* check_address= */ true, addr);
++  // simee: with the heap window, `addr` is relative to the window base (0 without it).
++  ThrowNullPointerExceptionFromDexPC(/* check_address= */ true, addr - HeapWindowBase());
+   std::unique_ptr<Context> context = self->QuickDeliverException();
+   DCHECK(context != nullptr);
+   return context.release();
+diff --git a/runtime/fault_handler.h b/runtime/fault_handler.h
+index 7b65c1d..661e7b3 100644
+--- a/runtime/fault_handler.h
++++ b/runtime/fault_handler.h
+@@ -24,6 +24,7 @@
+ #include <atomic>
+ #include <vector>
+ 
++#include "base/casts.h"  // For HeapWindowBase.
+ #include "base/locks.h"  // For annotalysis.
+ #include "base/macros.h"
+ #include "base/mutex.h"
+@@ -169,7 +170,9 @@ class NullPointerHandler final : public FaultHandler {
+ 
+   static bool IsValidFaultAddress(uintptr_t fault_address) {
+     // Our implicit NPE checks always limit the range to a page.
+-    return CanDoImplicitNullCheckOn(fault_address);
++    // simee: with the heap window a null reference is the window base (0 + base), so the page
++    // is the first one of the window.
++    return CanDoImplicitNullCheckOn(fault_address - HeapWindowBase());
+   }
+ 
+   static bool IsValidMethod(ArtMethod* method)
+diff --git a/runtime/interpreter/interpreter.cc b/runtime/interpreter/interpreter.cc
+index f96998f..47b4d7d 100644
+--- a/runtime/interpreter/interpreter.cc
++++ b/runtime/interpreter/interpreter.cc
+@@ -42,7 +42,7 @@ namespace interpreter {
+ 
+ ALWAYS_INLINE static ObjPtr<mirror::Object> ObjArg(uint32_t arg)
+     REQUIRES_SHARED(Locks::mutator_lock_) {
+-  return reinterpret_cast<mirror::Object*>(arg);
++  return reinterpret_cast32<mirror::Object*>(arg);  // simee: arg is an offset in the heap window
+ }
+ 
+ static void InterpreterJni(Thread* self,
+diff --git a/runtime/interpreter/mterp/arm64ng/array.S b/runtime/interpreter/mterp/arm64ng/array.S
+index a08fbe1..bd10392 100644
+--- a/runtime/interpreter/mterp/arm64ng/array.S
++++ b/runtime/interpreter/mterp/arm64ng/array.S
+@@ -11,6 +11,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     x0, common_errNullObject    // bail if null array object.
++    HEAP_ADD x0, ip                     // simee: the array's address
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- arrayObj->length
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+     cmp     w1, w3                      // compare unsigned index, length
+@@ -29,6 +30,7 @@
+     SET_VREG_OBJECT w2, w9              // vAA<- w2
+     GOTO_OPCODE x10                     // jump to next instruction
+ 2:
++    HEAP_ADD_OR_NULL w2, x2, ip         // simee: the marking function takes the address
+     bl art_quick_read_barrier_mark_reg02
+     b 1b
+     .else
+@@ -68,6 +70,7 @@
+     GET_VREG w0, w2                     // w0<- vBB (array object)
+     GET_VREG w1, w3                     // w1<- vCC (requested index)
+     cbz     w0, common_errNullObject    // bail if null
++    HEAP_ADD x0, ip                     // simee: the array's address
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]     // w3<- arrayObj->length
+     .if !$is_object
+     add     x0, x0, w1, uxtw #$shift    // w0<- arrayObj + index*width
+@@ -86,6 +89,7 @@
+     .if $wide
+     $store  x2, [x0, #$data_offset]     // vBB[vCC]<- x2
+     .elseif $is_object
++    HEAP_ADD_OR_NULL w2, x2, ip         // simee: art_quick_aput_obj takes the addresses
+     bl art_quick_aput_obj
+     .else
+     $store  w2, [x0, #$data_offset]     // vBB[vCC]<- w2
+@@ -119,6 +123,7 @@
+     ubfx    w2, wINST, #8, #4           // w2<- A
+     GET_VREG w0, w1                     // w0<- vB (object ref)
+     cbz     w0, common_errNullObject    // bail if null
++    HEAP_ADD x0, ip                     // simee: the array's address
+     FETCH_ADVANCE_INST 1                // advance rPC, load rINST
+     ldr     w3, [x0, #MIRROR_ARRAY_LENGTH_OFFSET]    // w3<- array length
+     GET_INST_OPCODE ip                  // extract opcode from rINST
+@@ -133,6 +138,7 @@
+     lsr     w3, wINST, #8               // w3<- AA
+     orr     x0, x0, x1, lsl #16         // x0<- ssssssssBBBBbbbb
+     GET_VREG w1, w3                     // w1<- vAA (array object)
++    HEAP_ADD_OR_NULL w1, x1, ip         // simee: art_quick_handle_fill_data takes the address
+     add     x0, xPC, x0, lsl #1         // x0<- PC + ssssssssBBBBbbbb*2 (array data off.)
+     bl      art_quick_handle_fill_data
+     FETCH_ADVANCE_INST 3                // advance rPC, load rINST
+diff --git a/runtime/interpreter/mterp/arm64ng/control_flow.S b/runtime/interpreter/mterp/arm64ng/control_flow.S
+index 7873ca6..b5cdff1 100644
+--- a/runtime/interpreter/mterp/arm64ng/control_flow.S
++++ b/runtime/interpreter/mterp/arm64ng/control_flow.S
+@@ -183,6 +183,7 @@
+   EXPORT_PC
+   lsr      w2, wINST, #8               // r2<- AA
+   GET_VREG w0, w2                      // r0<- vAA (exception object)
++  HEAP_ADD_OR_NULL w0, x0, ip          // simee: art_quick_deliver_exception takes the address
+   mov x1, xSELF
+   bl art_quick_deliver_exception
+   brk 0
+diff --git a/runtime/interpreter/mterp/arm64ng/invoke.S b/runtime/interpreter/mterp/arm64ng/invoke.S
+index cf92c2d..981199d 100644
+--- a/runtime/interpreter/mterp/arm64ng/invoke.S
++++ b/runtime/interpreter/mterp/arm64ng/invoke.S
+@@ -83,8 +83,18 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
++#if ART_HEAP_WINDOW
++   // simee: w1 is an offset in the heap window; the class is at offset 0, and a null receiver
++   // faults in the window's first page.
++   HEAP_BASE ip
++   ldr w2, [x1, ip]
++#else
+    ldr w2, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
++#endif
+    UNPOISON_HEAP_REF w2
++#if ART_HEAP_WINDOW
++   add x2, x2, ip                  // the class as an address
++#endif
+    // Test the first two bits of the fetched ArtMethod:
+    // - If the first bit is set, this is a method on j.l.Object
+    // - If the second bit is set, this is a default method.
+@@ -107,7 +117,11 @@
+    b 1b
+ 3:
+    lsr w26, w26, #16
++#if ART_HEAP_WINDOW
++   add x2, x2, #MIRROR_CLASS_VTABLE_OFFSET_64
++#else
+    add w2, w2, #MIRROR_CLASS_VTABLE_OFFSET_64
++#endif
+    ldr x0, [x2, w26, uxtw #3]
+    .if $range
+    b NterpCommonInvokeInstanceRange
+@@ -160,9 +174,21 @@
+    .endif
+    GET_VREG w1, w1
+    // Note: if w1 is null, this will be handled by our SIGSEGV handler.
++#if ART_HEAP_WINDOW
++   // simee: w1 is an offset in the heap window; the class is at offset 0, and a null receiver
++   // faults in the window's first page.
++   HEAP_BASE ip
++   ldr w0, [x1, ip]
++#else
+    ldr w0, [x1, #MIRROR_OBJECT_CLASS_OFFSET]
++#endif
+    UNPOISON_HEAP_REF w0
++#if ART_HEAP_WINDOW
++   add x0, x0, ip                  // the class as an address
++   add x0, x0, #MIRROR_CLASS_VTABLE_OFFSET_64
++#else
+    add w0, w0, #MIRROR_CLASS_VTABLE_OFFSET_64
++#endif
+    ldr x0, [x0, w2, uxtw #3]
+    b $helper
+ 2:
+diff --git a/runtime/interpreter/mterp/arm64ng/main.S b/runtime/interpreter/mterp/arm64ng/main.S
+index c8ca7e3..a361f4b 100644
+--- a/runtime/interpreter/mterp/arm64ng/main.S
++++ b/runtime/interpreter/mterp/arm64ng/main.S
+@@ -72,6 +72,14 @@
+  *
+  * Macros are provided for common operations.  They MUST NOT alter unspecified registers or
+  * condition codes.
++ *
++ * simee: with ART_HEAP_WINDOW a reference in a dex register, a field, an array element or a
++ * quick argument register is the 32-bit offset of the object in the heap window, and loading it
++ * (`ldr w`) leaves the offset in the X register. HEAP_ADD / HEAP_ADD_OR_NULL (asm_support_arm64.S)
++ * make it an address before it is dereferenced, marked by a read barrier, used for card marking
++ * or passed to a runtime function that takes a pointer; ip and ip2 are the scratch registers.
++ * Stores (`str w`) turn an address back into an offset. Classes, strings, fields and methods
++ * from the thread cache and values returned by runtime functions are pointers already.
+ */
+ 
+ /* single-purpose registers, given names for clarity */
+@@ -1382,11 +1390,17 @@ END \name
+    .endif
+ .endm
+ 
+-.macro WRITE_BARRIER_IF_OBJECT is_object, value, holder, label
++// With the heap window, \holder64 is the holder's address (the card is its address >> shift, not
++// just the low 32 bits of it); \holder is its low half.
++.macro WRITE_BARRIER_IF_OBJECT is_object, value, holder, holder64, label
+    .if \is_object
+    cbz     \value, \label
+    ldr     ip, [xSELF, #THREAD_CARD_TABLE_OFFSET]
++#if ART_HEAP_WINDOW
++   lsr     ip2, \holder64, #CARD_TABLE_CARD_SHIFT
++#else
+    lsr     wip2, \holder, #CARD_TABLE_CARD_SHIFT
++#endif
+    strb    wip, [ip, ip2]
+ \label:
+    .endif
+@@ -1578,6 +1592,7 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
+     // on art_quick_resolution_trampoline to always have a suspend point before
+     // calling back here.
+     ldr wip, [x0, #ART_METHOD_DECLARING_CLASS_OFFSET]
++    HEAP_ADD ip, ip2                    // simee: the declaring class as an address
+     ldr wip2, [ip, #MIRROR_CLASS_STATUS_OFFSET]
+     lsr wip2, wip2, #MIRROR_CLASS_STATUS_SHIFT
+     cmp wip2, #MIRROR_CLASS_STATUS_VISIBLY_INITIALIZED
+diff --git a/runtime/interpreter/mterp/arm64ng/object.S b/runtime/interpreter/mterp/arm64ng/object.S
+index 941974e..809bb2b 100644
+--- a/runtime/interpreter/mterp/arm64ng/object.S
++++ b/runtime/interpreter/mterp/arm64ng/object.S
+@@ -6,6 +6,8 @@
+    lsr     w2, wINST, #8               // w2<- A
+    GET_VREG w0, w2                     // w0<- vA (object)
+    cbz     w0, .L${opcode}_resume
++   HEAP_ADD x0, ip                     // simee: the object's address (art_quick_check_instance_of
++                                       // takes it); w1, w2 are compared as offsets.
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -30,12 +32,18 @@
+    // we only fetch constant information from the references.
+    // This also means that some of the comparisons below may lead to false negative,
+    // but it will eventually be handled in the runtime.
++   // simee: x1 is a class's address (it came from the thread cache), x2 and x3 hold the offsets
++   // of classes: they get the window's base (ip) before they are dereferenced.
++   HEAP_BASE ip
+    ldr     w3, [x1, #MIRROR_CLASS_ACCESS_FLAGS_OFFSET]
+    tbnz    w3, #MIRROR_CLASS_IS_INTERFACE_FLAG_BIT, 2f
+    ldr     w3, [x1, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 5f
+ 1:
++#if ART_HEAP_WINDOW
++   add     x2, x2, ip
++#endif
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -52,10 +60,17 @@
+    b       3b
+ 5:
+    // Class in w1 is an array, w3 is the component type.
++#if ART_HEAP_WINDOW
++   add     x2, x2, ip
++#endif
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
++#if ART_HEAP_WINDOW
++   add     x3, x3, ip
++   add     x2, x2, ip
++#endif
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+    // If the super class of the component type is not null, go slow path.
+@@ -78,6 +93,8 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w0, w2                     // w0<- vB (object)
+    cbz     w0, .L${opcode}_resume
++   HEAP_ADD x0, ip                     // simee: the object's address (artInstanceOfFromCode
++                                       // takes it); w1, w2 are compared as offsets.
+    ldr     w2, [x0, #MIRROR_OBJECT_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Fast path: do a comparison without read barrier.
+@@ -103,6 +120,9 @@
+ %def op_instance_of_slow_path():
+    // Go slow path if we are marking. Checking now allows
+    // not going to slow path if the super class hierarchy check fails.
++   // simee: x1 is a class's address (it came from the thread cache), x2 and x3 hold the offsets
++   // of classes: they get the window's base (ip) before they are dereferenced.
++   HEAP_BASE ip
+    TEST_IF_MARKING 4f
+    ldr     w3, [x1, #MIRROR_CLASS_ACCESS_FLAGS_OFFSET]
+    tbnz    w3, #MIRROR_CLASS_IS_INTERFACE_FLAG_BIT, 5f
+@@ -110,6 +130,9 @@
+    UNPOISON_HEAP_REF w3
+    cbnz    w3, 3f
+ 1:
++#if ART_HEAP_WINDOW
++   add     x2, x2, ip
++#endif
+    ldr     w2, [x2, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w2
+    cmp     w1, w2
+@@ -120,10 +143,17 @@
+    b       .L${opcode}_resume
+ 3:
+    // Class in x1 is an array, x3 is the component type of x1, and x2 is the class of the object.
++#if ART_HEAP_WINDOW
++   add     x2, x2, ip
++#endif
+    ldr     w2, [x2, #MIRROR_CLASS_COMPONENT_TYPE_OFFSET]
+    UNPOISON_HEAP_REF w2
+    // Check if object is an array.
+    cbz     w2, 2b
++#if ART_HEAP_WINDOW
++   add     x3, x3, ip
++   add     x2, x2, ip
++#endif
+    // Check of x1 is Object[]
+    ldr     w4, [x3, #MIRROR_CLASS_SUPER_CLASS_OFFSET]
+    UNPOISON_HEAP_REF w4
+@@ -166,6 +196,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   HEAP_ADD x3, ip                     // simee: the object's address
+    .if $wide
+    $load   x0, [x3, x0]
+    SET_VREG_WIDE x0, w2                // fp[A] <- value
+@@ -184,6 +215,7 @@
+    GOTO_OPCODE ip
+    .if $is_object
+ .L${opcode}_read_barrier:
++   HEAP_ADD_OR_NULL w0, x0, ip         // simee: the marking function takes the address
+    bl      art_quick_read_barrier_mark_reg00
+    b       .L${opcode}_resume_after_read_barrier
+    .endif
+@@ -195,6 +227,7 @@
+    // We don't do a read barrier for faster execution.
+    // See comment in `NterpGetLocalInstanceFieldInternal`.
+    ldr     w0, [x0, ART_METHOD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: NterpGetLocalInstanceField takes the class address
+    mov     x1, xPC
+    bl      NterpGetLocalInstanceField
+    tbz     w0, #31, .L${opcode}_resume
+@@ -215,6 +248,7 @@
+    GET_VREG w3, w2                     // w3<- object we're operating on
+    ubfx    w2, wINST, #8, #4           // w2<- A
+    cbz     w3, common_errNullObject    // object was null
++   HEAP_ADD x3, ip                     // simee: the object's address
+    add     x3, x3, x0
+    .if $wide
+    $volatile_load x0, [x3]
+@@ -265,12 +299,13 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz w2, common_errNullObject
++   HEAP_ADD x2, ip                     // simee: the object's address (the card is marked from it)
+    .if $wide
+    $store  x26, [x2, x0]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $store  w26, [x2, x0]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, .L${opcode}_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, x2, .L${opcode}_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -283,6 +318,7 @@
+    // We don't do a read barrier for faster execution.
+    // See comment in `NterpGetLocalInstanceFieldInternal`.
+    ldr     w0, [x0, ART_METHOD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the class address
+    mov     x1, xPC
+    .if $is_object
+    bl      NterpGetLocalInstanceFieldForIPutObject
+@@ -311,13 +347,14 @@
+    lsr     w2, wINST, #12              // w2<- B
+    GET_VREG w2, w2                     // vB (object we're operating on)
+    cbz     w2, common_errNullObject
++   HEAP_ADD x2, ip                     // simee: the object's address (the card is marked from it)
+    add     x3, x2, x0
+    .if $wide
+    $volatile_store x26, [x3]
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $volatile_store w26, [x3]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, .L${opcode}_slow_path_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, w2, x2, .L${opcode}_slow_path_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -349,6 +386,7 @@
+    ldr     w1, [x0, #ART_FIELD_OFFSET_OFFSET]
+    lsr     w2, wINST, #8               // w2 <- A
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the declaring class as an address
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
+    .if $wide
+@@ -374,6 +412,7 @@
+    UNPOISON_HEAP_REF w0
+ .L${opcode}_mark_after_load:
+    // Here, we know the marking register is set.
++   HEAP_ADD_OR_NULL w0, x0, ip         // simee: the marking function takes the address
+    bl      art_quick_read_barrier_mark_reg00
+    b       .L${opcode}_after_reference_load
+    .else
+@@ -387,6 +426,7 @@
+    // We don't do a read barrier for faster execution.
+    // See comment in `NterpGetLocalStaticFieldInternal`.
+    ldr     w0, [x0, ART_METHOD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: NterpGetLocalStaticField takes the class address
+    mov     x1, xPC
+    bl      NterpGetLocalStaticField
+    cbnz    x0, .L${opcode}_resume
+@@ -402,6 +442,7 @@
+    ldr     w1, [x0, #ART_FIELD_OFFSET_OFFSET]
+    lsr     w2, wINST, #8               // w2 <- A
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the declaring class as an address
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
+    add     x0, x0, x1
+@@ -456,6 +497,7 @@
+ .L${opcode}_resume:
+    ldr     w1, [x0, #ART_FIELD_OFFSET_OFFSET]
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the declaring class as an address
+    TEST_IF_MARKING .L${opcode}_read_barrier
+ .L${opcode}_resume_after_read_barrier:
+    .if $wide
+@@ -463,7 +505,7 @@
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $store  w26, [x0, x1]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, .L${opcode}_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, x0, .L${opcode}_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+@@ -479,6 +521,7 @@
+    // We don't do a read barrier for faster execution.
+    // See comment in `NterpGetLocalStaticFieldInternal`.
+    ldr     w0, [x0, ART_METHOD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the class address
+    mov     x1, xPC
+    .if $is_object
+    bl      NterpGetLocalStaticFieldForSPutObject
+@@ -506,6 +549,7 @@
+    CLEAR_STATIC_VOLATILE_MARKER x0
+    ldr     w1, [x0, #ART_FIELD_OFFSET_OFFSET]
+    ldr     w0, [x0, #ART_FIELD_DECLARING_CLASS_OFFSET]
++   HEAP_ADD x0, ip                     // simee: the declaring class as an address
+    TEST_IF_MARKING .L${opcode}_slow_path_read_barrier
+ .L${opcode}_slow_path_resume_after_read_barrier:
+    add     x1, x0, x1
+@@ -514,7 +558,7 @@
+    .else
+    POISON_HEAP_REF_IF_OBJECT $is_object, w26
+    $volatile_store    w26, [x1]
+-   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, .L${opcode}_slow_path_skip_write_barrier
++   WRITE_BARRIER_IF_OBJECT $is_object, w26, w0, x0, .L${opcode}_slow_path_skip_write_barrier
+    .endif
+    FETCH_ADVANCE_INST 2
+    GET_INST_OPCODE ip
+diff --git a/runtime/interpreter/mterp/arm64ng/other.S b/runtime/interpreter/mterp/arm64ng/other.S
+index 820d008..e251b37 100644
+--- a/runtime/interpreter/mterp/arm64ng/other.S
++++ b/runtime/interpreter/mterp/arm64ng/other.S
+@@ -137,6 +137,7 @@
+     EXPORT_PC
+     lsr      w2, wINST, #8               // w2<- AA
+     GET_VREG w0, w2
++    HEAP_ADD_OR_NULL w0, x0, ip          // simee: art_quick_lock_object takes the address
+     bl art_quick_lock_object
+     FETCH_ADVANCE_INST 1
+     GET_INST_OPCODE ip                   // extract opcode from rINST
+@@ -154,6 +155,7 @@
+     EXPORT_PC
+     lsr      w2, wINST, #8               // w2<- AA
+     GET_VREG w0, w2
++    HEAP_ADD_OR_NULL w0, x0, ip          // simee: art_quick_unlock_object takes the address
+     bl art_quick_unlock_object
+     FETCH_ADVANCE_INST 1
+     GET_INST_OPCODE ip                   // extract opcode from rINST
+diff --git a/runtime/interpreter/mterp/nterp.cc b/runtime/interpreter/mterp/nterp.cc
+index 54edd75..a4d7407 100644
+--- a/runtime/interpreter/mterp/nterp.cc
++++ b/runtime/interpreter/mterp/nterp.cc
+@@ -959,7 +959,7 @@ static mirror::Object* DoFilledNewArray(Thread* self,
+       new_array->AsIntArray()->SetWithoutChecks</* kTransactionActive= */ false>(i, regs[src_reg]);
+     } else {
+       new_array->AsObjectArray<mirror::Object>()->SetWithoutChecks</* kTransactionActive= */ false>(
+-          i, reinterpret_cast<mirror::Object*>(regs[src_reg]));
++          i, reinterpret_cast32<mirror::Object*>(regs[src_reg]));  // simee: heap window
+     }
+   }
+   return new_array.Ptr();
+diff --git a/runtime/interpreter/mterp/x86_64ng/array.S b/runtime/interpreter/mterp/x86_64ng/array.S
+index 7aa34c7..a6facfc 100644
+--- a/runtime/interpreter/mterp/x86_64ng/array.S
++++ b/runtime/interpreter/mterp/x86_64ng/array.S
+@@ -12,14 +12,15 @@
+     GET_VREG %esi, %rcx                     # ecx <- vCC (requested index)
+     testl   %edi, %edi                      # null array object?
+     je      common_errNullObject            # bail if so
+-    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(%edi), %esi
++    HEAP_ADD %rdi
++    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(HREG(%edi,%rdi)), %esi
+     jae     common_errArrayIndex            # index >= length, bail.
+     .if $wide
+     movq    $data_offset(%rdi,%rsi,8), %rax
+     SET_WIDE_VREG %rax, rINSTq
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 2
+     .elseif $is_object
+-    testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(%edi)
++    testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(HREG(%edi,%rdi))
+     $load   $data_offset(%rdi,%rsi,$shift), %eax
+     jnz 2f
+     UNPOISON_HEAP_REF eax  // Affects flags, so we cannot unpoison before the jnz.
+@@ -28,6 +29,7 @@
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 2
+ 2:
+     UNPOISON_HEAP_REF eax
++    HEAP_ADD_OR_NULL %eax, %rax  // The marking function takes the address.
+     // reg00 is eax
+     call art_quick_read_barrier_mark_reg00
+     jmp 1b
+@@ -69,7 +71,8 @@
+     GET_VREG %esi, %rcx                     # esi <- vCC (requested index)
+     testl   %edi, %edi                      # null array object?
+     je      common_errNullObject            # bail if so
+-    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(%edi), %esi
++    HEAP_ADD %rdi
++    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(HREG(%edi,%rdi)), %esi
+     jae     common_errArrayIndex            # index >= length, bail.
+     .if $wide
+     GET_WIDE_VREG rINSTq, rINSTq
+@@ -102,9 +105,11 @@
+     GET_VREG %esi, %rcx                     # esi <- vCC (requested index)
+     testl   %edi, %edi                      # null array object?
+     je      common_errNullObject            # bail if so
+-    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(%edi), %esi
++    HEAP_ADD %rdi
++    cmpl    MIRROR_ARRAY_LENGTH_OFFSET(HREG(%edi,%rdi)), %esi
+     jae     common_errArrayIndex            # index >= length, bail.
+     GET_VREG %edx, rINSTq
++    HEAP_ADD_OR_NULL %edx, %rdx  // art_quick_aput_obj takes the addresses.
+     call art_quick_aput_obj
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 2
+ 
+@@ -117,6 +122,7 @@
+     GET_VREG %ecx, rINSTq                   # ecx <- vB (object ref)
+     testl   %ecx, %ecx                      # is null?
+     je      common_errNullObject
++    HEAP_ADD %rcx
+     andb    $$0xf, %al                      # eax <- A
+     movl    MIRROR_ARRAY_LENGTH_OFFSET(%rcx), rINST
+     SET_VREG rINST, %rax
+@@ -128,6 +134,7 @@
+     movslq  2(rPC), %rcx                    # rcx <- ssssssssBBBBbbbb
+     leaq    (rPC,%rcx,2), OUT_ARG0          # OUT_ARG0 <- PC + ssssssssBBBBbbbb*2
+     GET_VREG OUT_32_ARG1, rINSTq            # OUT_ARG1 <- vAA (array object)
++    HEAP_ADD_OR_NULL OUT_32_ARG1, OUT_ARG1  // The runtime function takes the address.
+     call    art_quick_handle_fill_data
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 3
+ 
+diff --git a/runtime/interpreter/mterp/x86_64ng/control_flow.S b/runtime/interpreter/mterp/x86_64ng/control_flow.S
+index e6116dd..97056b7 100644
+--- a/runtime/interpreter/mterp/x86_64ng/control_flow.S
++++ b/runtime/interpreter/mterp/x86_64ng/control_flow.S
+@@ -171,6 +171,7 @@
+ %def op_throw():
+   EXPORT_PC
+   GET_VREG %edi, rINSTq                   # edi<- vAA (exception object)
++  HEAP_ADD_OR_NULL %edi, %rdi             # art_quick_deliver_exception takes the address
+   movq rSELF:THREAD_SELF_OFFSET, %rsi
+   call SYMBOL(art_quick_deliver_exception)
+   int3
+diff --git a/runtime/interpreter/mterp/x86_64ng/invoke.S b/runtime/interpreter/mterp/x86_64ng/invoke.S
+index b2174ca..c12377c 100644
+--- a/runtime/interpreter/mterp/x86_64ng/invoke.S
++++ b/runtime/interpreter/mterp/x86_64ng/invoke.S
+@@ -23,7 +23,12 @@
+    .endif
+    movl (rFP, %r11, 4), %esi
+    // NullPointerException check.
++#if ART_HEAP_WINDOW
++   HEAP_BASE %rax
++   movl (%rsi,%rax), %eax
++#else
+    movl (%esi), %eax
++#endif
+    jmp $helper
+ 2:
+    movq rSELF:THREAD_SELF_OFFSET, %rdi
+@@ -59,7 +64,12 @@
+    andq $$0xf, %r11
+    movl (rFP, %r11, 4), %esi
+    // NullPointerException check.
++#if ART_HEAP_WINDOW
++   HEAP_BASE %rax
++   movl (%rsi,%rax), %eax
++#else
+    movl (%esi), %eax
++#endif
+    jmp NterpCommonInvokePolymorphic
+ 
+ %def op_invoke_polymorphic_range():
+@@ -69,7 +79,12 @@
+    movzwl 4(rPC), %r11d // arguments
+    movl (rFP, %r11, 4), %esi
+    // NullPointerException check.
++#if ART_HEAP_WINDOW
++   HEAP_BASE %rax
++   movl (%rsi,%rax), %eax
++#else
+    movl (%esi), %eax
++#endif
+    jmp NterpCommonInvokePolymorphicRange
+ 
+ %def invoke_interface(helper="", range=""):
+@@ -84,8 +99,16 @@
+    andq $$0xf, %r11
+    .endif
+    movl (rFP, %r11, 4), %esi
++#if ART_HEAP_WINDOW
++   HEAP_BASE %r10
++   movl MIRROR_OBJECT_CLASS_OFFSET(%rsi,%r10), %edx  // A null receiver faults here.
++#else
+    movl MIRROR_OBJECT_CLASS_OFFSET(%esi), %edx
++#endif
+    UNPOISON_HEAP_REF edx
++#if ART_HEAP_WINDOW
++   addq %r10, %rdx
++#endif
+    // Test the first two bits of the fetched ArtMethod:
+    // - If the first bit is set, this is a method on j.l.Object
+    // - If the second bit is set, this is a default method.
+@@ -93,7 +116,7 @@
+    jne 2f
+    movzw ART_METHOD_IMT_INDEX_OFFSET(%rax), %ecx
+ 1:
+-   movq MIRROR_CLASS_IMT_PTR_OFFSET_64(%edx), %rdx
++   movq MIRROR_CLASS_IMT_PTR_OFFSET_64(HREG(%edx,%rdx)), %rdx
+    movq (%rdx, %rcx, 8), %rdi
+    jmp $helper
+ 2:
+@@ -161,9 +184,17 @@
+    .endif
+    movl (rFP, %r11, 4), %esi
+    // Note: if esi is null, this will be handled by our SIGSEGV handler.
++#if ART_HEAP_WINDOW
++   HEAP_BASE %r10
++   movl MIRROR_OBJECT_CLASS_OFFSET(%rsi,%r10), %edx  // A null receiver faults here.
++#else
+    movl MIRROR_OBJECT_CLASS_OFFSET(%esi), %edx
++#endif
+    UNPOISON_HEAP_REF edx
+-   movq MIRROR_CLASS_VTABLE_OFFSET_64(%edx, %edi, 8), %rdi
++#if ART_HEAP_WINDOW
++   addq %r10, %rdx
++#endif
++   movq MIRROR_CLASS_VTABLE_OFFSET_64(HREG(%edx,%rdx), HREG(%edi,%rdi), 8), %rdi
+    jmp $helper
+ 2:
+    movq rSELF:THREAD_SELF_OFFSET, %rdi
+diff --git a/runtime/interpreter/mterp/x86_64ng/main.S b/runtime/interpreter/mterp/x86_64ng/main.S
+index 55b1141..229eada 100644
+--- a/runtime/interpreter/mterp/x86_64ng/main.S
++++ b/runtime/interpreter/mterp/x86_64ng/main.S
+@@ -1426,14 +1426,15 @@ END_FUNCTION \name
+ 1:
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 3f
+ 4:
+    .if \wide
+-   movq (%eax,%edx,1), %rax
++   movq (HREG(%eax,%rax),HREG(%edx,%rdx),1), %rax
+    SET_WIDE_VREG %rax, rINSTq              # fp[A] <- value
+    .else
+-   \load (%eax, %edx, 1), %eax
++   \load (HREG(%eax,%rax), HREG(%edx,%rdx), 1), %eax
+    SET_VREG %eax, rINSTq            # fp[A] <- value
+    .endif
+    ADVANCE_PC_FETCH_AND_GOTO_NEXT 2
+@@ -1462,6 +1463,7 @@ END_FUNCTION \name
+ 1:
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 3f
+ 4:
+@@ -1488,6 +1490,7 @@ END_FUNCTION \name
+    CLEAR_VOLATILE_MARKER %rax
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 6f
+ 5:
+@@ -1514,6 +1517,7 @@ END_FUNCTION \name
+    GET_VREG %ecx, %rcx                     # vB (object we're operating on)
+    testl   %ecx, %ecx                      # is object null?
+    je      common_errNullObject
++   HEAP_ADD %rcx
+    andb    $$0xf, rINSTbl                  # rINST <- A
+    .if \wide
+    GET_WIDE_VREG rINSTq, rINSTq              # rax<- fp[A]/fp[A+1]
+@@ -1557,6 +1561,7 @@ END_FUNCTION \name
+    GET_VREG %ecx, %rcx                     # vB (object we're operating on)
+    testl   %ecx, %ecx                      # is object null?
+    je      common_errNullObject
++   HEAP_ADD %rcx
+    andb    $$0xf,rINSTbl                   # rINST <- A
+    .if \wide
+    movq (%rcx,%rax,1), %rax
+@@ -1636,11 +1641,12 @@ OAT_ENTRY ExecuteNterpWithClinitImpl
+     // on art_quick_resolution_trampoline to always have a suspend point before
+     // calling back here.
+     movl ART_METHOD_DECLARING_CLASS_OFFSET(%rdi), %r10d
+-    cmpl $$(MIRROR_CLASS_STATUS_VISIBLY_INITIALIZED_SHIFTED), MIRROR_CLASS_STATUS_OFFSET(%r10d)
++    HEAP_ADD %r10
++    cmpl $$(MIRROR_CLASS_STATUS_VISIBLY_INITIALIZED_SHIFTED), MIRROR_CLASS_STATUS_OFFSET(HREG(%r10d,%r10))
+     jae ExecuteNterpImpl
+-    cmpl $$(MIRROR_CLASS_STATUS_INITIALIZING_SHIFTED), MIRROR_CLASS_STATUS_OFFSET(%r10d)
++    cmpl $$(MIRROR_CLASS_STATUS_INITIALIZING_SHIFTED), MIRROR_CLASS_STATUS_OFFSET(HREG(%r10d,%r10))
+     jb art_quick_resolution_trampoline
+-    movl MIRROR_CLASS_CLINIT_THREAD_ID_OFFSET(%r10d), %r10d
++    movl MIRROR_CLASS_CLINIT_THREAD_ID_OFFSET(HREG(%r10d,%r10)), %r10d
+     cmpl %r10d, rSELF:THREAD_TID_OFFSET
+     je ExecuteNterpImpl
+     jmp art_quick_resolution_trampoline
+@@ -1802,6 +1808,7 @@ OAT_ENTRY ExecuteNterpImpl
+    // We don't do a read barrier for faster execution.
+    // See comment in `NterpGetLocal{Static,Instance}FieldInternal`.
+    movl ART_METHOD_DECLARING_CLASS_OFFSET(%rdi), %edi
++   HEAP_ADD %rdi
+    movq rPC, %rsi
+    call ${get_local}
+    .if ${is_static}
+@@ -1834,7 +1841,7 @@ common_errDivideByZero:
+ // Expect array in edi, index in esi.
+ common_errArrayIndex:
+     EXPORT_PC
+-    movl MIRROR_ARRAY_LENGTH_OFFSET(%edi), %eax
++    movl MIRROR_ARRAY_LENGTH_OFFSET(HREG(%edi,%rdi)), %eax
+     movl %esi, %edi
+     movl %eax, %esi
+     call art_quick_throw_array_bounds
+@@ -1939,6 +1946,7 @@ NterpPutObjectInstanceField:
+    GET_VREG rINST, rINSTq                  # vB (object we're operating on)
+    testl   rINST, rINST                    # is object null?
+    je      common_errNullObject
++   HEAP_ADD rINSTq  // The card is marked from the object's address.
+    POISON_HEAP_REF ecx
+    movl %ecx, (rINSTq,%rax,1)
+    testl %ecx, %ecx
+@@ -1966,6 +1974,7 @@ NterpPutObjectInstanceField:
+    GET_VREG rINST, rINSTq                  # vB (object we're operating on)
+    testl   rINST, rINST                    # is object null?
+    je      common_errNullObject
++   HEAP_ADD rINSTq  // The card is marked from the object's address.
+    negl %eax
+    POISON_HEAP_REF ecx
+    movl %ecx, (rINSTq,%rax,1)
+@@ -1987,7 +1996,8 @@ NterpGetObjectInstanceField:
+    GET_VREG %ecx, %rcx                     # vB (object we're operating on)
+    testl   %ecx, %ecx                      # is object null?
+    je      common_errNullObject
+-   testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(%ecx)
++   HEAP_ADD %rcx
++   testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(HREG(%ecx,%rcx))
+    movl (%rcx,%rax,1), %eax
+    jnz 3f
+    UNPOISON_HEAP_REF eax  // Affects flags, so we cannot unpoison before the jnz.
+@@ -2012,6 +2022,7 @@ NterpGetObjectInstanceField:
+    jmp 1b
+ 3:
+    UNPOISON_HEAP_REF eax
++   HEAP_ADD_OR_NULL %eax, %rax  // The marking function takes the address.
+    // reg00 is eax
+    call art_quick_read_barrier_mark_reg00
+    jmp 4b
+@@ -2023,11 +2034,12 @@ NterpPutObjectStaticField:
+ 1:
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 3f
+ 5:
+    POISON_HEAP_REF ebp
+-   movl %ebp, (%eax, %edx, 1)
++   movl %ebp, (HREG(%eax,%rax), HREG(%edx,%rdx), 1)
+    testl %ebp, %ebp
+    je 4f
+    movq rSELF:THREAD_CARD_TABLE_OFFSET, %rcx
+@@ -2051,11 +2063,12 @@ NterpPutObjectStaticField:
+    CLEAR_VOLATILE_MARKER %rax
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 7f
+ 6:
+    POISON_HEAP_REF ebp
+-   movl %ebp, (%eax, %edx, 1)
++   movl %ebp, (HREG(%eax,%rax), HREG(%edx,%rdx), 1)
+    testl %ebp, %ebp
+    je 8f
+    movq rSELF:THREAD_CARD_TABLE_OFFSET, %rcx
+@@ -2077,11 +2090,12 @@ NterpGetObjectStaticField:
+ 1:
+    movl ART_FIELD_OFFSET_OFFSET(%rax), %edx
+    movl ART_FIELD_DECLARING_CLASS_OFFSET(%rax), %eax
++   HEAP_ADD %rax
+    cmpq $$0, rSELF:THREAD_READ_BARRIER_MARK_REG00_OFFSET
+    jne 5f
+ 6:
+-   testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(%eax)
+-   movl (%eax, %edx, 1), %eax
++   testb $$READ_BARRIER_TEST_VALUE, GRAY_BYTE_OFFSET(HREG(%eax,%rax))
++   movl (HREG(%eax,%rax), HREG(%edx,%rdx), 1), %eax
+    jnz 3f
+    UNPOISON_HEAP_REF eax  // Affects flags, so we cannot unpoison before the jnz.
+ 4:
+@@ -2100,6 +2114,7 @@ NterpGetObjectStaticField:
+    jmp 1b
+ 3:
+    UNPOISON_HEAP_REF eax
++   HEAP_ADD_OR_NULL %eax, %rax  // The marking function takes the address.
+    call art_quick_read_barrier_mark_reg00
+    jmp 4b
+ 5:
+@@ -2227,12 +2242,12 @@ NterpHotnessCheck:
+ 
+ NterpHandleInvokeInterfaceOnObjectMethodRange:
+    shrl $$16, %eax
+-   movq MIRROR_CLASS_VTABLE_OFFSET_64(%edx, %eax, 8), %rdi
++   movq MIRROR_CLASS_VTABLE_OFFSET_64(HREG(%edx,%rdx), HREG(%eax,%rax), 8), %rdi
+    jmp NterpCommonInvokeInstanceRange
+ 
+ NterpHandleInvokeInterfaceOnObjectMethod:
+    shrl $$16, %eax
+-   movq MIRROR_CLASS_VTABLE_OFFSET_64(%edx, %eax, 8), %rdi
++   movq MIRROR_CLASS_VTABLE_OFFSET_64(HREG(%edx,%rdx), HREG(%eax,%rax), 8), %rdi
+    jmp NterpCommonInvokeInstance
+ 
+ // This is the logical end of ExecuteNterpImpl, where the frame info applies.
+diff --git a/runtime/interpreter/mterp/x86_64ng/object.S b/runtime/interpreter/mterp/x86_64ng/object.S
+index 9edf4ec..17c1df4 100644
+--- a/runtime/interpreter/mterp/x86_64ng/object.S
++++ b/runtime/interpreter/mterp/x86_64ng/object.S
+@@ -6,9 +6,10 @@
+    GET_VREG %edi, rINSTq
+    testl %edi, %edi
+    je .L${opcode}_resume
++   HEAP_ADD %rdi  // art_quick_check_instance_of takes the address.
+    // Fast path without read barriers.
+    POISON_HEAP_REF esi  // Poison class reference for in-memory comparison.
+-   cmpl MIRROR_OBJECT_CLASS_OFFSET(%edi), %esi
++   cmpl MIRROR_OBJECT_CLASS_OFFSET(HREG(%edi,%rdi)), %esi
+    jne ${slow_path}
+ .L${opcode}_resume:
+    ADVANCE_PC_FETCH_AND_GOTO_NEXT 2
+@@ -25,12 +26,13 @@
+    UNPOISON_HEAP_REF esi  // Unpoison class reference poisoned in main path.
+    testl $$MIRROR_CLASS_IS_INTERFACE_FLAG, MIRROR_CLASS_ACCESS_FLAGS_OFFSET(%rsi)
+    jne 2f
+-   movl MIRROR_OBJECT_CLASS_OFFSET(%edi), %eax
++   movl MIRROR_OBJECT_CLASS_OFFSET(HREG(%edi,%rdi)), %eax
+    UNPOISON_HEAP_REF eax
+    cmpl $$0, MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%rsi)
+    jne 2f
+ 1:
+-   movl MIRROR_CLASS_SUPER_CLASS_OFFSET(%eax), %eax
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_SUPER_CLASS_OFFSET(HREG(%eax,%rax)), %eax
+    UNPOISON_HEAP_REF eax
+    cmpl %eax, %esi
+    je .L${opcode}_resume
+@@ -48,20 +50,23 @@
+    call art_quick_read_barrier_mark_reg06
+    jmp 3b
+ 5:
+-   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%eax), %eax
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(HREG(%eax,%rax)), %eax
+    UNPOISON_HEAP_REF eax
+    // Check if object is an array.
+    testl %eax, %eax
+    je 2b
+-   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%esi), %ecx
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(HREG(%esi,%rsi)), %ecx
+    UNPOISON_HEAP_REF ecx
+-   cmpl $$0, MIRROR_CLASS_SUPER_CLASS_OFFSET(%ecx)
++   HEAP_ADD %rcx
++   cmpl $$0, MIRROR_CLASS_SUPER_CLASS_OFFSET(HREG(%ecx,%rcx))
+    jne 2b
+-   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(%ecx)
++   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(HREG(%ecx,%rcx))
+    jne 2b
+    // %ecx is Object[]
+    // Check if the object is a primitive array.
+-   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(%eax)
++   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(HREG(%eax,%rax))
+    je .L${opcode}_resume
+    jmp 2b
+ 
+@@ -95,9 +100,10 @@
+    andb    $$0xf,rINSTbl                     # rINST<- A
+    testl %edi, %edi
+    je .L${opcode}_set_vreg
++   HEAP_ADD %rdi  // artInstanceOfFromCode takes the address.
+    // Fast path without read barriers.
+    POISON_HEAP_REF esi  // Poison class reference for in-memory comparison.
+-   cmpl MIRROR_OBJECT_CLASS_OFFSET(%edi), %esi
++   cmpl MIRROR_OBJECT_CLASS_OFFSET(HREG(%edi,%rdi)), %esi
+    jne ${slow_path}
+ .L${opcode}_set_one:
+    movl $$1, %edi
+@@ -114,12 +120,13 @@
+    jne 4f
+    testl $$MIRROR_CLASS_IS_INTERFACE_FLAG, MIRROR_CLASS_ACCESS_FLAGS_OFFSET(%rsi)
+    jne 5f
+-   movl MIRROR_OBJECT_CLASS_OFFSET(%edi), %eax
++   movl MIRROR_OBJECT_CLASS_OFFSET(HREG(%edi,%rdi)), %eax
+    UNPOISON_HEAP_REF eax
+    cmpl $$0, MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%rsi)
+    jne 3f
+ 1:
+-   movl MIRROR_CLASS_SUPER_CLASS_OFFSET(%eax), %eax
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_SUPER_CLASS_OFFSET(HREG(%eax,%rax)), %eax
+    UNPOISON_HEAP_REF eax
+    cmpl %eax, %esi
+    je .L${opcode}_set_one
+@@ -129,21 +136,24 @@
+    SET_VREG $$0, rINSTq            # fp[A] <- value
+    jmp       .L${opcode}_resume
+ 3:
+-   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%eax), %eax
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(HREG(%eax,%rax)), %eax
+    UNPOISON_HEAP_REF eax
+    // Check if object is an array.
+    testl %eax, %eax
+    je 2b
+-   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(%esi), %ecx
++   HEAP_ADD %rax
++   movl MIRROR_CLASS_COMPONENT_TYPE_OFFSET(HREG(%esi,%rsi)), %ecx
+    UNPOISON_HEAP_REF ecx
+-   cmpl $$0, MIRROR_CLASS_SUPER_CLASS_OFFSET(%ecx)
++   HEAP_ADD %rcx
++   cmpl $$0, MIRROR_CLASS_SUPER_CLASS_OFFSET(HREG(%ecx,%rcx))
+    jne 5f
+-   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(%ecx)
++   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(HREG(%ecx,%rcx))
+    jne 2b
+    // %ecx is Object[]
+    // Check if the object is a primitive array.
+    xorl %ecx, %ecx
+-   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(%eax)
++   cmpw $$0, MIRROR_CLASS_OBJECT_PRIMITIVE_TYPE_OFFSET(HREG(%eax,%rax))
+    sete %cl
+    SET_VREG %ecx, rINSTq
+    jmp .L${opcode}_resume
+diff --git a/runtime/interpreter/mterp/x86_64ng/other.S b/runtime/interpreter/mterp/x86_64ng/other.S
+index 940d90e..eb0e611 100644
+--- a/runtime/interpreter/mterp/x86_64ng/other.S
++++ b/runtime/interpreter/mterp/x86_64ng/other.S
+@@ -103,6 +103,7 @@
+     /* monitor-enter vAA */
+     EXPORT_PC
+     GET_VREG %edi, rINSTq
++    HEAP_ADD_OR_NULL %edi, %rdi             # art_quick_lock_object takes the address
+     call art_quick_lock_object
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 1
+ 
+@@ -117,6 +118,7 @@
+     /* monitor-exit vAA */
+     EXPORT_PC
+     GET_VREG %edi, rINSTq
++    HEAP_ADD_OR_NULL %edi, %rdi             # art_quick_unlock_object takes the address
+     call art_quick_unlock_object
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 1
+ 
+@@ -151,7 +153,11 @@
+     /* move-exception vAA */
+     movl    rSELF:THREAD_EXCEPTION_OFFSET, %eax
+     SET_VREG_OBJECT %eax, rINSTq            # fp[AA] <- exception object
++#if ART_HEAP_WINDOW
++    movq    $$0, rSELF:THREAD_EXCEPTION_OFFSET  // The pointer's upper half is the window's base.
++#else
+     movl    $$0, rSELF:THREAD_EXCEPTION_OFFSET
++#endif
+     ADVANCE_PC_FETCH_AND_GOTO_NEXT 1
+ 
+ %def op_move_from16(is_object="0"):
+diff --git a/runtime/method_handles.cc b/runtime/method_handles.cc
+index edc41c8..b6dcd8b 100644
+--- a/runtime/method_handles.cc
++++ b/runtime/method_handles.cc
+@@ -335,7 +335,7 @@ inline void CopyArgumentsFromCallerFrame(const ShadowFrame& caller_frame,
+     // If both register locations contains the same value, the register probably holds a reference.
+     // Note: As an optimization, non-moving collectors leave a stale reference value
+     // in the references array even after the original vreg was overwritten to a non-reference.
+-    if (src_value == reinterpret_cast<uintptr_t>(o.Ptr())) {
++    if (src_value == reinterpret_cast32<uint32_t>(o.Ptr())) {  // simee: heap window offset
+       callee_frame->SetVRegReference(dst_reg, o);
+     } else {
+       callee_frame->SetVReg(dst_reg, src_value);
+diff --git a/runtime/thread.h b/runtime/thread.h
+index 7be0114..5cbaf03 100644
+--- a/runtime/thread.h
++++ b/runtime/thread.h
+@@ -31,6 +31,7 @@
+ #include "base/atomic.h"
+ #include "base/bit_field.h"
+ #include "base/bit_utils.h"
++#include "base/casts.h"
+ #include "base/locks.h"
+ #include "base/macros.h"
+ #include "base/pointer_size.h"
+@@ -1203,6 +1204,15 @@ class EXPORT Thread {
+     return ThreadOffsetFromTlsPtr<pointer_size>(OFFSETOF_MEMBER(tls_ptr_sized_values, card_table));
+   }
+ 
++#if ART_HEAP_WINDOW
++  // simee: the heap window's base, for nterp's assembly (see casts.h).
++  template<PointerSize pointer_size>
++  static constexpr ThreadOffset<pointer_size> HeapWindowBaseOffset() {
++    return ThreadOffsetFromTlsPtr<pointer_size>(
++        OFFSETOF_MEMBER(tls_ptr_sized_values, heap_window_base));
++  }
++#endif
++
+   template<PointerSize pointer_size>
+   static constexpr ThreadOffset<pointer_size> ThreadSuspendTriggerOffset() {
+     return ThreadOffsetFromTlsPtr<pointer_size>(
+@@ -2544,6 +2554,12 @@ class EXPORT Thread {
+     // Hold either the same reference as opeer or a VirtualThread instance. Mainly used for the
+     // java.lang.Thread.currentThread() API.
+     mirror::Object* current_peer;
++
++#if ART_HEAP_WINDOW
++    // simee: art_heap_window_base, copied here so assembly reaches it with one thread-relative
++    // access. Last, so no other offset moves.
++    uintptr_t heap_window_base = HeapWindowBase();
++#endif
+   } tlsPtr_;
+ 
+   // Small thread-local cache to be used from the interpreter.
+diff --git a/tools/cpp-define-generator/thread.def b/tools/cpp-define-generator/thread.def
+index f5eefad..0cc303a 100644
+--- a/tools/cpp-define-generator/thread.def
++++ b/tools/cpp-define-generator/thread.def
+@@ -22,6 +22,10 @@
+ 
+ ASM_DEFINE(THREAD_CARD_TABLE_OFFSET,
+            art::Thread::CardTableOffset<art::kRuntimePointerSize>().Int32Value())
++#if ART_HEAP_WINDOW
++ASM_DEFINE(THREAD_HEAP_WINDOW_BASE_OFFSET,
++           art::Thread::HeapWindowBaseOffset<art::kRuntimePointerSize>().Int32Value())
++#endif
+ ASM_DEFINE(THREAD_EXCEPTION_OFFSET,
+            art::Thread::ExceptionOffset<art::kRuntimePointerSize>().Int32Value())
+ ASM_DEFINE(THREAD_FLAGS_OFFSET,
