@@ -49,13 +49,33 @@ pub fn pm_uninstall_found_nothing(error: &str) -> bool {
     error.contains("DELETE_FAILED_INTERNAL_ERROR")
 }
 
+/// What goes with an iOS device that has stopped (#4446).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoppedCleanup {
+    /// The hinge's state (a foldable's posture).
+    Hinge,
+    /// The camera feed linked to the device.
+    Camera,
+    /// `vision`'s remembered head and pinch.
+    Vision,
+}
+
+/// The cleanups that follow a device's stop, in order. A `shutdown` that stopped the device ended
+/// its hinge before the stop, so only the rest remain; a `shutdown` of a device that was off
+/// already (`was_off`) never ended it and runs all of them, so a device that stopped some other
+/// way doesn't keep any.
+pub fn stopped_cleanups(was_off: bool) -> &'static [StoppedCleanup] {
+    use StoppedCleanup::{Camera, Hinge, Vision};
+    if was_off { &[Hinge, Camera, Vision] } else { &[Camera, Vision] }
+}
+
 /// Whether a failed `pm uninstall --user N`'s text says the package isn't installed for that user:
 /// AOSP's `runUninstall` prints `Failure [not installed for N]` there, not
 /// `DELETE_FAILED_INTERNAL_ERROR`. A user that doesn't exist says so on Android 15 (`User N doesn't
 /// exist`), which doesn't match; Android 11 prints this same text for both, so a nonexistent user
 /// reads as "already uninstalled" there.
-pub fn pm_uninstall_not_installed_for_user(error: &str) -> bool {
-    error.split("not installed for ").nth(1).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+pub fn pm_uninstall_not_installed_for_user(error: &str, user: u32) -> bool {
+    error.contains(&format!("not installed for {user}]"))
 }
 
 #[cfg(test)]
@@ -64,11 +84,22 @@ mod tests {
 
     #[test]
     fn a_package_the_user_doesnt_have_is_told_apart_from_other_pm_failures() {
-        assert!(pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 10]"));
+        assert!(pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 10]", 10));
+        // The id asked for, closing bracket included: 1 is not 10, and 10 is not 1.
+        assert!(!pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 10]", 1));
+        assert!(!pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 1]", 10));
+        assert!(pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 1]", 1));
         for other in ["Failure [DELETE_FAILED_INTERNAL_ERROR]", "Failure [not installed for all users]", "Error: User 10 doesn't exist", ""]
         {
-            assert!(!pm_uninstall_not_installed_for_user(other), "{other}");
+            assert!(!pm_uninstall_not_installed_for_user(other, 10), "{other}");
         }
+    }
+
+    #[test]
+    fn a_device_that_was_off_runs_every_cleanup_and_one_just_stopped_all_but_the_hinge() {
+        use StoppedCleanup::{Camera, Hinge, Vision};
+        assert_eq!(stopped_cleanups(true), [Hinge, Camera, Vision]);
+        assert_eq!(stopped_cleanups(false), [Camera, Vision]);
     }
 
     #[test]

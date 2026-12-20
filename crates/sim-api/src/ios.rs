@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
+use sim_core::already::StoppedCleanup;
 use sim_core::boot_watch::{self, Budget, Seen, Stage};
 use sim_core::debug;
 use sim_core::device::DeviceState;
@@ -4039,25 +4040,34 @@ fn keep_vision(key: VisionKey, state: VisionState) {
 
 /// What goes with a device that has stopped: its camera feed and `vision`'s state.
 fn after_stop(udid: &str) {
-    run_cleanups(udid, &STOPPED_CLEANUPS[1..]);
+    run_stopped_cleanups(udid, false, &mut run_cleanup);
 }
 
 /// The answer to `shutdown` of a device that is off already (#4205): `{already: true}` after the
 /// same cleanups a shutdown runs (the hinge, the camera feed, `vision`'s state), so a device that
 /// stopped some other way doesn't keep them (#4446).
 fn already_off(udid: &str) -> Value {
-    run_cleanups(udid, &STOPPED_CLEANUPS);
+    already_off_with(udid, &mut run_cleanup)
+}
+
+/// [`already_off`] with the cleanups it runs handed to `run`.
+fn already_off_with(udid: &str, run: &mut dyn FnMut(StoppedCleanup, &str)) -> Value {
+    run_stopped_cleanups(udid, true, run);
     sim_core::already::answer()
 }
 
-/// What `shutdown` of an off device cleans up, by name, in order.
-type Cleanup = (&'static str, fn(&str));
+/// Which cleanups follow a stop is `sim_core::already::stopped_cleanups`' choice, which Linux tests.
+fn run_stopped_cleanups(udid: &str, was_off: bool, run: &mut dyn FnMut(StoppedCleanup, &str)) {
+    for step in sim_core::already::stopped_cleanups(was_off) {
+        run(*step, udid);
+    }
+}
 
-const STOPPED_CLEANUPS: [Cleanup; 3] = [("hinge", end_hinge), ("camera", crate::camera::ios_stopped), ("vision", forget_vision)];
-
-fn run_cleanups(udid: &str, steps: &[Cleanup]) {
-    for (_, step) in steps {
-        step(udid);
+fn run_cleanup(step: StoppedCleanup, udid: &str) {
+    match step {
+        StoppedCleanup::Hinge => end_hinge(udid),
+        StoppedCleanup::Camera => crate::camera::ios_stopped(udid),
+        StoppedCleanup::Vision => forget_vision(udid),
     }
 }
 
@@ -7019,19 +7029,16 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 mod tests {
     #[test]
     fn shutting_down_a_device_that_is_off_runs_the_hinge_camera_and_vision_cleanups() {
-        // Dropping a step from the list fails here; each step is the function the normal path calls.
-        let names: Vec<&str> = super::STOPPED_CLEANUPS.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names, ["hinge", "camera", "vision"]);
-        // `run_cleanups` calls every step with the device's UDID, in order.
-        static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        fn a(u: &str) {
-            SEEN.lock().expect("seen").push(format!("a {u}"));
-        }
-        fn b(u: &str) {
-            SEEN.lock().expect("seen").push(format!("b {u}"));
-        }
-        super::run_cleanups("U", &[("a", a as fn(&str)), ("b", b)]);
-        assert_eq!(*SEEN.lock().expect("seen"), ["a U", "b U"]);
+        use sim_core::already::StoppedCleanup::{Camera, Hinge, Vision};
+        // `already_off` itself: dropping a step from what it runs fails here.
+        let mut seen = Vec::new();
+        let answer = super::already_off_with("U", &mut |step, udid| seen.push((step, udid.to_owned())));
+        assert_eq!(answer, sim_core::already::answer());
+        assert_eq!(seen, [(Hinge, "U".to_owned()), (Camera, "U".to_owned()), (Vision, "U".to_owned())]);
+        // The stop that follows a real shutdown has ended the hinge already.
+        let mut after = Vec::new();
+        super::run_stopped_cleanups("U", false, &mut |step, _| after.push(step));
+        assert_eq!(after, [Camera, Vision]);
     }
 
     #[test]
