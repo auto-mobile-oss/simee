@@ -326,5 +326,5 @@ pub mod yuv;
 
 #[doc(hidden)]
 pub fn exp_marker() -> u32 {
-    3
+    4
 }
