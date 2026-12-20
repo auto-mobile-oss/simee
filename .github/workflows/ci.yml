@@ -543,10 +543,19 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
         if: steps.scope.outputs.run == 'true'
-      # Eight tests at once on the runner's four CPUs, here and under coverage: most of the slow
-      # tests wait (on a socket, a timer, a child process) rather than compute, and the coverage
-      # run's tests take 43 s that way against 71 s. Those that compute are held to one per CPU
+      # Two tests per CPU (sixteen on a Fly runner's eight CPUs; eight on the four of a hosted one,
+      # unmeasured at more): most of the slow tests wait (on a socket, a timer, a child process)
+      # rather than compute. Under coverage, eight on four CPUs took the tests from 71 s to 43 s; on
+      # a Fly runner sixteen took the 13,050 tests from 93 s to 58 s (eight 93 s, 32 52 s, 48 52 s,
+      # docs/build.md "The linux job on Fly"). Those that compute are held to one per CPU
       # (.config/nextest.toml's `compute` group).
+      # Incremental compilation on the Fly runners only: they keep `target` between jobs, and
+      # each job is another pull request's merge commit, so cargo recompiles the workspace crates
+      # a change reaches on either side (28 of 55, 125 to 140 s). With incremental, rustc reuses what
+      # inside those crates did not change (57 to 81 s). A hosted runner restores a cache and builds
+      # once, where incremental only costs; `CARGO_INCREMENTAL: 0` stays there. rustc keeps one
+      # incremental session per crate and collects the older one, and `job-started.sh` removes the
+      # least recently used `target` at 80% of the volume.
       # A pull request or merge group runs every test of the workspace here, once, without
       # instrumentation and with the off-by-default features: `linux-coverage` runs after the merge
       # only (owner decision, 2026-12-18; scripts/ci/job-scope.sh). The tests that exist only
@@ -555,7 +564,10 @@ jobs:
       # every test.
       - name: Every workspace test (pull request)
         if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+        env:
+          CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
+          TEST_THREADS: ${{ startsWith(runner.name, 'simee-fly') && '16' || '8' }}
+        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads "$TEST_THREADS"
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
