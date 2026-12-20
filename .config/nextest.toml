@@ -75,6 +75,14 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 filter = 'package(simee-prototype) & (test(=every_valid_spec_round_trips_through_its_envelope) | test(=the_corpus_uses_icons_and_capabilities))'
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# act_around's default_wait_cost checks a wait's wall time (a 200 ms lead and one 150 ms poll, at
+# most 500 ms) on the hosted macOS runner, where `lint-test` runs eight test processes on three CPUs:
+# there its median came to 509 and 633 ms, and it failed both tries (#4586). A test that measures its
+# own time runs alone: threads-required takes every test thread, so no other test runs beside it.
+[[profile.default.overrides]]
+filter = 'binary_id(=simee-api) & test(=act_around::tests::default_wait_cost)'
+threads-required = 'num-test-threads'
+
 # Generated from the `linux` job logs of the 3 main CI runs of 2026-12-14 and 2026-12-15 by scripts/ci/nextest-priority.py (docs/development.md
 # "Test order"): the tests slower than the tier's seconds in every run start first, so the
 # slowest don't begin last. Overrides in the default profile apply to every profile.
