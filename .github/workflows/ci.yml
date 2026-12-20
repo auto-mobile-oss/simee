@@ -892,19 +892,64 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh kvm-arm64-smoke
+      # The cache restore runs while the index refreshes, which the installs need.
+      - name: Refresh the apt index in the background
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          nohup sudo apt-get update >"$RUNNER_TEMP/apt-update.log" 2>&1 </dev/null &
+          echo $! >"$RUNNER_TEMP/apt-update.pid"
       - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-kvm-arm64-smoke-
         if: steps.scope.outputs.run == 'true'
-      - run: scripts/ci/apt-install.sh qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      # The cross linker and the target's std. QEMU comes later, while the code builds. The apt index
+      # was refreshed in the background by the job's first step (the runner's is stale, and the first
+      # install attempt otherwise fails and updates it); wait for that to end.
+      - name: Install the cross toolchain
         timeout-minutes: 10
         if: steps.scope.outputs.run == 'true'
-      - run: rustup target add aarch64-unknown-linux-gnu
+        run: |
+          rustup target add aarch64-unknown-linux-gnu &
+          rustup=$!
+          pid=$(cat "$RUNNER_TEMP/apt-update.pid" 2>/dev/null || true)
+          while [[ -n $pid && -d /proc/$pid ]]; do sleep 0.5; done
+          scripts/ci/apt-install.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          wait "$rustup"
+      # Four jobs of work that need little from each other run at once: clippy checks the workspace
+      # for the target (the `ci` profile in `target`), the smoke run builds its guest-side binary
+      # (the same profile in `target/kvm-smoke`: one target directory is one build lock, and cargo
+      # would run them one after the other) and then boots it under QEMU, which apt installs beside
+      # them (the smoke run waits for it). Each is judged on its own and named when it fails.
+      - name: Clippy, QEMU and the KVM smoke run, side by side
         if: steps.scope.outputs.run == 'true'
-      - run: cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings
-        if: steps.scope.outputs.run == 'true'
+        run: |
+          clippy_log="$RUNNER_TEMP/clippy.log"
+          qemu_log="$RUNNER_TEMP/qemu-install.log"
+          SECONDS=0
+          cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci -- -D warnings >"$clippy_log" 2>&1 &
+          clippy=$!
+          scripts/ci/apt-install.sh qemu-system-arm >"$qemu_log" 2>&1 &
+          qemu=$!
+          smoke_rc=0
+          CARGO_TARGET_DIR=target/kvm-smoke SMOKE_PROFILE=ci SMOKE_AFTER_PID=$qemu scripts/kvm-smoke.sh || smoke_rc=$?
+          echo "smoke run done after $SECONDS s"
+          qemu_rc=0
+          wait "$qemu" || qemu_rc=$?
+          clippy_rc=0
+          wait "$clippy" || clippy_rc=$?
+          echo "clippy done after $SECONDS s"
+          echo "::group::apt-install qemu-system-arm"
+          cat "$qemu_log"
+          echo "::endgroup::"
+          echo "::group::cargo clippy --target aarch64-unknown-linux-gnu"
+          cat "$clippy_log"
+          echo "::endgroup::"
+          [[ $qemu_rc == 0 ]] || echo "::error::installing qemu-system-arm failed (status $qemu_rc)"
+          [[ $clippy_rc == 0 ]] || echo "::error::cargo clippy for aarch64-unknown-linux-gnu failed (status $clippy_rc)"
+          [[ $smoke_rc == 0 ]] || echo "::error::scripts/kvm-smoke.sh failed (status $smoke_rc)"
+          [[ $qemu_rc == 0 && $clippy_rc == 0 && $smoke_rc == 0 ]]
       # Trim `target` before the entry is saved (#4251): an entry saved after a partial restore keeps
       # the crates of the lockfile and features before. `ci-setup prune` deletes what the job's own
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
@@ -918,9 +963,11 @@ jobs:
           du -sm target | sed 's/^/target before the trim, MB: /'
           cargo clippy --locked --target aarch64-unknown-linux-gnu --all-targets --profile ci --message-format=json -- -D warnings > "$m.json"
           "$bin" prune --profile-dir target/ci --profile-dir target/aarch64-unknown-linux-gnu/ci "$m.json"
+          # The smoke run's own build, with the flags `scripts/kvm-smoke.sh` gives it.
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          RUSTFLAGS=" -C target-feature=+crt-static" CARGO_TARGET_DIR=target/kvm-smoke cargo build --profile ci --locked --target aarch64-unknown-linux-gnu -p simee-emu-vmm --example boot_kernel --message-format=json > "$m.smoke.json"
+          "$bin" prune --profile-dir target/kvm-smoke/ci --profile-dir target/kvm-smoke/aarch64-unknown-linux-gnu/ci "$m.smoke.json"
           du -sm target | sed 's/^/target after the trim, MB: /'
-      - run: scripts/kvm-smoke.sh
-        if: steps.scope.outputs.run == 'true'
       - if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         uses: ./.github/actions/ci-setup-save
         with:

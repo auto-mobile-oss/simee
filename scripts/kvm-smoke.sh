@@ -22,7 +22,15 @@ native=0
 cpus=${SMOKE_CPUS:-2}
 dir=${SMOKE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/simee/kvm-smoke}
 timeout=${SMOKE_TIMEOUT:-1200}
+profile=${SMOKE_PROFILE:-release} # cargo profile of the VMM binary the emulated host runs
 mkdir -p "$dir"
+
+# One line per phase (fetch, build, boot) so a slow run says where its time went.
+phase() {
+  echo "kvm-smoke: $1 took $((SECONDS - phase_start)) s"
+  phase_start=$SECONDS
+}
+phase_start=$SECONDS
 
 ports=http://ports.ubuntu.com/ubuntu-ports/pool/main
 kernel_deb=linux-image-unsigned-6.8.0-31-generic_6.8.0-31.31_arm64.deb
@@ -47,6 +55,7 @@ rm -rf "$dir/kernel" "$dir/busybox"
 dpkg-deb -x "$dir/$kernel_deb" "$dir/kernel"
 dpkg-deb -x "$dir/$busybox_deb" "$dir/busybox"
 image=$(ls "$dir"/kernel/boot/vmlinuz-*)
+phase fetch
 
 # emu-vmm's boot_kernel example, static so it runs in a bare initramfs.
 target=aarch64-unknown-linux-gnu
@@ -54,8 +63,9 @@ if [[ $(uname -m) != aarch64 ]]; then
   export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER:-aarch64-linux-gnu-gcc}
 fi
 RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" \
-  cargo build --release --locked --target $target -p simee-emu-vmm --example boot_kernel
-boot_kernel=${CARGO_TARGET_DIR:-target}/$target/release/examples/boot_kernel
+  cargo build --profile "$profile" --locked --target $target -p simee-emu-vmm --example boot_kernel
+boot_kernel=${CARGO_TARGET_DIR:-target}/$target/$profile/examples/boot_kernel
+phase build
 
 # newc initramfs archives: (path in archive, host file or "" for a directory, mode).
 mkcpio() { # out, then triples on stdin
@@ -120,7 +130,13 @@ EOF
 printf '%s\t%s\t%s\n' bin "" 0 proc "" 0 sys "" 0 dev "" 0 bin/busybox "$bb" 100755 init "$work/host-init" 100755 \
   boot_kernel "$boot_kernel" 100755 Image "$image" 100644 guest.cpio "$work/guest.cpio" 100644 | mkcpio "$work/host.cpio"
 
+# CI installs QEMU while the guest binary builds (SMOKE_AFTER_PID is the installer): wait for it here.
+if [[ -n ${SMOKE_AFTER_PID:-} ]]; then
+  while [[ -d /proc/$SMOKE_AFTER_PID ]]; do sleep 0.5; done
+  phase "wait for the QEMU install"
+fi
 timeout "$timeout" qemu-system-aarch64 -M virt,virtualization=on,gic-version=3 -cpu max -smp $((cpus + 1)) -m 2048 \
   -accel tcg,thread=multi -nographic -nic none -no-reboot -kernel "$image" -initrd "$work/host.cpio" \
   -append "console=ttyAMA0 rdinit=/init panic=-1" | tee "$log"
+phase boot
 guest_ok && grep -q "kvm-smoke: PASS" "$log"
