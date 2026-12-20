@@ -1522,6 +1522,12 @@ pressure: a stopped process keeps its pages until macOS needs them (#1102).
       change: the check runs only once a record says it is parked. Which methods make which
       refusals early is `android::EARLY` and `refuse_early::IOS` in `sim-api`; the methods not
       listed yet are `crates/sim-api/src/refuse_early_later.txt`, which only shrinks.
+      **Limits:** this holds for the methods those tables list, and for the refusals of their
+      own parameters only. Still made after the unpark, though the method is listed: Android
+      `tap` and `swipe`'s `retry_if_no_change`, `wait_settled` and `system_alerts`, iOS input's
+      `repair` and `wait_settled`, a non-boolean recording hint, and a method the platform
+      doesn't have (`touchpad` on a simulator, `vision` on an AVD). Everything in
+      `refuse_early_later.txt` is unchanged (#4672).
   - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
     (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
     (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which

@@ -1441,6 +1441,9 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
 /// needs the running device (a point off the screen, a feature the image lacks, an element that
 /// isn't there) isn't made here, nor is one of a method [`EARLY`] doesn't list.
 pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
+    // Only a method `EARLY` lists reaches `call` below with these header checks: `observe`'s
+    // `display: all` and `sdk_events`' two names for the app are valid elsewhere.
+    let Some((_, check)) = EARLY.iter().find(|(m, _)| *m == method) else { return Ok(()) };
     let p = crate::params::package_alias(p)?;
     let p = p.as_ref();
     let checked = || -> Result<(), String> {
@@ -1450,7 +1453,7 @@ pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
             sim_core::duo::Display::CarPlay => return Ok(()),
             sim_core::duo::Display::Builtin(s) => return Err(duo_screen_refusal(s)),
         }
-        EARLY.iter().find(|(m, _)| *m == method).map_or(Ok(()), |(_, check)| check(p))
+        check(p)
     };
     checked().map_err(|e| crate::params::bundle_id_hint(e, p))
 }

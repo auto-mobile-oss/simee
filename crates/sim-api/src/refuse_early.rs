@@ -479,7 +479,7 @@ mod tests {
     /// Methods whose parameter-only refusals are still made after the unpark (a baseline that only
     /// shrinks: `refuse_early_later.txt`).
     fn later() -> Vec<&'static str> {
-        include_str!("refuse_early_later.txt").lines().filter(|l| !l.is_empty() && !l.starts_with('#')).collect()
+        include_str!("refuse_early_later.txt").lines().filter_map(|l| Some(l.split('#').next()?.trim()).filter(|n| !n.is_empty())).collect()
     }
 
     #[test]
@@ -511,6 +511,25 @@ mod tests {
         let mut sorted = later.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, later, "keep `refuse_early_later.txt` sorted");
+    }
+
+    #[test]
+    fn a_valid_call_of_a_method_no_table_lists_is_never_refused_early() {
+        // `observe` takes `display: all`, `sdk_events` both names of the app; neither reaches
+        // the Android header checks (`params::display`, `package_alias`).
+        let odd = json!({"display": "all", "bundle_id": "a.b", "package": "c.d"});
+        for (m, ..) in crate::METHODS {
+            for platform in [Platform::Android, Platform::Ios] {
+                if !covered(platform, m) {
+                    assert_eq!(refuse(platform, m, &odd), Ok(()), "{platform:?} {m}");
+                }
+            }
+        }
+        for m in ["observe", "watch"] {
+            assert_eq!(refuse(Platform::Android, m, &json!({"display": "all"})), Ok(()), "{m}");
+            assert_eq!(refuse(Platform::Android, m, &json!({"display": "outer"})), Ok(()), "{m}");
+        }
+        assert_eq!(refuse(Platform::Android, "sdk_events", &json!({"bundle_id": "a.b", "package": "c.d"})), Ok(()));
     }
 
     #[test]

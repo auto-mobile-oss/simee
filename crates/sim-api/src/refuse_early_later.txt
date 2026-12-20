@@ -6,7 +6,7 @@
 # (a parse, a value out of range, two parameters that exclude each other), have the handler read
 # that through a function of its parameters alone, list the function in the platform's table, and
 # delete the line here. A method with nothing of that kind (every refusal needs the device) stays
-# off the tables too, and is deleted from here with a comment in its table's module saying why.
+# here, with `# needs the device` (or why) after its name: the test needs every method sorted.
 a11y_audit
 a11y_element
 a11y_tree
