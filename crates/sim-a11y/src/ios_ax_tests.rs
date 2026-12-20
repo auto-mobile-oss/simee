@@ -989,7 +989,7 @@ fn a_web_password_input_is_secure_by_its_trait() {
         .expect("username");
     assert!(!field.native.contains_key("flags"));
     assert_eq!(field.value.as_deref(), Some(""), "its recorded value is the placeholder");
-    assert!(super::is_secure(Some(50), 0) && super::is_secure(Some(0), 1 << 24) && !super::is_secure(Some(49), 0));
+    assert!(super::is_secure(Some(50), 0, None) && super::is_secure(Some(0), 1 << 24, None) && !super::is_secure(Some(49), 0, None));
 }
 
 #[test]
@@ -1022,7 +1022,11 @@ fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
     let (cut, whole): (Vec<&Window>, Vec<&Window>) = o.windows.iter().partition(|w| w.pid == 7);
     assert_eq!(cut.len(), 2);
     for w in cut {
-        assert_eq!(reasons(w), Some(json!(["max_nodes", "max_depth", "max_remote_reads"])), "each once, in the helper's order");
+        assert_eq!(
+            reasons(w),
+            Some(json!(["max_depth", "max_nodes", "max_remote_reads"])),
+            "each once, sorted whatever the helper's order"
+        );
     }
     assert!(whole.iter().all(|w| reasons(w).is_none()), "another process's windows are whole");
     assert!(o.errors.is_empty(), "a cut tree is not a failed read");
@@ -1030,4 +1034,14 @@ fn a_read_that_hit_a_cap_says_so_on_every_window_of_its_process() {
     for none in [json!([]), Value::Null] {
         assert!(truncated(none).windows.iter().all(|w| reasons(w).is_none()));
     }
+}
+
+#[test]
+fn a_class_named_secure_text_field_is_secure_in_the_read_and_in_the_check() {
+    // The read and `sim-core`'s field check ask one function (#4503): a masked value and a secure field agree.
+    let n = raw(json!({"type": kind::TEXT_FIELD, "class": "UIKit.UISecureTextField", "value": "hunter2"}));
+    assert_eq!(n.native["flags"], json!(["password"]));
+    assert_eq!(n.value.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    assert!(super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UIKit.UISecureTextField")));
+    assert!(!super::is_secure(Some(kind::TEXT_FIELD), 0, Some("UITextField")));
 }

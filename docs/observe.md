@@ -826,7 +826,9 @@ rely on it. The reader and the stock path (`uiautomator dump`'s `password="true"
 of a node with `isPassword()` by one `•` per UTF-16 unit, as AutoMobile's `CtrlProxy` does at the
 source (`ViewHierarchyExtractor.kt:1656-1658`), so no frame, log or recording holds it. This comes
 from the framework's source; what UiAutomation returns for a password field on API 30 to 36
-hasn't been recorded on a device yet (the masking doesn't depend on it).
+hasn't been recorded on a device yet (the masking doesn't depend on it). A selector never reads a
+password node's `text` or `value`, whatever its class: a password view that isn't a text input (a
+custom view that sets `isPassword`) isn't matched by its bullets either (#4508, decided: no).
 
 ### iOS native fields
 
@@ -866,6 +868,18 @@ AutoMobile's name for its depth cap (`depthCapTruncationReason`); its other reas
 `background_window_unplaced`, is about a window its runner couldn't place and has no counterpart in
 this reader, which reads every window the process lists.
 
+#### The depth budget against AutoMobile's (#4520)
+
+AutoMobile's iOS runner reads 30 levels below its root (`ElementLocator.maxDepth`) and has no node or
+remote-read cap. This helper reads 256 levels and adds the two caps above. Default, the owner may
+override: the 256 stays. This helper reads the accessibility server's tree, which holds every container
+UIKit and SwiftUI expose and which this reader doesn't prune: the recorded reads reach 20 to 28 levels
+below the app's root (iOS 27.2's Settings > Accessibility 27, its keyboard screen 28) and a share sheet
+30. A cut at 30 would sit on the deepest recorded content, and the helper would drop what the screen
+shows. The caps are there so a cyclic or runaway tree can't stall the helper, and `native.truncation`
+says when one fired. The cost is a frame that can hold elements a read through AutoMobile's cut leaves
+out. Aligning is one constant (`MAX_DEPTH` in `axserver.m`) if the owner prefers it.
+
 #### Elements the read lists twice (#4453)
 
 UIKit exposes some elements twice. With automation mode off, iOS 27.2's Settings lists each row both
@@ -892,7 +906,43 @@ this order:
    placeholder, and not interactive, focused, selected, checked, secure or a scroll container, is a copy
    of the first (`deduplicateSiblings`).
 
+Rule 3 groups by element type, `native.automation_type`, and not by role: a text field and a text view
+are both text fields to simee and different classes to AutoMobile. `automation_type` is not AutoMobile's
+class name, though: AutoMobile gives every type it has no class for the class `UIView`, so its groups
+are coarser than simee's, which keeps each type apart. Without
+an automation type the role stands in. What an earlier rule marked, and what is under it, is not
+marked again: a copy's subtree is its original's.
+
+The choice, **mark or drop** (#4453), stays marking (default, the owner may override). AutoMobile drops
+the copy. simee's frames are held, diffed and acted on by key, so a drop would change the frame's key
+set and `hash` under a caller that holds the older one, and the copy's key would stop meaning
+anything. Nothing that answers a question about the screen sees a copy, though:
+
+- `hit_test` and `a11y_element` pass a copy over, so the original answers.
+- A selector (a plan step's `tapOn`, `waitFor`, swipe `container` and `lookFor`, and a `highlight` shape; the
+  `act` and `observe` methods take none) doesn't match a copy or anything under
+  it, as if the read had dropped it: a `selectionStrategy: unique` selector resolves on a row iOS lists
+  twice, as it does on AutoMobile's frames, and a copy has no selector of its own (`for_node` answers
+  nothing). `unique` also counts one
+  row once when iOS 27.2 nests a cell, the content it draws (same identifier and label) and that
+  content's text (the label, no identifier) inside each other: the answer is the outermost, the cell, for
+  a tap, a look, a `container` and a `lookFor` alike. It applies on iOS only, and only inside a
+  clickable element: the inner one has the cell's identifier, or no identifier and isn't clickable. Two
+  nested Android nodes that share an id and label stay two, and so do an alert's group and the button
+  titled like it, two buttons under a group of their label, a button inside a clickable cell of its
+  label, and a text with an identifier of its own (a share sheet's cells). Two rows that share a label
+  aren't nested, so they are still two.
+  This last rule is simee's own: the recorded rows have that nested group, and how AutoMobile reads it
+  isn't known here, so it needs a look at AutoMobile's frame of the same screen.
+- `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
+
 `act`'s press logic for a row read twice (#3447) is unchanged: it presses a copy through its twin.
+
+A text input whose value is its placeholder reads as empty (`value: ""`, #4494), because iOS 27.2 reads an
+empty field's placeholder out as its value and the read has no second signal that tells it from text
+the user typed (the recorded fields carry the same `value`, `placeholder` and traits either way). Text
+typed that equals the placeholder letter for letter therefore reads as empty too (#4503); a read of
+such a field on a device, to find a trait or attribute that differs, isn't done yet.
 
 `native.links` (#2431) has Android's shape, `{start, end, text, url}` with `start` and `end` in
 UTF-16 units, over the node's `label`, or its `value` when it is a text field or has no label (a

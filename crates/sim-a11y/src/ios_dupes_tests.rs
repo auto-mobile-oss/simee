@@ -249,3 +249,26 @@ fn the_frame_carries_the_mark_and_hit_test_skips_the_copy() {
     let (_, n) = crate::act::hit_test(&f, 0, 300, 1578).expect("a node");
     assert_eq!(n.key, "a.b/UIWindow[0]/list[0]/scroll_view[0]/button#ROW/text[0]");
 }
+
+#[test]
+fn leaf_siblings_are_grouped_by_element_type_not_role() {
+    // Two element types that read as one role are two classes to AutoMobile (an image and an icon).
+    let leaf = |k: &str, kind: i64| {
+        let mut n = boxed(Role::Image, "", k, (0, 0, 10, 10), vec![]);
+        n.native.insert("automation_type".into(), json!(kind));
+        n
+    };
+    let root = boxed(Role::Group, "", "root", (0, 0, 100, 100), vec![leaf("image", 42), leaf("icon", 43), leaf("image again", 42)]);
+    assert_eq!(mark_leaf_siblings(&root), [("image again".to_owned(), "image".to_owned())]);
+}
+
+#[test]
+fn what_is_inside_a_copy_is_not_marked_on_its_own() {
+    let image = |k: &str| boxed(Role::Image, "", k, (20, 520, 10, 10), vec![]);
+    let row = |k: &str| boxed(Role::Group, "Row", k, (0, 500, 300, 50), vec![image(&format!("{k}/a")), image(&format!("{k}/b"))]);
+    let mut root = boxed(Role::Group, "", "root", (0, 0, 400, 800), vec![row("first"), row("second")]);
+    apply(&mut root);
+    // The second row is the first's copy. Its two images repeat each other too, but they are the
+    // copy's and go with it: only the original's own pair is marked inside.
+    assert_eq!(marked(&root), [("first/b".to_owned(), "first/a".to_owned()), ("second".to_owned(), "first".to_owned())]);
+}

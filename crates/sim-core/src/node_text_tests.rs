@@ -16,6 +16,14 @@ fn field(text: &str, focused: bool, secure: bool) -> Field {
 }
 
 #[test]
+fn a_class_named_secure_text_field_is_secure_as_the_read_says() {
+    // `ios_ax::is_secure` is the one rule (#4503): the field check and the read's masking agree.
+    let mut n = node(Some("hunter2"), None, false, 49);
+    n["native"]["class"] = json!("UIKit.UISecureTextField");
+    assert!(Field::from_node(&n).expect("secure").secure);
+}
+
+#[test]
 fn a_frame_node_is_read_as_a_field() {
     let f = Field::from_node(&node(Some("wifi"), Some("Search"), false, 49)).expect("field");
     assert_eq!(f, Field { text: "wifi".into(), secure: false, focused: false, center: (300, 230) });

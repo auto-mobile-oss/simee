@@ -12,7 +12,8 @@
 //! Default, the owner may override (#4453): the frame **marks** the copy, it doesn't drop it. The copy keeps its place, key and subtree, so a caller that holds the older
 //! frame, a diff and `act` on a copy's key still find it; `hit_test`, `a11y_element`
 //! ([`crate::hit`]) and a pixel's element pass it over, so they answer the original, the earlier
-//! element in reading order, whose key is the mark's value.
+//! element in reading order, whose key is the mark's value. The selector resolver in `sim-core`
+//! skips a copy and its subtree the same way, so `unique` resolves on a row listed twice (#4520).
 //!
 //! Three rules, applied in this order to a window's tree ([`apply`]):
 //!
@@ -24,7 +25,7 @@
 //! 2. A labeled element with a box whose whole subtree reads like an earlier element's, element for
 //!    element ([`mark_twins`]), is a copy of it; its descendants are copies with it. A copy that
 //!    holds something the original doesn't, or stops above it, isn't one.
-//! 3. A leaf sibling of the same type and box as an earlier sibling, with no label, value,
+//! 3. A leaf sibling of the same element type (`XCUIElementType`) and box as an earlier sibling, with no label, value,
 //!    identifier or placeholder and no state ([`mark_leaf_siblings`]), AutoMobile's
 //!    `deduplicateSiblings`: the first is kept.
 
@@ -46,9 +47,8 @@ pub fn is_duplicate(n: &A11yNode) -> bool {
 /// `native.key` ([`crate::ios_ax`] gives them).
 pub fn apply(root: &mut A11yNode) {
     collapse_text_inputs(root);
-    let mut marks = mark_twins(root);
-    marks.extend(mark_leaf_siblings(root));
-    set(root, &marks);
+    set(root, &mark_twins(root));
+    set(root, &mark_leaf_siblings(root));
 }
 
 fn key(n: &A11yNode) -> Option<&str> {
@@ -152,24 +152,31 @@ pub fn mark_twins(root: &A11yNode) -> Vec<(String, String)> {
     out
 }
 
+/// What AutoMobile calls an element's class: its `XCUIElementType` (`native.automation_type`), or
+/// the role when the helper gave none.
+fn element_type(n: &A11yNode) -> String {
+    n.native.get("automation_type").and_then(Value::as_i64).map_or_else(|| n.role.as_str().to_owned(), |t| t.to_string())
+}
+
 /// The leaf siblings that repeat an earlier sibling's type and box (rule 3): `(copy's key,
-/// original's key)`.
+/// original's key)`. Elements already marked, and what is under them, are passed over: a copy's
+/// subtree is its original's.
 pub fn mark_leaf_siblings(root: &A11yNode) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {
-        let mut seen: HashMap<(&str, Option<Box4>), &str> = HashMap::new();
-        for c in &n.children {
+        let mut seen: HashMap<(String, Option<Box4>), &str> = HashMap::new();
+        for c in n.children.iter().filter(|c| !is_duplicate(c)) {
             stack.push(c);
             if !c.children.is_empty() || identifying(c) || has_state(c) {
                 continue;
             }
-            let (Some(k), true) = (key(c), !is_duplicate(c)) else { continue };
+            let Some(k) = key(c) else { continue };
             let at = c.bounds.map(|b| (b.x, b.y, b.width, b.height));
-            match seen.get(&(c.role.as_str(), at)) {
+            match seen.get(&(element_type(c), at)) {
                 Some(original) => out.push((k.to_string(), (*original).to_string())),
                 None => {
-                    seen.insert((c.role.as_str(), at), k);
+                    seen.insert((element_type(c), at), k);
                 }
             }
         }
