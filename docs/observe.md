@@ -1633,6 +1633,9 @@ reader's own replies are internal.
   `seq` was sent, and no content-changing accessibility event (`TYPE_WINDOW_CONTENT_CHANGED`, `TYPE_WINDOW_STATE_CHANGED`,
   `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED`, `TYPE_VIEW_SCROLLED`: AutoMobile's `advancesFrameContext`) arrived since that read
   began. The reader counts them whether or not anyone watches, and a read ended by a change that began during it is stale from the start.
+  A watch's re-read that finds the screen identical (so no diff is sent) makes the frame the watchers hold current again when no event
+  arrived since that read began, and so does the read a joining watcher causes: the held `seq` is vouched for rather than a new one sent,
+  because a diff for it would have to be applied by every watcher.
   A tap or swipe's `frame` parameter is judged by it ([Around an action](api.md#around-an-action-wait_settled-retry_if_no_change-system_alerts-system_alert_policy-frame)).
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
   apart by `t`: `pong {up}`, `frame {current, epoch, seq}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and

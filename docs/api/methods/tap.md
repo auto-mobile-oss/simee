@@ -7,4 +7,4 @@
 - **MCP toolsets:** `core`, `input`
 - **Parameters:** `device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?`
 
-Tap at pixels, held hold_ms (default: iOS 10, Android 8); Android frame {epoch, seq} (an observe frame's) refuses a stale tap
+Tap at pixels, held hold_ms (default: iOS 10, Android 8).

@@ -859,6 +859,7 @@ fn the_java_server_budgets_masks_and_tags_as_automobile_does() {
             "pool reused quarantined-after-done read-after-quarantine",
             "full tttttttt skipped-rejected",
             "discard windows 4 in order true nodes 1",
+            "late skipped 1 2 true",
             "incomplete null_root read_failed root_timeout read_busy",
             "text null 3 8226 plain",
         ],
@@ -958,6 +959,7 @@ public final class SimeeUiBudgetHarness {
         System.out.println("pool " + pool);
         System.out.println("full " + full());
         System.out.println("discard " + discards());
+        System.out.println("late " + lateReads());
         System.out.println("incomplete " + SimeeUi.incompleteReason(false, null) + " " + SimeeUi.incompleteReason(true, null) + " "
                 + SimeeUi.incompleteReason(false, "root_timeout") + " " + SimeeUi.incompleteReason(false, "read_busy"));
         System.out.println("text " + SimeeUi.textOf("", true) + " " + SimeeUi.textOf("abc", true).length() + " " + (int) SimeeUi.textOf("abc", true).charAt(0) + " " + SimeeUi.textOf("plain", false));
@@ -1000,6 +1002,45 @@ public final class SimeeUiBudgetHarness {
             }
             SimeeUi.Read<String> over = SimeeUi.guarded(200, 20, 5000, () -> "x");
             return out + " " + (over.skipped ? "skipped" : "read") + (over.rejected ? "-rejected" : "-started");
+        } catch (Exception e) {
+            return "error " + e;
+        }
+    }
+
+    /**
+     * A read that finishes after it timed out is let go of by whoever comes second: the caller when the
+     * worker was done by the time it gave up (the `afterTimeout` hook waits for that), the worker when
+     * it finishes after.
+     */
+    static String lateReads() {
+        try {
+            // The pool is full of the workers `full` left stuck: wait for them.
+            awaitIdle();
+            java.util.List<Object> windows = new java.util.ArrayList<>();
+            SimeeUi.windowRecycler = windows::add;
+            Object first = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            SimeeUi.afterTimeout = () -> {
+                try {
+                    Thread.sleep(400);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            SimeeUi.Read<Object> r = SimeeUi.guarded(30, 50, 5000, () -> {
+                Thread.sleep(150);
+                return first;
+            });
+            String out = (r.skipped ? "skipped " : "read ") + windows.size();
+            SimeeUi.afterTimeout = () -> {};
+            Object second = blank(android.view.accessibility.AccessibilityWindowInfo.class);
+            SimeeUi.guarded(31, 50, 5000, () -> {
+                Thread.sleep(150);
+                return second;
+            });
+            for (int i = 0; i < 100 && windows.size() < 2; i++) {
+                Thread.sleep(20);
+            }
+            return out + " " + windows.size() + " " + (windows.get(0) == first && windows.get(1) == second);
         } catch (Exception e) {
             return "error " + e;
         }
@@ -2388,7 +2429,40 @@ public final class SimeeUiFrameHarness {
         return b ? "current" : "stale";
     }
 
-    public static void main(String[] a) {
+    /** A read that began now (`event` makes a content change land during it), of a screen with no windows. */
+    static SimeeUi.Obs read(boolean event) {
+        SimeeUi.Obs o = new SimeeUi.Obs();
+        o.changesAtStart = SimeeUi.CHANGES.get();
+        if (event) {
+            SimeeUi.noteChange();
+        }
+        o.seq = SimeeUi.numbered(o.changesAtStart);
+        o.displays = "[]";
+        o.structural = 7;
+        return o;
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> T blank(Class<T> type) throws Exception {
+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field f = unsafe.getDeclaredField("theUnsafe");
+        f.setAccessible(true);
+        return (T) unsafe.getMethod("allocateInstance", Class.class).invoke(f.get(null), type);
+    }
+
+    /** What a client has been sent, as the JSON it will write. */
+    @SuppressWarnings("unchecked")
+    static java.util.List<String> queued(SimeeUi.Client c) throws Exception {
+        java.lang.reflect.Field f = SimeeUi.Client.class.getDeclaredField("queue");
+        f.setAccessible(true);
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (SimeeUi.Client.Frame frame : (java.util.ArrayDeque<SimeeUi.Client.Frame>) f.get(c)) {
+            out.add(frame.json);
+        }
+        return out;
+    }
+
+    public static void main(String[] a) throws Exception {
         StringBuilder types = new StringBuilder();
         for (int t : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED,
@@ -2415,6 +2489,46 @@ public final class SimeeUiFrameHarness {
         long next = SimeeUi.numbered(SimeeUi.CHANGES.get());
         System.out.println("next " + next + " " + yn(SimeeUi.current(epoch, next)) + " " + yn(SimeeUi.current(epoch, during)));
         System.out.println("epoch " + (epoch.length() == 16));
+
+        // What UiAutomation tells the server: a content event counts, a click doesn't (no one is watching here).
+        android.view.accessibility.AccessibilityEvent event = blank(android.view.accessibility.AccessibilityEvent.class);
+        long counted = SimeeUi.CHANGES.get();
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        SimeeUi.LISTENER.onAccessibilityEvent(event);
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_VIEW_CLICKED;
+        SimeeUi.LISTENER.onAccessibilityEvent(event);
+        System.out.println("listener " + (SimeeUi.CHANGES.get() - counted) + " " + yn(SimeeUi.current(epoch, next)));
+
+        // A watch whose re-read is identical: an event marked the frame its watchers hold stale, and the
+        // identical read makes it current again; an event during the read, or after it, does not.
+        SimeeUi.Watch.uptime = () -> 1000L;
+        SimeeUi.Obs held = read(false);
+        SimeeUi.Watch.base = held;
+        SimeeUi.Watch.lastStructural = 7;
+        SimeeUi.Client watcher = new SimeeUi.Client(null);
+        SimeeUi.watchers.add(watcher);
+        System.out.println("held " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.noteChange();
+        System.out.println("event " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.fire();
+        System.out.println("identical " + yn(SimeeUi.current(epoch, held.seq)) + " base " + (SimeeUi.Watch.base == held));
+        SimeeUi.noteChange();
+        System.out.println("again " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(true);
+        SimeeUi.Watch.fire();
+        System.out.println("during " + yn(SimeeUi.current(epoch, held.seq)));
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.fire();
+        System.out.println("quiet " + yn(SimeeUi.current(epoch, held.seq)));
+
+        // A watcher that joins gets the held frame's seq, which is current when the screen is the same.
+        SimeeUi.noteChange();
+        SimeeUi.Client joiner = new SimeeUi.Client(null);
+        joiner.watching = true;
+        SimeeUi.Watch.join(joiner);
+        String sent = queued(joiner).get(0);
+        System.out.println("joiner " + sent.contains("\"seq\":" + held.seq + ",") + " " + yn(SimeeUi.current(epoch, held.seq)));
     }
 }
 "#;
@@ -2432,6 +2546,19 @@ import java.util.List;
 import java.util.concurrent.Executor;
 
 public final class SimeeUiListenerHarness {
+    /** A `DisplayManagerGlobal` that lists two displays and keeps the listener it is given. */
+    public static final class Fake {
+        DisplayListener registered;
+
+        public int[] getDisplayIds() {
+            return new int[] {0, 1};
+        }
+
+        public void registerDisplayListener(DisplayListener l, Handler h) {
+            registered = l;
+        }
+    }
+
     /** The overloads of API 29 to 36 that matter: the `Handler` ones and the `Executor` ones. */
     public static final class Releases {
         public void registerDisplayListener(DisplayListener l, Executor e, long events) {}
@@ -2508,6 +2635,19 @@ public final class SimeeUiListenerHarness {
         cold.stateOf = id -> state[id];
         cold.changed(0, false);
         System.out.println("cold " + cold.generation(0));
+        // The listener as the server registers it: the baseline is taken on the way, and the listener counts.
+        state[0] = "720x1280/0";
+        state[1] = "1080x600/0";
+        SimeeUi.DisplayWatch attached = new SimeeUi.DisplayWatch();
+        attached.stateOf = id -> state[id];
+        Fake fake = new Fake();
+        System.out.println("attach " + attached.attach(Fake.class, fake, null) + " " + (fake.registered != null));
+        fake.registered.onDisplayChanged(0);
+        fake.registered.onDisplayChanged(1);
+        System.out.println("attached quiet " + attached.generation(0) + " " + attached.generation(1));
+        state[1] = "600x1080/1";
+        fake.registered.onDisplayChanged(1);
+        System.out.println("attached turned " + attached.generation(0) + " " + attached.generation(1));
         // A display added later is counted, and its first change after that isn't a second one.
         w.changed(2, true);
         w.changed(2, false);
@@ -2642,6 +2782,14 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "during 7 stale",
             "next 8 current stale",
             "epoch true",
+            "listener 1 stale",
+            "held current",
+            "event stale",
+            "identical current base true",
+            "again stale",
+            "during stale",
+            "quiet current",
+            "joiner true current",
         ],
         "{text}"
     );
@@ -2668,6 +2816,9 @@ fn the_java_server_registers_the_handler_overload_of_the_display_listener() {
             "quiet 0 0",
             "turned 0 1",
             "cold 1",
+            "attach true true",
+            "attached quiet 0 0",
+            "attached turned 0 1",
             "added 1",
         ],
         "{text}"

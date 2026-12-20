@@ -3250,7 +3250,8 @@ routed call, so the wait isn't ported yet (#4465).
   listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
   so a front end that keeps no server passes `system_alerts` on the action.
 
-- `frame` (`tap` and `swipe`, #4470): `{epoch, seq}` as an observe frame gives them, or AutoMobile's `"epoch:seq"`. A
+- `frame` (`tap` and `swipe`, #4470): `{epoch, seq}` as an observe frame gives them, or AutoMobile's `"epoch:seq"`
+  (the MCP schema types it as that string, to keep the core `tools/list` within its budget). A
   coordinate gesture is computed from a frame; if the screen changed since, it lands on whatever is there now.
   AutoMobile's CtrlProxy stamps a `frameContext` (`epoch:counter`, advanced per content change) and refuses a tap,
   swipe or text entry whose stamp isn't the current one (`FrameContextGate.kt`, `StaleFrameRejector.kt`); this is
@@ -3261,7 +3262,8 @@ routed call, so the wait isn't ported yet (#4465).
   reader, which advances a mark on every `TYPE_WINDOW_CONTENT_CHANGED`, `TYPE_WINDOW_STATE_CHANGED`,
   `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED` and `TYPE_VIEW_SCROLLED` event, watched or not (AutoMobile's
   `advancesFrameContext`): a frame is current while it is the reader's own (`epoch`) and above the mark. A read
-  that a change overlaps is stale from the start. Stock (`backend: stock`, and `auto` for a frame of a stock read,
+  that a change overlaps is stale from the start; a watch's re-read that finds the screen identical makes the frame
+  its watchers hold current again. Stock (`backend: stock`, and `auto` for a frame of a stock read,
   whose `epoch` is the host process's) has no events: it takes one more `uiautomator` dump and calls the frame
   current when it looks the same as the stamped read did (`sim_core::act_settle::Snapshot`'s fingerprint,
   remembered for the last 32 stock reads), so a change that reverted is not seen and a stamp this process never

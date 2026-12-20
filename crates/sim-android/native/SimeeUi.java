@@ -289,14 +289,67 @@ public final class SimeeUi {
         return seq;
     }
 
+    /** A frame a later, identical read vouched for: it is current while `CHANGES` is still `at`. */
+    static final class Revalidated {
+        final long seq;
+        final long at;
+
+        Revalidated(long seq, long at) {
+            this.seq = seq;
+            this.at = at;
+        }
+    }
+
+    static volatile Revalidated revalidated;
+
+    /**
+     * A read that began at `read.changesAtStart` found the screen as `held` (the frame the watchers
+     * hold) shows it: when nothing has changed since that read began, `held` is the screen again,
+     * though an event marked it stale, and its `seq` is current once more. (A new `seq` can't be
+     * sent without a diff the watchers would have to apply, so the held one is vouched for.)
+     */
+    static void unchanged(Obs held, Obs read) {
+        if (CHANGES.get() == read.changesAtStart) {
+            revalidated = new Revalidated(held.seq, read.changesAtStart);
+        }
+    }
+
     /**
      * Whether the frame `epoch`/`seq` is still the screen: it is this reader's, it was sent, and no
      * content change was seen since its read began. A read that ends having seen a change is marked
      * stale itself (`extract`), so a change during a read is never missed, only (rarely) over-counted.
      */
     static boolean current(String epoch, long seq) {
-        return EPOCH.equals(epoch) && seq > STALE_UPTO.get() && seq <= SEQ.get();
+        if (!EPOCH.equals(epoch) || seq > SEQ.get()) {
+            return false;
+        }
+        Revalidated again = revalidated;
+        return seq > STALE_UPTO.get() || again != null && again.seq == seq && again.at == CHANGES.get();
     }
+
+    /** An event's type (replaced by a test: an `AccessibilityEvent` can't be built on a JVM). */
+    static java.util.function.ToIntFunction<AccessibilityEvent> typeOf = AccessibilityEvent::getEventType;
+
+    /** What UiAutomation tells this server of every accessibility event, on its own thread. */
+    static final UiAutomation.OnAccessibilityEventListener LISTENER = new UiAutomation.OnAccessibilityEventListener() {
+        @Override
+        public void onAccessibilityEvent(AccessibilityEvent event) {
+            int type = typeOf.applyAsInt(event);
+            if (changesFrame(type)) {
+                noteChange();
+            }
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
+            }
+            if (watchers.isEmpty()) {
+                return;
+            }
+            Events.offer(event);
+            if (EVENT_POSTED.compareAndSet(false, true)) {
+                work.post(Watch::onEvent);
+            }
+        }
+    };
 
     static String epoch() {
         String hex = Long.toHexString(new SecureRandom().nextLong());
@@ -351,24 +404,7 @@ public final class SimeeUi {
         watch.start();
         work = new Handler(watch.getLooper());
         Events.start();
-        ua.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
-            @Override
-            public void onAccessibilityEvent(AccessibilityEvent event) {
-                if (changesFrame(event.getEventType())) {
-                    noteChange();
-                }
-                if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                    windowState = new String[] {nz(event.getPackageName()), nz(event.getClassName())};
-                }
-                if (watchers.isEmpty()) {
-                    return;
-                }
-                Events.offer(event);
-                if (EVENT_POSTED.compareAndSet(false, true)) {
-                    work.post(Watch::onEvent);
-                }
-            }
-        });
+        ua.setOnAccessibilityEventListener(LISTENER);
         writePidFile(version);
         System.out.println("simee-ui ready pid=" + android.os.Process.myPid() + " api=" + Build.VERSION.SDK_INT + " version=" + version);
         System.out.flush();
@@ -1139,6 +1175,9 @@ public final class SimeeUi {
         }
     }
 
+    /** Runs when a read has just missed its time, before it is given up on (a test finishes the worker here). */
+    static Runnable afterTimeout = () -> {};
+
     /**
      * `QuarantiningWindowReadGuard.read`: `body` on a worker, given `WINDOW_READ_MS` (`timeoutMs`).
      * A read that misses it is `skipped`, its worker left to finish alone (a node it returns late
@@ -1176,6 +1215,7 @@ public final class SimeeUi {
         try {
             return new Read<>(task.get(timeoutMs, TimeUnit.MILLISECONDS), false);
         } catch (TimeoutException e) {
+            afterTimeout.run();
             synchronized (slot) {
                 slot.abandoned = true;
                 if (slot.done) {
@@ -1207,6 +1247,8 @@ public final class SimeeUi {
 
     static final class Obs {
         long seq;
+        /** `CHANGES` when the read began. */
+        long changesAtStart;
         long up;
         long ms;
         String displays;
@@ -1391,6 +1433,7 @@ public final class SimeeUi {
             obs.structural = structural.h;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
+            obs.changesAtStart = changesAtStart;
             obs.seq = numbered(changesAtStart);
             return obs;
         }
@@ -2318,38 +2361,46 @@ public final class SimeeUi {
                 Object manager = global.getMethod("getInstance").invoke(null);
                 HandlerThread thread = new HandlerThread("simee-ui-display");
                 thread.start();
-                Handler h = new Handler(thread.getLooper());
-                android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
-                    @Override
-                    public void onDisplayAdded(int id) {
-                        changed(id, true);
-                    }
-
-                    @Override
-                    public void onDisplayRemoved(int id) {
-                        last.remove(id);
-                        changed(id, true);
-                    }
-
-                    @Override
-                    public void onDisplayChanged(int id) {
-                        changed(id, false);
-                    }
-                };
-                Method register = registerOverload(global.getMethods());
-                if (register == null) {
+                if (!attach(global, manager, new Handler(thread.getLooper()))) {
                     thread.quit();
-                    return;
                 }
-                // What each display is now, so the first event on one that never turned changes nothing.
-                baseline(displayIds(global, manager));
-                Object[] args = registerArgs(register, listener, h);
-                register.invoke(manager, args);
-                handler = h;
             } catch (Throwable t) {
                 System.out.println("simee-ui doesn't count display changes: " + describe(t));
                 System.out.flush();
             }
+        }
+
+        /**
+         * Takes each display's state, then registers the listener on `manager` (a `DisplayManagerGlobal`)
+         * with `h`; false when this release has no overload to register through.
+         */
+        boolean attach(Class<?> global, Object manager, Handler h) throws Exception {
+            android.hardware.display.DisplayManager.DisplayListener listener = new android.hardware.display.DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int id) {
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayRemoved(int id) {
+                    last.remove(id);
+                    changed(id, true);
+                }
+
+                @Override
+                public void onDisplayChanged(int id) {
+                    changed(id, false);
+                }
+            };
+            Method register = registerOverload(global.getMethods());
+            if (register == null) {
+                return false;
+            }
+            // What each display is now, so the first event on one that never turned changes nothing.
+            baseline(displayIds(global, manager));
+            register.invoke(manager, registerArgs(register, listener, h));
+            handler = h;
+            return true;
         }
 
         /**
@@ -2725,16 +2776,20 @@ public final class SimeeUi {
             work.postDelayed(Watch::fire, wait);
         }
 
+        /** The read and the clock the watch uses (replaced by a test: neither runs on a JVM). */
+        static java.util.function.Supplier<Obs> reader = SimeeUi::extract;
+        static java.util.function.LongSupplier uptime = SystemClock::uptimeMillis;
+
         static void fire() {
             scheduled = false;
             pending = false;
             if (watchers.isEmpty()) {
                 return;
             }
-            lastStart = SystemClock.uptimeMillis();
+            lastStart = uptime.getAsLong();
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
                 broadcast(readError(e));
                 schedule();
@@ -2742,7 +2797,7 @@ public final class SimeeUi {
             }
             if (s.structural == lastStructural) {
                 animating = true;
-                animationEnd = SystemClock.uptimeMillis() + ANIMATION_MS;
+                animationEnd = uptime.getAsLong() + ANIMATION_MS;
             } else {
                 animating = false;
                 lastStructural = s.structural;
@@ -2751,6 +2806,9 @@ public final class SimeeUi {
             if (d != null) {
                 base = s;
                 broadcast(d);
+            } else if (base != null) {
+                // Nothing differs, but an event may have marked the frame the watchers hold stale.
+                unchanged(base, s);
             }
             schedule();
         }
@@ -2775,7 +2833,7 @@ public final class SimeeUi {
             }
             Obs s;
             try {
-                s = extract();
+                s = reader.get();
             } catch (RuntimeException e) {
                 c.send(readError(e));
                 return;
@@ -2789,6 +2847,8 @@ public final class SimeeUi {
                     base = s;
                     broadcast(d);
                 } else {
+                    // The joiner gets the base's seq, so the base must be current if the screen is.
+                    unchanged(base, s);
                     whole = asOf(base, s);
                 }
             }

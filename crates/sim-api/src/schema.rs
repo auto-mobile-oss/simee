@@ -188,7 +188,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
         // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
-        "frame" if matches!(method, "tap" | "swipe") => Doc,
+        "frame" if matches!(method, "tap" | "swipe") => Str,
         "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
@@ -1015,8 +1015,6 @@ fn property(method: &str, param: &Param) -> Value {
         // (the rule lines below are a budget's).
         Some(Ty::Doc) if param.name == "flags" => json!({"type": ["string", "integer", "array"]}),
         Some(Ty::Doc) if param.name == "user" => json!({"type": ["string", "integer"]}),
-        // `frame` (#4470): an observe frame's epoch and seq, as an object or AutoMobile's `epoch:seq`.
-        Some(Ty::Doc) if param.name == "frame" => json!({"type": ["object", "string"]}),
         // `wait_settled` (#4465): a switch, or the wait's settings.
         Some(Ty::Doc) if param.name == "wait_settled" => json!({"type": ["boolean", "object"]}),
         // observe's and watch's display: an id from the frame's displays, `active` or `all` (#4476).
