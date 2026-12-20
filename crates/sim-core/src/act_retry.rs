@@ -19,7 +19,9 @@
 //! - With `wait_settled`, the wait comes after the last tap sent. When the tap isn't retried, the
 //!   judging read is the wait's first read (no lead: it is already [`act_settle::RETRY_AFTER_MS`]
 //!   after the tap), so the wait costs what it did when it also judged; after a retry it starts
-//!   over with its own lead.
+//!   over with its own lead. A judging read that failed or ran out (not a frame it couldn't
+//!   fingerprint) doesn't end the wait (#4657): the wait reads on its own inside its own `timeout_ms`,
+//!   which that read's time is part of, and `error` says the judging read didn't finish.
 
 use std::cell::RefCell;
 
@@ -94,7 +96,13 @@ impl Retry {
 
 /// One frame as a fingerprint, `None` when it isn't a frame.
 pub fn fingerprint_of(frame: &Value) -> Option<u64> {
-    ObserveFrame::from_value(frame).ok().map(|f| Snapshot::of(&f).fingerprint())
+    ObserveFrame::from_value(frame).ok().map(|f| fingerprint_of_frame(&f))
+}
+
+/// A typed frame as the fingerprint [`fingerprint_of`] gives its JSON: the one place that says how a
+/// tap is judged, so a frame found earlier and the judging read are compared like with like.
+pub fn fingerprint_of_frame(frame: &ObserveFrame) -> u64 {
+    Snapshot::of(frame).fingerprint()
 }
 
 /// Reads until the tree holds still, taking `first` as the first read when there is one.
@@ -104,6 +112,38 @@ fn settle(io: &mut dyn TapIo, options: Options, first: Option<Result<Value, Stri
     act_settle::wait(
         options,
         || first.take().unwrap_or_else(|| io.borrow_mut().read(None)),
+        || io.borrow_mut().now_ms(),
+        |ms| io.borrow_mut().sleep_ms(ms),
+    )
+}
+
+/// The wait after a judging read that failed (#4657): no lead (the read was already
+/// [`RETRY_AFTER_MS`] after the tap), `spent_ms` (what that read took) counted against
+/// `options.timeout_ms`, and every read of the wait cut at what is left of it, so the wait never
+/// runs longer than the caller allowed. With nothing left it reads no more and says why.
+fn settle_after_cut(io: &mut dyn TapIo, options: Options, spent_ms: u64, why: &str) -> Outcome {
+    let left = options.timeout_ms.saturating_sub(spent_ms);
+    if left == 0 {
+        return Outcome {
+            settled: false,
+            polls: 0,
+            waited_ms: 0,
+            volatile_nodes: 0,
+            unsettled_by: Vec::new(),
+            frame: None,
+            error: Some(why.to_owned()),
+            fingerprint: None,
+        };
+    }
+    let io = RefCell::new(io);
+    let started = io.borrow_mut().now_ms();
+    act_settle::wait(
+        Options { lead_ms: 0, timeout_ms: left, ..options },
+        || {
+            let mut io = io.borrow_mut();
+            let remaining = left.saturating_sub(io.now_ms().saturating_sub(started)).max(1);
+            io.read(Some(remaining))
+        },
         || io.borrow_mut().now_ms(),
         |ms| io.borrow_mut().sleep_ms(ms),
     )
@@ -119,10 +159,24 @@ pub fn after_tap(before: Option<u64>, settle_options: Option<Options>, io: &mut 
     if io.canceled() {
         out.error = Some(stopped.into());
     } else {
+        let judging_from = io.now_ms();
         let read = io.read(Some(READ_LIMIT_MS));
         out.judged = act_settle::judge(before, read.as_ref().ok().and_then(fingerprint_of));
         if out.judged != Judgment::Unchanged {
-            out.settled = settle_options.map(|o| settle(io, Options { lead_ms: 0, ..o }, Some(read)));
+            out.settled = match (&read, settle_options) {
+                (Err(e), Some(o)) => {
+                    // A read that was only slow doesn't end the wait the caller asked for (#4657): the wait
+                    // reads on its own, inside its own timeout, which the judging read's time is part of.
+                    out.error = Some(format!("the judging read didn't finish: {e}"));
+                    let spent = io.now_ms().saturating_sub(judging_from);
+                    Some(settle_after_cut(io, o, spent, e))
+                }
+                (Err(e), None) => {
+                    out.error = Some(format!("the judging read didn't finish: {e}"));
+                    None
+                }
+                (Ok(_), o) => o.map(|o| settle(io, Options { lead_ms: 0, ..o }, Some(read))),
+            };
         } else if io.canceled() {
             out.error = Some(stopped.into());
         } else {

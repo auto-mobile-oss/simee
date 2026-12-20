@@ -4,7 +4,8 @@
 //! `tap`'s own retry sends one tap, so neither call carries the key; this module is
 //! `sim_core::act_retry` over the run's reads, clock and cancel:
 //!
-//! - Before the pair: one read, the fingerprint the pair is judged against.
+//! - Before the pair: the fingerprint of the frame the first tap's element was found in (#4649), or one
+//!   read when the lookup left none: what the pair is judged against.
 //! - Between the two taps: the second element read as always, and a pause so that the second tap
 //!   comes [`act_retry::DOUBLE_TAP_GAP_MS`] after the first one ended (#4655: Android's
 //!   `GestureDetector` takes a second down under 40 ms after the first up for another single tap),
@@ -49,7 +50,12 @@ impl Port<'_> {
         if asked != Some(Value::Bool(true)) {
             return Ok(());
         }
-        let before = self.send_bounded("observe", json!({}), None).ok().as_ref().and_then(act_retry::fingerprint_of);
+        // The pair is judged against the screen its first element was found in (#4649), as AutoMobile does; when
+        // the lookup left none (no element, or a frame that isn't comparable), one read before.
+        let before = match self.target.take() {
+            Some(found) => Some(found.print),
+            None => self.send_bounded("observe", json!({}), None).ok().as_ref().and_then(act_retry::fingerprint_of),
+        };
         // A cancel that came during the read sends no tap.
         if self.watch.poll() {
             self.stopped_wait = true;

@@ -63,12 +63,15 @@ pub trait Reader {
 }
 
 /// Where to tap, once the target held still.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stable {
     /// From the last frame read: the center of the node's visible part.
     pub point: (i64, i64),
     /// Reads that found a frame, the step's own observe not counted.
     pub polls: u32,
+    /// The last frame read, the one `point` was taken from: the hierarchy the tap is aimed at, which
+    /// AutoMobile judges `retryIfNoChange` against (`TapExecution.ts:788-790`).
+    pub frame: ObserveFrame,
 }
 
 /// Why the loop gave up. None of them sent anything.
@@ -193,7 +196,7 @@ fn poll<R: Reader + ?Sized>(reader: &mut R, query: &Query, first: &ObserveFrame)
         streak = if prev.is_some_and(|p| p.iter().zip(&edges).all(|(a, b)| (a - b).abs() <= BOUNDS_EPSILON_PX)) { streak + 1 } else { 1 };
         prev = Some(edges);
         if streak >= REQUIRED {
-            return Ok(Stable { point, polls });
+            return Ok(Stable { point, polls, frame });
         }
     }
     Err(Failure::Unstable { polls, last: last_miss })

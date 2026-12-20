@@ -10,11 +10,13 @@
 //!   no wait. `plan_run` and `plan_suite` ask it of their `tap` steps by default with AutoMobile's
 //!   embedded gate instead (1 s, half a second more while only text ticks, at most 3 s raised;
 //!   `plan_run.rs`).
-//! - `retry_if_no_change` (#4465, #4639, `tap` only): read the tree before the tap, and judge on one
+//! - `retry_if_no_change` (#4465, #4639, `tap` only): read the tree before the tap (`plan_run` hands it the
+//!   frame the target was found in instead, #4649: [`Found`]), and judge on one
 //!   read 300 ms after it (1.5 s to answer) whether the screen changed; when it didn't, tap once more
 //!   after 100 ms, and never when that read failed or ran out (`sim_core::act_retry`, AutoMobile's
 //!   `androidGhostTapRetry.ts`). With `wait_settled`, that read is the wait's first, and the wait runs
-//!   after the last tap sent. The result says `retry {judged, retried}`. A node action is never
+//!   after the last tap sent; when that read failed or ran out the wait reads on its own, inside its
+//!   timeout (#4657). The result says `retry {judged, retried, error?}`. A node action is never
 //!   sent twice (it may have run) and a swipe is not idempotent, so `act` and `swipe` refuse it.
 //! - `system_alerts` (#4471): a mode (`off`, `report`, `allow`, `deny`, `allow_once`) for this call,
 //!   over the device's `system_alert_policy`, which applies without the parameter. The policy
@@ -208,6 +210,63 @@ fn fingerprint(s: &mut Session, udid: &str, reads: &mut Reads) -> Option<u64> {
     act_retry::fingerprint_of(&frame)
 }
 
+/// The screen a tap's target was found in (#4649), handed to `tap`'s retry in-process by `plan_run`
+/// (a thread-local like `sim_android::ui::with_start_bound`; no public parameter carries it). AutoMobile
+/// judges a tap against the hierarchy the target was resolved from (`TapExecution.ts:788-790`), so
+/// the read before the tap is skipped and this is the fingerprint the judging read is compared with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// [`act_retry::fingerprint_of`] of the frame, the same function the judging read goes through.
+    pub print: u64,
+    /// The frame was a `uiautomator dump`, not the resident reader's: only a read by the same path
+    /// has a fingerprint to compare it with.
+    pub stock: bool,
+}
+
+impl Found {
+    /// `print` (the fingerprint of the frame `frame` shows) as a target, `None` when the frame is not
+    /// one the judging read can be compared with. A viewed (`view`) or supplemented (`supplement`) frame is
+    /// another tree than the reader's own, so its fingerprint would never match and the retry would
+    /// be silently off: such a frame has no target and `tap` reads before the gesture as it does without one.
+    pub(crate) fn new(print: u64, frame: &Value) -> Option<Found> {
+        if frame.get("view").is_some() || frame.get("supplement").is_some() {
+            return None;
+        }
+        let stock = sim_core::frame_stamp::Stamp::of_frame(frame).is_some_and(|s| crate::observe::is_stock_epoch(&s.epoch));
+        Some(Found { print, stock })
+    }
+
+    /// Whether a read by `requested`'s path can be compared with this target.
+    fn comparable(self, requested: Requested) -> bool {
+        match requested {
+            Requested::Stock => self.stock,
+            Requested::Native => !self.stock,
+            // Reader first, stock when it can't start: the frame was found by the same rule.
+            Requested::Auto => true,
+        }
+    }
+}
+
+thread_local! {
+    static FOUND: std::cell::Cell<Option<Found>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with `target` for the `tap` it makes (taken by that tap's retry, or dropped with `f`).
+pub(crate) fn with_found<T>(target: Option<Found>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Found>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOUND.with(|t| t.set(self.0));
+        }
+    }
+    let _restore = Restore(FOUND.with(|t| t.replace(target)));
+    f()
+}
+
+pub(crate) fn take_found() -> Option<Found> {
+    FOUND.with(std::cell::Cell::take)
+}
+
 /// The host's clock.
 struct Wall(Instant);
 
@@ -231,6 +290,9 @@ struct OneTap<'a> {
     call: &'a Value,
     /// The second tap's answer, which stands for the call's when it went through.
     answer: Option<Value>,
+    /// The before-fingerprint came from a frame read by this path (`true`: `uiautomator`), not by a
+    /// read of the call's own: a judging read by the other path is no comparison.
+    before_stock: Option<bool>,
 }
 
 impl Clock for OneTap<'_> {
@@ -246,9 +308,16 @@ impl Clock for OneTap<'_> {
 impl TapIo for OneTap<'_> {
     fn read(&mut self, limit_ms: Option<u64>) -> Result<Value, String> {
         let reader = self.s.observe.reader(Platform::Android);
-        match limit_ms {
+        let read = match limit_ms {
             Some(ms) => sim_android::ui::with_answer_limit(Duration::from_millis(ms), || self.reads.read(reader, self.udid)),
             None => self.reads.read(reader, self.udid),
+        };
+        match self.before_stock {
+            // Never a silent "changed": two paths' frames always differ.
+            Some(stock) if read.is_ok() && stock != (self.reads.via == "uiautomator") => {
+                Err("the screen was read by another path than the one the target was found by, so the two can't be compared".into())
+            }
+            _ => read,
         }
     }
 
@@ -345,7 +414,14 @@ pub(crate) fn run_on(
     }
 
     let before = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::Before));
-    let before_fp = if want.retry { fingerprint(s, udid, &mut reads) } else { None };
+    // The frame the target was found in, when the caller has one the judging read can be compared with
+    // (`plan_run`, #4649): else the read before the tap.
+    let handed = take_found().filter(|t| want.retry && t.comparable(reads.requested));
+    let before_fp = match handed {
+        Some(t) => Some(t.print),
+        None if want.retry => fingerprint(s, udid, &mut reads),
+        None => None,
+    };
 
     // Right before the gesture: what the policy answered and the read above are part of the screen it lands on.
     let checked = want.frame.as_ref().map(|stamp| check_frame(s, udid, method, stamp, backend)).transpose()?;
@@ -367,7 +443,7 @@ pub(crate) fn run_on(
     let mut settled: Option<act_settle::Outcome> = None;
     let mut retry = None;
     if want.retry {
-        let mut io = OneTap { s, udid, reads: &mut reads, clock, send, call: &inner, answer: None };
+        let mut io = OneTap { s, udid, reads: &mut reads, clock, send, call: &inner, answer: None, before_stock: handed.map(|t| t.stock) };
         let mut done = act_retry::after_tap(before_fp, want.settle, &mut io);
         if let Some(again) = io.answer.take() {
             result = again;

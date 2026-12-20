@@ -736,12 +736,17 @@ impl Reader for AndroidReader {
 /// The stock path's reads in this process (#2432): an epoch picked once, and a read counter.
 static STOCK_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn stock_epoch() -> &'static str {
+pub(crate) fn stock_epoch() -> &'static str {
     static EPOCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     EPOCH.get_or_init(|| {
         let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         format!("{:016x}", sim_a11y::wire::fnv1a64(format!("stock/{}/{ns}", std::process::id()).as_bytes()))
     })
+}
+
+/// Whether `epoch` is the stock path's (#4649): a frame stamped with it is a `uiautomator dump`.
+pub(crate) fn is_stock_epoch(epoch: &str) -> bool {
+    epoch == stock_epoch()
 }
 
 /// What the last stock reads looked like, for [`Reader::frame_current_stock`].

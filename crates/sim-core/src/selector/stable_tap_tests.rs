@@ -126,7 +126,9 @@ fn a_list_that_repopulates_moves_the_target_once_and_the_tap_goes_where_it_settl
     let mut r = Script::new(&[at(400), at(400)]);
     let stable = wait(&mut r, &at(100)).expect("stable");
     // Two reads that agree: (100 + 200 / 2, 400 + 80 / 2), from the last frame and not the first.
-    assert_eq!(stable, Stable { point: (200, 440), polls: 2 });
+    assert_eq!((stable.point, stable.polls), ((200, 440), 2));
+    // The frame handed back is the last one read, not the step's own look.
+    assert_eq!(stable.frame, frame_of(&at(400)));
     assert_eq!(r.sleeps, vec![POLL_DELAY_MS], "a pause between the reads, none before the first");
 }
 
@@ -211,7 +213,9 @@ fn a_target_that_vanishes_is_not_tapped() {
 fn a_target_that_returns_starts_the_count_over() {
     // Seen, gone, seen twice at another place: the pair counts from the return.
     let mut r = Script::new(&[at(100), gone(), at(500), at(500)]);
-    assert_eq!(wait(&mut r, &at(100)).expect("stable"), Stable { point: (200, 540), polls: 4 });
+    let stable = wait(&mut r, &at(100)).expect("stable");
+    assert_eq!((stable.point, stable.polls), ((200, 540), 4));
+    assert_eq!(stable.frame, frame_of(&at(500)));
 }
 
 #[test]
