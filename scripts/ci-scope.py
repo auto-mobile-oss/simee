@@ -6,6 +6,7 @@
                                          # software-mode.yml's push paths take what its build reads
     scripts/ci-scope.py changes [--base <rev> | --base-tree <dir>] < files
                                          # which jobs a change list needs (key=value lines)
+    scripts/ci-scope.py mac-only-dirs    # the macOS-only crates' directories (a pull request's Mac path rule)
     scripts/ci-scope.py mac-filter [--explain] [crate...]
                                          # the nextest filterset a pull request's macOS run adds
                                          # (-E): the tests that can behave differently there
@@ -719,6 +720,18 @@ def macos_crates(crates):
 # The crates that are the macOS service or hypervisor boundary: Linux builds a stub or less of them
 # and their tests run against the real thing only on the Mac, so every test of them runs there.
 MAC_ONLY_CRATES = ("simee-coresim", "simee-emu-hvf", "simee-audio", "simee-emu-gfxstream")
+
+
+def cmd_mac_only_dirs():
+    """The directories of MAC_ONLY_CRATES, one per line: what only a Mac can tell apart from Linux
+    (scripts/ci/mac-pr-scope.sh starts `lint-test` on a pull request for a change in one)."""
+    crates = workspace()
+    for n in MAC_ONLY_CRATES:
+        if n not in crates:
+            print("ci-scope: mac-only-dirs: no crate %s in the workspace" % n, file=sys.stderr)
+            return 1
+        print(crates[n].dir)
+    return 0
 
 
 def module_paths(root, env):
@@ -1728,6 +1741,8 @@ def main(argv):
         return cmd_check()
     if cmd == "mac-filter":
         return cmd_mac_filter(args)
+    if cmd == "mac-only-dirs":
+        return cmd_mac_only_dirs()
     if cmd == "changes":
         return cmd_changes(args)
     if cmd == "range":
