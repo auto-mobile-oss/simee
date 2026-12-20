@@ -426,7 +426,7 @@ What it does, with the rules of [The tree read through the reader](#the-tree-rea
   the keyboard and SystemUI windows of every display by display id, each id once), and go **bottom first**, by `layer` then `id`: AutoMobile's
   order, the reverse of the reader's.
   `view.name` says which order a frame has.
-- `view`, `primary_window`, `a11y_focus`, `keyboard` and `foreground_activity` are of the view's windows. `focus` is
+- `view`, `primary_window`, `a11y_focus`, `keyboard`, `foreground_activity` and `screen_identity` are of the view's windows. `focus` is
   null when the node it named was pruned or covered. `truncation` says when the budget stopped the read or the reader cut part of a window out (its windows' `truncation`, as `a11y_tree`'s).
 - **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`,
   `read_failed`, `root_timeout` or `read_busy`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
@@ -462,7 +462,7 @@ without a view applies the same rule to the reader's frame.
 
 - Without `view` (or `view: raw`), `display` cuts the frame to those windows, as the reader read them (nodes unpruned, topmost
   first, the reader's order). The frame says `view: {name: "raw", display, api: null}`, and `displays`, `focus`,
-  `a11y_focus`, `primary_window`, `keyboard` and `foreground_activity` are those of the windows left (`primary_window`
+  `a11y_focus`, `primary_window`, `keyboard`, `foreground_activity` and `screen_identity` are those of the windows left (`primary_window`
   is the display's: AutoMobile's pick among them).
 - With `view: automobile`, `display` is the display of the tree, `active` when left out (this was display 0; the two
   differ only while display 0 has no focused or active window and another display has). `all` is refused there: the
@@ -519,8 +519,25 @@ confidence the name carries (all are `inferred`: none is the app's own route):
 The same pane title is also the screen's **identity** (`screen::identity`, `identity_frame`), as AutoMobile keys a screen
 `[["package", p], ["paneTitle", t]]` (`AndroidScreenIdentity.ts`, medium confidence, 0.7 here): it is part of the
 fingerprint's hash, so one layout under two pane titles is two screens to `same_screen` and the `Detector`, and each
-`Screen` keeps its `identity` (tier `pane_title`, else `fingerprint` at 0.5, the inferred hash). A tree with no pane title keeps
-the hash it had. Nothing else in simee reads screen identity yet: `sim_a11y::screen` has no caller outside its tests.
+`Screen` keeps its `identity` (tier `pane_title`, else `fingerprint` at 0.5, the inferred hash: a navigation graph needs a key for
+every screen). A tree with no pane title keeps the hash it had.
+
+**On the frame** (#4558) the identity is `screen_identity`, AutoMobile's `screenIdentity` in snake case, on `observe` and `watch`
+frames and diffs of Android devices (`view: raw`, `view: automobile`, a display's cut, the default view and a stock `uiautomator` read):
+
+```json
+"screen_identity": {"tier": "pane_title", "source": "heuristic", "key": "[[\"package\",\"com.android.settings\"],[\"paneTitle\",\"Network & internet\"]]",
+                    "confidence": 0.7, "components": {"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}}
+```
+
+`source` and `components` are AutoMobile's (`heuristic`: read off the tree; `sdk` is the app's own route, not produced yet, #4553);
+`confidence` 0.7 is its `medium`. It is read from the frame's own tree, the first pane title in document order of the foreground
+app window ([`foreground_app_window`](#the-frames-own-fields-android)) under the primary window's package, so observing costs no
+read and no walk beyond one window's nodes. **Without a pane title it is `null`**, as AutoMobile returns none: the inferred
+fingerprint is *not* a `screen_identity` (an earlier version of the library fell back to it at 0.5; a consumer that needs a key
+for every screen keys by the fingerprint itself). A diff says `screen_identity` when it changed (null when it went). iOS has no
+pane title: its frames carry no `screen_identity` (#4569). `a11y_tree` doesn't carry it: AutoMobile's observe result does, and its
+view hierarchy (which `a11y_tree` corresponds to) doesn't.
 
 The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it (#4553).
 
@@ -575,6 +592,7 @@ Every observe frame is one envelope:
 | `primary_window` | object or null | Android: `{window, app}`, the window AutoMobile takes for the app in front (`pickPrimaryAppWindowId`, [below](#the-frames-own-fields-android)), else the active window; `app` is its package. Null with no window. Derived on the host. |
 | `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
 | `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
+| `screen_identity` | object or null | Android: AutoMobile's `screenIdentity`, the screen the app says it is showing: `{tier: "pane_title", source: "heuristic", key, confidence: 0.7, components: {bundle_id, navigation_title}}` ([below](#naming-the-screen-android)). Null when the foreground app window sets no pane title, as AutoMobile has none then. Derived on the host from the tree already read. |
 | `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was (`name`: `automobile`, or `raw` for the reader's frame cut to a [display](#one-display-android)); absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
 | `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view; a record the caps cut says how many it left out in `nodes_omitted`), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
@@ -1053,7 +1071,7 @@ A diff frame:
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
-  focus now. Android's `a11y_focus`, `primary_window`, `window_state`, `foreground_activity` and a
+  focus now. Android's `a11y_focus`, `primary_window`, `window_state`, `foreground_activity`, `screen_identity` and a
   view's `incomplete`, `truncation`, `covered` and `covered_omitted` follow the same rule: present when they changed, null (an
   empty list for `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
   adds the others from what it holds, as it does `keyboard`.
