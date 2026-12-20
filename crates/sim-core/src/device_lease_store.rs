@@ -336,7 +336,11 @@ mod tests {
             Ok(()) => "ok".to_owned(),
             Err(e) => format!("err {e}"),
         };
-        fs::write(dir.join(format!("reg-{n}")), result).expect("result");
+        // Written under another name and renamed: the parent waits for `reg-N` to exist, and a
+        // plain write creates it empty before it fills it.
+        let partial = dir.join(format!("reg-{n}.partial"));
+        fs::write(&partial, result).expect("result");
+        fs::rename(&partial, dir.join(format!("reg-{n}"))).expect("publish the result");
         while !dir.join("done").exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

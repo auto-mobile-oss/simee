@@ -251,7 +251,7 @@ fn sdk_arm_replaces_a_stale_native_socket_file() {
     let sock = f.sock();
     // What a crashed simee leaves: a socket file nobody listens on.
     std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-    drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+    crate::stale_socket::leave(&sock);
     assert!(sock.exists());
     let file = f.arm(APP).unwrap();
     assert_eq!(hello_unix(&sock, APP, &file.token)["t"], "welcome");
