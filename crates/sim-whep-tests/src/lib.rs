@@ -135,3 +135,4 @@ impl Artifacts {
         self.save(name, &serde_json::to_string_pretty(value).unwrap_or_default());
     }
 }
+// scratch (#4677)
