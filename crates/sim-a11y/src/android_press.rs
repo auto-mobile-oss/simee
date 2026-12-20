@@ -15,8 +15,9 @@
 //! AutoMobile judges an app control drawn under the bars ([`crate::android_bars`], #4464): moved
 //! into the part of the node the bars leave, or [`Blocked::UnderBar`] when none is left. It applies
 //! to the windows of an app (kind `app`, or an `alert` that isn't a `TYPE_SYSTEM` window: its
-//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave. The stock
-//! path's frame has no `insets`, so it judges nothing (#4568).
+//! `origin` isn't `system`; never SystemUI's) on a display whose `insets` the reader gave: the native
+//! reader's always on API 30+, the stock path's when its window manager dump came whole and matched
+//! the frame (#4568, [`crate::window_insets`]), and a display without them judges nothing.
 
 use crate::Bounds;
 use crate::android_bars::{self, Bar, Decision};

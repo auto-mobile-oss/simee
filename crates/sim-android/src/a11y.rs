@@ -244,9 +244,41 @@ cat "$d/answer-$n"
         assert_eq!((printed.uptime_ms, printed.size, printed.density), (Some(75_240), Some((720, 1280)), Some(320)));
         assert_eq!(
             calls(&dir),
-            ["-s emulator-5554 exec-out cat /proc/uptime; wm size; wm density; uiautomator dump /dev/tty"],
+            [format!("-s emulator-5554 exec-out {}", uiautomator_wire::READ)],
             "not --compressed: the views accessibility ignores are read, as natively"
         );
+        assert!(uiautomator_wire::READ.contains("uiautomator dump /dev/tty"), "{}", uiautomator_wire::READ);
+        assert_eq!(printed.window, sim_a11y::window_insets::Window::default(), "a read that printed no window manager lines has none");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #4568: the window manager's lines come in the same call, the same one `exec-out`, and a read
+    /// whose dump is cut short still gives the frame (without them).
+    #[test]
+    fn the_window_managers_lines_ride_the_same_exec_out_and_a_cut_one_costs_nothing() {
+        use sim_a11y::window_insets::{BEGIN, END, Window};
+        let dump = include_str!("../../sim-core/testdata/dumpsys-window-displays-nocutout-api36.txt");
+        let kept: String = dump
+            .lines()
+            .filter(|l| {
+                let t = l.trim_start_matches(' ');
+                t.starts_with("Display: ")
+                    || t.starts_with("DisplayFrames ")
+                    || t.starts_with("InsetsSource")
+                    || t.starts_with("mDisplayCutout=")
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let whole = format!("{READ_SETTINGS}{BEGIN} sdk=36\n{kept}{END}\n");
+        let cut = format!("{READ_SETTINGS}{BEGIN} sdk=36\n{}", &kept[..kept.len() / 2]);
+        let (dir, adb) = rig("stock-window", &[&whole, &cut]);
+        let (printed, _) = adb.stock_read().expect("read");
+        assert_eq!(printed.window, Window { api: Some(36), dump: Some(kept.clone()) });
+        assert_eq!((printed.uptime_ms, printed.size, printed.density), (Some(75_240), Some((720, 1280)), Some(320)));
+        assert!(printed.xml.starts_with("<?xml") && printed.xml.contains("</hierarchy>"));
+        let (printed, _) = adb.stock_read().expect("a cut dump is still a read");
+        assert_eq!(printed.window, Window { api: Some(36), dump: None });
+        assert_eq!(calls(&dir).len(), 2, "one adb call per capture");
         let _ = std::fs::remove_dir_all(dir);
     }
 

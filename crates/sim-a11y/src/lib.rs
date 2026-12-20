@@ -34,6 +34,7 @@ pub mod screen;
 pub mod uiautomator;
 pub mod uiautomator_wire;
 pub mod watch;
+pub mod window_insets;
 pub mod wire;
 pub mod xcui_debug;
 
