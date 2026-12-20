@@ -311,6 +311,13 @@ measured, on the `-lint-` entry that main had saved (a scratch workflow on a bra
   (it checks that the HTML exists), so every pull request, push and merge group still documents
   the whole workspace for both targets with `-D warnings`: only the merge is gone, not a crate.
   The self-hosted Macs already do this for the same reason (#1507).
+- **Result.** Pull request run 50571797054 (2026-12-20, the same 8-CPU runners, this change):
+  `linux-lint` 121 s against 274-313 s before (six runs, 50548053044 to 50567347646), its `cargo doc`
+  step 24 s against 195-225 s; `mac-cross-lint` 114 s against 261-311 s, its step 22 s against
+  171-207 s. Clippy and the rest of each job did not move (47 s and 25 s; 43 s and 30 s). `linux`'s
+  test step (216-231 s) is now the longest of the required jobs a pull request waits for.
+  Reproduce the step times with `gh run view <id> --json jobs` (`scripts/ci/pr-wall-time.py`
+  gives each job's run time).
 - **Guard.** `scripts/check-rustdoc-fresh.py` (the `checks` job; `scripts/test-check-rustdoc-fresh.sh`)
   fails a job that uses `ci-setup` and runs `cargo doc` without a removal before the first one and
   after the last. It fails the old `ci.yml` for both jobs.
