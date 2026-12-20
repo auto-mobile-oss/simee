@@ -43,6 +43,7 @@
 - `capture-fixture.py` (captures `adb shell` output as a fixture directory: scrubs serials, emails, account names and host user names, keeps JSON parsing, writes `provenance.jsonc`; `--scrub` filters stdin) (#4111)
 - `check-feature-unification.py`: fails a registry dependency that the commands CI runs in turn (clippy, the codec-feature clippy, doc) build with different features, which rebuilds it and every crate above it (#4293); reads `cargo --unit-graph`, compiles nothing
 - `check-fixture-provenance.py`: fails a `testdata/` or `fixtures/` directory with no `provenance.jsonc` here or above it (#4111); `check-fixture-provenance-baseline.txt` lists the directories that predate it and only shrinks
+- `check-rustdoc-fresh.py`: fails a CI job that uses `tinkworks/ci-setup` and runs `cargo doc` without an `rm -rf target/doc` step before the first one and after the last: rustdoc merges each crate into the restored doc directory, 200 s against 23 s on an empty one (#3309, docs/build.md "rustdoc's restored output")
 - `check-broker-lease.sh` (TLC over every `docs/specs/BrokerLease` config, each with its expected exit code: a passing config passes, a seeded-gap config still fails; `--quick` skips the liveness run; not in PR CI, #2792)
 - `check-imports.sh` (fails when a release `emu` or `simee` strongly imports a symbol newer than macOS 11.0 (CoreAudio imports must be weak))
 - `check-map.py`: checks every crate's `MAP.md` against its modules (#1763); `check-map-baseline.txt` lists the modules that predate it and only shrinks
@@ -109,6 +110,7 @@
 - `test-tlc-fetch.sh`: `tlc-fetch.sh` against a mirror serving a wrong jar (refused, nothing cached)
 - `test-check-devtools-absent.sh`: `check-devtools-absent.sh` on fixture binaries
 - `test-capture-fixture.sh`: `capture-fixture.py` with a fake adb (scrubbing, JSON still parses, the record) and `check-fixture-provenance.py` on a fixture tree
+- `test-check-rustdoc-fresh.sh`: `check-rustdoc-fresh.py` on workflows written by the test (a job that removes the doc directory passes, one that doesn't is named) and on the committed `ci.yml`
 - `test-check-feature-unification.sh`: `check-feature-unification.py` on unit graphs written by the test
 - `test-check-map.sh`: `check-map.py` on a fixture tree
 - `test-check-tear.sh`: the `fmt (tear)` and `tear lockfile` commands read out of `check.sh`, run on a fixture workspace: pass when clean, fail on an unformatted model and on a stale lock
