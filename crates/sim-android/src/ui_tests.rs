@@ -1433,6 +1433,7 @@ case "$1" in
       "grep -m1 'model name'"*) cat "$D/cpuinfo" 2>/dev/null ;;
       "cat "*)
         n=$(( $(cat "$D/cats" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/cats"
+        if [ -f "$D/logerr.$n" ]; then echo "error: device offline" >&2; exit 1; fi
         if [ -f "$D/log.$n" ]; then cat "$D/log.$n"; else cat "$D/log" 2>/dev/null; fi ;;
       "i=0; while "*)
         n=$(( $(cat "$D/waits" 2>/dev/null || echo 0) + 1 )); echo $n > "$D/waits"
@@ -1831,6 +1832,40 @@ fn a_silent_death_is_noticed_in_seconds_whatever_the_budget() {
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     assert_eq!(d.start_logs().len(), LAUNCHES as usize);
     assert!(err.contains("its process had exited"), "{err}");
+}
+
+/// #4599: one adb error while the start reads its log (`error: device offline`, the text adb's
+/// client prints for a transport that dropped) is asked again, not the end of a start that serves.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_reading_the_start_log_is_retried() {
+    let d = FakeDevice::new("logerr");
+    d.set("probe", "api 36\npushed\n");
+    d.set("launched", "4242\n");
+    d.set("logerr.1", "");
+    d.set("log", "simee-ui ready pid=4242 api=36 version=x\n");
+    let served = d.adb.ui_start_with(&no_build).expect("served after one adb error");
+    assert_eq!(served.pid, 4242, "{served:?}");
+    assert_eq!(d.start_logs().len(), 1, "one launch: {:?}", d.calls());
+}
+
+/// #4599: a log that never reads ends at the start's deadline with the last adb error, and a
+/// cancel ends it at once.
+#[cfg(unix)]
+#[test]
+fn an_adb_error_that_lasts_ends_at_the_deadline_with_its_text_and_a_cancel_ends_it() {
+    let d = FakeDevice::new("logerr-lasts");
+    d.set("probe", "api 36\npushed\n");
+    for n in 1..=200 {
+        d.set(&format!("logerr.{n}"), "");
+    }
+    let bound = StartBound { deadline: Instant::now() + Duration::from_millis(400), canceled: Box::new(|| false) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("never reads");
+    assert!(err.contains("device offline"), "{err}");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let started = Instant::now();
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled") && started.elapsed() < Duration::from_secs(10), "{err}");
 }
 
 /// A caller's own bound (a `waitFor`'s remaining time, a cancel) cuts a start short.

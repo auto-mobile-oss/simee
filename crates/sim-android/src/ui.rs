@@ -618,7 +618,23 @@ impl Adb {
             let mut next_check = Instant::now() + check_every;
             let mut gone_seen = false;
             loop {
-                let text = self.shell(&format!("cat {log} 2>/dev/null; true"), query)?;
+                let text = match self.shell(&format!("cat {log} 2>/dev/null; true"), query) {
+                    Ok(text) => text,
+                    // One adb error doesn't end a start that would have succeeded: ask again until
+                    // the deadline or a cancel, then say what adb said last.
+                    Err(e) => {
+                        if bound.as_ref().is_some_and(|b| (b.canceled)()) {
+                            let _ = self.shell(&format!("rm -f {log}"), query);
+                            return Err("canceled while the UI server was starting".into());
+                        }
+                        if Instant::now() >= deadline {
+                            let _ = self.shell(&format!("rm -f {log}"), query);
+                            return Err(format!("the UI server couldn't start: reading its log failed until the deadline: {e}"));
+                        }
+                        std::thread::sleep(POLL);
+                        continue;
+                    }
+                };
                 let outcome = match parse_start(&text) {
                     Some(Ok((pid, api))) => {
                         let _ = self.shell(&format!("mv -f {log} {LOG}"), query);
