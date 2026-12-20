@@ -166,46 +166,14 @@ jobs:
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
           skip: deps
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: shfmt@3.14.1,typos@1.52.2
-      # shellcheck 0.12.0 is the version Homebrew ships; its release tarball, checked against the
-      # release's SHA-256, so CI and contributors lint with the same one (#2929).
-      - name: Install shellcheck
-        env:
-          SHELLCHECK_VERSION: 0.12.0
-          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
-        run: |
-          txz="$RUNNER_TEMP/shellcheck.tar.xz"
-          curl -sSfL --retry 3 -o "$txz" "https://github.com/koalaman/shellcheck/releases/download/v$SHELLCHECK_VERSION/shellcheck-v$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
-          echo "$SHELLCHECK_SHA256  $txz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xJf "$txz" -C "$RUNNER_TEMP/bin" --strip-components=1 "shellcheck-v$SHELLCHECK_VERSION/shellcheck"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      # actionlint ships no install action: its release tarball, checked against the release's
-      # SHA-256.
-      - name: Install actionlint
-        env:
-          ACTIONLINT_VERSION: 1.7.12
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          tgz="$RUNNER_TEMP/actionlint.tar.gz"
-          curl -sSfL --retry 3 -o "$tgz" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "$ACTIONLINT_SHA256  $tgz" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/bin"
-          tar -xzf "$tgz" -C "$RUNNER_TEMP/bin" actionlint
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - run: pipx install yamllint==1.38.0
-      # Every check the job runs, in three lanes at once on the runner's 4 CPUs (scripts/ci/checks.sh, #3309):
-      # `repo` (the rules, scope and map checks, rustfmt, the other workspaces' lockfiles), `lint`
-      # (scripts/lint.sh) and `script` (scripts/script-tests.sh: every scripts/**/test-*.sh, on every change,
-      # not scoped like `linux`: test-release-changelog.sh also lints the tree's changelog.d fragments, and
-      # a fragment-only PR must not go unchecked; STRICT: a test whose tool is missing fails, not skips;
-      # tests that run in another job or workflow are in scripts/script-tests-exceptions.txt, with the
-      # reason). Each lane's output is its own log group and a failed step is named in an error line.
-      # The steps and their order are in the script; docs/build.md "The checks job" has the before and after.
+      - uses: ./.github/actions/lint-tools
+      # The job's checks, in two lanes at once on the runner's 4 CPUs (scripts/ci/checks.sh, #3309): `repo`
+      # (the rules, scope and map checks, rustfmt, the other workspaces' lockfiles) and `lint`
+      # (scripts/lint.sh). The script tests are the `script-tests` job beside it: together they were
+      # more CPU than four cores do in 75 s. Each lane's output is its own log group and a failed step
+      # is named in an error line; docs/build.md "The checks job" has the before and after.
       - name: Checks
-        run: bash scripts/ci/checks.sh
+        run: bash scripts/ci/checks.sh lint repo
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
@@ -213,6 +181,35 @@ jobs:
           lycheeVersion: v0.24.2
           args: .
           output: ${{ runner.temp }}/lychee.md
+
+  # The script tests, split from `checks` (#3309): every scripts/**/test-*.sh, several at once
+  # (scripts/script-tests.sh, #4027), the slowest started first. A new one runs here with no line added. They
+  # run on every change, not scoped like `linux`: test-release-changelog.sh also lints the tree's
+  # changelog.d fragments, and a fragment-only PR must not go unchecked. STRICT: a test whose tool
+  # is missing fails, not skips. Tests that run in another job or workflow are in
+  # scripts/script-tests-exceptions.txt, with the reason. A dispatch or MEK_JOBS that names `checks`
+  # names this job too: it was a step of that job.
+  script-tests:
+    if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',checks,') || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',script-tests,')) && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',script-tests,') || contains(format(',{0},', vars.MEK_JOBS), ',checks,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+          persist-credentials: false
+      # Some tests run cargo and rustfmt (`# needs: cargo rustfmt`); the toolchain as in `checks`.
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
+        with:
+          sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
+          skip: deps
+      # scripts/test-lint.sh runs each linter on a fixture, and skips one that isn't installed: with
+      # the tools there it can't turn a linter into a no-op.
+      - uses: ./.github/actions/lint-tools
+      - name: Script tests
+        run: bash scripts/ci/checks.sh script
 
   # Picks the runner for the one macOS job, `lint-test`: the owner's Mac (`simee-mac`
   # runners) or hosted `macos-26` (docs/development.md "Self-hosted macOS runners"). A busy Mac
@@ -1549,7 +1546,7 @@ jobs:
   # never hold one.
   ci-ok:
     if: always()
-    needs: [runner-scope, mac-route, checks, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
+    needs: [runner-scope, mac-route, checks, script-tests, linux-lint, linux, linux-tls-off, linux-coverage, kvm-arm64-smoke, windows, windows-openh264, ondevice-android, mac-cross-lint, windows-cross-lint, wasm, lint-test, lint-intel, emu-release]
     runs-on: ubuntu-latest
     # 5 minutes, or 60 while mek owns jobs (MEK_JOBS): mek's verdict waits for every job of its pipeline,
     # the Windows jobs it starts on GitHub's runners too (about 40 minutes at most).

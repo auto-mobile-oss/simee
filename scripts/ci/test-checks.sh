@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # scripts/ci/checks.sh (#3309), the `checks` job's checks in lanes:
 # 1. No check was lost: every command the job ran as its own step before they moved into the script
-#    is a step of it (the list below is that job's steps, in order), and ci.yml runs the script once
-#    and none of them as a step of its own.
+#    is a step of it (the list below is that job's steps, in order), ci.yml's `checks` and
+#    `script-tests` jobs run the script's lanes between them, once each, and none of the commands as a
+#    step of their own.
 # 2. On a fixture of steps: the lanes run at the same time, a failing step is named with its lane and
 #    its output while the steps after it still run, and the exit status is 1; all passing is 0.
 set -uo pipefail
@@ -50,10 +51,19 @@ check "every check the job ran before is a step of checks.sh${missing:+ (missing
 check "the list has no step the job didn't run before (${#before[@]} commands, $(wc -l <<<"$listed") steps)" "$([ "$(wc -l <<<"$listed")" = "${#before[@]}" ] && echo ok)"
 check "the script tests run strict, four at once" "$(grep -q 'SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh' <<<"$listed" && echo ok)"
 ci=$root/.github/workflows/ci.yml
-job=$(awk '/^  checks:$/ { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci")
-check "ci.yml's checks job runs checks.sh once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh$' <<<"$job")" = 1 ] && echo ok)"
-leftover=$(grep -E '^ +- run: (python3|scripts/|cargo fmt|rustfmt|cargo metadata)|scripts/lint.sh --require|script-tests.sh' <<<"$job" | grep -v '^ *#' || true)
-check "ci.yml's checks job has no check step of its own${leftover:+: $leftover}" "$([ -z "$leftover" ] && echo ok)"
+block() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
+checks_job=$(block checks)
+script_job=$(block script-tests)
+check "ci.yml's checks job runs the repo and lint lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh lint repo$' <<<"$checks_job")" = 1 ] && echo ok)"
+check "ci.yml's script-tests job runs the script lane once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh script$' <<<"$script_job")" = 1 ] && echo ok)"
+lanes=$(bash "$script" --list | cut -f1 | sort -u | tr '\n' ' ')
+named=$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | sort -u | tr '\n' ' ')
+check "the two jobs together run every lane ($lanes), none twice" "$([ "$lanes" = "$named" ] && [ "$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | wc -l)" = "$(wc -w <<<"$lanes")" ] && echo ok)"
+leftover=$(grep -E '^ +- run: (python3|scripts/|cargo fmt|rustfmt|cargo metadata)|scripts/lint.sh --require|script-tests.sh' <<<"$checks_job$script_job" | grep -v '^ *#' || true)
+check "neither job has a check step of its own${leftover:+: $leftover}" "$([ -z "$leftover" ] && echo ok)"
+check "both jobs install the same tools (the lint-tools action)" "$([ "$(grep -c 'uses: ./.github/actions/lint-tools' <<<"$checks_job$script_job")" = 2 ] && echo ok)"
+okneeds=$(sed -n '/^  ci-ok:/,$p' "$ci" | grep -m1 '^    needs:')
+check "ci-ok waits for both jobs" "$([[ $okneeds == *'checks, script-tests'* ]] && echo ok)"
 
 # 2. A fixture: two lanes that wait for each other, so they pass only if they run at the same time.
 cat >"$work/steps.txt" <<STEPS
@@ -72,6 +82,12 @@ check "the step after a failure still runs" "$([ -e "$work/a3" ] && grep -q 'ok 
 check "an error annotation names the step" "$(grep -q '^::error title=checks: a::a2-fails failed' <<<"$out" && echo ok)"
 check "each lane is its own log group" "$([ "$(grep -c '^::group::checks: ' <<<"$out")" = 2 ] && echo ok)"
 printf 'a|x|true\nb|y|true\n' >"$work/pass.txt"
+out=$(CHECKS_STEPS_FILE=$work/steps.txt bash "$script" b 2>&1)
+rc=$?
+check "naming a lane runs only that lane (b: passes, a's failure isn't run)" "$([ $rc = 0 ] && grep -q 'ok .*b1' <<<"$out" && ! grep -q 'a2-fails' <<<"$out" && echo ok)"
+out=$(CHECKS_STEPS_FILE=$work/steps.txt bash "$script" nope 2>&1)
+rc=$?
+check "an unknown lane is a usage error (2)" "$([ $rc = 2 ] && grep -q 'no lane nope' <<<"$out" && echo ok)"
 check "all steps passing is exit 0" "$(CHECKS_STEPS_FILE=$work/pass.txt bash "$script" >/dev/null 2>&1 && echo ok)"
 
 [ "$fails" = 0 ] || {

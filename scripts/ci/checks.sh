@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# The `checks` job's checks (ci.yml), run in three lanes at once on the runner's 4 CPUs (#3309):
+# The checks of ci.yml's `checks` and `script-tests` jobs, in lanes run at once on the runner's 4 CPUs (#3309). `checks`
+# runs `repo` and `lint`, `script-tests` runs `script` (two jobs, two runners: three lanes on one took 98 to
+# 134 s, CPU-bound):
 #
-#   scripts/ci/checks.sh [--list]
+#   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
+#   scripts/ci/checks.sh --list
 #
 #   repo    the repository rules, scope and map checks, the Python client tests, rustfmt, and
 #           `cargo metadata --locked` over the other workspaces (mostly waiting on the network)
@@ -68,6 +71,19 @@ lanes=()
 for row in "${steps[@]}"; do
   [[ " ${lanes[*]-} " == *" ${row%%|*} "* ]] || lanes+=("${row%%|*}")
 done
+all=("${lanes[@]}")
+
+if [[ $# -gt 0 && $1 != --list ]]; then # the lanes asked for, each one that exists
+  want=("$@")
+  lanes=()
+  for l in "${want[@]}"; do
+    [[ " ${all[*]} " == *" $l "* ]] || {
+      echo "checks: no lane $l (lanes: ${all[*]})" >&2
+      exit 2
+    }
+    lanes+=("$l")
+  done
+fi
 
 if [[ ${1:-} == --list ]]; then
   printf '%s\n' "${steps[@]}" | tr '|' '\t'
