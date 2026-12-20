@@ -736,6 +736,7 @@
             "type": "string"
           },
           "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
           },
           "hold_ms": {
@@ -782,7 +783,6 @@
             "type": "number"
           },
           "y": {
-            "description": "device pixels",
             "type": "number"
           }
         },
@@ -855,6 +855,7 @@
             ]
           },
           "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
           },
           "panel": {
@@ -891,15 +892,12 @@
             "type": "number"
           },
           "x2": {
-            "description": "device pixels",
             "type": "number"
           },
           "y1": {
-            "description": "device pixels",
             "type": "number"
           },
           "y2": {
-            "description": "device pixels",
             "type": "number"
           }
         },

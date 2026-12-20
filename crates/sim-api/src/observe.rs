@@ -959,18 +959,28 @@ pub fn view_args(p: &Value, platform: Platform, method: &str) -> Result<ViewArgs
 /// display or the reader's frame cut to one. The frame it holds is the view of the reader's, and
 /// each change the reader makes is the diff between the view before and the view after, so the
 /// diffs a caller applies lead from one view to the next. A reader's diff that changes nothing the
-/// view shows (a wrapper the rules prune moved, a window of another display) isn't a change here.
+/// view shows (a wrapper the rules prune moved, a window of another display) isn't a change here,
+/// but the read it moved the reader to is the one a gesture's `frame` must name to stay current
+/// (#4470): it is sent as a diff with no window changes (`carry`) once the reader has gone quiet, so
+/// a busy screen outside the view sends nothing while it is busy, and at most one carry a second after.
 struct ViewStream {
     inner: Box<dyn Stream>,
     key: ViewKey,
     api: Option<u32>,
     view: Frame,
+    /// The reader moved on to reads that changed nothing the view shows; the view holds an older `seq`.
+    carry: bool,
+    /// When the last carry went.
+    carried: Option<Instant>,
 }
+
+/// The least time between two carries.
+const CARRY_GAP: Duration = Duration::from_secs(1);
 
 impl ViewStream {
     fn open(inner: Box<dyn Stream>, key: ViewKey, api: Option<u32>) -> Result<ViewStream, String> {
         let view = observe_view::view_frame(inner.frame(), key, api).map_err(|e| coded(code::EXTRACT, e))?;
-        Ok(ViewStream { inner, key, api, view })
+        Ok(ViewStream { inner, key, api, view, carry: false, carried: None })
     }
 
     fn next_view(&self) -> Result<Frame, String> {
@@ -985,10 +995,26 @@ impl Stream for ViewStream {
 
     fn next(&mut self, timeout: Duration) -> Result<Option<Change>, String> {
         match self.inner.next(timeout)? {
-            None => Ok(None),
+            None => {
+                // The reader is quiet: the read it moved to, which showed nothing new, is carried to
+                // the caller (never twice within `CARRY_GAP`; the next quiet moment tries again).
+                if self.carry && self.carried.is_none_or(|at| at.elapsed() >= CARRY_GAP) {
+                    let next = self.next_view()?;
+                    self.carry = false;
+                    if next.seq() == self.view.seq() {
+                        return Ok(None);
+                    }
+                    let diff = self.view.diff(&next);
+                    self.carried = Some(Instant::now());
+                    self.view = next;
+                    return serde_json::to_value(&diff).map(|d| Some(Change::Diff(d))).map_err(|e| format!("couldn't write a diff: {e}"));
+                }
+                Ok(None)
+            }
             Some(event @ Change::Event(_)) => Ok(Some(event)),
             Some(Change::Reset) => {
                 self.view = self.next_view()?;
+                self.carry = false;
                 Ok(Some(Change::Reset))
             }
             Some(Change::Diff(_)) => {
@@ -997,14 +1023,17 @@ impl Stream for ViewStream {
                 // diff's to change, so the caller replaces what it holds.
                 if next.view_display() != self.view.view_display() {
                     self.view = next;
+                    self.carry = false;
                     return Ok(Some(Change::Reset));
                 }
                 let diff = self.view.diff(&next);
                 if diff.is_empty() {
                     // Nothing the view shows changed: the view held stays as it is, and so does
-                    // the read the next diff leads from.
+                    // the read the next diff leads from, until the reader is quiet (`carry`).
+                    self.carry = true;
                     return Ok(None);
                 }
+                self.carry = false;
                 self.view = next;
                 serde_json::to_value(&diff).map(|d| Some(Change::Diff(d))).map_err(|e| format!("couldn't write a diff: {e}"))
             }

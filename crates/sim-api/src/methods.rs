@@ -2482,9 +2482,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          of kinds (all when left out), each appearance once; events_dropped: true when the cursor is behind the 256 the feed \
          keeps. iOS reads through the helper observe keeps, after an accessibility notification or simee's own input; \
          automation as observe's. view: automobile (Android) is a feed of observe's AutoMobile view of display, and display alone a feed of the frame cut to it \
-         (a change in a window it doesn't read is no diff; a feed of active whose display moved answers reset: true): its frames and diffs are \
+         (a change in a window it doesn't read changes no frame; a feed of active whose display moved answers reset: true): its frames and diffs are \
          the views of the reader's, diffed from one view to the next, so a change the view doesn't show (a wrapper it prunes moved) \
-         is no diff; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
+         is an empty diff, sent once the reader is quiet and at most once a second, that only moves you to the reader's newer seq; pass the same view and display with the cursor (another view's cursor resets to this one's feed). Errors as \
          observe's",
     ),
     (

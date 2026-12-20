@@ -2529,6 +2529,39 @@ public final class SimeeUiFrameHarness {
         SimeeUi.Watch.join(joiner);
         String sent = queued(joiner).get(0);
         System.out.println("joiner " + sent.contains("\"seq\":" + held.seq + ",") + " " + yn(SimeeUi.current(epoch, held.seq)));
+
+        // The first watcher: an event that comes while its join reads is skipped by the listener (no one
+        // watches yet), so the join schedules a read itself; a lone watcher that resyncs does the same.
+        SimeeUi.watchers.clear();
+        SimeeUi.Watch.base = null;
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED;
+        int[] scheduled = {0};
+        SimeeUi.Watch.poster = (r, delay) -> scheduled[0]++;
+        SimeeUi.Watch.reader = () -> {
+            SimeeUi.Obs o = new SimeeUi.Obs();
+            o.changesAtStart = SimeeUi.CHANGES.get();
+            SimeeUi.LISTENER.onAccessibilityEvent(event);
+            o.seq = SimeeUi.numbered(o.changesAtStart);
+            o.displays = "[]";
+            o.structural = 7;
+            return o;
+        };
+        SimeeUi.Client first = new SimeeUi.Client(null);
+        first.watching = true;
+        SimeeUi.Watch.join(first);
+        System.out.println("first " + scheduled[0] + " " + SimeeUi.Watch.pending + " " + SimeeUi.watchers.contains(first));
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.Watch.join(first);
+        System.out.println("resync " + scheduled[0] + " " + SimeeUi.Watch.pending);
+        // No event during the read: nothing is scheduled.
+        SimeeUi.Watch.pending = false;
+        SimeeUi.Watch.scheduled = false;
+        SimeeUi.Watch.reader = () -> read(false);
+        SimeeUi.Watch.join(first);
+        System.out.println("quiet join " + scheduled[0] + " " + SimeeUi.Watch.pending);
     }
 }
 "#;
@@ -2790,6 +2823,9 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "during stale",
             "quiet current",
             "joiner true current",
+            "first 1 true true",
+            "resync 2 true",
+            "quiet join 2 false",
         ],
         "{text}"
     );

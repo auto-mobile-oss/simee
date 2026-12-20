@@ -441,8 +441,9 @@ What it does, with the rules of [The tree read through the reader](#the-tree-rea
 feed's cursor ends it whatever `view` the call names): the feed reads the reader's frames, takes the
 view of each and diffs the view before against the view after (`Frame::diff`), so each diff leads
 from the frame the caller holds to the next. A change of the reader the view doesn't show (a wrapper
-the rules prune moved, a hidden node changed) is no diff and takes no cursor position, and the next
-diff's `base_seq` is the last read sent. Pass the same `view` and `display` with every poll: a cursor
+the rules prune moved, a hidden node changed) is no change of the view: it is carried, when the reader has gone quiet (at most
+one a second), as a diff with no changes that moves the caller to the reader's newer `seq` (so a gesture's `frame` names a
+read the reader still vouches for), and the next diff's `base_seq` is the last read sent. Pass the same `view` and `display` with every poll: a cursor
 of another view's feed resets to this one's.
 
 ### One display (Android)
@@ -1635,7 +1636,12 @@ reader's own replies are internal.
   began. The reader counts them whether or not anyone watches, and a read ended by a change that began during it is stale from the start.
   A watch's re-read that finds the screen identical (so no diff is sent) makes the frame the watchers hold current again when no event
   arrived since that read began, and so does the read a joining watcher causes: the held `seq` is vouched for rather than a new one sent,
-  because a diff for it would have to be applied by every watcher.
+  because a diff for it would have to be applied by every watcher. A `view` or `display` watch, which drops a reader diff
+  that changes nothing its view shows, still moves its watcher to that read: it sends a diff with no changes (`windows` all
+  empty, the new `seq`, `base_seq` the held one) when the reader has gone quiet, no more than once a second, and the feed's held
+  frame takes the new `seq`, so the frame a watcher or a new watch holds is not a stale one. The first watcher, or a lone
+  one that resyncs, has a read scheduled when an event came during its join read, which the listener did not schedule
+  one for (it skips events while no one watches).
   A tap or swipe's `frame` parameter is judged by it ([Around an action](api.md#around-an-action-wait_settled-retry_if_no_change-system_alerts-system_alert_policy-frame)).
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
   apart by `t`: `pong {up}`, `frame {current, epoch, seq}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and

@@ -2766,19 +2766,21 @@ public final class SimeeUi {
             if (scheduled || !pending || watchers.isEmpty()) {
                 return;
             }
-            long now = SystemClock.uptimeMillis();
+            long now = uptime.getAsLong();
             long elapsed = lastStart < 0 ? INTERVAL_MS : now - lastStart;
             long wait = Math.max(QUICK_MS, INTERVAL_MS - elapsed);
             if (animating) {
                 wait = Math.max(wait, animationEnd - now);
             }
             scheduled = true;
-            work.postDelayed(Watch::fire, wait);
+            poster.accept(Watch::fire, wait);
         }
 
         /** The read and the clock the watch uses (replaced by a test: neither runs on a JVM). */
         static java.util.function.Supplier<Obs> reader = SimeeUi::extract;
         static java.util.function.LongSupplier uptime = SystemClock::uptimeMillis;
+        /** Runs `fire` on the watch thread after a delay (replaced by a test: there is no handler on a JVM). */
+        static java.util.function.BiConsumer<Runnable, Long> poster = (r, delay) -> work.postDelayed(r, delay);
 
         static void fire() {
             scheduled = false;
@@ -2855,6 +2857,12 @@ public final class SimeeUi {
             lastStructural = s.structural;
             if (c.send(full(whole))) {
                 watchers.addIfAbsent(c);
+                // An event that came while this read ran, with no one watching to schedule a read for it
+                // (the listener skips them then), would leave the frame just sent stale for good.
+                if (CHANGES.get() != s.changesAtStart) {
+                    pending = true;
+                    schedule();
+                }
             }
         }
 

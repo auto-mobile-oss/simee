@@ -3263,7 +3263,12 @@ routed call, so the wait isn't ported yet (#4465).
   `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED` and `TYPE_VIEW_SCROLLED` event, watched or not (AutoMobile's
   `advancesFrameContext`): a frame is current while it is the reader's own (`epoch`) and above the mark. A read
   that a change overlaps is stale from the start; a watch's re-read that finds the screen identical makes the frame
-  its watchers hold current again. Stock (`backend: stock`, and `auto` for a frame of a stock read,
+  its watchers hold current again, and so does the read a joining watcher causes. A watcher that is first, or a lone one
+  that resyncs, gets a read scheduled when an event came while its join read (the listener skips events while no one
+  watches). A `view` or `display` watch carries the reader's newer read to its watcher when the reader moved on
+  without changing what the view shows: one diff with no changes, sent when the reader goes quiet and at most once a
+  second (a busy screen outside the view sends nothing while busy), so the frame its watcher and a fresh watch hold is
+  the read the reader is on. Stock (`backend: stock`, and `auto` for a frame of a stock read,
   whose `epoch` is the host process's) has no events: it takes one more `uiautomator` dump and calls the frame
   current when it looks the same as the stamped read did (`sim_core::act_settle::Snapshot`'s fingerprint,
   remembered for the last 32 stock reads), so a change that reverted is not seen and a stamp this process never

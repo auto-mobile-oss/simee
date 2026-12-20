@@ -324,8 +324,9 @@ fails on either rule:
   `swipe`'s `system_alerts` (with the mode's choices in the schema), #4465 and #4471, after the effect and
   long-running sentences every tool carries were shortened by about 190 bytes: the list stood at 32,870,
   30 under it; `tap`'s and `swipe`'s `frame` (#4470) then fit with no raise: it is a string in the schema (the API
-  also takes `{epoch, seq}`), has no sentence of its own, and the coordinates sentence lost "upright"
-  (the sentence says the units and where to read them));
+  also takes `{epoch, seq}`) with a one-line description, and what repeated was cut: the coordinates sentence lost
+  "upright", and "device pixels" is said on a point's first coordinate (`x`, `x1`), not on each of `y`, `x2` and `y2`
+  as well; the list stands at 32,896, 4 under it);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
