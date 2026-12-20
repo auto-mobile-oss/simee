@@ -926,8 +926,12 @@ anything. Nothing that answers a question about the screen sees a copy, though:
   nothing). `unique` also counts one
   row once when iOS 27.2 nests a cell, the content it draws (same identifier and label) and that
   content's text (the label, no identifier) inside each other: the answer is the outermost, the cell, for
-  a tap, a look, a `container` and a `lookFor` alike. It applies on iOS only; two nested Android nodes
-  that share an id and label stay two. Two rows that share a label are never nested, so they are still two.
+  a tap, a look, a `container` and a `lookFor` alike. It applies on iOS only, and only inside a
+  clickable element: the inner one has the cell's identifier, or no identifier and isn't clickable. Two
+  nested Android nodes that share an id and label stay two, and so do an alert's group and the button
+  titled like it, two buttons under a group of their label, a button inside a clickable cell of its
+  label, and a text with an identifier of its own (a share sheet's cells). Two rows that share a label
+  aren't nested, so they are still two.
   This last rule is simee's own: the recorded rows have that nested group, and how AutoMobile reads it
   isn't known here, so it needs a look at AutoMobile's frame of the same screen.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.

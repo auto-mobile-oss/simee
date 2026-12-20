@@ -720,18 +720,25 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Resul
 }
 
 /// Whether `inner` is what UIKit puts in `outer` under the same name (#4520): a descendant with
-/// `outer`'s label and either its identifier or none. iOS 27.2's Settings gives each row a cell, the
-/// content it draws (same identifier and label) and that content's text (the label alone). They
-/// are one thing to a person, so `unique` counts the row once, as its outermost element: the one a
-/// `container` scopes to and a look highlights whole. Two rows are never nested, so two rows that
-/// share a label stay two.
+/// `outer`'s label inside a clickable `outer`, and either `outer`'s identifier or none and not
+/// clickable itself. iOS 27.2's Settings gives each row a cell, the content it draws (same
+/// identifier and label) and that content's text (the label alone). They are one thing to a
+/// person, so `unique` counts the row once, as its outermost element: the one a `container` scopes
+/// to and a look highlights whole. Two rows are never nested, so two rows that share a label stay
+/// two. A label alone is not enough: an alert's group carries its title, a group may share a label
+/// with the buttons under it, and a button of its own inside a clickable cell is a control of its
+/// own, so none of those fold (a tap on the outer node would land between or beside the controls).
 fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
     let (o, i) = (flat[outer].node, flat[inner].node);
     inner > outer
         && inner < flat[outer].end
+        && clickable(o, true)
         && non_empty(o.label.as_deref()).is_some()
         && o.label == i.label
-        && (non_empty(i.identifier.as_deref()).is_none() || o.identifier == i.identifier)
+        && match non_empty(i.identifier.as_deref()) {
+            Some(id) => o.identifier.as_deref() == Some(id),
+            None => !clickable(i, true),
+        }
 }
 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box

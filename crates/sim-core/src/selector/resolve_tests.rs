@@ -1044,3 +1044,24 @@ fn an_android_node_nested_under_one_name_stays_ambiguous_for_unique() {
     let strict = json!({"text": "Mode", "selectionStrategy": "unique"});
     assert!(matches!(find(&f, strict, Intent::Inspect), Err(Error::Ambiguous { count: 2, .. })));
 }
+
+#[test]
+fn a_unique_selector_does_not_fold_controls_into_a_group_or_cell_of_the_same_label() {
+    let button = |label: &str, y: i32| ios_node("button", label, [10, y, 100, 40], &["click"], vec![]);
+    let strict = |text: &str| Query { strategy: Strategy::Unique, ..query(json!({"text": text})) };
+    let ambiguous = |f: &ObserveFrame, text: &str, count: usize| {
+        for intent in [Intent::Tap, Intent::Inspect] {
+            let r = resolve(f, &strict(text), intent);
+            assert!(matches!(r, Err(Error::Ambiguous { count: c, .. }) if c == count), "{text}, {intent:?}: {:?}", r.map(|r| r.bounds));
+        }
+    };
+    // An alert's group carries its title, and a button can share it.
+    let alert = ios_node("group", "Allow Once", [0, 300, 400, 300], &[], vec![button("Allow Once", 400), button("Don’t Allow", 500)]);
+    ambiguous(&ios_frame(vec![alert]), "Allow Once", 2);
+    // Two buttons of one label under a group of that label: a tap on the group lands between them.
+    let group = ios_node("group", "Delete", [0, 300, 400, 300], &[], vec![button("Delete", 320), button("Delete", 500)]);
+    ambiguous(&ios_frame(vec![group]), "Delete", 3);
+    // A button inside a clickable cell is a control of its own (no identifier of the cell's).
+    let cell = ios_node("button", "Delete", [0, 300, 400, 100], &["click"], vec![button("Delete", 320)]);
+    ambiguous(&ios_frame(vec![cell]), "Delete", 2);
+}
