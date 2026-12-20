@@ -167,13 +167,13 @@ jobs:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.sha.outputs.sha || '' }}
           skip: deps
       - uses: ./.github/actions/lint-tools
-      # The job's checks, in two lanes at once on the runner's 4 CPUs (scripts/ci/checks.sh, #3309): `repo`
-      # (the rules, scope and map checks, rustfmt, the other workspaces' lockfiles) and `lint`
-      # (scripts/lint.sh). The script tests are the `script-tests` job beside it: together they were
+      # The job's checks, in four lanes at once on the runner's 4 CPUs (scripts/ci/checks.sh, #3309): `lint`
+      # (scripts/lint.sh), `repo` (the rules, scope and map checks), `fmt` (rustfmt) and `locks` (the other
+      # workspaces' lockfiles, mostly waiting on the network). The script tests are the `script-tests` job beside it: together they were
       # more CPU than four cores do in 75 s. Each lane's output is its own log group and a failed step
       # is named in an error line; docs/build.md "The checks job" has the before and after.
       - name: Checks
-        run: bash scripts/ci/checks.sh lint repo
+        run: bash scripts/ci/checks.sh lint repo fmt locks
       # lychee reads lychee.toml; its report goes to the job summary, outside the checkout.
       - if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0

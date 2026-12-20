@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # The checks of ci.yml's `checks` and `script-tests` jobs, in lanes run at once on the runner's 4 CPUs (#3309). `checks`
-# runs `repo` and `lint`, `script-tests` runs `script` (two jobs, two runners: three lanes on one took 98 to
-# 134 s, CPU-bound):
+# runs `lint`, `repo`, `fmt` and `locks`, `script-tests` runs `script` (two jobs, two runners: the five lanes on
+# one took 98 to 134 s, CPU-bound):
 #
 #   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
 #   scripts/ci/checks.sh --list
 #
-#   repo    the repository rules, scope and map checks, the Python client tests, rustfmt, and
-#           `cargo metadata --locked` over the other workspaces (mostly waiting on the network)
+#   repo    the repository rules, scope and map checks, the Python client tests
+#   fmt     rustfmt over the workspace, desktop/ and tear/
+#   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
+#           so it mostly waits on the network)
 #   lint    scripts/lint.sh --require: shellcheck, shfmt, typos, actionlint, yamllint, provenance
 #   script  every scripts/**/test-*.sh (scripts/script-tests.sh, strict: a test whose tool is missing
 #           fails), the slowest started first (scripts/script-tests-slow.txt)
@@ -49,17 +51,17 @@ steps=(
   'repo|check-fixture-provenance|python3 -I scripts/check-fixture-provenance.py'
   # The Python client against its fake server (#4126); the generated half is checked by the Rust tests.
   'repo|python client tests|python3 -I -m unittest discover -s clients/python/tests'
-  'repo|cargo fmt|cargo fmt --all --check'
-  'repo|rustfmt desktop|rustfmt --check --edition 2024 desktop/src/main.rs'
+  'fmt|cargo fmt|cargo fmt --all --check'
+  'fmt|rustfmt desktop|rustfmt --check --edition 2024 desktop/src/main.rs'
   # tear/ is built by no pull request job (its models run nightly); these two are its checks here
   # (#3778, #4064).
-  'repo|rustfmt tear|rustfmt --check --edition 2024 tear/src/main.rs'
+  'fmt|rustfmt tear|rustfmt --check --edition 2024 tear/src/main.rs'
   # desktop/Cargo.lock and website/Cargo.lock still match the root crates they link (#1636): the pull
   # request check for them on every change, which `cargo xtask check` on Windows leaves to this job
   # (windows.yml). tear/Cargo.lock too.
-  'repo|desktop lockfile|cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null'
-  'repo|website lockfile|cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null'
-  'repo|tear lockfile|cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
+  'locks|desktop lockfile|cargo metadata --locked --format-version 1 --manifest-path desktop/Cargo.toml > /dev/null'
+  'locks|website lockfile|cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null'
+  'locks|tear lockfile|cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
 )
 
 # For scripts/ci/test-checks.sh: the steps of a fixture, one `lane|name|command` per line.
