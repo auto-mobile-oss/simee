@@ -613,12 +613,16 @@ fn default_wait_cost() {
         let r = go("act", json!({"wait_settled": true}), &st, nothing).expect("act");
         let waited = started.elapsed();
         assert_eq!(r["settle"]["settled"], true);
+        // The count of reads is what pins the cost (lead, then one poll that agrees with the first read), whatever the host's sleeps overshoot by.
+        assert_eq!(r["settle"]["polls"], 2, "{r}");
         costs.push((plain, waited));
     }
     costs.sort_by_key(|(plain, waited)| *waited - *plain);
     let (plain, waited) = costs[costs.len() / 2];
     println!("act: {plain:?} without, {waited:?} with wait_settled (median of 5, fake reader)");
-    // Lead 200 ms + one 150 ms poll; the fake's reads are instant.
+    // Lead 200 ms + one 150 ms poll; the fake's reads are instant. A sleep never returns early, so the
+    // lower bound holds anywhere; how late a hosted runner's sleeps return is not the code's, so the upper
+    // bound only catches a wait that ran to its 2.5 s timeout or doubled (the read count above is exact).
     assert!(waited - plain >= std::time::Duration::from_millis(340), "{plain:?} {waited:?}");
-    assert!(waited - plain < std::time::Duration::from_millis(500), "{plain:?} {waited:?}");
+    assert!(waited - plain < std::time::Duration::from_millis(1000), "{plain:?} {waited:?}");
 }
