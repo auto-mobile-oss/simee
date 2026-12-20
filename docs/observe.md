@@ -906,8 +906,10 @@ this order:
    placeholder, and not interactive, focused, selected, checked, secure or a scroll container, is a copy
    of the first (`deduplicateSiblings`).
 
-Rule 3 groups by element type, `native.automation_type` (AutoMobile's class name), and not by role:
-a text field and a text view are both text fields to simee and different classes to AutoMobile. Without
+Rule 3 groups by element type, `native.automation_type`, and not by role: a text field and a text view
+are both text fields to simee and different classes to AutoMobile. `automation_type` is not AutoMobile's
+class name, though: AutoMobile gives every type it has no class for the class `UIView`, so its groups
+are coarser than simee's, which keeps each type apart. Without
 an automation type the role stands in. What an earlier rule marked, and what is under it, is not
 marked again: a copy's subtree is its original's.
 
@@ -917,12 +919,16 @@ set and `hash` under a caller that holds the older one, and the copy's key would
 anything. Nothing that answers a question about the screen sees a copy, though:
 
 - `hit_test` and `a11y_element` pass a copy over, so the original answers.
-- A selector (`act`, `observe` and every call that takes one) doesn't match a copy or anything under
+- A selector (a plan step's `tapOn`, `waitFor`, swipe `container` and `lookFor`, and a `highlight` shape; the
+  `act` and `observe` methods take none) doesn't match a copy or anything under
   it, as if the read had dropped it: a `selectionStrategy: unique` selector resolves on a row iOS lists
   twice, as it does on AutoMobile's frames, and a copy has no selector of its own (`for_node` answers
-  nothing). `unique` also counts a cell and the content element iOS 27.2 draws under it with the same
-  identifier and label (every row of Settings) once; two rows that share a label are still two.
-  This last rule is simee's own: the recorded rows have that nested pair, and how AutoMobile reads it
+  nothing). `unique` also counts one
+  row once when iOS 27.2 nests a cell, the content it draws (same identifier and label) and that
+  content's text (the label, no identifier) inside each other: the answer is the outermost, the cell, for
+  a tap, a look, a `container` and a `lookFor` alike. It applies on iOS only; two nested Android nodes
+  that share an id and label stay two. Two rows that share a label are never nested, so they are still two.
+  This last rule is simee's own: the recorded rows have that nested group, and how AutoMobile reads it
   isn't known here, so it needs a look at AutoMobile's frame of the same screen.
 - `a11y_tree`, `observe`, a diff and `act` on a copy's key still list and find the copy, as before.
 

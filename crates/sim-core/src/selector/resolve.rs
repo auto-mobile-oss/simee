@@ -638,7 +638,7 @@ pub(super) fn tap_owner(flat: &[Flat<'_>], at: usize, ios: bool) -> usize {
 /// The flat index `q` yields under `intent`, with no container: what `resolve` would pick.
 pub(super) fn first_target(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent) -> Option<usize> {
     let (ranked, _) = hits(flat, q, ios, intent, None).ok()?;
-    pick(flat, q, &ranked).ok().map(|h| h.target)
+    pick(flat, q, &ranked, ios).ok().map(|h| h.target)
 }
 
 /// The flat indexes `q` yields under `intent`, best first, with no container.
@@ -693,10 +693,10 @@ fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, parent_unique: bool) -> Res
     }
     let outer = scope_of(flat, &c, ios, parent_unique)?;
     let (ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
-    Ok(Some(pick(flat, &c, &ranked)?.source))
+    Ok(Some(pick(flat, &c, &ranked, ios)?.source))
 }
 
-fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, Error> {
+fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
     if let Some(n) = q.index {
         return ranked.get(n).ok_or(Error::NotFound);
     }
@@ -704,8 +704,10 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
         (_, []) => Err(Error::NotFound),
         (Strategy::First, [best, ..]) => Ok(best),
         (Strategy::Unique, many) => {
+            // Only iOS nests one element in another under one name; an Android node that does is
+            // two nodes, and a selector naming both stays ambiguous.
             let distinct: Vec<&Hit> =
-                many.iter().filter(|h| !many.iter().any(|inner| names_its_content(flat, h.target, inner.target))).collect();
+                many.iter().filter(|h| !(ios && many.iter().any(|outer| names_its_content(flat, outer.target, h.target)))).collect();
             match distinct[..] {
                 [one] => Ok(one),
                 _ => Err(Error::Ambiguous {
@@ -717,17 +719,19 @@ fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit]) -> Result<&'h Hit, 
     }
 }
 
-/// Whether `inner` is the element UIKit puts in `outer` under the same name (#4520): a descendant
-/// with `outer`'s identifier and label, as iOS 27.2's Settings gives each row, a cell and the
-/// content it draws. They are one thing to a person, so `unique` counts the row once.
+/// Whether `inner` is what UIKit puts in `outer` under the same name (#4520): a descendant with
+/// `outer`'s label and either its identifier or none. iOS 27.2's Settings gives each row a cell, the
+/// content it draws (same identifier and label) and that content's text (the label alone). They
+/// are one thing to a person, so `unique` counts the row once, as its outermost element: the one a
+/// `container` scopes to and a look highlights whole. Two rows are never nested, so two rows that
+/// share a label stay two.
 fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
     let (o, i) = (flat[outer].node, flat[inner].node);
     inner > outer
         && inner < flat[outer].end
-        && non_empty(o.identifier.as_deref()).is_some()
-        && o.identifier == i.identifier
         && non_empty(o.label.as_deref()).is_some()
         && o.label == i.label
+        && (non_empty(i.identifier.as_deref()).is_none() || o.identifier == i.identifier)
 }
 
 /// The nodes the old lookup finds, in reading order: topmost window first, pre-order, with a box
@@ -815,6 +819,6 @@ fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
     let ios = frame.platform == "ios";
     let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;
     let (ranked, mode) = hits(&flat, q, ios, intent, scope)?;
-    let hit = *pick(&flat, q, &ranked)?;
+    let hit = *pick(&flat, q, &ranked, ios)?;
     resolved(&flat, frame, hit, mode).ok_or(Error::NotFound)
 }

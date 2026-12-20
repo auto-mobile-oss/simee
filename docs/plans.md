@@ -66,7 +66,8 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
 - **Which match.** The candidates are ranked: the topmost window, then (for a tap) the clickable
   ones, then the smaller box, then reading order. The step takes the best one; `index` takes the nth in
   that order; `selectionStrategy: unique` fails, listing up to five candidates, unless exactly one
-  matches. `container` confines the search to what is under the node it selects. `sibling` and
+  matches (on iOS a copy of a row the read lists twice isn't a match, and a cell with the content and
+  text nested under it under one label counts once, docs/observe.md "Elements the read lists twice"). `container` confines the search to what is under the node it selects. `sibling` and
   `selectionStrategy: random` are refused by name; a key the selector doesn't know fails the step
   naming it.
 - **Taps go to the clickable owner.** A tap lands on the center of the nearest clickable ancestor of

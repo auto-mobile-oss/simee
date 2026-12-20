@@ -993,3 +993,54 @@ fn a_unique_selector_still_refuses_two_rows_that_share_a_label() {
     let other = ios_frame(vec![named("Mode", "MODE", 100, vec![named("Mode", "OTHER", 105, vec![])])]);
     assert!(matches!(resolve(&other, &strict, Intent::Tap), Err(Error::Ambiguous { count: 2, .. })), "another identifier");
 }
+
+#[test]
+fn a_unique_selector_folds_a_rows_text_for_a_look_and_a_container_too() {
+    let f = twice_listed_settings();
+    for text in ["Display & Text Size", "Motion", "Spoken Content"] {
+        let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": text})) };
+        let look = resolve(&f, &strict, Intent::Inspect).unwrap_or_else(|e| panic!("{text}, a look: {e}"));
+        assert!(!look.node.native.contains_key("duplicate_of"), "{text}");
+        // The row is the whole element: its cell, which holds the content and the text.
+        assert_eq!(look.node.native["class"], "Preferences.PSSpecifierContentConfigurationCell", "{text}");
+        let inside = Query { strategy: Strategy::Unique, ..query(json!({"text": text, "container": {"text": text}})) };
+        let tapped = resolve(&f, &inside, Intent::Tap).unwrap_or_else(|e| panic!("{text}, in its row: {e}"));
+        assert!(!tapped.node.native.contains_key("duplicate_of"), "{text}");
+    }
+}
+
+#[test]
+fn a_unique_selector_still_refuses_two_rows_that_share_a_label_for_a_look() {
+    let text = |label: &str, y: i32| ios_node("text", label, [0, y + 5, 300, 20], &[], vec![]);
+    let row = |y: i32| {
+        let mut cell = ios_node("button", "Mode", [0, y, 400, 50], &["click"], vec![text("Mode", y)]);
+        cell["identifier"] = json!("MODE");
+        cell
+    };
+    let strict = Query { strategy: Strategy::Unique, ..query(json!({"text": "Mode"})) };
+    let one = ios_frame(vec![row(100)]);
+    assert!(resolve(&one, &strict, Intent::Inspect).is_ok(), "a cell and its text");
+    let two = ios_frame(vec![row(100), row(300)]);
+    assert!(matches!(resolve(&two, &strict, Intent::Inspect), Err(Error::Ambiguous { count: 2, .. })), "two rows");
+    let inside = |f: &ObserveFrame| {
+        let q = Query { strategy: Strategy::Unique, ..query(json!({"text": "Mode", "container": {"text": "Mode"}})) };
+        resolve(f, &q, Intent::Inspect).map(|r| r.node.key.clone())
+    };
+    assert!(inside(&one).is_ok(), "one row, as a container");
+    assert!(matches!(inside(&two), Err(Error::Ambiguous { .. })), "two rows, as a container");
+}
+
+#[test]
+fn an_android_node_nested_under_one_name_stays_ambiguous_for_unique() {
+    // Only iOS nests a cell and its content as one element: here are two clickable nodes.
+    let mut inner = button(json!({"text": "Mode", "flags": CLICKABLE}), 5);
+    let mut outer = node("android.widget.Button", json!({"text": "Mode", "flags": CLICKABLE}), [0, 0, 200, 60], vec![]);
+    for n in [&mut inner, &mut outer] {
+        n["identifier"] = json!("app:id/mode");
+        n["label"] = json!("Mode");
+    }
+    outer["children"] = json!([inner]);
+    let f = android(vec![outer]);
+    let strict = json!({"text": "Mode", "selectionStrategy": "unique"});
+    assert!(matches!(find(&f, strict, Intent::Inspect), Err(Error::Ambiguous { count: 2, .. })));
+}
