@@ -202,6 +202,20 @@ pub struct Snapshot {
 /// Native fields that describe the node's text, not its shape.
 const TEXT_NATIVE: [&str; 2] = ["text", "desc"];
 
+/// Native fields that come from how the view is drawn, not from what the screen shows, and so are
+/// left out of the shape (#4660). `drawing-order` is the framework's draw-order index: a pressed
+/// Material button is drawn later while it is pressed and while its elevation settles back, so it
+/// flips on a tap that changed nothing, and a missed tap would be read as a screen change and not
+/// retried. AutoMobile's fingerprint (`hierarchyFingerprint.ts`) leaves out the same kind of
+/// capture-time noise (`sdk-capture-identity`, `web-snapshot-id`) and its reader doesn't carry the
+/// draw order. The `occlu*` marks are skipped likewise ([`add`]). Every other native field is
+/// content or identity and stays: `flags` (the node's states: checked, selected, enabled, focus,
+/// `visible_to_user`), `class`, `resource-id`, `package`, `test-tag`, `container-title`, `links`,
+/// `state_description`, `error`, `pane_title`, `tooltip`, `unique_id`, `range` (a slider's value),
+/// `collection` and `collection_item` (rows and selection), `input_type`, `live_region`,
+/// `max_text_length`, `display-id`, `NAF`, `password`, and the iOS fields (`traits`, `ax_*`, ...).
+const DRAWN_NATIVE: [&str; 1] = ["drawing-order"];
+
 impl Snapshot {
     /// `frame` without its status bar windows.
     pub fn of(frame: &ObserveFrame) -> Snapshot {
@@ -309,8 +323,8 @@ fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node, inside_actionable:
     for (k, v) in &node.native {
         if TEXT_NATIVE.contains(&k.as_str()) {
             texts.push(format!("{k}={v}"));
-        } else if !k.starts_with("occlu") {
-            // Occlusion marks come from the view, not the screen: they are not instability.
+        } else if !k.starts_with("occlu") && !DRAWN_NATIVE.contains(&k.as_str()) {
+            // Occlusion marks and the draw order come from the view, not the screen: they are not instability.
             native.push(format!("{k}={v}"));
         }
     }

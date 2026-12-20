@@ -321,6 +321,51 @@ fn a_tap_is_judged_by_the_fingerprint_before_and_after() {
     assert_eq!(judge(Some(1), None), Judgment::Unavailable);
 }
 
+/// A screen of one button whose node is `button` (its `native` rewritten by the caller).
+fn button_screen(edit: impl Fn(&mut Value)) -> Value {
+    let mut button = node("button", "Dead", vec![]);
+    button["native"] = json!({"flags": ["clickable", "enabled", "visible_to_user"], "class": "android.widget.Button", "drawing-order": 3});
+    edit(&mut button);
+    frame(vec![window(1, "app", "com.example", node("root", "", vec![button]))])
+}
+
+#[test]
+fn frames_that_differ_only_in_drawing_order_are_unchanged() {
+    // A pressed Material button is drawn later (3 then 6) with nothing else different (#4660).
+    let (a, b) = (button_screen(|_| {}), button_screen(|n| n["native"]["drawing-order"] = json!(6)));
+    assert_eq!(judge(Some(fingerprint_of(&a)), Some(fingerprint_of(&b))), Judgment::Unchanged);
+    let gone = button_screen(|n| {
+        n["native"].as_object_mut().expect("native").remove("drawing-order");
+    });
+    assert_eq!(fingerprint_of(&a), fingerprint_of(&gone));
+    // `wait_settled` reads the same fingerprint: the flipping order alone doesn't keep it waiting.
+    let rig = Rig::new();
+    let flip = |n: i64| button_screen(move |b| b["native"]["drawing-order"] = json!(n));
+    let out = rig.wait(opts(), vec![flip(3), flip(6), flip(3), flip(6)], 5);
+    assert!(out.settled && out.polls == 2, "{out:?}");
+}
+
+#[test]
+fn what_the_screen_shows_still_changes_the_fingerprint_beside_a_drawing_order() {
+    let base = fingerprint_of(&button_screen(|_| {}));
+    let changed = |edit: &dyn Fn(&mut Value)| {
+        let f = fingerprint_of(&button_screen(|n| {
+            n["native"]["drawing-order"] = json!(6);
+            edit(n);
+        }));
+        assert_ne!(base, f);
+    };
+    changed(&|n| n["label"] = json!("Other"));
+    changed(&|n| n["native"]["text"] = json!("Other"));
+    changed(&|n| n["bounds"]["x"] = json!(5));
+    changed(&|n| n["bounds"]["height"] = json!(40));
+    changed(&|n| n["checked"] = json!(true));
+    changed(&|n| n["selected"] = json!(true));
+    changed(&|n| n["enabled"] = json!(false));
+    changed(&|n| n["native"]["flags"] = json!(["clickable", "enabled", "visible_to_user", "checked"]));
+    changed(&|n| n["native"]["state_description"] = json!("On"));
+}
+
 #[test]
 fn a_changed_label_alone_is_a_change_for_a_tap() {
     let before = frame(vec![window(1, "app", "x", node("root", "", vec![node("count", "1", vec![])]))]);

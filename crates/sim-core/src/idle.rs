@@ -288,13 +288,23 @@ pub struct Calm {
     pub polls: u64,
 }
 
-/// The time under which a failed [`wait_calm`] read is blamed on the wait running out, not on adb:
-/// an adb `dumpsys` takes tens of ms, so a read given less fails as a timeout.
+/// The time under which a setup step that fails is blamed on the wait having run out, not on adb:
+/// an adb `dumpsys` takes tens of ms, so a step given less fails as a timeout.
 pub const MIN_READ: Duration = Duration::from_millis(50);
+
+/// Why a [`wait_calm`] read failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// The read stopped only because the allowance [`wait_calm`] gave it (what was left of the wait)
+    /// ran out, however much that was: the wait is over, not adb broken.
+    CutShort,
+    /// The read failed on its own (adb gone, a refused shell): reported as it is.
+    Failed(String),
+}
 
 /// `wait_idle`'s jank criterion (#4477): polls `read` every `every` and returns once it has said
 /// calm for `hold` running, or fails at `timeout`. `read` is told how much of the wait is left, and answers whether the app's frame report
-/// is calm ([`crate::frames::JankCriterion`]); `None` is no report yet (not drawn), which is not
+/// is calm (a failure that is only its allowance running out is [`ReadError::CutShort`]) ([`crate::frames::JankCriterion`]); `None` is no report yet (not drawn), which is not
 /// calm. `stop` says why to end early (canceled). The poll interval is a floor: each read is an
 /// adb shell and takes as long as it takes.
 pub fn wait_calm<R, S>(
@@ -306,7 +316,7 @@ pub fn wait_calm<R, S>(
     timeout: Duration,
 ) -> Result<Calm, String>
 where
-    R: FnMut(Duration) -> Result<Option<bool>, String>,
+    R: FnMut(Duration) -> Result<Option<bool>, ReadError>,
     S: FnMut() -> Option<String>,
 {
     let start = clock.now();
@@ -327,10 +337,10 @@ where
         let left = timeout.saturating_sub(clock.now().saturating_duration_since(start)).max(Duration::from_millis(1));
         let seen = match read(left) {
             Ok(seen) => seen,
-            // A read that began with too little left failed because the wait ran out: say what the
-            // reads before it saw, not "adb timed out after 1ms".
-            Err(_) if left < MIN_READ => return Err(ran_out(reported)),
-            Err(e) => return Err(e),
+            // A read cut short by the wait's own time: say what the reads before it saw, not
+            // "adb timed out after 92ms".
+            Err(ReadError::CutShort) => return Err(ran_out(reported)),
+            Err(ReadError::Failed(e)) => return Err(e),
         };
         polls += 1;
         let now = clock.now();
@@ -800,21 +810,30 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_that_runs_out_answers_from_its_reads_not_a_starved_one() {
-        let adb = || "adb timed out after 1ms".to_owned();
-        // Never calm, and the last read, at the deadline, times out.
+    fn a_read_cut_short_by_the_wait_answers_from_its_reads_whatever_was_left() {
+        // A dump that needs `dump` ms fails when given less; the wait's own time ran out (#4653).
+        for dump in [2, 30, 50, 60, 92, 120, 140, 180] {
+            let cut = |left: Duration, seen: Option<bool>| if left < ms(dump) { Err(ReadError::CutShort) } else { Ok(seen) };
+            let mut clock = Ticking { now: Instant::now() };
+            let e = wait_calm(|left| cut(left, Some(false)), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
+            assert!(e.contains("kept janking") && e.contains("200 ms"), "dump {dump}: {e}");
+            // No report ever.
+            let mut clock = Ticking { now: Instant::now() };
+            let e = wait_calm(|left| cut(left, None), || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("no report");
+            assert!(e.contains("no frame report"), "dump {dump}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_real_read_failure_is_reported_as_one_at_any_time_left() {
+        let adb = || "adb -s emulator-5554 shell dumpsys gfxinfo x failed".to_owned();
+        for dump in [2, 30, 50, 60, 92, 120, 140, 180] {
+            let fails = |left: Duration| if left < ms(dump) { Err(ReadError::Failed(adb())) } else { Ok(Some(false)) };
+            let mut clock = Ticking { now: Instant::now() };
+            assert_eq!(wait_calm(fails, || None, &mut clock, ms(17), ms(60), ms(200)), Err(adb()), "dump {dump}");
+        }
         let mut clock = Ticking { now: Instant::now() };
-        let janks = |left: Duration| if left < MIN_READ { Err(adb()) } else { Ok(Some(false)) };
-        let e = wait_calm(janks, || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("janks");
-        assert!(e.contains("kept janking"), "{e}");
-        // No report ever.
-        let mut clock = Ticking { now: Instant::now() };
-        let silent = |left: Duration| if left < MIN_READ { Err(adb()) } else { Ok(None) };
-        let e = wait_calm(silent, || None, &mut clock, ms(17), ms(60), ms(200)).expect_err("no report");
-        assert!(e.contains("no frame report"), "{e}");
-        // A failed read with plenty left is the adb error.
-        let mut clock = Ticking { now: Instant::now() };
-        let e = wait_calm(|_| Err(adb()), || None, &mut clock, ms(17), ms(60), ms(1000));
+        let e = wait_calm(|_| Err(ReadError::Failed(adb())), || None, &mut clock, ms(17), ms(60), ms(1000));
         assert_eq!(e, Err(adb()));
     }
 
@@ -823,7 +842,7 @@ mod tests {
         let mut clock = Ticking { now: Instant::now() };
         let e = wait_calm(|_| Ok(Some(false)), || Some("canceled".to_owned()), &mut clock, ms(17), ms(60), ms(1000));
         assert_eq!(e, Err("canceled".to_owned()));
-        let e = wait_calm(|_| Err("adb gone".to_owned()), || None, &mut clock, ms(17), ms(60), ms(1000));
+        let e = wait_calm(|_| Err(ReadError::Failed("adb gone".to_owned())), || None, &mut clock, ms(17), ms(60), ms(1000));
         assert_eq!(e, Err("adb gone".to_owned()));
     }
 }
