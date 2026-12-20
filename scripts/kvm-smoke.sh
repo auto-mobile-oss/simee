@@ -26,7 +26,10 @@ profile=${SMOKE_PROFILE:-release} # cargo profile of the VMM binary the emulated
 mkdir -p "$dir"
 
 # One line per phase (fetch, build, boot) so a slow run says where its time went.
-phase() { echo "kvm-smoke: $1 took $((SECONDS - phase_start)) s"; phase_start=$SECONDS; }
+phase() {
+  echo "kvm-smoke: $1 took $((SECONDS - phase_start)) s"
+  phase_start=$SECONDS
+}
 phase_start=$SECONDS
 
 ports=http://ports.ubuntu.com/ubuntu-ports/pool/main

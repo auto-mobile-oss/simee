@@ -93,6 +93,47 @@ and `lint-test`, are longer). `desktop-linux` took 257-336 s, `kvm-arm64-smoke` 
 So about 210 s of the job builds and links test binaries, about 190 s runs tests and about 160 s
 merges coverage. In `desktop-linux`, `cargo test` was 217 s, 55 s of it building and linking.
 
+## `kvm-arm64-smoke`: clippy, QEMU and the smoke run side by side (#3309, 2026-12-20)
+
+The job ran its steps one after the other: apt (QEMU and the cross linker), clippy for
+`aarch64-unknown-linux-gnu`, then `scripts/kvm-smoke.sh` (a release build of `boot_kernel`, then two
+nested boots under QEMU TCG). Measured on hosted runners (`ubuntu-24.04`, 4 vCPUs), dispatched with
+`ci-dispatch.yml` and `jobs=kvm-arm64-smoke`; job and step seconds from
+`gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`:
+
+| Variant | Runs | Job | Step: clippy | Step: smoke (build + boot) |
+|---|---|---|---|---|
+| Before (main) | 50620654447, 50620656898, 50620659352 | 257, 255, 253 s | 70, 62, 71 s | 140, 133, 138 s |
+| Clippy and smoke at once, shared `target`, release build | 50621045247, 50621048161, 50621050551 | 202, 229, 246 s | one step: 168, 193, 204 s | |
+| Same, `boot_kernel` in the `ci` profile | 50621563333, 50621567934, 50621567170 | 224, 171, 186 s | one step: 180, 133, 141 s | |
+| Smoke build in `target/kvm-smoke`, warmed | 50628889150, 50628895780, 50628901994 | 245, 269, 198 s | one step: 149, 167, 100 s | |
+| Final structure (QEMU installed beside the build), deps cold | 50629847742, 50629854041, 50629859543 | 205, 209, 233 s | one step: 173, 185, 207 s | |
+
+What the numbers showed:
+
+- **One target directory is one build lock.** With both cargos in `target`, the smoke build logged
+  "Blocking waiting for file lock on build directory" for 56 s (run 50628136820): the first
+  "side by side" runs were sequential. The smoke build now has its own `CARGO_TARGET_DIR`,
+  `target/kvm-smoke`, which the cache saves with `target` and the Trim step prunes.
+- **The release build was the slowest part of the smoke step**: 90 s of 133-140 s hosted (the
+  Namespace run 50619757090: 37 s of 61 s). `boot_kernel` runs inside an emulated machine where the
+  VMM's own speed hardly matters, so it is built in the `ci` profile (about 50 s uncontended and cold, run
+  50622034091's warm-up step). The guest booted in 15-17 s of guest uptime in both profiles.
+- **Quiet kernels were not adopted**: guest uptime was 15.3 s without `quiet` (run 50621567934) and 16.5-17.4 s
+  with it (50628136820, 50628148711); no difference beyond the runner noise, and a boot log is what
+  diagnoses a hang.
+- The apt index is stale on both runner kinds, so the first install attempt always failed and updated it
+  (12 s hosted). It is refreshed in the background during the cache restore; the cross packages
+  install first, and QEMU installs while the build runs (the smoke run waits for it).
+- Hosted runners vary by 1.5x between runs of the same commit (clippy 60-119 s), which is larger than most
+  of the differences above.
+
+Not measured: a Namespace run of the new structure (the pool routes by load and no run of this branch
+landed there; before: 117-140 s), a run whose `ci`-profile dependencies come from main's cache (the cache
+saves only on main, and only when the key changes), and the Trim step's smoke prune on main. The 150 s
+(hosted) and 90 s (Namespace) targets are therefore not shown to be met: the best hosted run was 198 s.
+The work left is `sim-core` (104k lines), which clippy and the build each compile once.
+
 ## Splitting `linux` (2026-12-08)
 
 `linux` was the job every change waited for: 689-781 s on main's three green pushes before this

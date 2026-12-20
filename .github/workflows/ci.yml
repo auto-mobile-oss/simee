@@ -884,11 +884,6 @@ jobs:
     runs-on: ${{ (vars.SIMEE_NS_POOL_ENABLED == 'true' && github.repository == 'auto-mobile-oss/simee' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'kaeawc' && github.actor == 'kaeawc' && github.triggering_actor == 'kaeawc') && contains(needs.mac-route.outputs.ns_jobs, ',kvm-arm64-smoke,') && 'nscloud-ubuntu-26.04-amd64-8x16' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
-      # Checkout, scoping and the cache restore take longer than the index refresh the installs need.
-      - name: Refresh the apt index in the background
-        run: |
-          sudo nohup apt-get update >"$RUNNER_TEMP/apt-update.log" 2>&1 </dev/null &
-          echo $! >"$RUNNER_TEMP/apt-update.pid"
       # The toolchain entry is `linux`'s, which has no cross target: it is added on every run below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -897,6 +892,12 @@ jobs:
           fetch-depth: 2
       - id: scope
         run: bash scripts/ci/job-scope.sh kvm-arm64-smoke
+      # The cache restore runs while the index refreshes, which the installs need.
+      - name: Refresh the apt index in the background
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          nohup sudo apt-get update >"$RUNNER_TEMP/apt-update.log" 2>&1 </dev/null &
+          echo $! >"$RUNNER_TEMP/apt-update.pid"
       - uses: tinkworks/ci-setup@2a6b7100e5c26a17d59651057971e8134a2df5d0 # v0.3.11
         id: setup
         with:
