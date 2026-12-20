@@ -9,7 +9,7 @@
 //! `<sdk>/simee/qemu/<release>` whole. An archive holds `bin/qemu-system-x86_64`, `lib/` (bundled
 //! shared libraries, RUNPATH `$ORIGIN/../lib`), `share/qemu/`, `COPYING` and `BUILD-INFO.json`.
 //! The binaries need glibc 2.35 or newer ([`MIN_GLIBC`]); [`host_glibc_verdict`] says whether this
-//! host has it. While the pin names no archive for the host (nothing is released yet), the error says so and
+//! host has it. While the pin names no archive for the host (macOS, for one), the error says so and
 //! names the build script: [`Error::Command`] with [`UNAVAILABLE`].
 use std::path::{Path, PathBuf};
 
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_host_with_no_archive_says_it_is_unavailable_and_names_the_build_script() {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-qemu-none-{}", std::process::id()));
+        let dir = sim_core::scratch::Scratch::new("emu-sdk-qemu-none");
         let sdk = Sdk::new(&dir).expect("sdk");
         let err = sdk
             .install_qemu(&pin().expect("pin"), Host { os: "macosx", arch: "aarch64" }, "file:///none/")
@@ -340,8 +340,7 @@ mod tests {
     #[test]
     #[ignore = "downloads about 50 MB from GitHub"]
     fn the_real_release_fetches_verifies_installs_and_runs() {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-qemu-real-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("emu-sdk-qemu-real");
         let sdk = Sdk::new(&dir).expect("sdk");
         let host = if cfg!(target_arch = "aarch64") { Host { os: "linux", arch: "aarch64" } } else { LINUX };
         let bin = sdk.install_qemu(&pin().expect("pin"), host, &base_url()).expect("installs");
@@ -349,7 +348,6 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && text.starts_with("QEMU emulator version 11.1"), "{text}");
         eprintln!("{}", text.lines().next().unwrap_or_default());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -359,9 +357,8 @@ mod tests {
         /// A release served from `file://<work>/web/<release>/`: one archive holding the tree
         /// (bin, lib, share), at its root or under `top`. Returns the pin, the SDK, the work
         /// directory and the base URL.
-        fn served(tag: &str, corrupt_sha: bool, top: Option<&str>) -> (Pin, Sdk, PathBuf, String) {
-            let work = std::env::temp_dir().join(format!("emu-sdk-qemu-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&work);
+        fn served(tag: &str, corrupt_sha: bool, top: Option<&str>) -> (Pin, Sdk, sim_core::scratch::Scratch, String) {
+            let work = sim_core::scratch::Scratch::new(&format!("emu-sdk-qemu-{tag}"));
             let release = "simee-2026.12.20";
             let web = work.join("web").join(release);
             let tree = work.join("tree");
@@ -388,7 +385,7 @@ mod tests {
 
         #[test]
         fn a_verified_archive_installs_the_binary() {
-            let (pin, sdk, work, base) = served("ok", false, None);
+            let (pin, sdk, _work, base) = served("ok", false, None);
             let bin = sdk.install_qemu(&pin, LINUX, &base).expect("installs");
             assert_eq!(bin, dir(sdk.root(), &pin.release).join(BINARY));
             assert!(bin.is_file());
@@ -397,29 +394,26 @@ mod tests {
             assert_eq!(sdk.installed_qemu(&pin), Some(bin.clone()));
             assert_eq!(installed(sdk.root()), Some(bin.clone()), "emu finds it without the pin");
             assert_eq!(sdk.install_qemu(&pin, LINUX, &base).expect("again"), bin, "an install is kept");
-            let _ = std::fs::remove_dir_all(work);
         }
 
         #[test]
         fn an_archive_with_one_top_directory_installs_too() {
-            let (pin, sdk, work, base) = served("top", false, Some("qemu-11.1.3"));
+            let (pin, sdk, _work, base) = served("top", false, Some("qemu-11.1.3"));
             let bin = sdk.install_qemu(&pin, LINUX, &base).expect("installs");
             assert!(bin.is_file());
-            let _ = std::fs::remove_dir_all(work);
         }
 
         #[test]
         fn the_download_url_is_base_release_file() {
-            let (pin, _sdk, work, _) = served("url", false, None);
+            let (pin, _sdk, _work, _) = served("url", false, None);
             let d = download(&pin, &pin.assets[0], "https://mirror.test/dl/");
             assert_eq!(d.url, "https://mirror.test/dl/simee-2026.12.20/q.tar.gz");
             assert!(RELEASES_URL.starts_with("https://github.com/auto-mobile-oss/qemu/releases/download/"));
-            let _ = std::fs::remove_dir_all(work);
         }
 
         #[test]
         fn two_concurrent_installs_both_end_with_the_binary() {
-            let (pin, sdk, work, base) = served("race", false, None);
+            let (pin, sdk, _work, base) = served("race", false, None);
             let (pin, sdk, base) = (std::sync::Arc::new(pin), std::sync::Arc::new(sdk), std::sync::Arc::new(base));
             let bins: Vec<PathBuf> = (0..2)
                 .map(|_| {
@@ -434,17 +428,15 @@ mod tests {
             assert!(bins[0].is_file());
             let left: Vec<_> = std::fs::read_dir(dir(sdk.root(), &pin.release).parent().expect("parent")).expect("dir").flatten().collect();
             assert_eq!(left.len(), 1, "no unpack directory is left behind: {left:?}");
-            let _ = std::fs::remove_dir_all(work);
         }
 
         #[test]
         fn an_archive_off_the_pin_is_deleted_and_never_unpacked() {
-            let (pin, sdk, work, base) = served("bad", true, None);
+            let (pin, sdk, _work, base) = served("bad", true, None);
             let err = sdk.install_qemu(&pin, LINUX, &base).expect_err("sha mismatch");
             assert!(matches!(err, Error::Verify { what: "sha256", .. }), "{err}");
             assert!(sdk.installed_qemu(&pin).is_none());
             assert!(!sdk.downloads().join(format!("{}-q.tar.gz.part", &SHA[..16])).exists(), "the bad download is deleted");
-            let _ = std::fs::remove_dir_all(work);
         }
     }
 }
