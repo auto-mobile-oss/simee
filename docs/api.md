@@ -2056,8 +2056,8 @@ below and [docs/android.md "App preferences"](android.md#app-preferences)).
 `defaults_write` writes a device-wide defaults domain (`NSGlobalDomain`, `com.apple.*`), which the
 `prefs_*` methods can't reach: they work inside one app's container (`bundle_id` is required), so
 `prefs_write` is for an app's own preferences and `defaults_write` for the device's (#4202, #4444).
-`defaults_read` is deprecated (#177; see "Deprecated methods"): use `prefs_read` for an app's own
-defaults.
+`defaults_read` is the reader to match: it reads any domain on the device, `prefs_read` one app's
+own preferences (#4641).
 
 **Stores.** `prefs_stores {device, bundle_id}` lists the app's stores as
 `{id, kind, name, bundle_id, platform}` (`bundle_id` is the Android package name on Android); the
@@ -3118,13 +3118,9 @@ a device event (a posture applied) before the next step, and a play control in t
 
 ## Deprecated methods
 
-A deprecated method works as before for one release, then goes. Its reply carries a top-level
+No method is deprecated now. A deprecated method works as before for one release, then goes. Its reply carries a top-level
 `"warning"` string beside `result`, `simee` prints it on stderr (`simee: warning: ...`; `simee call`
 does too when the call fails), and its tool description and the `help` table say so.
-
-| Method | Use instead | Issue |
-| --- | --- | --- |
-| `defaults_read` | `prefs_read` | #177 |
 
 ## Observe and watch (`observe`, `watch`)
 

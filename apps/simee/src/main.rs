@@ -3178,8 +3178,13 @@ impl Transport {
 
 /// A deprecated method's notice, on stderr so the output a script parses stays the same.
 fn warn_deprecated(method: &str) {
-    if let Some(warning) = sim_api::deprecation(method) {
-        eprintln!("simee: warning: {warning}");
+    warn_with(sim_api::deprecation(method), &mut std::io::stderr());
+}
+
+/// Writes `warning`, if any, as the CLI's warning line.
+fn warn_with(warning: Option<&str>, err: &mut dyn Write) {
+    if let Some(warning) = warning {
+        writeln!(err, "simee: warning: {warning}").ok();
     }
 }
 
@@ -6219,6 +6224,17 @@ fn runtime_text(r: &Value) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+    #[test]
+    fn a_deprecation_notice_prints_as_a_warning_line_and_none_prints_nothing() {
+        let mut err = Vec::new();
+        super::warn_with(Some("`x` is deprecated: use `y`"), &mut err);
+        assert_eq!(String::from_utf8(err).unwrap(), "simee: warning: `x` is deprecated: use `y`\n");
+        let mut err = Vec::new();
+        super::warn_with(None, &mut err);
+        assert!(err.is_empty());
+        assert_eq!(sim_api::deprecation("defaults_read"), None, "stays (#4641)");
+    }
+
     #[test]
     fn strokes_text_is_singular_for_one() {
         assert_eq!(super::strokes_text(&serde_json::json!(1)), "1 stroke");
