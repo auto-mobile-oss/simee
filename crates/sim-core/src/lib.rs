@@ -323,3 +323,8 @@ pub use sim_trace::xctrace;
 pub mod xr;
 pub mod xvfb;
 pub mod yuv;
+
+#[doc(hidden)]
+pub fn exp_marker() -> u32 {
+    1
+}
