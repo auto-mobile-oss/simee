@@ -785,13 +785,34 @@ wall time.
 - **Dropped: `[profile.ci] codegen-units`** 16 and 64 against the default 256 under incremental
   compilation: `sim-core` change 67 to 69 s and 65 to 69 s against 64 to 67 s; `sim-api` change 33 to
   37 s and 27 to 38 s against 33 to 37 s. No gain.
-- **Why crates a pull request didn't touch rebuild.** No build script embeds a commit id or a version
-  (`build.rs` files reference only `ANDROID_HOME`, `OPENH264_NO_ASM` and linker flags), and the Fly
-  checkout (`clean: false`, then `git clean -ffdx -e /target`) only rewrites the files that differ
-  between the previous job's merge commit and this one, so a crate rebuilds only if its own sources
-  or a dependency's changed on either side. That is the "either side" rebuild the section above
-  describes, not stale mtimes. A refresh from main would build a tree the next job then changes again;
-  not measured, because it needs a runner's volume.
+- **Why crates a pull request didn't touch rebuild (measured, #4677).** The cause is real source
+  differences between the merge commits a runner builds one after another, not stale mtimes, a
+  deleted file or an environment difference. Measured on 2026-12-20 on a scratch pull request (#4682,
+  closed) whose `linux` job, on Fly runners, ran the job's own build (`cargo test --no-run --locked
+  --workspace --tests --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci -v`,
+  `CARGO_INCREMENTAL=1`) and printed cargo's `Dirty <crate>: <reason>` lines, with `git reflog`
+  naming the checkout before it. Each row is one `linux` job (`gh api .../jobs/<id>/logs`):
+
+  | job | the runner's previous checkout | crates dirty | reason cargo printed |
+  |---|---|---|---|
+  | 156249873299 (run 50637028832) | another pull request's | 27 | `simee-core`: `crates/sim-core/src/lib.rs` has changed (newer than the artifact); 26 more because `simee-core` was rebuilt |
+  | 156251628705 (run 50638010459) | pull request 4667's merge commit | 27 | the same; `git diff` of the two merge commits shows that one line of `sim-core/src/lib.rs` was removed (39 files differ) |
+  | 156252707843 (run 50638365647) | the same tree, a different (empty) commit | **0** | none |
+  | 156253938933 (run 50638750894) | one commit earlier, 16 files differing, all in `sim-api` and docs | 4 | `simee-api`: `sim-api/src/methods.rs` has changed; `simee-mcp`, `simee-whep-tests` and `simee` rebuilt above it |
+  | 156255209728 (run 50639095606) | one earlier, one line added to `sim-whep-tests/src/lib.rs` | 2 | `simee-whep-tests`: that file has changed; `simee-api` (which dev-depends on it) rebuilt |
+
+  Every crate cargo marked dirty is one the previous checkout's diff reaches: a file it reads
+  differs, or a crate below it was rebuilt. An unchanged tree rebuilds nothing, and a one-line change in a leaf crate
+  rebuilds that crate and what depends on it, so `actions/checkout` (`clean: false`, then
+  `git clean -ffdx -e /target`) rewrites exactly the files that differ and cargo's mtime check is right. The
+  27 to 29 rebuilds per run follow from each runner alternating between pull requests' merge commits,
+  whose base `main` also moves: a one-line change in `sim-core` reaches 26 crates. `scripts/ci/cache-mtimes.sh`
+  has nothing to fix here: it dates the files of a cache restore, and a Fly runner restores none. Dating files
+  by content would not help either, since a crate whose sources differ must rebuild; incremental compilation
+  (above) already reuses what in it did not change.
+
+  The observation in #4677 (29 `Checking` lines on an empty commit) was `linux-lint`, not `linux`: its
+  `target` lived outside the checkout, so it is a different cause, in a job that no longer runs on Fly (#4658).
 - **Where the rest is.** The Fly warm runs above were 148 to 172 s, of which about 60 s is tests and
   the rest of the step. The target of 150 s is not reached by
   build changes alone; the numbers say the build is already near what incremental compilation and mold
