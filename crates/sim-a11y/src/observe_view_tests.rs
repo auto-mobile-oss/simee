@@ -490,14 +490,16 @@ fn a_settings_screen_with_a_pane_title_says_its_identity_in_the_automobile_shape
     let mut frame = titled(settings(), 0, "  Network & internet ");
     crate::wire::derive_into(&mut frame).expect("derived");
     let id = identity_of(&frame);
-    assert_eq!(id["tier"], "pane_title");
     assert_eq!(id["source"], "heuristic", "AutoMobile's source: read off the tree, not the SDK's route");
-    assert_eq!(id["confidence"], 0.7, "0.7: AutoMobile's medium");
+    assert_eq!(id["confidence"], "medium", "AutoMobile's word");
+    assert_eq!(id["platform"], "android");
+    assert!(id.get("tier").is_none(), "AutoMobile's identity has no tier");
     assert_eq!(id["key"], r#"[["package","com.android.settings"],["paneTitle","Network & internet"]]"#);
     assert_eq!(id["components"], json!({"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}));
     // The typed frame reads it back.
     let typed = typed(&frame).screen_identity.expect("typed");
-    assert_eq!(typed.tier, crate::screen::IdentityTier::PaneTitle);
+    assert_eq!(typed.platform, crate::screen::IdentityPlatform::Android);
+    assert_eq!(typed.confidence, crate::screen::IdentityConfidence::Medium);
 }
 
 #[test]
@@ -538,7 +540,7 @@ fn the_automobile_view_carries_the_identity_of_the_window_it_names_primary() {
     let view = automobile(&raw, 0, Some(36)).expect("a view");
     assert_eq!(identity_of(&view)["key"], r#"[["package","com.android.settings"],["paneTitle","Network & internet"]]"#);
     let view = view_of(&raw, ViewKey { automobile: false, display: DisplaySel::Id(0) }, None).expect("the raw view of a display");
-    assert_eq!(identity_of(&view)["tier"], "pane_title");
+    assert_eq!(identity_of(&view)["platform"], "android");
     let plain = automobile(&settings(), 0, Some(36)).expect("a view");
     assert_eq!(identity_of(&plain), Value::Null);
     assert!(plain.as_object().expect("object").contains_key("screen_identity"), "null, so a diff can say it is gone");
@@ -591,8 +593,11 @@ fn a_held_frame_derives_the_identity_when_the_reader_sends_none() {
     let raw = titled(settings(), 0, "Network & internet");
     let mut held = Frame::new(&raw).expect("frame");
     let changed = held.refresh_derived();
-    assert_eq!(changed.screen_identity.as_ref().and_then(|i| i.as_ref()).map(|i| i.confidence), Some(0.7));
-    assert_eq!(held.to_value()["screen_identity"]["tier"], "pane_title");
+    assert_eq!(
+        changed.screen_identity.as_ref().and_then(|i| i.as_ref()).map(|i| i.confidence),
+        Some(crate::screen::IdentityConfidence::Medium)
+    );
+    assert_eq!(held.to_value()["screen_identity"]["platform"], "android");
     assert!(held.refresh_derived().screen_identity.is_none(), "nothing more changed");
 }
 

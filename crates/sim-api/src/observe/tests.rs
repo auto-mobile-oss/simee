@@ -178,6 +178,28 @@ fn cursor(answer: &Value) -> String {
     answer["cursor"].as_str().expect("a cursor").to_owned()
 }
 
+/// [`next_frames`] of a view feed: `view` is the params that name it (`view`, `display`).
+fn next_frames_of(fake: &mut Fake, device: &str, at: &str, view: Value) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut params = json!({"cursor": at, "wait_ms": 500});
+        params.as_object_mut().expect("params").extend(view.as_object().expect("view").clone());
+        let answer = watch(fake, device, params);
+        if !answer["frames"].as_array().expect("frames").is_empty() || Instant::now() > deadline {
+            return answer;
+        }
+    }
+}
+
+/// The (`base_seq`, `seq`) of the one diff in `answer`, which must change no window and nothing else.
+fn only_carry(answer: &Value) -> (u64, u64) {
+    let frames = answer["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 1, "{answer}");
+    let d: sim_a11y::wire::DiffFrame = serde_json::from_value(frames[0].clone()).expect("a diff");
+    assert!(d.is_empty(), "a carry changes nothing: {answer}");
+    (d.base_seq, d.seq)
+}
+
 /// Polls with `at` until a frame comes (or 5 s pass): the feed's thread takes a change a moment
 /// after the fake sends it.
 fn next_frames(fake: &mut Fake, device: &str, at: &str) -> Value {
@@ -1398,10 +1420,14 @@ fn a_watch_with_a_display_is_its_own_feed_that_shows_only_that_displays_changes(
     let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
     assert_eq!(first["view"], json!({"name": "raw", "display": 1, "api": null}));
     assert_eq!(ids(&first), [2, 3, 4]);
-    // A change on display 0's window only: nothing for this feed.
+    // A change on display 0's window only: nothing this feed shows, but the read it moved the reader to
+    // is carried (a diff with no changes), so a gesture naming this feed's frame names a current read.
     fake.send(Step::Diff(diff(2), two_displays(2, "Pay now", 0)));
-    let quiet = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 300, "display": 1}));
-    assert!(quiet["frames"].as_array().expect("frames").is_empty(), "display 0 changed, this feed shows display 1: {quiet}");
+    let quiet = next_frames_of(&mut fake, &dev, &c, json!({"display": 1}));
+    assert_eq!(only_carry(&quiet), (1, 2), "display 0 changed, this feed shows display 1: {quiet}");
+    // A fresh watch of the same feed starts from the read the reader is on, not the one before it.
+    let fresh = watch(&mut fake, &dev, json!({"display": 1}));
+    assert_eq!(fresh["frames"][0]["seq"], 2, "{fresh}");
     // The raw feed of the same device shows it.
     let (_, raw) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({}));
     assert_eq!(ids(&raw), [1, 2, 3, 4]);
@@ -1504,9 +1530,15 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     held.verify().expect("hashes");
     // The reader's diff moved a wrapper the view prunes: no frame for the caller.
     fake.send(Step::Diff(diff(2), screen(2, "Pay", 5)));
-    let quiet = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 300, "view": "automobile"}));
-    assert!(quiet["frames"].as_array().expect("frames").is_empty(), "nothing the view shows changed: {quiet}");
-    // A label changed: a diff, from the view the caller holds (read 1, not the skipped read 2).
+    let quiet = next_frames_of(&mut fake, &dev, &c, view.clone());
+    // Nothing the view shows changed, so the diff is empty, but it moves the caller to read 2: the
+    // reader's `frame` check vouches for the read it is on, not for read 1.
+    assert_eq!(only_carry(&quiet), (1, 2), "{quiet}");
+    let carry: sim_a11y::wire::DiffFrame = serde_json::from_value(quiet["frames"][0].clone()).expect("a diff");
+    held.apply(&carry).expect("the carry leads from the view held");
+    let fresh = watch(&mut fake, &dev, view.clone());
+    assert_eq!(fresh["frames"][0]["seq"], 2, "a fresh watch starts from the read the reader is on: {fresh}");
+    // A label changed: a diff, from the view the caller holds (read 2, which the carry gave it).
     fake.send(Step::Diff(diff(3), screen(3, "Pay now", 5)));
     let moved = {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1519,7 +1551,7 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     };
     let frames = moved["frames"].as_array().expect("frames");
     assert_eq!(frames.len(), 1, "{moved}");
-    assert_eq!((frames[0]["frame"].clone(), frames[0]["base_seq"].clone(), frames[0]["seq"].clone()), (json!("diff"), json!(1), json!(3)));
+    assert_eq!((frames[0]["frame"].clone(), frames[0]["base_seq"].clone(), frames[0]["seq"].clone()), (json!("diff"), json!(2), json!(3)));
     let d: sim_a11y::wire::DiffFrame = serde_json::from_value(frames[0].clone()).expect("a diff");
     held.apply(&d).expect("the diff leads from the view held");
     held.verify().expect("and its hashes hold");
@@ -1533,6 +1565,74 @@ fn a_watch_of_the_view_diffs_its_views_and_skips_changes_it_doesnt_show() {
     assert_eq!(stopped["stopped"], true);
     let gone = call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
     assert_eq!(gone["watch_ended"], true, "the raw feed was still running");
+}
+
+/// The frames of `answer` as diffs.
+fn diffs_of(answer: &Value) -> Vec<sim_a11y::wire::DiffFrame> {
+    answer["frames"].as_array().expect("frames").iter().map(|f| serde_json::from_value(f.clone()).expect("a diff")).collect()
+}
+
+#[test]
+fn carries_merge_into_one_diff_and_come_before_the_next_real_diff() {
+    let mut fake = Fake::default();
+    let dev = device("carry");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let mut held = sim_a11y::wire::Frame::new(&first).expect("frame");
+    // Six reads that change display 0 only: one diff with no changes for all of them, at the caller's timeout.
+    for seq in 2..=7 {
+        fake.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+    }
+    let carried = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 500, "display": 1}));
+    assert_eq!(only_carry(&carried), (1, 7), "{carried}");
+    held.apply(&diffs_of(&carried)[0]).expect("the carry leads from the view held");
+    // A fresh watch of the feed starts from the read the reader is on.
+    assert_eq!(watch(&mut fake, &dev, json!({"display": 1}))["frames"][0]["seq"], 7);
+    // Another empty read, then a change of display 1 before anyone polls: the carry comes first, and the diff leads from it.
+    fake.send(Step::Diff(diff(8), two_displays(8, "Pay 8", 0)));
+    fake.send(Step::Diff(diff(9), with_pane_title(two_displays(9, "Pay 8", 0), 2, "Other")));
+    let both = next_frames_of(&mut fake, &dev, &cursor(&carried), json!({"display": 1}));
+    let both = diffs_of(&both);
+    assert_eq!(both.iter().map(|d| (d.base_seq, d.seq)).collect::<Vec<_>>(), [(7, 8), (8, 9)]);
+    assert!(both[0].is_empty() && !both[1].is_empty());
+    for d in &both {
+        held.apply(d).expect("each leads from the one before");
+    }
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+/// The reader's reads are 250 ms apart at the least: a screen that changes outside the view every 300 ms
+/// must not end a blocked watch each time, or a clock ticking would wake a caller every second.
+#[test]
+fn a_busy_screen_outside_the_view_does_not_end_a_blocked_watch_until_its_time_or_a_real_change() {
+    let mut fake = Fake::default();
+    let dev = device("carry-wait");
+    let (c, _) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let sender = fake.clone();
+    let busy = std::thread::spawn(move || {
+        for seq in 2..=6 {
+            std::thread::sleep(Duration::from_millis(300));
+            sender.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+        }
+    });
+    let started = Instant::now();
+    let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 2000, "display": 1}));
+    busy.join().expect("sender");
+    assert!(started.elapsed() >= Duration::from_millis(1900), "woken by an empty diff after {:?}: {answer}", started.elapsed());
+    assert_eq!(only_carry(&answer), (1, 6), "one diff, with the read the reader is on: {answer}");
+    // A real change of the view wakes it at once, whatever the wait.
+    let sender = fake.clone();
+    let change = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        sender.send(Step::Diff(diff(7), with_pane_title(two_displays(7, "Pay", 0), 2, "Other")));
+    });
+    let started = Instant::now();
+    let real = watch(&mut fake, &dev, json!({"cursor": cursor(&answer), "wait_ms": 10_000, "display": 1}));
+    change.join().expect("sender");
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    let diffs = diffs_of(&real);
+    assert_eq!(diffs.len(), 1, "{real}");
+    assert_eq!((diffs[0].base_seq, diffs[0].seq, diffs[0].is_empty()), (6, 7, false));
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
 /// `frame`'s window `id` with `title` as the pane title its app set on the root node, rehashed.
@@ -1562,8 +1662,8 @@ fn observe_of_a_view_says_the_screens_identity_from_the_tree_it_read_and_none_wi
         let titled = observe(&mut fake, params.clone());
         assert_eq!(
             titled["screen_identity"],
-            json!({"tier": "pane_title", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
-                   "confidence": 0.7, "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
+            json!({"platform": "android", "source": "heuristic", "key": r#"[["package","com.android.chrome"],["paneTitle","New tab"]]"#,
+                   "confidence": "medium", "components": {"bundle_id": "com.android.chrome", "navigation_title": "New tab"}}),
             "{params}"
         );
     }

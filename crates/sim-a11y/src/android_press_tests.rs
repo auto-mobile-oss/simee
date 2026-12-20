@@ -253,6 +253,28 @@ fn a_hidden_bar_takes_nothing_and_system_windows_are_not_judged() {
     assert_eq!(press_point(&typed(&v), 41, &key), Ok((360, 24)));
 }
 
+/// #4571: AutoMobile's `isSystemUiPackage` is a prefix test, so SystemUI's sibling packages (the
+/// accessibility menu's windows, `com.android.systemui.xr`...) own the bar band as SystemUI does.
+#[test]
+fn every_package_that_starts_with_systemui_is_left_unjudged() {
+    for (package, expected) in [
+        ("com.example.app", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        ("com.android.systemui", Ok((200, 20))),
+        ("com.android.systemui.accessibility.accessibilitymenu", Ok((200, 20))),
+        ("com.android.systemui.xr", Ok((200, 20))),
+        // A package that only contains it, or ends with it, isn't SystemUI's.
+        ("com.example.com.android.systemui", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+        ("com.android", Err(Blocked::UnderBar { bar: Bar::Status, at: (200, 20) })),
+    ] {
+        let mut v = read(2);
+        with_insets(&mut v, 0);
+        place(&mut v, APP, CONTENT, (100, 0, 200, 40));
+        let window = v["windows"].as_array_mut().expect("windows").iter_mut().find(|w| w["id"] == APP).expect("the app window");
+        window["app"] = json!(package);
+        assert_eq!(press_point(&typed(&v), APP, CONTENT), expected, "package {package}");
+    }
+}
+
 #[test]
 fn a_dialog_is_judged_unless_it_is_a_system_window() {
     for (origin, expected) in [

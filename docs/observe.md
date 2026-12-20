@@ -428,20 +428,22 @@ What it does, with the rules of [The tree read through the reader](#the-tree-rea
   `view.name` says which order a frame has.
 - `view`, `primary_window`, `a11y_focus`, `keyboard`, `foreground_activity` and `screen_identity` are of the view's windows. `focus` is
   null when the node it named was pruned or covered. `truncation` says when the budget stopped the read or the reader cut part of a window out (its windows' `truncation`, as `a11y_tree`'s).
-- **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`
-  or `read_failed`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
+- **A window with no root stays**, saying why in its own `incomplete` (the reader's `null_root`,
+  `read_failed`, `root_timeout` or `read_busy`), and the frame says what is short in its `incomplete` (#4468), AutoMobile's
   `ctrlProxyIncompleteReason` in its precedence: `active_window_null_root` (the active window has no
   root), `app_window_null_root` (the primary window has none), `no_app_window_root` (no application
   window has a root and SystemUI isn't in front). AutoMobile's `window_read_skipped` and
-  `window_list_skipped` are its extractor's own timeouts: the reader has none.
+  `window_list_skipped` are its extractor's own timeouts; the reader's are `root_timeout`, `read_busy` and
+  `window_list_timeout`, in the `truncation` of the window and the frame, not in the frame's `incomplete`.
   These reasons are those of the CtrlProxy source simee imports (`ondevice/android/control-proxy`).
 
 `watch` with a view is a feed of its own (one per device and display; `observe_stop` ends them all, and `stop` with a
 feed's cursor ends it whatever `view` the call names): the feed reads the reader's frames, takes the
 view of each and diffs the view before against the view after (`Frame::diff`), so each diff leads
 from the frame the caller holds to the next. A change of the reader the view doesn't show (a wrapper
-the rules prune moved, a hidden node changed) is no diff and takes no cursor position, and the next
-diff's `base_seq` is the last read sent. Pass the same `view` and `display` with every poll: a cursor
+the rules prune moved, a hidden node changed) is no change of the view: it is carried, with the next answer, as one diff with no changes that moves the caller to the
+reader's newer `seq` (so a gesture's `frame` names a read the reader still vouches for), and the next diff's `base_seq` is the
+last read sent. Pass the same `view` and `display` with every poll: a cursor
 of another view's feed resets to this one's.
 
 ### One display (Android)
@@ -515,28 +517,80 @@ confidence the name carries (all are `inferred`: none is the app's own route):
 | `tab` | 0.6 | The selected tab's label. |
 | `activity` | 0.4 | The foreground activity's class name. |
 
-The same pane title is also the screen's **identity** (`screen::identity`, `identity_frame`), as AutoMobile keys a screen
-`[["package", p], ["paneTitle", t]]` (`AndroidScreenIdentity.ts`, medium confidence, 0.7 here): it is part of the
+The same pane title is also the screen's **key** (`screen::identity`), as AutoMobile keys a screen
+`[["package", p], ["paneTitle", t]]` (`AndroidScreenIdentity.ts`, medium confidence): it is part of the
 fingerprint's hash, so one layout under two pane titles is two screens to `same_screen` and the `Detector`, and each
-`Screen` keeps its `identity` (tier `pane_title`, else `fingerprint` at 0.5, the inferred hash: a navigation graph needs a key for
+`Screen` keeps its `identity` (a `ScreenKey`: tier `pane_title`, else `fingerprint` at 0.5, the inferred hash: a navigation graph needs a key for
 every screen). A tree with no pane title keeps the hash it had.
 
-**On the frame** (#4558) the identity is `screen_identity`, AutoMobile's `screenIdentity` in snake case, on `observe` and `watch`
-frames and diffs of Android devices (`view: raw`, `view: automobile`, a display's cut, the default view and a stock `uiautomator` read):
+**On the frame** (#4558, #4569, #4596) the identity is `screen_identity`, AutoMobile's `screenIdentity` in snake case, on `observe` and `watch`
+frames and diffs of both platforms. Android's (`view: raw`, `view: automobile`, a display's cut and the default view):
 
 ```json
-"screen_identity": {"tier": "pane_title", "source": "heuristic", "key": "[[\"package\",\"com.android.settings\"],[\"paneTitle\",\"Network & internet\"]]",
-                    "confidence": 0.7, "components": {"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}}
+"screen_identity": {"platform": "android", "source": "heuristic", "confidence": "medium",
+                    "key": "[[\"package\",\"com.android.settings\"],[\"paneTitle\",\"Network & internet\"]]",
+                    "components": {"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}}
 ```
 
-`source` and `components` are AutoMobile's (`heuristic`: read off the tree; `sdk` is the app's own route, not produced yet, #4553);
-`confidence` 0.7 is its `medium`. It is read from the frame's own tree, the first pane title in document order of the foreground
+`platform`, `source`, `confidence` and `components` are AutoMobile's (`heuristic`: read off the tree; `sdk` is the app's own
+route, not produced yet, #4553). `confidence` is its word, `high`, `medium` or `low`, not a number (an earlier build of this field said `0.7`
+for `medium` and had a `tier`; neither was released). It is read from the frame's own tree, the first pane title in document order of the foreground
 app window ([`foreground_app_window`](#the-frames-own-fields-android)) under the primary window's package, so observing costs no
 read and no walk beyond one window's nodes. **Without a pane title it is `null`**, as AutoMobile returns none: the inferred
 fingerprint is *not* a `screen_identity` (an earlier version of the library fell back to it at 0.5; a consumer that needs a key
-for every screen keys by the fingerprint itself). A diff says `screen_identity` when it changed (null when it went). iOS has no
-pane title: its frames carry no `screen_identity` (#4569). `a11y_tree` doesn't carry it: AutoMobile's observe result does, and its
-view hierarchy (which `a11y_tree` corresponds to) doesn't.
+for every screen keys by the fingerprint itself). A diff says `screen_identity` when it changed (null when it went). `a11y_tree`
+doesn't carry it: AutoMobile's observe result does, and its view hierarchy (which `a11y_tree` corresponds to) doesn't.
+
+**A stock `uiautomator` read can't know it.** A `uiautomator dump` carries no accessibility pane title (it is not one of the
+attributes of a `<node>`), so the stock path's `screen_identity` is always `null`. There, `null` doesn't mean the app set no pane
+title; it means the read can't see one. On the resident reader (`backend: native`, the default) `null` does mean the foreground
+app window has none. A caller that must tell the two apart reads `source` on the frame (`uiautomator` for the stock read).
+
+### Screen identity on iOS
+
+iOS trees have no pane title. `screen_identity` there is AutoMobile's `deriveIosScreenIdentity`
+(`src/features/observe/ios/IosScreenIdentity.ts`), a different derivation read off the tree the frame already has
+(`sim_a11y::ios_identity`, #4569), with the same fields as Android's:
+
+```json
+"screen_identity": {"platform": "ios", "source": "heuristic", "confidence": "high",
+                    "key": "[[\"bundle\",\"com.apple.Preferences\"],[\"nav\",\"Settings\"]]",
+                    "components": {"bundle_id": "com.apple.Preferences", "navigation_title": "Settings"}}
+```
+
+| Signal (`components`) | Read from | Confidence |
+| --- | --- | --- |
+| `navigation_title` | the first label, static text or `_UINavigationBarTitleControl` under a navigation bar that has text, else the last bar's own label | `high` |
+| `modal_class`, `modal_title` | the first alert (`UIAlertController`) or action sheet (`UIActionSheet`), with the first text at or under it | `high` |
+| `presentation: "popover"`, `modal_title` | the node whose children include `PopoverDismissRegion`, with the first label among its other children | `high` |
+| `selected_tab` | the first selected node with the `tab` role, or a selected button inside a tab bar: its label, else its identifier | `medium` |
+| `focused_element_id` | the first focused node that has one: its identifier, else its label, else its class (AutoMobile's runner has a `view-id` step between the identifier and the label; it is its own generated id, which means nothing to a caller, so it is left out) | `medium` |
+| `keyboard_visible` | the frame's own `keyboard.shown` | `medium` |
+
+`high` is any of the first three; `medium` is any of the others without them; a frame whose only signal is a modal title is `low`
+(AutoMobile's rule, which no read produces yet). `key` is the signals present as a JSON array of `[name, value]` pairs in the order
+`bundle`, `nav`, `modalClass`, `modalTitle`, `presentation`, `tab`, `focus`, `keyboard` (AutoMobile's `makeKey`); `bundle_id` alone is not a
+signal. **A frame with no signal is `null`**, never a guess.
+
+- **The tree is the foreground app's, all of its windows**, as AutoMobile's runner snapshots the app: the windows (kinds `app` and
+  `alert`) in the frame's order, with their alerts and action sheets taken out and appended after, then SpringBoard's alerts and
+  sheets (the runner snapshots SpringBoard on each capture of another app, `ElementLocator+Snapshot.swift:107`), all under the app's
+  bundle id. So an overlay window can't hide the title under it, and SpringBoard's location prompt over Maps reads
+  `{bundle_id: "com.apple.Maps", modal_class: "UIAlertController", modal_title: "Allow “Maps” to use your location?"}`, `high`. An app's own
+  alert is read whether it is the whole window (the window's kind is `alert`) or a second one. The app in front is the focused, else
+  the active, else the topmost app or alert window of an app other than SpringBoard.
+- **With no app in front** (the Home Screen, the lock screen) the foreground is SpringBoard, as in the runner, and its own windows are the
+  tree (`bundle_id: "com.apple.springboard"`): an alert over the Home Screen is its modal, and a Home Screen with none usually says `null`.
+- **A view service is its host.** With SafariViewService (or another service whose content is a remote view in the host's tree) in front,
+  the identity is keyed by the host app, found through the host's `native.remote_app`, and the service's windows are read after the host's.
+- **Alerts have the runner's names**: an alert (element type 7, or the view of an alert controller, `_UIAlertControllerView` or
+  `_UIAlertControllerPhoneTVMacView`, which is what the helper reports a system alert as) is `UIAlertController`, a sheet (type 5) is
+  `UIActionSheet`, and no frame says an `XCUIElementType*` name. `UIPopoverPresentationController` isn't matched (the runner never emits it;
+  a popover is told by its dismiss region). A `UIAlertController`'s action sheet can't be told from its alert by class: only type 5 says sheet.
+- A class matches when `native.base_class` or `native.class` is the UIKit name, or, for navigation bars (21), static text (48), tab bars
+  (22) and buttons (9), when `native.automation_type` is that element type's number. A node's text is its trimmed `label`
+  (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).
+- It is stamped when the frame is built, so `watch` diffs say `screen_identity` when it moved and a receiver applies it as it does Android's.
 
 The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it (#4553).
 
@@ -591,7 +645,7 @@ Every observe frame is one envelope:
 | `primary_window` | object or null | Android: `{window, app}`, the window AutoMobile takes for the app in front (`pickPrimaryAppWindowId`, [below](#the-frames-own-fields-android)), else the active window; `app` is its package. Null with no window. Derived on the host. |
 | `window_state` | object | Android: `{package, class}` of the last window-state event the reader saw (a new activity or dialog in front). Left out until the reader has seen one. |
 | `foreground_activity` | string or null | Android: `<package>/<class>` of the activity in front, from `window_state` ([below](#the-frames-own-fields-android)); null when unknown. Derived on the host. |
-| `screen_identity` | object or null | Android: AutoMobile's `screenIdentity`, the screen the app says it is showing: `{tier: "pane_title", source: "heuristic", key, confidence: 0.7, components: {bundle_id, navigation_title}}` ([below](#naming-the-screen-android)). Null when the foreground app window sets no pane title, as AutoMobile has none then. Derived on the host from the tree already read. |
+| `screen_identity` | object or null | AutoMobile's `screenIdentity`, the screen the device says it is showing: `{platform, source: "heuristic", confidence: "high"\|"medium"\|"low", key, components}`. Android: the foreground app window's pane title ([below](#naming-the-screen-android)), null when it sets none (always null on the stock `uiautomator` read, which can't see one). iOS: the navigation title, selected tab, alert or popover, focus and keyboard ([below](#screen-identity-on-ios)), null with no signal. Derived on the host from the tree already read. |
 | `view` | object | `{name, display, api}` of the [view](#automobiles-view-android) applied to this frame, when one was (`name`: `automobile`, or `raw` for the reader's frame cut to a [display](#one-display-android)); absent on a frame as the reader read it. `api` is the device's API level the rules were chosen for (wrapper pruning is on from API 30); null says it couldn't be read, after two tries, and the API 30+ rules were assumed. |
 | `incomplete` | string | A view's reason a window it read has no tree: `active_window_null_root`, `app_window_null_root` or `no_app_window_root`. Absent when the tree isn't short. |
 | `covered` | array | A view's subtrees dropped for being covered (95% or more) by another window's nodes, outermost node of each (at most 64): `{window, node, label, bounds, by: {window, node, label}, nodes}`, `by` the node that covers it most and `nodes` the subtree's named nodes (a text, description, resource id or tag; written as a window's nodes, without children; at most 64 of a subtree and 512 of a view; a record the caps cut says how many it left out in `nodes_omitted`), which a selector reads. A tap that names only such a node is refused with the covering window named (#4527) instead of finding nothing. Absent when nothing was dropped. The list is capped, so a frame that dropped more says how many it leaves out in `covered_omitted`. |
@@ -663,7 +717,10 @@ observation does. The stock path's dump gives none of it.
   sent without `insets`, and the reader says so once in its log). Every edge is `{top, bottom, left, right}` in the
   display's pixels as it shows (`units: "physical-pixels"`). `source` is `window-manager-dump`: the
   reader reads the `window` service's `dump displays` (what `dumpsys window displays` prints) in its
-  own process on every capture (a bar an app has just hidden is hidden in the frame, and the tap rule below judges by that), and takes the `InsetsSource` lines of each display as
+  own process on every capture (a bar an app has just hidden is hidden in the frame, and the tap rule below judges by that; no
+  accessibility event is known to say a bar was hidden (the bar's window stays; its inset source stops being visible),
+  so a dump isn't reused between captures on the window state, and it costs one
+  `system_server` call per capture, which `docs/benchmarks-pending.md` lists as not yet measured, #4571), and takes the `InsetsSource` lines of each display as
   `WindowInsets` would: on each side the largest source of the type. The dump of API 35 and 36 is the
   recorded one; the older shapes are read by the same lines (`ITYPE_*` names, `mFrame=`) and are not
   recorded yet.
@@ -1117,7 +1174,7 @@ A diff frame:
       `id`, `order` or `children`, plus `child_keys`: the keys of its children, in order.
 - `order` (every window id, topmost first), `displays`, `focus` and `keyboard`, as in the envelope,
   each present only when it changed. Absent means unchanged. `focus: null` means no node has input
-  focus now. Android's `a11y_focus`, `primary_window`, `window_state`, `foreground_activity`, `screen_identity` and a
+  focus now. Android's `a11y_focus`, `primary_window`, `window_state` and `foreground_activity`, both platforms' `screen_identity`, and a
   view's `incomplete`, `truncation`, `covered` and `covered_omitted` follow the same rule: present when they changed, null (an
   empty list for `truncation` and `covered`, 0 for `covered_omitted`) when there is none now. The reader sends `window_state`; the client
   adds the others from what it holds, as it does `keyboard`.
@@ -1674,8 +1731,23 @@ reader's own replies are internal.
   arguments as the `Bundle` entries the framework reads (`type` `chars`, `string`, `int`, `float`
   or `bool`), and `{"op": "global", "action", "id"}` with `AccessibilityService`'s action id. A
   request is at most 1 MiB.
+- `{"op": "frame", "epoch", "seq"}` (#4470) asks whether an observe frame is still the screen: the answer is
+  `frame {current, epoch, seq}` with the reader's own `epoch` and its newest `seq`. `current` is true when `epoch` is the reader's,
+  `seq` was sent, and no content-changing accessibility event (`TYPE_WINDOW_CONTENT_CHANGED`, `TYPE_WINDOW_STATE_CHANGED`,
+  `TYPE_WINDOWS_CHANGED`, `TYPE_VIEW_TEXT_CHANGED`, `TYPE_VIEW_SCROLLED`: AutoMobile's `advancesFrameContext`) arrived since that read
+  began. The reader counts them whether or not anyone watches, and a read ended by a change that began during it is stale from the start.
+  A watch's re-read that finds the screen identical (so no diff is sent) makes the frame the watchers hold current again when no event
+  arrived since that read began, and so does the read a joining watcher causes: the held `seq` is vouched for rather than a new one sent,
+  because a diff for it would have to be applied by every watcher. A `view` or `display` watch, which drops a reader diff
+  that changes nothing its view shows, still moves its watcher to that read: the feed keeps a diff with no changes (`windows` all
+  empty, the new `seq`, `base_seq` the held one; the reads since merged into one) and gives it with the next answer, the next diff or
+  a blocked `watch`'s timeout, never ending the wait (the reader's reads are 250 ms apart at the least, so a busy screen outside the
+  view would otherwise wake the caller each time); its held frame takes the new `seq` at once, so a new watch is not given a stale one. The first watcher, or a lone
+  one that resyncs, has a read scheduled when an event came during its join read, which the listener did not schedule
+  one for (it skips events while no one watches).
+  A tap or swipe's `frame` parameter is judged by it ([Around an action](api.md#around-an-action-wait_settled-retry_if_no_change-system_alerts-system_alert_policy-frame)).
 - Answers: v1 observe and diff frames, told apart by `frame`, and the reader's own replies, told
-  apart by `t`: `pong {up}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
+  apart by `t`: `pong {up}`, `frame {current, epoch, seq}`, `unwatched`, `released`, `acted {accepted, offered?}` (to `act` and
   `global`), `event {type, package?, class?, text, description?, uptime_ms, notification, ids?}` (to
   watchers, as transient UI happens, [UI events](#ui-events); `type` is `notification_state_changed`,
   `announcement` or `live_region`), and `error {code, msg}` with `code` `busy` (another UiAutomation client holds the

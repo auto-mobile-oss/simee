@@ -142,6 +142,7 @@ pub mod fold;
 pub mod foreground;
 pub mod form_factor;
 pub mod frame;
+pub mod frame_stamp;
 pub mod framebuffer;
 pub mod gym;
 pub mod metrics;
