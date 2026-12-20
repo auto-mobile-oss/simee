@@ -815,7 +815,7 @@ impl Window {
         }
         if let Some(device) = self.device.take() {
             if let (Some((button, _)), Some(live)) = (self.held.take(), &device.live) {
-                drop(live.button(button, Direction::Up));
+                crate::controls::release_quietly(live, button);
             }
             hub.give_back(Returned { device, frame });
         }
@@ -864,7 +864,7 @@ impl Window {
     fn take_connection(&mut self, udid: &str) -> Option<Popped> {
         if self.udid() == Some(udid) {
             if let (Some((button, _)), Some(live)) = (self.held.take(), self.device.as_ref().and_then(|d| d.live.as_ref())) {
-                drop(live.button(button, Direction::Up));
+                crate::controls::release_quietly(live, button);
             }
             self.nav.forget();
             self.inputs.retain(|i| !i.on_screen());
@@ -931,7 +931,7 @@ impl Window {
             return;
         }
         if let (Some((button, _)), Some(live)) = (self.held.take(), self.device.as_ref().and_then(|d| d.live.as_ref())) {
-            drop(live.button(button, Direction::Up));
+            crate::controls::release_quietly(live, button);
         }
         let incoming =
             want.as_ref().and_then(|u| self.split.side.iter().position(|p| &p.info.udid == u)).map(|i| self.split.side.remove(i));

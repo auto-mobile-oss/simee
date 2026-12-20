@@ -59,8 +59,22 @@ pub trait Pad {
 }
 
 /// Presses or releases a hardware button, showing a failure under the button's own name.
+/// A press is a Down and, about 60 ms later, an Up: only a Down that went clears the button's
+/// older failure, so an Up that goes can't wipe the line a failed Down just showed. A failed Up
+/// shows its own.
 pub fn press(pad: &impl Pad, status: &mut Option<String>, button: Button, direction: Direction) {
-    settle(status, button.as_str(), pad.button(button, direction));
+    match (direction, pad.button(button, direction)) {
+        (Direction::Up, Ok(())) => {}
+        (_, result) => settle(status, button.as_str(), result),
+    }
+}
+
+/// Releases `button` where no status line is at hand (a window closing, a device handed over):
+/// a failure goes to the log.
+pub fn release_quietly(pad: &impl Pad, button: Button) {
+    if let Err(e) = pad.button(button, Direction::Up) {
+        dlog!("{}", failure(button.as_str(), e));
+    }
 }
 
 /// The Rotate control.
@@ -522,6 +536,17 @@ mod tests {
             run(&mut pad, &mut status);
             assert_eq!(status.as_deref(), Some("other failed: x"), "{name}: another line stays");
         }
+        // A press is a Down then an Up: an Up that works leaves a failed Down's line alone, and the
+        // next Down that works takes it off.
+        let pad = Fake::default();
+        let mut status = None;
+        pad.fail.set(true);
+        press(&pad, &mut status, Button::Home, Direction::Down);
+        pad.fail.set(false);
+        press(&pad, &mut status, Button::Home, Direction::Up);
+        assert_eq!(status.as_deref(), Some("home failed: no HID service"), "the release keeps it");
+        press(&pad, &mut status, Button::Home, Direction::Down);
+        assert_eq!(status, None, "the next Down clears it");
         // A button's release names the button too.
         let pad = Fake::default();
         pad.fail.set(true);
