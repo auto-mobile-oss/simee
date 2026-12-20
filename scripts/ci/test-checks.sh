@@ -41,7 +41,6 @@ before=(
   'cargo metadata --locked --format-version 1 --manifest-path tear/Cargo.toml > /dev/null'
   'scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   'bash scripts/script-tests.sh'
-  'bash scripts/test-ci-scope.sh' # one of the script tests, now a lane of its own
 )
 listed=$(bash "$script" --list | cut -f3)
 missing=""
@@ -50,16 +49,12 @@ for c in "${before[@]}"; do
 done
 check "every check the job ran before is a step of checks.sh${missing:+ (missing:$missing)}" "$([ -z "$missing" ] && echo ok)"
 check "the list has no step the job didn't run before (${#before[@]} commands, $(wc -l <<<"$listed") steps)" "$([ "$(wc -l <<<"$listed")" = "${#before[@]}" ] && echo ok)"
-check "the script tests run strict, four at once" "$(grep -q 'SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 .*bash scripts/script-tests.sh' <<<"$listed" && echo ok)"
-# A test the script lane leaves out (SCRIPT_TESTS_SKIP) is a step of another lane, and the reverse.
-skips=$(grep -o 'SCRIPT_TESTS_SKIP=[^ ]*' <<<"$listed" | sed 's/^SCRIPT_TESTS_SKIP=//' | sort | tr '\n' ' ')
-runs=$(awk -F'\t' '$1 == "scope" { print $3 }' < <(bash "$script" --list) | sed 's/^bash //' | sort | tr '\n' ' ')
-check "the tests the script lane leaves out are the scope lane's steps ($skips)" "$([ -n "$skips" ] && [ "$skips" = "$runs" ] && echo ok)"
+check "the script tests run strict, four at once" "$(grep -q 'SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh' <<<"$listed" && echo ok)"
 ci=$root/.github/workflows/ci.yml
 block() { awk -v j="  $1:" '$0 == j { on = 1; print; next } on && /^  [a-z][a-z0-9-]*:$/ { exit } on' "$ci"; }
 checks_job=$(block checks)
 script_job=$(block script-tests)
-check "ci.yml's checks job runs the scope, lint, repo, fmt and locks lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh scope lint repo fmt locks$' <<<"$checks_job")" = 1 ] && echo ok)"
+check "ci.yml's checks job runs the lint, repo, fmt and locks lanes once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh lint repo fmt locks$' <<<"$checks_job")" = 1 ] && echo ok)"
 check "ci.yml's script-tests job runs the script lane once" "$([ "$(grep -c 'run: bash scripts/ci/checks.sh script$' <<<"$script_job")" = 1 ] && echo ok)"
 lanes=$(bash "$script" --list | cut -f1 | sort -u | tr '\n' ' ')
 named=$(grep -ho 'checks.sh [a-z ]*$' <<<"$checks_job$script_job" | sed 's/^checks.sh //' | tr ' ' '\n' | sort -u | tr '\n' ' ')

@@ -74,14 +74,6 @@ printf 'scripts/gone.sh\n' >"$work/slow-gone.txt"
 out=$(bash "$runner" --root "$work" --exceptions "$work/ex.txt" --slow "$work/slow-gone.txt" --list 2>&1)
 check "a slow entry for a missing file fails and says so" "$([ $? = 1 ] && grep -q 'scripts/gone.sh' <<<"$out" && echo ok)"
 
-# SCRIPT_TESTS_SKIP: the named test is left out and said so; a name that is no file fails.
-out=$(SCRIPT_TESTS_SKIP=scripts/test-a.sh run)
-check "SCRIPT_TESTS_SKIP leaves a test out and says so" "$(grep -q 'skip .*scripts/test-a.sh' <<<"$out" && ! grep -q 'ok .*test-a.sh' <<<"$out" && grep -q 'ok .*sub_test-b\|ok .*test-b.sh' <<<"$out" && echo ok)"
-out=$(SCRIPT_TESTS_SKIP=scripts/gone.sh run)
-check "SCRIPT_TESTS_SKIP naming no file fails" "$([ $? = 1 ] && grep -q 'scripts/gone.sh' <<<"$out" && echo ok)"
-out=$(SCRIPT_TESTS_SKIP=scripts/test-a.sh bash "$runner" --root "$work" --exceptions "$work/ex.txt" --list)
-check "--list leaves a skipped test out" "$(! grep -q test-a.sh <<<"$out" && grep -q test-b.sh <<<"$out" && echo ok)"
-
 # The real list: valid, and every entry's test exists, so --list on this tree succeeds.
 check "this tree's exceptions are valid" "$(is bash "$runner" --list)"
 listed=$(bash "$runner" --list)

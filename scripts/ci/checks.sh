@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # The checks of ci.yml's `checks` and `script-tests` jobs, in lanes run at once on the runner's 4 CPUs (#3309). `checks`
-# runs `scope`, `lint`, `repo`, `fmt` and `locks`, `script-tests` runs `script` (two jobs, two runners: the five lanes on
+# runs `lint`, `repo`, `fmt` and `locks`, `script-tests` runs `script` (two jobs, two runners: the five lanes on
 # one took 98 to 134 s, CPU-bound):
 #
 #   scripts/ci/checks.sh [LANE...]    # the named lanes, or all of them
 #   scripts/ci/checks.sh --list
 #
-#   scope   scripts/test-ci-scope.sh, the longest script test (the `script` lane leaves it out)
 #   repo    the repository rules, scope and map checks, the Python client tests
 #   fmt     rustfmt over the workspace, desktop/ and tear/
 #   locks   `cargo metadata --locked` over the other workspaces (desktop/ fetches a git dependency,
@@ -32,11 +31,7 @@ steps=(
   # test-release-changelog.sh also lints the tree's changelog.d fragments, and a fragment-only PR must
   # not go unchecked. STRICT: a test whose tool is missing fails, not skips. Tests that run in another
   # job or workflow are in scripts/script-tests-exceptions.txt, with the reason.
-  # test-ci-scope.sh is one process that scopes the whole tree 13 times (about 50 s of one core,
-  # scripts/ci/test-checks.sh keeps this list and the `scope` lane's steps equal): in the `checks` job, which has
-  # the cores to spare, so the two jobs end together.
-  'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 SCRIPT_TESTS_SKIP=scripts/test-ci-scope.sh bash scripts/script-tests.sh'
-  'scope|test-ci-scope|bash scripts/test-ci-scope.sh'
+  'script|script tests|SCRIPT_TESTS_STRICT=1 SCRIPT_TESTS_JOBS=4 bash scripts/script-tests.sh'
   'lint|lint.sh|scripts/lint.sh --require shellcheck shfmt typos actionlint yamllint'
   # The macOS test list names every crate with macOS-specific code, and Software mode's push paths
   # every file its build reads (this reads `cargo metadata`).
