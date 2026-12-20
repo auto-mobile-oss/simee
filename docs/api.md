@@ -3193,6 +3193,65 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
 
 `system_alert {device, press?, backend?}` (Android; iOS answers `unsupported` until #2449) reads the alert on top of the screen: an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
 
+## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`)
+
+Android's `act`, `tap` and `swipe` take three optional parameters (#4465, #4471), ported from AutoMobile's
+server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`). A call that names none of
+them, on a host where no device has a policy, sends the gesture and reads nothing, as before. Each
+answers in its own field and never fails a gesture that was sent: a read that fails is `error` in the
+field. iOS refuses them naming the parameter; its reader is the accessibility helper (which settles on the
+app's run loop and animations for `watch`), and its gestures run through HID or the helper rather than one
+routed call, so the wait isn't ported yet (#4465).
+
+- `wait_settled` (`act` and `tap`; AutoMobile settles after taps, not after swipes): `true`, `false` or
+  `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. After the gesture it pauses `lead_ms`
+  (200: the first change takes a moment to reach the tree, as AutoMobile's CtrlProxy waits 200 ms for its first
+  accessibility event), reads the device's UI reader, and reads again every `poll_ms` (150) until `stable_reads`
+  (2) consecutive reads match or `timeout_ms` (2500, AutoMobile's standalone wait) passes. The comparison is per
+  node: shape (role, bounds, flags, actions, native fields) and text, over every window but SystemUI's status bar
+  (the reader reports it as a `system` window of `com.android.systemui` along the top edge; its root, clock and
+  chrome ids are left out wherever they show, as AutoMobile's `isStatusBarDiffSubtree` does, unless a dialog
+  makes them touchable). A node whose text changed in two of the last three comparisons (a clock, a typing
+  indicator) is ignored from its next change on, the third: the two that marked it still count (AutoMobile's
+  #17692). While only such text changes between reads the wait may run `tick_extension_ms` (0) past its
+  budget. Another screen (a different set of windows) starts the count over. Answers
+  `settle {settled, waited_ms, polls, via, volatile_nodes?, unsettled_by?, error?}`: `via` is `reader` or
+  `uiautomator` (`backend: stock` reads the dump, about 2 s a read; `auto` falls back to it where the reader
+  can't start; `native` never does), and `unsettled_by` names up to five `<window>:<key>` nodes still moving
+  when time ran out. **Direct calls don't wait unless asked**, so `act` and `tap` answer as fast as they did;
+  `swipe` takes no `wait_settled`. **`plan_run` and `plan_suite` steps do ask, after a `tap` only** (a default
+  change: runs before this waited for nothing): AutoMobile's embedded gate, `{timeout_ms: 1000,
+  tick_extension_ms: 500}` (`EMBEDDED_OBSERVATION_SETTLE_*`), which the call may raise to 3000 at most
+  (`wait_settled: {timeout_ms: 3000}`, AutoMobile's per-call `settleTimeoutMs` cap) or skip with `false` or
+  `{timeout_ms: 0}`. The tick extension follows the budget (half of it, at most 500 ms) and can't be named, so a
+  step waits 3.5 s at the very most, plus the read in flight. A swipe or a node action is followed by no wait.
+  A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
+  nothing is read, waited for or retried between its taps; the wait comes after the second, and a tap sequence
+  gets neither `retry_if_no_change` nor the alert policy's reads. Default cost: 200 ms + 150 ms + two
+  reads on a screen that is already still.
+- `retry_if_no_change` (`tap` only): reads the tree before the tap, 300 ms after it judges by the tree's
+  fingerprint (text included) whether the screen changed, and when it didn't taps once more after 100 ms.
+  Answers `retry {judged: changed|unchanged|unavailable, retried}`; a tree that can't be read is
+  `unavailable` and is never retried. With `wait_settled` the judging read is the wait's and the result's
+  `settle.waited_ms` counts the pauses. An `act` is never sent twice (it may have run) and a swipe isn't
+  safe to repeat, so both refuse it.
+- `system_alerts`: `off`, `report`, `allow`, `deny` or `allow_once` for this call, over the device's
+  `system_alert_policy {device, mode?, match?}`, which applies without it (off until set; `mode: off` clears it;
+  set whole: the `match` goes with the mode). A match entry `{text_contains?, button}` presses the button
+  labeled so on an alert whose title or message contains the text (any alert without one), in any language, and
+  beats the mode. A mode answers an OS permission prompt only (permission, location); an ANR, a crash or an
+  app's own dialog is answered by a match entry or left, and an ANR of a system process only ever with Wait.
+  Before the gesture and after it (after the wait, and a press there is followed by one more wait), up to 3
+  alerts are answered, each once two reads 250 ms apart (8 at most) agree on its text and its buttons' places, and the gate
+  waits 250 ms after a press before it reads again; an alert still showing after its answer is left. Answers `system_alerts {mode, before, after}`, each
+  `{answered: [{kind, title, message, button, button_kind}], warnings, reads}`. The reads and presses are
+  `system_alert`'s, by the call's `backend`; a press goes by the path that read the alert. The policy lives in the
+  memory of the process serving the API and ends with it: the CLI forwards to a matching `simee serve` when one
+  listens (so the policy outlasts the call), and run in-process (`--local`, or no server) a policy ends with its call,
+  so a front end that keeps no server passes `system_alerts` on the action.
+
+These apply to the main display's gestures: a call with `display: car` ignores them.
+
 ## Accessibility tree (`a11y_tree`, `a11y_element`)
 
 One schema for both platforms (`sim_core::a11y::A11yNode`). What fills each field:

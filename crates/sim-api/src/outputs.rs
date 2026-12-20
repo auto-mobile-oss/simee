@@ -1096,7 +1096,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("watch", "{cursor: string|null, frames: [object], reset?: boolean, ended?: boolean, error?: string}"),
     ("observe_stop", "{stopped: boolean, watch_ended: boolean}"),
-    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string}"),
+    ("act", "{accepted: boolean, offered: boolean|null, window: number, key: string, action: string, value?: string|null, secure?: boolean, verified?: boolean, warning?: string, via?: string, ax_error?: number, at?: {x: number, y: number}, no_tap?: string, custom_actions?: [string], link?: string|null, backend_used?: string, settle?: object, system_alerts?: object}"),
     ("global_action", "{accepted: boolean, action: string, via?: string}"),
     (
         "keyboard",
@@ -1108,6 +1108,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
+    ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
     (
         "system_alert",
         r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"other", title: string|null, message: string|null,

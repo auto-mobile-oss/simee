@@ -43,6 +43,9 @@ pub(crate) struct SuiteRequest {
     exact: bool,
     fail_fast: bool,
     report: Option<PathBuf>,
+    /// The call's `wait_settled`, `retry_if_no_change` and `system_alerts` as it gave them (#4465,
+    /// #4471), handed to every plan as `plan_run` takes them: the wait after a tap by default, `false` for none.
+    around: serde_json::Map<String, Value>,
 }
 
 fn flag(p: &Value, key: &str) -> Result<bool, String> {
@@ -81,6 +84,12 @@ pub(crate) fn parse_request(p: &Value) -> Result<SuiteRequest, String> {
         Some(r) => return Err(format!("`report` is an absolute path: `{r}`")),
     };
     let params = p.get("params").cloned().unwrap_or(Value::Null);
+    // Checked once here, before any plan runs; each plan checks them again as `plan_run` does.
+    crate::plan_run::around_of(p)?;
+    let around = ["wait_settled", "retry_if_no_change", "system_alerts"]
+        .iter()
+        .filter_map(|k| p.get(*k).filter(|v| !v.is_null()).map(|v| ((*k).to_owned(), v.clone())))
+        .collect();
     Ok(SuiteRequest {
         dir,
         entries,
@@ -90,6 +99,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<SuiteRequest, String> {
         exact: flag(p, "exact")?,
         fail_fast: flag(p, "fail_fast")?,
         report,
+        around,
     })
 }
 
@@ -168,6 +178,9 @@ pub(crate) fn run_suite(
         }
         if req.exact {
             args["exact"] = json!(true);
+        }
+        if let Some(o) = args.as_object_mut() {
+            o.extend(req.around.clone());
         }
         let mut secret: Option<Vec<String>> = None;
         let mut values: Vec<(String, String)> = Vec::new();

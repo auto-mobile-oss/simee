@@ -10,6 +10,10 @@
 //! `pick` refuses (no such button; an ANR of a system process answered with anything but Wait). A
 //! refusal from a screen that was read doesn't fall back to the other path, which would read the
 //! same screen. iOS answers `unsupported` until its reader's alerts land (#2449).
+//!
+//! `system_alert_policy` (#4471) keeps a device's opt-in policy (`system_alert_policy.rs`), and
+//! `act_around.rs` applies it around an action through [`read_alert`] and [`press_button`], which
+//! go through `run`: both paths and the refusals are the method's own.
 
 use serde_json::{Value, json};
 use sim_a11y::act::Act;
@@ -20,7 +24,7 @@ use sim_core::system_alert::{self as alerts, Alert, Button, Press};
 use crate::observe::{Automation, Reader, code, coded};
 
 /// The methods this module serves.
-pub(crate) const METHODS: &[&str] = &["system_alert"];
+pub(crate) const METHODS: &[&str] = &["system_alert", "system_alert_policy"];
 
 pub(crate) fn is_method(method: &str) -> bool {
     METHODS.contains(&method)
@@ -84,8 +88,12 @@ fn press_arg(p: &Value) -> Result<Option<Press>, String> {
     }
 }
 
-/// Runs `system_alert` on the Android device `udid` (resolved by the dispatcher).
-pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, p: &Value) -> Result<Value, String> {
+/// Runs `system_alert` or `system_alert_policy` on the Android device `udid` (resolved by the
+/// dispatcher).
+pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
+    if method == "system_alert_policy" {
+        return crate::system_alert_policy::call(udid, p);
+    }
     let press = press_arg(p)?;
     let reader = s.observe.reader(platform);
     run(&mut *reader, platform, udid, p, press.as_ref())
@@ -103,6 +111,45 @@ fn run(reader: &mut dyn Reader, platform: Platform, udid: &str, p: &Value, press
         (|r| look(&r.observe(udid, Automation::Off)?, press), |r, found| finish(found, "act click", |b| r.act(udid, &click(b)?))),
         (|r| look(&r.observe_stock(udid)?, press), |r, found| finish(found, "input tap", |b| r.act_stock(udid, &click(b)?))),
     )
+}
+
+/// The alert showing now (`None` when there is none) and the path that read it: what the gate
+/// reads by. `backend` is the call's, as `system_alert` takes it.
+pub(crate) fn read_alert(
+    reader: &mut dyn Reader,
+    platform: Platform,
+    udid: &str,
+    backend: Option<&str>,
+) -> Result<(Option<Alert>, String), String> {
+    let p = backend.map_or_else(|| json!({}), |b| json!({"backend": b}));
+    let out = run(reader, platform, udid, &p, None)?;
+    let used = out["backend_used"].as_str().unwrap_or("native").to_owned();
+    let alert = serde_json::from_value(out["alert"].clone()).map_err(|e| format!("an alert this client can't read: {e}"))?;
+    Ok((alert, used))
+}
+
+/// Presses `button` of the alert read by path `backend` (a stock read's keys are its own, so the
+/// press goes by the path that read it). Refused when the node doesn't take the press.
+pub(crate) fn press_button(reader: &mut dyn Reader, platform: Platform, udid: &str, backend: &str, button: &Button) -> Result<(), String> {
+    let p = json!({"backend": backend});
+    let mut reader = reader;
+    let accepted = |acted: sim_a11y::act::Acted| {
+        if acted.accepted {
+            Ok(json!({}))
+        } else {
+            Err(format!("the alert's `{}` button didn't accept the press", button.label.as_deref().unwrap_or(&button.key)))
+        }
+    };
+    crate::backend::run(
+        "system_alert",
+        platform,
+        &p,
+        &mut reader,
+        |_| None,
+        (|_| Ok(()), |r, ()| accepted(r.act(udid, &click(button)?)?)),
+        (|_| Ok(()), |r, ()| accepted(r.act_stock(udid, &click(button)?)?)),
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]

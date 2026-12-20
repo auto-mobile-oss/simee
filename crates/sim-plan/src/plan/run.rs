@@ -81,6 +81,12 @@ pub trait StepPort {
         Ok(())
     }
 
+    /// Told before each call of a step which calls come just before and after it in the same step
+    /// (their methods): a port that does something around a call (waits, reads, retries) needs to
+    /// know it is one of a gesture's taps, such as a double tap's two, which must go out inside the
+    /// platform's double-tap window. The default ignores it.
+    fn surrounded_by(&mut self, _previous: Option<&str>, _next: Option<&str>) {}
+
     /// Runs a swipe or scroll that has a `lookFor` (#4461): the port sends as many `method` swipes
     /// as it takes for the element to show, and answers what the step answers. `resolve` is the
     /// call's [`Resolve::Gesture`]. The default can't search, and says so.
@@ -651,7 +657,8 @@ fn attempt_once(
     last_output: &mut String,
 ) -> Result<(), PortError> {
     let mut output = Vec::new();
-    for c in &step.calls {
+    for (i, c) in step.calls.iter().enumerate() {
+        port.surrounded_by(i.checked_sub(1).map(|j| step.calls[j].method), step.calls.get(i + 1).map(|n| n.method));
         if let Some(Resolve::Gesture { look_for: Some(_), .. }) = &c.resolve {
             let r = filled(c.resolve.as_ref().expect("a gesture"), &opts.params);
             let found = port.search(c.method, &r);

@@ -4,8 +4,10 @@
 
 - `a11y_contrast.rs` (the audit's `insufficient-contrast`, #672: the contrast estimator run inside each labeled element's bounds on the screenshot taken with the tree; tests in `a11y_contrast_tests.rs`)
 - `accessibility.rs` (`accessibility` and `accessibility_reset`, #674: the display and text accommodations by one set of field names on both platforms (Android `settings`, iOS `defaults`), their support per API level, relaunch need, the commands that set and read them and the check that a reading is what was set; no I/O)
+- `act_settle.rs` (waiting for a settled tree after an action and judging a tap that changed nothing, #4465, ported from AutoMobile's `SettleObserve.ts` and `androidGhostTapRetry.ts`: `Snapshot` of an observe frame (status bar left out), `wait` until 2 reads 150 ms apart agree with a clock and reads as closures, nodes whose text ticks masked, `Options` of `wait_settled`, `judge` of a tap by the fingerprint before and after; tests in `act_settle_tests.rs`)
 - `adb_devices.rs` (physical Android discovery: `adb devices -l` rows, `adb mdns services` rows, serial transports, #3348)
 - `adb_server.rs` (whether an adb in the process table runs from a `platform-tools` directory, #859)
+- `alert_policy.rs` (the system alert policy, #4471, ported from AutoMobile's `SystemAlertGate.ts`: `Mode` (report, allow, deny, allow_once), `Match` entries, `decide` over `system_alert`'s alert and `pick`, and `run`, the gate that answers at most 3 alerts around an action after two reads agree on each, with its `Report`; tests in `alert_policy_tests.rs`)
 - `already.rs` (the `{already: true}` answer of a `terminate`, `uninstall` or `shutdown` whose work was already done, #4205, and the texts of the service and adb that say so)
 - `android_hw.rs` (hardware options of an Android `boot` and `create`, #2515: `cold`, `wipe_data`, `gpu`, `memory_mb`, `cores` checked and turned into emu flags; `lcd`, `ram_mb`, `heap_mb`, `cores`, `disk_mb` checked and turned into `config.ini` values)
 - `android_image.rs` (refusing to create an AVD for a system image that isn't installed, #1437: the pure decision and its wording)

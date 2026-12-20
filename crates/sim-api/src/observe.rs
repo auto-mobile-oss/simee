@@ -984,7 +984,7 @@ fn no_stock_path(platform: Platform) -> String {
 
 /// Whether a reader's error says it couldn't start on the device (an API below its floor, no dex),
 /// so nothing was read or sent and Android's stock path may run instead (#2432).
-fn unstarted(e: &str) -> bool {
+pub(crate) fn unstarted(e: &str) -> bool {
     e.starts_with("unsupported: ") || e.starts_with("not_built: ")
 }
 

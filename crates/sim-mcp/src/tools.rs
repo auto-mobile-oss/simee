@@ -544,7 +544,7 @@ fn describe(method: &str, params: &str, doc: &str, schema: &Value) -> String {
         text.push_str(" Coordinates: upright device pixels (not points), as `screen` reports.");
     }
     if LONG_RUNNING.contains(&method) {
-        text.push_str(" Long-running: tasks-capable clients get a task.");
+        text.push_str(" Long-running: runs as a task.");
     }
     if crate::safety::may_confirm(method) {
         text.push_str(&format!(" {}", crate::safety::confirm_sentence(method)));

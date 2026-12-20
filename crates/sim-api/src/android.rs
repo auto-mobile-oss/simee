@@ -4973,6 +4973,53 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `wait_settled`, `retry_if_no_change` and `system_alerts` (#4465, #4471) through the dispatcher
+    /// on a fake emulator: the tap reaches the display socket (stock: `input`), the reads and the
+    /// alert's press go to the fake UI reader, and a call that asks nothing reads nothing.
+    #[test]
+    fn tap_and_swipe_wait_retry_and_answer_alerts_through_the_dispatcher() {
+        let (mut s, root, adb, emulator) = session("around");
+        let state = crate::act_around::tests::state();
+        s.observe.android = Box::new(crate::act_around::tests::FakeReader(state.clone()));
+        let log = || state.lock().expect("state").log.clone();
+        let fast = json!({"lead_ms": 0, "poll_ms": 5, "timeout_ms": 400});
+
+        let plain = run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native"})).expect("plain tap");
+        assert_eq!(plain, json!({"backend_used": "native"}));
+        assert!(log().is_empty(), "a call that asks nothing reads nothing: {:?}", log());
+
+        state.lock().expect("state").alert_up = true;
+        let r = run(&mut s, "tap", json!({"x": 10, "y": 20, "backend": "native", "wait_settled": fast, "system_alerts": "allow"}))
+            .expect("tap");
+        assert_eq!(r["backend_used"], "native");
+        assert_eq!(r["settle"]["settled"], true);
+        assert_eq!(r["system_alerts"]["before"]["answered"][0]["button"], "While using the app");
+        assert!(log().iter().any(|l| l == "act 27 ffffffff00000017 click"), "{:?}", log());
+        assert!(!sim_android::testing::wait_for(&emulator.display, 2).is_empty(), "both taps reached the display socket");
+
+        // Stock: the tap is `input`, the wait reads the dump; a swipe takes the alert policy but no wait (AutoMobile settles after taps).
+        let r = run(&mut s, "tap", json!({"x": 3, "y": 4, "backend": "stock", "wait_settled": fast})).expect("tap");
+        assert_eq!((r["backend_used"].as_str(), r["settle"]["via"].as_str()), (Some("stock"), Some("uiautomator")));
+        let r = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "stock", "system_alerts": "report"}))
+            .expect("swipe");
+        assert_eq!(r["system_alerts"]["before"]["reads"], 1);
+        assert!(adb.calls().iter().any(|c| c.starts_with("shell input touchscreen swipe 1 2 3 4")), "{:?}", adb.calls());
+        let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "wait_settled": true})).expect_err("swipe takes no wait");
+        assert!(e.contains("wait_settled"), "{e}");
+
+        // A tap that changed nothing is repeated once.
+        let before = adb.calls().iter().filter(|c| c.starts_with("shell input touchscreen tap 7 8")).count();
+        let r = run(&mut s, "tap", json!({"x": 7, "y": 8, "backend": "stock", "retry_if_no_change": true})).expect("tap");
+        assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}));
+        let after = adb.calls().iter().filter(|c| c.starts_with("shell input touchscreen tap 7 8")).count();
+        assert_eq!(after - before, 2, "{:?}", adb.calls());
+
+        // The parameters are Android's: iOS-only combinations and bad values are refused.
+        let e = run(&mut s, "tap", json!({"x": 1, "y": 2, "wait_settled": "soon"})).expect_err("bad value");
+        assert!(e.contains("wait_settled"), "{e}");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// `tap`, `swipe` and `button` (#2452): native plays the display socket and the console, stock
     /// runs `adb shell input`; both answer alike. `auto` falls back to stock under the stock
     /// emulator (no display socket) for touch, a failing `input` is an error though it exits 0, and

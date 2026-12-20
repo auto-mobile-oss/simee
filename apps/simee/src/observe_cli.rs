@@ -132,6 +132,13 @@ pub struct ActArgs {
     /// iOS: which path acts (`auto`, `native`, `stock`); only native exists.
     #[arg(long)]
     pub backend: Option<String>,
+    /// Android: after the action, wait until the tree holds still for two reads (`settle` in the answer).
+    #[arg(long)]
+    pub wait_settled: bool,
+    /// Android: answer system alerts before and after the action: `off`, `report`, `allow`, `deny` or
+    /// `allow_once` (the device's `system-alert-policy` without it).
+    #[arg(long)]
+    pub system_alerts: Option<String>,
 }
 
 /// `simee global-action`'s arguments.
@@ -185,6 +192,20 @@ pub struct SystemAlertArgs {
     /// auto (default), native (the UI reader and `act click`) or stock (`uiautomator dump` and `input tap`).
     #[arg(long)]
     pub backend: Option<String>,
+}
+
+/// `simee system-alert-policy`'s arguments.
+#[derive(clap::Args)]
+pub struct SystemAlertPolicyArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    #[arg(default_value = "booted")]
+    pub device: String,
+    /// Set the policy: `off` (clears it), `report`, `allow`, `deny` or `allow_once`. Without it, reads it.
+    #[arg(long)]
+    pub mode: Option<String>,
+    /// Buttons to press by alert text, a JSON list: `[{"text_contains":"location","button":"Don't allow"}]`.
+    #[arg(long = "match")]
+    pub matches: Option<String>,
 }
 
 /// `simee hit-test`'s arguments.
@@ -325,6 +346,12 @@ pub fn act(a: ActArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     if let Some(backend) = a.backend {
         params["backend"] = backend.into();
     }
+    if a.wait_settled {
+        params["wait_settled"] = true.into();
+    }
+    if let Some(mode) = a.system_alerts {
+        params["system_alerts"] = mode.into();
+    }
     let answer = call("act", params)?;
     writeln!(out, "{}", serde_json::to_string(&answer)?)?;
     // A refusal (`accepted: false`) is printed above and ends the command nonzero, for a script's `&&` (#4190).
@@ -380,6 +407,23 @@ pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> 
     Ok(())
 }
 
+pub fn system_alert_policy(a: SystemAlertPolicyArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    if let Some(mode) = a.mode {
+        params["mode"] = mode.into();
+    }
+    if let Some(text) = a.matches.as_deref() {
+        params["match"] = match serde_json::from_str(text) {
+            Ok(v @ Value::Array(_)) => v,
+            Ok(other) => bail!("`--match` must be a JSON list, not {other}"),
+            Err(e) => bail!("`--match` isn't JSON: {e}"),
+        };
+    }
+    let answer = call("system_alert_policy", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    Ok(())
+}
+
 pub fn hit_test(a: HitArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device, "x": a.x, "y": a.y});
     if let Some(d) = a.display {
@@ -427,6 +471,7 @@ mod tests {
         Keyboard(KeyboardArgs),
         ImeAction(ImeActionArgs),
         SystemAlert(SystemAlertArgs),
+        SystemAlertPolicy(SystemAlertPolicyArgs),
     }
 
     struct Script {
@@ -460,6 +505,7 @@ mod tests {
                 Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
                 Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
                 Sub::SystemAlert(a) => system_alert(a, &mut call, &mut out)?,
+                Sub::SystemAlertPolicy(a) => system_alert_policy(a, &mut call, &mut out)?,
             }
             Ok((String::from_utf8(out)?, String::from_utf8(err)?))
         }
@@ -650,5 +696,26 @@ mod tests {
         assert_eq!(s.calls[0], ("system_alert".to_owned(), json!({"device": "booted"})));
         s.run(&["system-alert", "pixel", "--press", "deny", "--backend", "stock"]).expect("press");
         assert_eq!(s.calls[1].1, json!({"device": "pixel", "press": "deny", "backend": "stock"}));
+    }
+
+    #[test]
+    fn system_alert_policy_reads_sets_and_clears_and_act_passes_the_around_settings() {
+        let mut s = Script::new(vec![
+            Ok(json!({"mode": "off", "match": []})),
+            Ok(json!({"mode": "allow"})),
+            Ok(json!({"mode": "off"})),
+            Ok(json!({"accepted": true})),
+        ]);
+        s.run(&["system-alert-policy"]).expect("read");
+        assert_eq!(s.calls[0], ("system_alert_policy".to_owned(), json!({"device": "booted"})));
+        s.run(&["system-alert-policy", "pixel", "--mode", "allow", "--match", r#"[{"button":"OK"}]"#]).expect("set");
+        assert_eq!(s.calls[1].1, json!({"device": "pixel", "mode": "allow", "match": [{"button": "OK"}]}));
+        s.run(&["system-alert-policy", "pixel", "--mode", "off"]).expect("clear");
+        assert_eq!(s.calls[2].1, json!({"device": "pixel", "mode": "off"}));
+        assert!(s.run(&["system-alert-policy", "--match", "{}"]).is_err(), "not a list");
+        assert!(s.run(&["system-alert-policy", "--match", "nope"]).is_err(), "not JSON");
+        s.run(&["act", "pixel", "3", "k", "click", "--wait-settled", "--system-alerts", "deny"]).expect("act");
+        assert_eq!(s.calls[3].1["wait_settled"], true);
+        assert_eq!(s.calls[3].1["system_alerts"], "deny");
     }
 }

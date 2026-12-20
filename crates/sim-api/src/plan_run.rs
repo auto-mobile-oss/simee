@@ -263,6 +263,36 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
+    /// What each Android step that acts is asked to do around its gesture (`act_around.rs`), by
+    /// [`around_of`]. Added to a step's call only when the step names none of its own.
+    around: Map<String, Value>,
+}
+
+/// The parameters `plan_run` hands the steps that act (#4465, #4471), as AutoMobile runs them:
+/// - `wait_settled`: after a `tap` only, AutoMobile's embedded gate, 1 s and half a second more on a
+///   ticking screen. The call may raise it to 3 s (`{timeout_ms}`, as AutoMobile's per-call
+///   `settleTimeoutMs`, whose 0 skips the wait) or turn it off with `false`; a swipe or a node action
+///   is not followed by a wait, as in AutoMobile.
+/// - `retry_if_no_change`: a tap's, off unless the call turns it on.
+/// - `system_alerts`: around every acting step, the call's mode, else the device's policy.
+pub(crate) fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
+    let mut around = Map::new();
+    if let Some(wait) = sim_core::act_settle::Options::embedded_settings(p.get("wait_settled"))? {
+        around.insert("wait_settled".into(), wait);
+    }
+    match p.get("retry_if_no_change") {
+        None | Some(Value::Null) => {}
+        Some(v @ Value::Bool(_)) => {
+            around.insert("retry_if_no_change".into(), v.clone());
+        }
+        Some(other) => return Err(format!("`retry_if_no_change` is true or false, not {other}")),
+    }
+    if let Some(v) = p.get("system_alerts").filter(|v| !v.is_null()) {
+        let mode = v.as_str().ok_or_else(|| format!("`system_alerts` is one of {}, not {v}", sim_core::alert_policy::Mode::CHOICES))?;
+        sim_core::alert_policy::Mode::parse(mode)?;
+        around.insert("system_alerts".into(), v.clone());
+    }
+    Ok(around)
 }
 
 pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
@@ -315,7 +345,7 @@ pub(crate) fn parse_request(p: &Value) -> Result<Request, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("`exact` is true or false".into()),
     };
-    Ok(Request { plan, run, params, screenshots, exact })
+    Ok(Request { plan, run, params, screenshots, exact, around: around_of(p)? })
 }
 
 pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
@@ -489,6 +519,8 @@ pub(crate) fn execute_on(
         watch: &watch,
         stopped_wait: false,
         exact: req.exact,
+        around: req.around.clone(),
+        neighbors: (None, None),
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -631,6 +663,10 @@ struct Port<'a> {
     stopped_wait: bool,
     /// Set by `exact`: every selector is looked up the old way (`Matching::legacy`).
     exact: bool,
+    /// What an acting step on Android is asked around its gesture ([`Request::around`]).
+    around: Map<String, Value>,
+    /// The methods just before and after the call being sent, in its step (`StepPort::surrounded_by`).
+    neighbors: (Option<String>, Option<String>),
 }
 
 impl Port<'_> {
@@ -640,6 +676,25 @@ impl Port<'_> {
             _ => Map::new(),
         };
         gesture_args(method, &mut args);
+        if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
+            // A double tap is two calls that must land inside Android's 300 ms double-tap window: nothing
+            // is read, waited for or retried between them. The wait comes once, after the second; the
+            // retry and the alert policy (which reads before and after) are left out of a tap sequence.
+            let (before, after) = (self.neighbors.0.as_deref() == Some("tap"), self.neighbors.1.as_deref() == Some("tap"));
+            let in_sequence = method == "tap" && (before || after);
+            for (k, v) in &self.around {
+                let wanted = match k.as_str() {
+                    "system_alerts" => !in_sequence,
+                    // The wait and the retry are a tap's (AutoMobile settles after taps only, and a swipe
+                    // or a node action is never sent twice).
+                    "wait_settled" => method == "tap" && !after,
+                    _ => method == "tap" && !in_sequence,
+                };
+                if wanted {
+                    args.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
         if let Value::Object(d) = &self.device {
             for (k, v) in d {
                 args.entry(k.clone()).or_insert_with(|| v.clone());
@@ -701,6 +756,10 @@ fn lookup_error(selector: &Map<String, Value>, e: &lookup::Error) -> PortError {
 }
 
 impl StepPort for Port<'_> {
+    fn surrounded_by(&mut self, previous: Option<&str>, next: Option<&str>) {
+        self.neighbors = (previous.map(str::to_owned), next.map(str::to_owned));
+    }
+
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
         self.send(method, args).map_err(PortError::Failed)
     }

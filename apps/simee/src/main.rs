@@ -2041,6 +2041,10 @@ enum Cmd {
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
     SystemAlert(observe_cli::SystemAlertArgs),
+    /// Android: a device's opt-in answer to system alerts, applied around its `act`, `tap` and
+    /// `swipe` calls and plan steps: `--mode report|allow|deny|allow_once` sets it, `off` clears it,
+    /// no `--mode` reads it. Kept by the process serving the API: it outlasts the call when `simee serve` answers, not in-process
+    SystemAlertPolicy(observe_cli::SystemAlertPolicyArgs),
     /// What is in front: the foreground app and pid, Android's resumed activity and task, whether
     /// the screen is on and the device locked, the rotation or orientation, and on iOS whether the
     /// App Switcher is up. Prints one `field: value` line per known field
@@ -4763,6 +4767,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
+        Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
             let r = call("prototype_launch", prototype_launch_params(&device, &bundle_id, &env, backend.as_deref(), &args))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
