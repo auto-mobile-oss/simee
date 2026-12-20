@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use sim_api_core::Methods;
 use sim_core::broker::pool::{Action, Liveness, Member, MemberState, Platform, Verdict, plan};
 use sim_core::broker::pool_state::{Book, PoolConfig, valid_name};
+use sim_core::hostfs::Unlocking;
 
 use crate::methods::Session;
 use crate::params::str_param;
@@ -297,8 +298,8 @@ fn book_path(state: &Path, name: &str) -> PathBuf {
 }
 
 /// The pool's pass lock: `<state dir>/broker/pool-members/<name>.lock`, never deleted. A second
-/// caller is told the pool is busy instead of waiting.
-fn lock_pool(state: &Path, name: &str) -> Result<std::fs::File, String> {
+/// caller is told the pool is busy instead of waiting. Released when the guard drops, on every path.
+fn lock_pool(state: &Path, name: &str) -> Result<Unlocking, String> {
     let path = book_path(state, name).with_extension("lock");
     let dir = path.parent().ok_or("no directory for the pool's lock")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -308,6 +309,9 @@ fn lock_pool(state: &Path, name: &str) -> Result<std::fs::File, String> {
         .write(true)
         .open(&path)
         .map_err(|e| format!("can't open {}: {e}", path.display()))?;
+    // Released by `Unlocking`'s drop, not left to the close: a child another thread forked holds a
+    // copy of the open file until it execs, and would keep the lock held for that long (#4637).
+    let f = Unlocking(f);
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!("pool `{name}` is busy: another pool_run holds {}", path.display())),
@@ -997,6 +1001,50 @@ mod tests {
         assert!(set(&dir, "p", &json!({"platform": "ios"})).expect_err("busy").contains("busy"));
         drop(held);
         assert!(set(&dir, "p", &json!({"platform": "ios"})).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_pool_lock_is_released_by_the_guard_though_a_copy_of_the_descriptor_stays_open() {
+        let dir = scratch("lock-copy");
+        let held = lock_pool(&dir, "p").expect("first caller");
+        // What a child another thread forked and hasn't yet exec'd holds: a copy of the open file.
+        let child_copy = held.try_clone().expect("dup");
+        drop(held);
+        let again = lock_pool(&dir, "p").expect("the guard's drop released the lock for every copy");
+        // Someone else's hold still answers busy, copy or not.
+        assert!(lock_pool(&dir, "p").expect_err("held").contains("is busy"));
+        drop(again);
+        drop(child_copy);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_pool_lock_is_free_at_once_while_other_threads_start_children() {
+        let dir = scratch("lock-spawn");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut busy = 0;
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::process::Command::new("/bin/sh").arg("-c").arg(":").status().expect("child");
+                    }
+                });
+            }
+            for _ in 0..3000 {
+                match lock_pool(&dir, "p") {
+                    Ok(held) => drop(held),
+                    Err(e) => {
+                        assert!(e.contains("is busy"), "{e}");
+                        busy += 1;
+                    }
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(busy, 0, "a pool nobody holds answered busy {busy} times of 3000");
         std::fs::remove_dir_all(&dir).ok();
     }
 
