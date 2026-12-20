@@ -24,6 +24,11 @@ struct Fake {
     bounds: Vec<Option<Duration>>,
     /// An `observe` whose start bound reads canceled fails, as a UI server start that gave way does.
     fail_observe_when_canceled: bool,
+    /// `tap` reads the screen first (as `act_around` does) and fails, sending nothing, when that read
+    /// gives way to a cancel; the run is canceled through this file just before the read.
+    tap_reads_first: Option<(String, PathBuf)>,
+    /// What `tap` saw of the start bound: its remaining time, when it ran under one.
+    tap_bounds: Vec<Option<Duration>>,
 }
 
 impl Dispatch for Fake {
@@ -31,6 +36,16 @@ impl Dispatch for Fake {
         self.calls.push((method.to_owned(), args.clone()));
         match method {
             "tap" if self.fail_tap => Err("tap refused".into()),
+            "tap" if self.tap_reads_first.is_some() => {
+                let bound = sim_android::ui::start_bound();
+                self.tap_bounds.push(bound.as_ref().map(|b| b.deadline.saturating_duration_since(std::time::Instant::now())));
+                let (run, state) = self.tap_reads_first.clone().expect("checked");
+                cancel_as(&Some(state), &json!({"run": run}), std::process::id() + 1).expect("cancel from another process");
+                if bound.is_some_and(|b| (b.canceled)()) {
+                    return Err("canceled while the UI server was starting".into());
+                }
+                Ok(json!({"ok": true}))
+            }
             "tap" => {
                 if let Some(run) = &self.cancel_on_tap {
                     cancel(&None, &json!({"run": run})).expect("cancel while running");
@@ -131,7 +146,9 @@ fn plan_cancel_during_step_one_ends_canceled_after_it() {
     let rec = go(&mut f, d.path(), "cancel_run", yaml);
     assert_eq!(rec["status"], "canceled", "{rec}");
     assert_eq!(rec["steps"].as_array().map(Vec::len), Some(1));
-    assert_eq!(rec["steps"][0]["status"], "passed");
+    // The tap went out, but the step was cut: a canceled step never reads as passed, and says so.
+    assert_eq!(rec["steps"][0]["status"], "interrupted", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("already sent")), "{rec}");
     assert!(!f.calls.iter().any(|(m, _)| m == "button"));
     // Finished: a cancel is refused, saying what it ended as.
     let e = cancel(&Some(d.path().to_owned()), &json!({"run": "cancel_run"})).expect_err("not running");
@@ -896,6 +913,40 @@ fn plan_run_a_tap_lookup_gives_way_to_a_cancel_while_the_ui_server_starts() {
     assert_eq!(rec["status"], "canceled", "{rec}");
     assert!(!f.calls.iter().any(|(m, _)| m == "tap"), "no tap after the cancel");
     assert!(f.bounds.first().is_some_and(Option::is_some), "the observe ran under a start bound");
+}
+
+/// #4511: the reads inside a tap (`act_around`'s alert check and settle wait) start the UI server
+/// too. They run under the run's cancel; a cancel there ends the step canceled and says the tap was
+/// not sent.
+#[test]
+fn plan_run_the_reads_inside_a_tap_give_way_to_a_cancel_and_say_the_tap_was_not_sent() {
+    let d = dir("plan-tap-inner");
+    let mut f = Fake { tap_reads_first: Some(("tap_inner".into(), d.path().to_owned())), ..Fake::default() };
+    let rec = go(
+        &mut f,
+        d.path(),
+        "tap_inner",
+        "name: t\nsteps:\n  - tool: pressButton\n    button: home\n  - tool: tapOn\n    text: Settings\n",
+    );
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    let step = &rec["steps"][1];
+    assert_ne!(step["status"], "passed", "{rec}");
+    let error = step["error"].as_str().unwrap_or_default();
+    assert!(error.contains("canceled during tap") && error.contains("not sent"), "{error}");
+    assert_eq!(f.tap_bounds.len(), 1);
+    assert!(f.tap_bounds[0].is_some(), "the tap's own reads ran under a start bound");
+}
+
+/// A cancel that is already in when the step starts sends nothing and says so.
+#[test]
+fn plan_run_a_cancel_before_a_tap_sends_nothing() {
+    let d = dir("plan-tap-before");
+    // The cancel comes during the lookup's observe, which still answers.
+    let mut f = Fake { file_cancel_on_observe: Some(("tap_before".into(), d.path().to_owned(), 1)), ..Fake::default() };
+    let rec = go(&mut f, d.path(), "tap_before", "name: t\nsteps:\n  - tool: tapOn\n    text: Settings\n");
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert!(!f.calls.iter().any(|(m, _)| m == "tap"));
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("not sent")), "{rec}");
 }
 
 #[test]

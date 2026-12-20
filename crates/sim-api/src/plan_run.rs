@@ -706,6 +706,22 @@ impl Port<'_> {
         self.dispatch.call(method, &Value::Object(args))
     }
 
+    /// [`Port::send`] for a gesture or node action. Its own reads (the alert check before and the
+    /// wait after, `act_around`) can start the UI server too, so they run under this run's cancel,
+    /// as a `waitFor`'s observe does.
+    fn send_bounded(&mut self, method: &str, args: Value) -> Result<Value, String> {
+        let bound = self.start_bound(None);
+        sim_android::ui::with_start_bound(bound, || self.send(method, args))
+    }
+
+    /// The bound a read under this run gets: its cancel, and `within_ms` of time when given.
+    fn start_bound(&self, within_ms: Option<u64>) -> sim_android::ui::StartBound {
+        // With no time given, the start keeps its own budget and only the cancel is added.
+        let limit = within_ms.map_or(Duration::from_secs(24 * 3600), |ms| Duration::from_millis(ms.max(1)));
+        let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
+        sim_android::ui::StartBound { deadline: Instant::now() + limit, canceled: Box::new(move || watch.poll()) }
+    }
+
     fn observe(&mut self) -> Result<Value, PortError> {
         self.send("observe", json!({})).map_err(PortError::Failed)
     }
@@ -714,15 +730,7 @@ impl Port<'_> {
     /// software mode, #4389), and, with `within_ms`, to that much time (a `waitFor`'s timeout, a
     /// search's `maxTime`). A cancel ends the run `canceled`: `doing` says what it interrupted.
     fn observe_within(&mut self, within_ms: Option<u64>, doing: &str) -> Result<Value, PortError> {
-        // With no time given, the start keeps its own budget and only the cancel is added.
-        let limit = within_ms.map_or(Duration::from_secs(24 * 3600), |ms| Duration::from_millis(ms.max(1)));
-        let bound = sim_android::ui::StartBound {
-            deadline: Instant::now() + limit,
-            canceled: Box::new({
-                let watch = CancelWatch { flag: self.watch.flag.clone(), file: self.watch.file.clone() };
-                move || watch.poll()
-            }),
-        };
+        let bound = self.start_bound(within_ms);
         match sim_android::ui::with_start_bound(bound, || self.observe()) {
             Err(_) if self.watch.poll() => {
                 self.stopped_wait = true;
@@ -761,7 +769,22 @@ impl StepPort for Port<'_> {
     }
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
-        self.send(method, args).map_err(PortError::Failed)
+        // A cancel anywhere in the call ends the step `canceled`, never passed, and says whether the
+        // gesture went out: an error means it did not (`act_around` reports a failed read after a
+        // sent gesture as a field of the result), an answer means it did.
+        if self.watch.poll() {
+            self.stopped_wait = true;
+            return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent")));
+        }
+        let answer = self.send_bounded(method, args);
+        if !self.watch.poll() {
+            return answer.map_err(PortError::Failed);
+        }
+        self.stopped_wait = true;
+        Err(PortError::Interrupted(match answer {
+            Ok(_) => format!("canceled during {method}: it was already sent, observe before retrying"),
+            Err(e) => format!("canceled during {method}: it was not sent ({e})"),
+        }))
     }
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
@@ -922,7 +945,7 @@ impl Surface for Probe<'_, '_> {
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
         }
-        let sent = self.port.send(self.method, args).map(|_| ());
+        let sent = self.port.send_bounded(self.method, args).map(|_| ());
         if sent.is_err() {
             // A swipe the device refused because the run was canceled is a cancel, not a failure.
             self.canceled();

@@ -274,8 +274,9 @@ impl Chain {
 
 /// How long a `record_stop` on a take another stop is finishing waits for it: a pull, then a remux.
 const STOP_WAIT: Duration = Duration::from_secs(600);
-/// How long the server's exit waits for stops that are running.
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+/// How long the server's exit waits for stops that are running: as long as one stop may take (a
+/// stock stop was measured at 135 s and more, and leaving earlier leaves the recording crashed).
+const SHUTDOWN_WAIT: Duration = STOP_WAIT;
 
 /// A stop in progress, which a second `record_stop` of the same take waits on.
 #[derive(Default)]
@@ -285,6 +286,10 @@ pub(super) struct Stopping {
 }
 
 impl Stopping {
+    fn is_done(&self) -> bool {
+        self.done.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
     fn finish(&self, result: Result<Value, String>) {
         *self.done.lock().unwrap_or_else(|p| p.into_inner()) = Some(result);
         self.ended.notify_all();
@@ -302,6 +307,23 @@ impl Stopping {
             };
             done = self.ended.wait_timeout(done, left).unwrap_or_else(|p| p.into_inner()).0;
         }
+    }
+}
+
+/// Ends a stop's entry in the being-stopped list when the stop returns or unwinds. A stop that
+/// panicked answers its waiters with an error.
+struct LeaveStopping<'a> {
+    rec: &'a Recorders,
+    id: &'a str,
+    ending: &'a Stopping,
+}
+
+impl Drop for LeaveStopping<'_> {
+    fn drop(&mut self) {
+        if !self.ending.is_done() {
+            self.ending.finish(Err(format!("the stop of recording `{}` panicked: its files may be unfinished", self.id)));
+        }
+        self.rec.stopping().remove(self.id);
     }
 }
 
@@ -755,10 +777,12 @@ impl Recorders {
             stopping.insert(id.to_owned(), ending.clone());
             (take, ending)
         };
+        // Leaves the being-stopped list however the stop ends, a panic included: a take left there
+        // would read as running for good, and make the server's exit wait out its whole bound.
+        let _leave = LeaveStopping { rec: self, id, ending: &ending };
         let result = self.stop_taken(&take);
         // The manifest is written: a reader that finds the id gone finds the recording finished.
         ending.finish(result.clone());
-        self.stopping().remove(id);
         result
     }
 
@@ -864,11 +888,20 @@ impl Recorders {
         for id in ids {
             let _ = self.stop_stock(&id);
         }
-        // A lapse stop already running finishes its recording; leaving now would leave it crashed.
-        let deadline = Instant::now() + SHUTDOWN_WAIT;
-        while !self.stopping().is_empty() && Instant::now() < deadline {
+        self.wait_for_stops(SHUTDOWN_WAIT);
+    }
+
+    /// Waits up to `bound` for the stops running (a lease's, on its own thread) to finish their
+    /// recordings; leaving sooner would leave them crashed. False if some were still running.
+    pub(super) fn wait_for_stops(&self, bound: Duration) -> bool {
+        let deadline = Instant::now() + bound;
+        while !self.stopping().is_empty() {
+            if Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
+        true
     }
 }
 
