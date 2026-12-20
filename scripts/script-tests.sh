@@ -12,6 +12,8 @@
 # for scripts/test-script-tests.sh's fixture tree. --list prints what would run, in the order it starts.
 # The tests in scripts/script-tests-slow.txt (one path per line, `#` starts a comment) start first,
 # so the longest ones don't begin last and set the wall time (a path that is gone fails the run).
+# SCRIPT_TESTS_SKIP (paths, space separated) leaves tests out of this run because another step of the
+# same job runs them (scripts/ci/checks.sh's `scope` lane, #3309); a path that is no test fails the run.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,7 +57,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,16p' "$0"
+      sed -n '2,18p' "$0"
       exit 0
       ;;
     *)
@@ -109,6 +111,16 @@ else
   bad=1
 fi
 [ "$bad" = 0 ] || exit 1
+
+# Tests another step runs (SCRIPT_TESTS_SKIP), named in the output so the skip is seen.
+for t in ${SCRIPT_TESTS_SKIP:-}; do
+  if [ ! -f "$t" ]; then
+    echo "script-tests: SCRIPT_TESTS_SKIP names $t, which doesn't exist" >&2
+    exit 1
+  fi
+  skip="$skip$t"$'\n'
+  [ "$list" = 1 ] || echo "skip         $t (run by another step of this job)"
+done
 
 # A test whose first lines say `# needs: TOOL...` is skipped, with a line saying so, on a host
 # without one; SCRIPT_TESTS_STRICT=1 (CI) runs it anyway so a missing tool fails there.
