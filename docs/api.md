@@ -1511,6 +1511,17 @@ pressure: a stopped process keeps its pages until macOS needs them (#1102).
     methods, and the rest), then runs. Its result gains `unparked: true` (`{"unparked": true}`
     for one that returns nothing). `shutdown` and `erase` unpark without waiting; `delete`
     unparks, shuts the device down, then deletes it.
+    - **A call simee refuses for its parameters leaves the device parked** (owner decision,
+      2026-12-20, #4541). Before it unparks, a call is put to the refusals its parameters alone
+      decide (a missing or malformed value, two parameters that exclude each other, text with no
+      key, an iOS-only parameter on Android and the reverse): the same words the method gives a
+      device that isn't parked, the record and the device untouched, and none of `unparked` or
+      `parked: false` in the answer. A refusal that needs the running device (a point off the
+      screen, an element that isn't there, a feature the image lacks, an iPhone Duo's
+      `display`) still unparks first and is then refused. A device that isn't parked sees no
+      change: the check runs only once a record says it is parked. Which methods make which
+      refusals early is `android::EARLY` and `refuse_early::IOS` in `sim-api`; the methods not
+      listed yet are `crates/sim-api/src/refuse_early_later.txt`, which only shrinks.
   - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
     (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
     (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which

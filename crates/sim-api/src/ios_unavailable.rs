@@ -96,7 +96,13 @@ pub(crate) fn golden_registry() -> sim_apple_tooling::ios_golden::Registry {
 }
 
 /// No simulator is ever parked here: nothing to continue before a method.
-pub(crate) fn ensure_unparked(_: &mut Session, _: &str, _: &str, _: bool) -> Result<crate::park::Prior, String> {
+pub(crate) fn ensure_unparked(
+    _: &mut Session,
+    _: &str,
+    _: &str,
+    _: bool,
+    _: &dyn Fn() -> Result<(), String>,
+) -> Result<crate::park::Prior, String> {
     Ok(crate::park::Prior::Untouched)
 }
 

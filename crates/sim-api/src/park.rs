@@ -299,7 +299,18 @@ fn parked_refusal(udid: &str, method: &str) -> String {
 /// answers says `parked` only while the ledger's root is still the device's running `launchd_sim`:
 /// a stale ledger (the device shut down or rebooted outside simee, with no sweeper to drop it) is
 /// removed instead, and nothing is signaled.
-pub(crate) fn before_call<T: Tree>(t: &mut T, store: &Store, udid: &str, method: &str, passive: bool) -> Result<Prior, String> {
+///
+/// A call that would wake a parked device is first put to `refuse`, which says whether its
+/// parameters alone refuse it (`crate::refuse_early`): a refused call leaves the device parked, its
+/// ledger as it was, and says nothing of an unpark (#4541).
+pub(crate) fn before_call<T: Tree>(
+    t: &mut T,
+    store: &Store,
+    udid: &str,
+    method: &str,
+    passive: bool,
+    refuse: &dyn Fn() -> Result<(), String>,
+) -> Result<Prior, String> {
     let before = park::before(method);
     if before == Before::Nothing {
         return Ok(Prior::Untouched);
@@ -319,6 +330,7 @@ pub(crate) fn before_call<T: Tree>(t: &mut T, store: &Store, udid: &str, method:
         },
         _ if passive => Err(parked_refusal(udid, method)),
         _ => {
+            refuse()?;
             unpark_device(t, store, udid).map_err(|e| format!("{udid} is parked and couldn't be unparked for `{method}`: {e}"))?;
             Ok(Prior::Unparked { wait: before == Before::Ready })
         }
@@ -786,7 +798,7 @@ mod tests {
         let mut host = Fake::device();
         // No ledger: nothing is signaled, whatever the method.
         for m in ["launch", "info", "shutdown"] {
-            assert_eq!(before_call(&mut host, &store, UDID, m, false), Ok(Prior::Untouched), "{m}");
+            assert_eq!(before_call(&mut host, &store, UDID, m, false, &|| Ok(())), Ok(Prior::Untouched), "{m}");
         }
         assert!(host.sent.is_empty());
 
@@ -797,31 +809,130 @@ mod tests {
 
         // Reads answered from the host, and methods that never look, leave it parked.
         for m in ["info", "processes", "screen", "screenshot", "thumbnail"] {
-            assert_eq!(before_call(&mut host, &store, UDID, m, false), Ok(Prior::Parked), "{m}");
+            assert_eq!(before_call(&mut host, &store, UDID, m, false, &|| Ok(())), Ok(Prior::Parked), "{m}");
         }
         for m in ["devices", "stream_stop", "stream_status", "audio_capture_stop", "park", "unpark"] {
-            assert_eq!(before_call(&mut host, &store, UDID, m, false), Ok(Prior::Untouched), "{m}");
+            assert_eq!(before_call(&mut host, &store, UDID, m, false, &|| Ok(())), Ok(Prior::Untouched), "{m}");
         }
         // A call that mustn't unpark (an MCP resource) is refused for what needs the device.
         for m in ["apps", "logs", "prefs_read", "launch"] {
-            let err = before_call(&mut host, &store, UDID, m, true).expect_err(m);
+            let err = before_call(&mut host, &store, UDID, m, true, &|| Ok(())).expect_err(m);
             assert!(err.contains("is parked") && err.contains(&format!("`{m}`")), "{err}");
         }
-        assert_eq!(before_call(&mut host, &store, UDID, "info", true), Ok(Prior::Parked));
+        assert_eq!(before_call(&mut host, &store, UDID, "info", true, &|| Ok(())), Ok(Prior::Parked));
         assert!(host.sent.is_empty(), "nothing was signaled: {:?}", host.sent);
         assert!(store.read(UDID).expect("read").is_some(), "still parked");
 
         // A device method continues the tree, removes the ledger and waits for readiness.
-        assert_eq!(before_call(&mut host, &store, UDID, "launch", false), Ok(Prior::Unparked { wait: true }));
+        assert_eq!(before_call(&mut host, &store, UDID, "launch", false, &|| Ok(())), Ok(Prior::Unparked { wait: true }));
         assert!(host.stopped().is_empty());
         assert!(host.sent.iter().all(|(p, s)| *s == Signal::Cont && [101, 102, 103].contains(p)));
         assert_eq!(store.read(UDID), Ok(None));
-        assert_eq!(before_call(&mut host, &store, UDID, "launch", false), Ok(Prior::Untouched), "once");
+        assert_eq!(before_call(&mut host, &store, UDID, "launch", false, &|| Ok(())), Ok(Prior::Untouched), "once");
 
         // A shutdown continues without waiting.
         park_device(&mut host, &store, UDID).expect("park again");
-        assert_eq!(before_call(&mut host, &store, UDID, "shutdown", false), Ok(Prior::Unparked { wait: false }));
+        assert_eq!(before_call(&mut host, &store, UDID, "shutdown", false, &|| Ok(())), Ok(Prior::Unparked { wait: false }));
         assert!(host.stopped().is_empty());
+    }
+
+    /// Calls simee refuses for their parameters, one per kind of method: input, apps, settings.
+    fn refused_calls() -> Vec<(&'static str, Value)> {
+        vec![
+            ("tap", json!({"x": 1})),
+            ("type", json!({"text": "a", "mode": "keys"})),
+            ("select", json!({"extent": "galaxy"})),
+            ("key", json!({"usage": 4, "hold_ms": 5})),
+            ("swipe", json!({"x1": 1, "y1": 1, "x2": 2, "y2": 2, "edge": "left", "display": "carplay"})),
+            ("pinch", json!({"display": "carplay"})),
+            ("launch", json!({"bundle_id": "dev.x", "activity": ".Main"})),
+            ("uninstall", json!({})),
+            ("open_url", json!({"url": "https://x.test", "route": "moon"})),
+            ("location", json!({"latitude": 91, "longitude": 0})),
+            ("status_bar", json!({"battery_level": 101})),
+            ("exec", json!({"root": true, "program": "/bin/ls"})),
+        ]
+    }
+
+    #[test]
+    fn a_call_its_parameters_refuse_leaves_a_parked_device_parked() {
+        use sim_core::platform::Platform;
+        let (_scratch, store) = Scratch::new("refused");
+        let mut host = Fake::device();
+        park_device(&mut host, &store, UDID).expect("park");
+        host.sent.clear();
+        let ledger = store.read(UDID).expect("read").expect("ledger");
+        for (method, p) in refused_calls() {
+            let refusal = crate::refuse_early::refuse(Platform::Ios, method, &p).expect_err(method);
+            let got = before_call(&mut host, &store, UDID, method, false, &|| crate::refuse_early::refuse(Platform::Ios, method, &p))
+                .expect_err(method);
+            assert_eq!(got, refusal, "{method}: the handler's own words, not a note about the park");
+            assert!(!got.contains("unpark"), "{method}: {got}");
+            assert!(host.sent.is_empty(), "{method}: nothing was signaled: {:?}", host.sent);
+            assert_eq!(host.stopped(), [101, 102, 103], "{method}: still stopped");
+            assert_eq!(store.read(UDID), Ok(Some(ledger.clone())), "{method}: the ledger as it was");
+        }
+        // The passive refusal keeps its words, and a read the host answers never asks.
+        let err = before_call(&mut host, &store, UDID, "tap", true, &|| Err("not asked".into())).expect_err("passive");
+        assert!(err.contains("is parked") && err.contains("`tap`"), "{err}");
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false, &|| Err("not asked".into())), Ok(Prior::Parked));
+        assert_eq!(before_call(&mut host, &store, UDID, "devices", false, &|| Err("not asked".into())), Ok(Prior::Untouched));
+        assert!(host.sent.is_empty());
+        // A good call unparks as before; so does one the device itself would refuse.
+        let good = json!({"x": 10, "y": 20});
+        assert_eq!(
+            before_call(&mut host, &store, UDID, "tap", false, &|| crate::refuse_early::refuse(Platform::Ios, "tap", &good)),
+            Ok(Prior::Unparked { wait: true })
+        );
+        assert!(host.stopped().is_empty());
+        assert_eq!(store.read(UDID), Ok(None));
+    }
+
+    #[test]
+    fn a_device_that_is_not_parked_is_never_asked_and_a_refusal_that_needs_the_device_unparks_first() {
+        use sim_core::platform::Platform;
+        let (_scratch, store) = Scratch::new("not-parked");
+        let mut host = Fake::device();
+        // No ledger: the refusal isn't consulted, the method refuses on its own, as it always did.
+        for (method, p) in refused_calls() {
+            let asked = std::cell::Cell::new(false);
+            let r = before_call(&mut host, &store, UDID, method, false, &|| {
+                asked.set(true);
+                crate::refuse_early::refuse(Platform::Ios, method, &p)
+            });
+            assert_eq!(r, Ok(Prior::Untouched), "{method}");
+            assert!(!asked.get(), "{method}: a device that isn't parked pays nothing for the check");
+        }
+        // A tap off the screen is the device's to refuse: parameters alone don't, so it unparks first.
+        park_device(&mut host, &store, UDID).expect("park");
+        let off = json!({"x": 100000, "y": 100000});
+        assert_eq!(crate::refuse_early::refuse(Platform::Ios, "tap", &off), Ok(()));
+        assert_eq!(
+            before_call(&mut host, &store, UDID, "tap", false, &|| crate::refuse_early::refuse(Platform::Ios, "tap", &off)),
+            Ok(Prior::Unparked { wait: true })
+        );
+    }
+
+    #[test]
+    fn a_park_after_a_refused_call_proceeds_and_a_refused_call_is_aboard_until_it_ends() {
+        use sim_core::platform::Platform;
+        let board = Board::new();
+        let (_scratch, store) = Scratch::new("race");
+        let mut host = Fake::device();
+        park_device(&mut host, &store, UDID).expect("park");
+        let flight = Flight { method: "tap".into(), query: UDID.into(), set: None };
+        let p = json!({"x": 1});
+        let boarded = board.board(flight, PARK_WAIT);
+        // A park of that device is refused while the refused call is in flight: it never freezes it.
+        assert!(board.begin_park(|f| f.query == UDID).err().expect("busy").starts_with("busy: `tap` running on it"));
+        let refused = before_call(&mut host, &store, UDID, "tap", false, &|| crate::refuse_early::refuse(Platform::Ios, "tap", &p));
+        assert!(refused.expect_err("refused").contains("`y`"));
+        drop(boarded);
+        // The call is gone and left the device parked, so there is nothing to park again but the
+        // park itself may go ahead.
+        let parking = board.begin_park(|f| f.query == UDID).expect("the call is over");
+        assert_eq!(store.read(UDID).map(|l| l.is_some()), Ok(true));
+        drop(parking);
     }
 
     #[test]
@@ -876,12 +987,12 @@ mod tests {
         host.sent.clear();
         // Shut down outside simee, with no server to sweep: no launchd_sim, the ledger left.
         host.root = None;
-        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Untouched));
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false, &|| Ok(())), Ok(Prior::Untouched));
         assert_eq!(store.read(UDID), Ok(None), "the stale ledger is dropped");
         // Booted again: a new launchd_sim, and the earlier boot's ledger still names the old one.
         park_device(&mut Fake::device(), &store, UDID).expect("park");
         host.root = Some(Proc { pid: 300, start: start(300) });
-        assert_eq!(before_call(&mut host, &store, UDID, "screenshot", true), Ok(Prior::Untouched));
+        assert_eq!(before_call(&mut host, &store, UDID, "screenshot", true, &|| Ok(())), Ok(Prior::Untouched));
         assert_eq!(store.read(UDID), Ok(None));
         assert!(host.sent.is_empty(), "nothing was signaled: {:?}", host.sent);
     }
@@ -895,7 +1006,7 @@ mod tests {
         let mut host = Fake::device();
         // Unparked: the flag is read as before.
         assert!(!parked_by_ledger(&store, UDID));
-        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Untouched));
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false, &|| Ok(())), Ok(Prior::Untouched));
         let mut reads = 0;
         let unparked = info_status(true, parked_by_ledger(&store, UDID), || {
             reads += 1;
@@ -905,7 +1016,7 @@ mod tests {
 
         park_device(&mut host, &store, UDID).expect("park");
         host.sent.clear();
-        assert_eq!(before_call(&mut host, &store, UDID, "info", false), Ok(Prior::Parked));
+        assert_eq!(before_call(&mut host, &store, UDID, "info", false, &|| Ok(())), Ok(Prior::Parked));
         assert!(parked_by_ledger(&store, UDID));
         let parked = info_status(true, parked_by_ledger(&store, UDID), || panic!("info reached a parked device"));
         assert_eq!(parked, Some(status(None)));

@@ -193,10 +193,16 @@ pub(super) fn unpark(s: &mut Session, p: &Value) -> Result<Value, String> {
 /// needs it, or continues it, waiting for readiness when the method does. `delete` then shuts it
 /// down, as it may delete only a device that is off. A device that doesn't resolve is left to
 /// the method, which says why.
-pub(crate) fn ensure_unparked(s: &mut Session, query: &str, method: &str, passive: bool) -> Result<Prior, String> {
+pub(crate) fn ensure_unparked(
+    s: &mut Session,
+    query: &str,
+    method: &str,
+    passive: bool,
+    refuse: &dyn Fn() -> Result<(), String>,
+) -> Result<Prior, String> {
     let Ok(udid) = s.udid(&json!({"device": query})) else { return Ok(Prior::Untouched) };
     let Ok(store) = Store::default_store() else { return Ok(Prior::Untouched) };
-    let prior = crate::park::before_call(&mut Kernel, &store, &udid, method, passive)?;
+    let prior = crate::park::before_call(&mut Kernel, &store, &udid, method, passive, refuse)?;
     if let Prior::Unparked { wait } = prior {
         if wait {
             // A device that isn't ready yet is still continued: the method waits on it as it
