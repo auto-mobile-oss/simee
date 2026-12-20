@@ -130,6 +130,12 @@ pub fn with_answer_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// How long an `observe` on this thread waits for its answer now: the limit of the enclosing
+/// [`with_answer_limit`], else [`ANSWER_LIMIT`].
+pub fn answer_limit() -> Duration {
+    ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT)
+}
+
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -1030,7 +1036,7 @@ impl UiClient {
     pub fn observe_value(&mut self) -> Result<Value, String> {
         self.send(Request::Observe)?;
         // The limit in force is the thread's `with_answer_limit`, else `ANSWER_LIMIT`: the error names it.
-        let limit = ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT);
+        let limit = answer_limit();
         let deadline = Instant::now() + limit;
         loop {
             match self.expect("observe", deadline, limit)? {
