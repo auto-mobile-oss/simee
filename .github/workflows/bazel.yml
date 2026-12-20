@@ -3,7 +3,9 @@ name: Bazel
 # The Bazel pilot (docs/bazel.md): `simee`, `simee-api` and the 31 crates below them, built and
 # tested by Bazel beside Cargo, on grotz (tinkworks/grotz) when its address and key are in the
 # repository secrets GROTZ_APP and GROTZ_KEY. Not in `ci-ok`: the pilot measures, it gates nothing.
-# Each run writes Bazel's time and Cargo's for the same unit tests to its summary.
+# Each run writes Bazel's time to its summary. A push to main and a manual run also run Cargo's unit tests
+# for the same crates and write its time beside Bazel's; a pull request skips that comparison (it took longer
+# than `bazel test`, so the check finished minutes after `ci-ok`).
 on:
   push:
     branches: [main]
@@ -77,7 +79,9 @@ jobs:
           # shellcheck disable=SC2086 # CONFIG is one flag or none
           bazel test $CONFIG --noshow_progress //crates/... //apps/...
           echo "bazel=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
+      # Not on a pull request: the comparison is for main's and a dispatch's summary (docs/bazel.md).
       - name: cargo test, the same crates
+        if: github.event_name != 'pull_request'
         run: |
           start=$(date +%s)
           # The same unit tests: every crate's library tests and `simee`'s binary tests (Bazel runs
@@ -87,6 +91,8 @@ jobs:
           echo "cargo=$(($(date +%s) - start))" >> "$RUNNER_TEMP/times"
       - name: Summary
         if: always()
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
           {
             echo "### Bazel pilot"
@@ -94,4 +100,8 @@ jobs:
             echo "| Tool | Seconds |"
             echo "| --- | --- |"
             sed 's/=/ | /; s/^/| /; s/$/ |/' "$RUNNER_TEMP/times" 2>/dev/null
+            if [ "$EVENT" = pull_request ]; then
+              echo
+              echo "Cargo's time for the same tests is in the summary of a run on main, or of a manual run."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

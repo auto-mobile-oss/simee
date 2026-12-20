@@ -462,6 +462,140 @@ fn a_diff_carries_the_derived_fields_that_changed_and_a_receiver_holds_them() {
     assert!(Frame::new(&a).expect("frame").apply(&bad).is_err());
 }
 
+// ---- The screen's identity (#4558) ------------------------------------------------------------
+
+/// A saved Settings frame of API 36 (the reader's, which has no pane title in it).
+const SETTINGS_API36: &str = include_str!("../../sim-core/testdata/observe/android-settings-api36.json");
+
+fn settings() -> Value {
+    serde_json::from_str(SETTINGS_API36).expect("json")
+}
+
+/// `frame`'s window `window` with `title` set as the pane title of the first node under its root
+/// (what an app's `setAccessibilityPaneTitle` does), and the frame rehashed.
+fn titled(mut frame: Value, window: usize, title: &str) -> Value {
+    let root = &mut frame["windows"][window]["root"];
+    let target = if root["children"].as_array().is_some_and(|c| !c.is_empty()) { &mut root["children"][0] } else { root };
+    target["native"]["pane_title"] = json!(title);
+    rehash(&mut frame);
+    frame
+}
+
+fn identity_of(frame: &Value) -> Value {
+    frame["screen_identity"].clone()
+}
+
+#[test]
+fn a_settings_screen_with_a_pane_title_says_its_identity_in_the_automobile_shape() {
+    let mut frame = titled(settings(), 0, "  Network & internet ");
+    crate::wire::derive_into(&mut frame).expect("derived");
+    let id = identity_of(&frame);
+    assert_eq!(id["tier"], "pane_title");
+    assert_eq!(id["source"], "heuristic", "AutoMobile's source: read off the tree, not the SDK's route");
+    assert_eq!(id["confidence"], 0.7, "0.7: AutoMobile's medium");
+    assert_eq!(id["key"], r#"[["package","com.android.settings"],["paneTitle","Network & internet"]]"#);
+    assert_eq!(id["components"], json!({"bundle_id": "com.android.settings", "navigation_title": "Network & internet"}));
+    // The typed frame reads it back.
+    let typed = typed(&frame).screen_identity.expect("typed");
+    assert_eq!(typed.tier, crate::screen::IdentityTier::PaneTitle);
+}
+
+#[test]
+fn an_app_with_no_pane_title_has_no_identity_not_a_fingerprint() {
+    let mut settings = settings();
+    crate::wire::derive_into(&mut settings).expect("derived");
+    assert_eq!(identity_of(&settings), Value::Null, "AutoMobile returns none: the capture alone doesn't say which screen it is");
+    for (i, mut raw) in recorded().into_iter().enumerate() {
+        crate::wire::derive_into(&mut raw).expect("derived");
+        assert_eq!(identity_of(&raw), Value::Null, "recorded frame {i}");
+    }
+    assert!(typed(&settings).screen_identity.is_none());
+}
+
+#[test]
+fn only_the_foreground_app_windows_pane_title_counts() {
+    // The status bar's pane title ("Status bar") is on every capture, and another app's isn't the one in front.
+    let mut frame = settings();
+    let mut bar = frame["windows"][0].clone();
+    bar["id"] = json!(2);
+    bar["kind"] = json!("status_bar");
+    bar["app"] = json!("com.android.systemui");
+    bar["focused"] = json!(false);
+    bar["active"] = json!(false);
+    bar["layer"] = json!(5);
+    frame["windows"].as_array_mut().expect("windows").push(bar);
+    let mut frame = titled(frame, 1, "Status bar");
+    crate::wire::derive_into(&mut frame).expect("derived");
+    assert_eq!(identity_of(&frame), Value::Null, "the app window sets none");
+    let mut frame = titled(frame, 0, "Display");
+    crate::wire::derive_into(&mut frame).expect("derived");
+    assert_eq!(identity_of(&frame)["components"]["navigation_title"], "Display");
+}
+
+#[test]
+fn the_automobile_view_carries_the_identity_of_the_window_it_names_primary() {
+    let raw = titled(settings(), 0, "Network & internet");
+    let view = automobile(&raw, 0, Some(36)).expect("a view");
+    assert_eq!(identity_of(&view)["key"], r#"[["package","com.android.settings"],["paneTitle","Network & internet"]]"#);
+    let view = view_of(&raw, ViewKey { automobile: false, display: DisplaySel::Id(0) }, None).expect("the raw view of a display");
+    assert_eq!(identity_of(&view)["tier"], "pane_title");
+    let plain = automobile(&settings(), 0, Some(36)).expect("a view");
+    assert_eq!(identity_of(&plain), Value::Null);
+    assert!(plain.as_object().expect("object").contains_key("screen_identity"), "null, so a diff can say it is gone");
+}
+
+#[test]
+fn a_diff_says_the_identity_when_the_pane_title_changes_and_a_receiver_holds_it() {
+    let mut a = titled(settings(), 0, "Network & internet");
+    crate::wire::derive_into(&mut a).expect("derived");
+    let mut held = Frame::new(&a).expect("frame");
+    assert_eq!(
+        serde_json::to_value(held.screen_identity()).expect("json"),
+        identity_of(&a),
+        "what the held nodes say is what the frame says"
+    );
+    let mut sender = Frame::new(&a).expect("frame");
+
+    let mut b = with_seq(titled(settings(), 0, "Display"), 2);
+    crate::wire::derive_into(&mut b).expect("derived");
+    let next = Frame::new(&b).expect("frame");
+    let mut diff = sender.diff(&next);
+    assert_eq!(
+        diff.screen_identity.as_ref().and_then(|i| i.as_ref()).map(|i| i.components.navigation_title.clone()),
+        Some(Some("Display".into()))
+    );
+    assert!(!diff.is_empty());
+    // The receiver applies it: the head says the new identity.
+    held.apply(&diff).expect("applies");
+    assert_eq!(held.to_value()["screen_identity"]["components"]["navigation_title"], "Display");
+    // The sender derives it as the reader's diffs leave it out.
+    sender.apply(&diff).expect("applies");
+    diff.screen_identity = None;
+    let changed = sender.refresh_derived();
+    assert_eq!(changed.screen_identity, None, "applying the diff already left it as derived");
+
+    // The screen goes: a pane-title-less read says null, and then nothing changes.
+    let mut gone = with_seq(settings(), 3);
+    crate::wire::derive_into(&mut gone).expect("derived");
+    let plain = Frame::new(&gone).expect("frame");
+    let diff = sender.diff(&plain);
+    assert_eq!(diff.screen_identity, Some(None));
+    sender.apply(&diff).expect("applies");
+    assert_eq!(sender.refresh_derived(), crate::wire::Derived::default());
+    assert!(sender.diff(&plain).is_empty());
+}
+
+#[test]
+fn a_held_frame_derives_the_identity_when_the_reader_sends_none() {
+    // The reader's frames carry no derived fields: the client stamps them (`refresh_derived`).
+    let raw = titled(settings(), 0, "Network & internet");
+    let mut held = Frame::new(&raw).expect("frame");
+    let changed = held.refresh_derived();
+    assert_eq!(changed.screen_identity.as_ref().and_then(|i| i.as_ref()).map(|i| i.confidence), Some(0.7));
+    assert_eq!(held.to_value()["screen_identity"]["tier"], "pane_title");
+    assert!(held.refresh_derived().screen_identity.is_none(), "nothing more changed");
+}
+
 // ---- Supplementing from uiautomator -----------------------------------------------------------
 
 /// The app Settings' dump is of, as `dumpsys activity` says it is in front.
