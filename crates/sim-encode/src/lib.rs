@@ -74,7 +74,7 @@ pub fn available() -> bool {
     cfg!(target_os = "macos") || cfg!(all(target_os = "linux", feature = "openh264"))
 }
 
-/// The host's real-time encoder: [`VtEncoder`] on macOS, [`OpenH264Encoder`] on Linux with the
+/// The host's real-time encoder: `VtEncoder` on macOS, `OpenH264Encoder` on Linux with the
 /// `openh264` feature. The choice is made here, by this crate's own features, so a caller never
 /// repeats it under a feature of its own: a crate that did saw `available()` say yes (some other
 /// crate switched `openh264` on) and its own copy of the choice say no (#4340).
