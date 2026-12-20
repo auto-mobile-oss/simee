@@ -1003,6 +1003,23 @@ impl UiClient {
         }
     }
 
+    /// Whether the frame `epoch`/`seq` is still the screen (#4470): the reader's own, and no content
+    /// change seen since its read began. Nothing is performed on the device, so a connection that
+    /// failed is the caller's to retry on a new one.
+    pub fn frame_current(&mut self, epoch: &str, seq: u64) -> Result<wire::FrameAnswer, String> {
+        let frame = wire::frame_request(epoch, seq)?;
+        self.stream.write_all(&frame).map_err(|e| format!("couldn't send `frame` to the UI server: {e}"))?;
+        let deadline = Instant::now() + ANSWER_LIMIT;
+        loop {
+            match self.expect("frame", deadline)? {
+                Message::Frame(answer) => return Ok(answer),
+                // A diff or an event from an earlier watch on this connection: not the answer.
+                Message::Diff(_) | Message::Event(_) | Message::Pong { .. } | Message::Unwatched => {}
+                other => return Err(format!("the UI server answered `frame` with {other:?}")),
+            }
+        }
+    }
+
     /// Starts watching: the screen now, then [`Watch::next`] for each change. The first frame's
     /// hashes are checked: a server whose hashes this client can't reproduce can't be watched.
     pub fn watch(mut self) -> Result<Watch, String> {

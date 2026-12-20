@@ -485,11 +485,11 @@
         "readOnlyHint": false,
         "title": "shutdown"
       },
-      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what is left of the device's launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
+      "description": "Shut down. iOS: a device stuck in Creating, Shutting Down or Unknown answers with its state and a way out; force: true asks the service whatever the state, then stops what's left of its launchd_sim tree, re-parented ones too (up to 42 s): swept (stopped after the service's call), killed (of those, by SIGKILL). Destructive: deletes or overwrites data; not recovered. Long-running: runs as a task. Needs the user's confirmation for a device this client didn't boot: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?, force?. Toolsets: core, lifecycle.",
       "inputSchema": {
         "properties": {
           "confirm": {
-            "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise",
+            "description": "true only once the user agreed (clients that can't ask)",
             "type": "boolean"
           },
           "device": {
@@ -709,7 +709,7 @@
         "readOnlyHint": false,
         "title": "tap"
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -733,6 +733,10 @@
               "carplay",
               "car"
             ],
+            "type": "string"
+          },
+          "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
           },
           "hold_ms": {
@@ -779,7 +783,6 @@
             "type": "number"
           },
           "y": {
-            "description": "device pixels",
             "type": "number"
           }
         },
@@ -812,7 +815,7 @@
         "readOnlyHint": false,
         "title": "swipe"
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: upright device pixels (not points), as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -851,6 +854,10 @@
               "right"
             ]
           },
+          "frame": {
+            "description": "observe's epoch:seq; a stale one is refused",
+            "type": "string"
+          },
           "panel": {
             "type": "boolean"
           },
@@ -885,15 +892,12 @@
             "type": "number"
           },
           "x2": {
-            "description": "device pixels",
             "type": "number"
           },
           "y1": {
-            "description": "device pixels",
             "type": "number"
           },
           "y2": {
-            "description": "device pixels",
             "type": "number"
           }
         },
@@ -1323,7 +1327,7 @@
         "readOnlyHint": false,
         "title": "uninstall"
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: a client that supports elicitation asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1331,7 +1335,7 @@
             "type": "string"
           },
           "confirm": {
-            "description": "true only after the user agreed, for a client that can't be asked; ignored otherwise",
+            "description": "true only once the user agreed (clients that can't ask)",
             "type": "boolean"
           },
           "device": {
@@ -1369,6 +1373,12 @@
         "properties": {
           "already": {
             "type": "boolean"
+          },
+          "unparked": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -1552,6 +1562,12 @@
         "properties": {
           "already": {
             "type": "boolean"
+          },
+          "unparked": {
+            "type": "boolean"
+          },
+          "warning": {
+            "type": "string"
           }
         },
         "type": "object"

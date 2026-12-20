@@ -2482,7 +2482,9 @@ case "$2" in
     "pm clear "*) echo Success;;
     "pm install-existing com.missing.app") echo "Error: java.lang.IllegalArgumentException: Unknown package: com.missing.app";;
     "pm install-existing "*) echo "Package ${2##* } installed for user: 0";;
-    "pm uninstall com.missing.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
+    "pm uninstall com.missing.app"|"pm uninstall com.work.app") echo "Failure [DELETE_FAILED_INTERNAL_ERROR]";;
+    # AOSP's text for a package the given user doesn't have.
+    "pm uninstall --user 10 com.missing.app") echo "Failure [not installed for 10]";;
     "pm uninstall "*) echo "Success";;
     "pm list packages -3") printf 'package:com.example.app\npackage:com.example.zeta\n';;
     "pm list packages; echo @disabled; pm list packages -d") installed; echo @disabled; cat "$d/disabled" 2>/dev/null || true;;
@@ -2514,7 +2516,9 @@ case "$2" in
       fi;;
     "pm list packages -3 -f") printf 'package:/data/app/~~Ab==/com.example.app-Cd==/base.apk=com.example.app\n';;
     "pm list packages") printf 'package:com.android.settings\npackage:com.example.zeta\npackage:android\npackage:com.example.app\n';;
-    "pm path com.missing.app") exit 1;;
+    "pm path com.missing.app"|"pm path --user "[0-9]*" com.missing.app"|"pm path --user 0 com.work.app") exit 1;;
+    # `com.work.app` is installed for the work profile (user 10) alone.
+    "pm path --user 10 com.work.app") echo "package:/data/app/~~Ab==/com.work.app-Cd==/base.apk";;
     "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
       echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;

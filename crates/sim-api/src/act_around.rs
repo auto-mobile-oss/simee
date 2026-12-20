@@ -20,6 +20,13 @@
 //!   (after the wait), 3 at most each time, through `system_alert`'s own detection and press
 //!   (`sim_core::alert_policy`). The result says `system_alerts {mode, before, after}`.
 //!
+//! - `frame` (#4470, `tap` and `swipe`): the `{epoch, seq}` of the observe frame the coordinates were
+//!   computed from. Right before the gesture the device's reader says whether the screen has changed
+//!   since that frame was read (AutoMobile's `frameContext`: any content, window-state, windows, text or
+//!   scroll event), and when it has the gesture is refused with AutoMobile's error and nothing is sent
+//!   (`sim_core::frame_stamp`). `backend: stock` has no events: it compares a fresh `uiautomator` read
+//!   with what the stamped stock read looked like. The result says `frame {epoch, seq, current, via}`.
+//!
 //! Each reads and presses on the path the call's `backend` names, and the result says which. A
 //! failed read is a field of the result, never a failure of a gesture that was sent. The pure
 //! decisions are `sim_core`'s; this module sends the gesture and wires the reads to them.
@@ -35,25 +42,31 @@ use serde_json::{Map, Value, json};
 use sim_core::act_settle::{self, Judgment, Options, Snapshot};
 use sim_core::alert_policy::{self, Mode, Phase, Policy};
 use sim_core::backend::Requested;
+use sim_core::frame_stamp::{Stamp, stale_message};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
-use crate::observe::{Automation, Reader};
+use crate::observe::{Automation, Reader, code, coded};
 use crate::params::str_param;
 
 /// The methods that take the parameters.
 pub(crate) const METHODS: &[&str] = &["act", "tap", "swipe"];
 /// The parameters.
-pub(crate) const PARAMS: [&str; 3] = ["wait_settled", "retry_if_no_change", "system_alerts"];
+pub(crate) const PARAMS: [&str; 4] = ["wait_settled", "retry_if_no_change", "system_alerts", "frame"];
 
 fn named(p: &Value) -> bool {
     PARAMS.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
 }
 
+fn names_frame(p: &Value) -> bool {
+    p.get("frame").is_some_and(|v| !v.is_null())
+}
+
 /// Whether the call on an Android device needs this module's care: it names a parameter, or some
-/// device has a policy (which the call's device may be).
+/// device has a policy (which the call's device may be). A `frame` is checked on any display: the
+/// reader's count of changes is the device's, not a display's.
 pub(crate) fn wanted(method: &str, p: &Value) -> bool {
-    METHODS.contains(&method) && (named(p) || crate::system_alert_policy::any_set()) && on_main_display(p)
+    METHODS.contains(&method) && (names_frame(p) || (named(p) || crate::system_alert_policy::any_set()) && on_main_display(p))
 }
 
 /// A gesture on another display (`display: car`, the outer screen) leaves the main display's tree
@@ -66,6 +79,10 @@ fn on_main_display(p: &Value) -> bool {
 /// The refusal for a device that isn't an Android one: iOS runs none of this yet.
 pub(crate) fn refuse_off_android(p: &Value, platform: Platform) -> Result<(), String> {
     match PARAMS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+        Some(&"frame") => Err(format!(
+            "`frame` is Android's: on {} no reader counts the changes a frame has seen since it was read, so a gesture can't be refused for a stale one (#4470)",
+            platform.label()
+        )),
         Some(k) => Err(format!(
             "`{k}` is Android's: on {} the call isn't followed by a settled-tree wait, a retry or an alert policy yet (#4465, #4471)",
             platform.label()
@@ -79,9 +96,21 @@ struct Wants {
     settle: Option<Options>,
     retry: bool,
     alerts: Option<Policy>,
+    frame: Option<Stamp>,
 }
 
 fn wants(method: &str, udid: &str, p: &Value) -> Result<Wants, String> {
+    let frame = Stamp::parse(p.get("frame"))?;
+    if frame.is_some() && method == "act" {
+        return Err(
+            "`frame` is for `tap` and `swipe`: `act` names a node by its key, and refuses a key its window no longer holds (`stale`)"
+                .into(),
+        );
+    }
+    // A gesture on another display (`display: car`) leaves the main display's tree as it was.
+    if !on_main_display(p) {
+        return Ok(Wants { settle: None, retry: false, alerts: None, frame });
+    }
     let settle = Options::parse(p.get("wait_settled"), false)?;
     let retry = match p.get("retry_if_no_change") {
         None | Some(Value::Null) => false,
@@ -104,7 +133,25 @@ fn wants(method: &str, udid: &str, p: &Value) -> Result<Wants, String> {
         Some(Value::String(m)) => Mode::parse(m)?.map(|mode| Policy { mode, matches: device.map(|d| d.matches).unwrap_or_default() }),
         Some(other) => return Err(format!("`system_alerts` is one of {}, not {other}", Mode::CHOICES)),
     };
-    Ok(Wants { settle, retry, alerts })
+    Ok(Wants { settle, retry, alerts, frame })
+}
+
+/// Asks the path `backend` names whether the screen is still the frame `stamp`, right before `method`
+/// is sent: the result's `frame` when it is, AutoMobile's refusal (`stale`) when it isn't. A path
+/// that can't say (a reader that won't start, `auto` included: only a stock read's stamp can be
+/// judged by the stock path) refuses with its own reason, as a gesture can't be vouched for.
+fn check_frame(s: &mut Session, udid: &str, method: &str, stamp: &Stamp, backend: Option<&str>) -> Result<Value, String> {
+    let reader = s.observe.reader(Platform::Android);
+    let stock = match Requested::parse(backend)? {
+        Requested::Stock => true,
+        Requested::Native => false,
+        Requested::Auto => reader.is_stock_frame(stamp),
+    };
+    let current = if stock { reader.frame_current_stock(udid, stamp)? } else { reader.frame_current(udid, stamp)? };
+    if !current {
+        return Err(coded(code::STALE, stale_message(method)));
+    }
+    Ok(json!({"epoch": stamp.epoch, "seq": stamp.seq, "current": true, "via": if stock { "uiautomator" } else { "reader" }}))
 }
 
 /// Which path reads the tree, and which it read by last.
@@ -219,14 +266,22 @@ pub(crate) fn run(
         });
     }
     if want.settle.is_none() && !want.retry && want.alerts.is_none() {
-        return send(s, &inner);
+        let checked = want.frame.as_ref().map(|stamp| check_frame(s, udid, method, stamp, backend)).transpose()?;
+        let mut result = send(s, &inner)?;
+        if let Some(checked) = checked {
+            put(&mut result, "frame", checked);
+        }
+        return Ok(result);
     }
 
     let before = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::Before));
     let before_fp = if want.retry { fingerprint(s, udid, &mut reads) } else { None };
 
+    // Right before the gesture: what the policy answered and the read above are part of the screen it lands on.
+    let checked = want.frame.as_ref().map(|stamp| check_frame(s, udid, method, stamp, backend)).transpose()?;
     // A cancel that came during the reads before the gesture (they give way to it and go on) stops
-    // the gesture: a run that was canceled doesn't tap.
+    // the gesture: a run that was canceled doesn't tap. This check is last, straight before the
+    // send: the frame check above reads the device, so a cancel can arrive while it runs.
     if canceled() {
         // The gesture is held back, but the alert check may already have answered an alert.
         let pressed =
@@ -302,6 +357,9 @@ pub(crate) fn run(
     }
     if let Some(r) = retry {
         put(&mut result, "retry", r);
+    }
+    if let Some(checked) = checked {
+        put(&mut result, "frame", checked);
     }
     if let (Some(policy), Some(before), Some(after)) = (&want.alerts, before, after) {
         let mut o = Map::new();

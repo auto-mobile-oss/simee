@@ -187,6 +187,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "studio" if method == "scene_set" => Obj,
         "transparent" => Bool,
         "frame" if method == "scene_render" => Bool,
+        // tap and swipe (#4470): the observe frame the coordinates came from, {epoch, seq} or "epoch:seq".
+        "frame" if matches!(method, "tap" | "swipe") => Str,
         "renderer" if method == "scene_render" => Str,
         // scene_set's curve for its change, and scene_render's moment in the last change (#2154)
         "ease" if method == "scene_set" => Str,
@@ -946,7 +948,9 @@ const IN_PIXELS: &[&str] = &["tap", "swipe", "scroll", "pinch", "multi_touch", "
 
 /// The unit of a parameter, from its name: `_ms`, `_s`, `_pct`, `_kbps`, and pixel coordinates.
 fn unit(method: &str, name: &str) -> Option<&'static str> {
-    if IN_PIXELS.contains(&method) && matches!(name, "x" | "y" | "x1" | "y1" | "x2" | "y2" | "to_x" | "to_y") {
+    // Said once per point (on its first coordinate), as the description says it for the call: the
+    // `tools/list` is in every agent's context (docs/mcp.md "Size budget").
+    if IN_PIXELS.contains(&method) && matches!(name, "x" | "x1" | "to_x") {
         return Some("device pixels");
     }
     if method == "scroll" && matches!(name, "dx" | "dy") {
@@ -1053,6 +1057,10 @@ fn property(method: &str, param: &Param) -> Value {
     }
     if param.name == "device" {
         notes.push("UDID, name or `booted`".to_owned());
+    }
+    // tap and swipe (#4470): what an agent passes (an observe frame's `epoch:seq`) and what happens to a stale one.
+    if param.name == "frame" && matches!(method, "tap" | "swipe") {
+        notes.push("observe's epoch:seq; a stale one is refused".to_owned());
     }
     // Two backends (#2428): one note for every method that takes it.
     if param.name == "backend" {
