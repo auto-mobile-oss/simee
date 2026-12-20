@@ -502,9 +502,9 @@ hosted runners, not quiet-host):
 
 | | before (5 runs, 2026-12-20) | after |
 |---|---|---|
-| `ci-ok`, job | 79 to 89 s (median 83 s) | AFTER_CIOK |
-| `ci-ok`, the `mek-check.sh lockRules` step | 63 to 64 s | AFTER_STEP |
-| `bazel`, job on a pull request | 390 to 670 s (median 580 s): `bazel test` up to 234 s, then `cargo test` 297 to 411 s | AFTER_BAZEL |
+| `ci-ok`, job | 79 to 89 s (median 83 s) | 7 s and 9 s (runs 50570027288, 50572358719, both with a red macOS `lint-test` from #4592, which ends the verdict step early) |
+| `ci-ok`, the `mek-check.sh lockRules` step | 63 to 64 s | skipped (no lock file changed); `lock-files` 0 s, the sparse checkout 1 to 2 s. A pull request that changes a lock file (a probe, run 50574842055): 2 s here, then lock-rules itself, 15 s in all (the sparse checkout turned off 7 s, ci-setup 1 s) |
+| `bazel`, job on a pull request | 390 to 670 s (median 580 s): `bazel test` up to 234 s, then `cargo test` 297 to 411 s | 163 s and 114 s (runs 50570027263, 50572358670): `bazel test` 129 s and 73 s, no `cargo test` |
 
 Before runs (ci.yml / bazel.yml): 50566909390 / 50566909392, 50567347646 / 50567347575,
 50563650517 / 50563650454, 50561252419 / 50561252408, 50560900428 / 50560900509.
