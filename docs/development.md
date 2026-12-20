@@ -1718,8 +1718,11 @@ machine (tinkworks/mek#217). `ci-ok` stays the required check. simee hands mek o
 a time, each only after mek agreed with it and answered faster (tinkworks/mek#161):
 
 - `lock-rules` (2026-12-18): `ci-ok` takes `mek / lockRules` from mek's App, and only that App
-  (`scripts/ci/mek-check.sh`). When mek posts no finished check within a minute, `ci-ok` runs
-  lock-rules itself. To give the job back, restore it in `ci.yml` and in `scripts/ci/ci-plan.sh`.
+  (`scripts/ci/mek-check.sh`). mek posts one check per commit, `mek`, when its whole pipeline is done
+  (tinkworks/mek#349), so `mek / lockRules` never exists when `ci-ok` runs: `ci-ok` reads once, and when
+  mek has none it runs lock-rules itself, only on a pull request that changes a `Cargo.lock` (2026-12-20;
+  it waited a minute for the check before, on every pull request). To give the job back, restore it in
+  `ci.yml` and in `scripts/ci/ci-plan.sh`.
 
 The pipeline also runs the rest of `ci.yml`'s pull request jobs, so each job's `MEK_JOBS` switch can
 hand it over. What mek's machines can't run (Windows, `/dev/kvm`) mek starts on GitHub's runners with
@@ -1786,4 +1789,4 @@ again.
 A Bazel build of `simee`, `simee-api` and the crates below them runs beside Cargo, with grotz as
 its remote cache and build machine, so the two can be compared. `scripts/bazel-gen.py` writes its
 BUILD files from Cargo's metadata; run it after a dependency or feature change. `.github/workflows/bazel.yml` runs it,
-and it isn't part of `ci-ok`. [docs/bazel.md](bazel.md) covers how to run it and what it covers.
+and it isn't part of `ci-ok`. On a pull request it runs `bazel test` only; Cargo's run of the same tests, for the comparison, is on main and on a manual run. [docs/bazel.md](bazel.md) covers how to run it and what it covers.

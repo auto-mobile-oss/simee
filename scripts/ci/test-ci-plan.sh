@@ -129,6 +129,10 @@ for j in lint-intel emu-release; do
 done
 check "ci-ok takes mek's lockRules check on a pull request" "$(has ci-ok 'bash scripts/ci/mek-check.sh lockRules' && has ci-ok 'checks: read' && echo ok || echo no)"
 check "ci-ok runs lock-rules itself when mek posts nothing" "$(has ci-ok "steps.mek-lock-rules.outputs.result == 'none'" && has ci-ok 'lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock' && echo ok || echo no)"
+# ci-ok's own time (#3309): mek posts one `mek` check, after its whole pipeline, never `mek / lockRules`, so ci-ok
+# reads once instead of waiting a minute for it, and does the lock-rules work only for a pull request that changes a lock file.
+check "ci-ok reads mek's lockRules check once, not for a minute" "$(has ci-ok 'MEK_WAIT: 0' && has ci-ok 'MEK_WAIT: 3300' && echo ok || echo no)"
+check "ci-ok checks lock files only when the pull request changes one" "$(has ci-ok 'id: lock-files' && has ci-ok "if: steps.lock-files.outputs.changed == 'true'" && has ci-ok 'git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock' && echo ok || echo no)"
 check "windows reads the windows scope" "$(has windows "needs.runner-scope.outputs.windows == 'true'" && echo ok || echo no)"
 check "runner-scope has no if:" "$(no_if runner-scope && echo ok)"
 check "mac-route has no if:" "$(no_if mac-route && echo ok)"
