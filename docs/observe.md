@@ -559,10 +559,10 @@ iOS trees have no pane title. `screen_identity` there is AutoMobile's `deriveIos
 | Signal (`components`) | Read from | Confidence |
 | --- | --- | --- |
 | `navigation_title` | the first label, static text or `_UINavigationBarTitleControl` under a navigation bar that has text, else the last bar's own label | `high` |
-| `modal_class`, `modal_title` | the first `UIAlertController`, `UIAlertView`, `UIActionSheet`, `UIPopoverPresentationController` or alert or sheet element, with the first text at or under it | `high` |
+| `modal_class`, `modal_title` | the first alert (`UIAlertController`) or action sheet (`UIActionSheet`), with the first text at or under it | `high` |
 | `presentation: "popover"`, `modal_title` | the node whose children include `PopoverDismissRegion`, with the first label among its other children | `high` |
 | `selected_tab` | the first selected node with the `tab` role, or a selected button inside a tab bar: its label, else its identifier | `medium` |
-| `focused_element_id` | the first focused node's identifier, else its label, else its class | `medium` |
+| `focused_element_id` | the first focused node that has one: its identifier, else its label, else its class (AutoMobile's runner has a `view-id` step between the identifier and the label; it is its own generated id, which means nothing to a caller, so it is left out) | `medium` |
 | `keyboard_visible` | the frame's own `keyboard.shown` | `medium` |
 
 `high` is any of the first three; `medium` is any of the others without them; a frame whose only signal is a modal title is `low`
@@ -570,12 +570,24 @@ iOS trees have no pane title. `screen_identity` there is AutoMobile's `deriveIos
 `bundle`, `nav`, `modalClass`, `modalTitle`, `presentation`, `tab`, `focus`, `keyboard` (AutoMobile's `makeKey`); `bundle_id` alone is not a
 signal. **A frame with no signal is `null`**, never a guess.
 
-- The tree read is the foreground app window's (the focused, else the active, else the topmost application window), as AutoMobile reads the
-  app's one hierarchy: a prompt of another process (SpringBoard's location alert over Maps) is not part of it, so such a frame reads the
-  app behind it.
-- A class matches when `native.base_class` or `native.class` is the UIKit name, or, for the names AutoMobile takes from XCTest
-  (`XCUIElementTypeNavigationBar`, `StaticText`, `TabBar`, `Button`, `Alert`, `Sheet`), when `native.automation_type` is that element type's
-  number. A node's text is its trimmed `label`; its resource id is its `identifier`.
+- **The tree is the foreground app's, all of its windows**, as AutoMobile's runner snapshots the app: the windows (kinds `app` and
+  `alert`) in the frame's order, with their alerts and action sheets taken out and appended after, then SpringBoard's alerts and
+  sheets (the runner snapshots SpringBoard on each capture of another app, `ElementLocator+Snapshot.swift:107`), all under the app's
+  bundle id. So an overlay window can't hide the title under it, and SpringBoard's location prompt over Maps reads
+  `{bundle_id: "com.apple.Maps", modal_class: "UIAlertController", modal_title: "Allow “Maps” to use your location?"}`, `high`. An app's own
+  alert is read whether it is the whole window (the window's kind is `alert`) or a second one. The app in front is the focused, else
+  the active, else the topmost app or alert window of an app other than SpringBoard.
+- **With no app in front** (the Home Screen, the lock screen) the foreground is SpringBoard, as in the runner, and its own windows are the
+  tree (`bundle_id: "com.apple.springboard"`): an alert over the Home Screen is its modal, and a Home Screen with none usually says `null`.
+- **A view service is its host.** With SafariViewService (or another service whose content is a remote view in the host's tree) in front,
+  the identity is keyed by the host app, found through the host's `native.remote_app`, and the service's windows are read after the host's.
+- **Alerts have the runner's names**: an alert (element type 7, or the view of an alert controller, `_UIAlertControllerView` or
+  `_UIAlertControllerPhoneTVMacView`, which is what the helper reports a system alert as) is `UIAlertController`, a sheet (type 5) is
+  `UIActionSheet`, and no frame says an `XCUIElementType*` name. `UIPopoverPresentationController` isn't matched (the runner never emits it;
+  a popover is told by its dismiss region). A `UIAlertController`'s action sheet can't be told from its alert by class: only type 5 says sheet.
+- A class matches when `native.base_class` or `native.class` is the UIKit name, or, for navigation bars (21), static text (48), tab bars
+  (22) and buttons (9), when `native.automation_type` is that element type's number. A node's text is its trimmed `label`
+  (`snapshot.label`), its resource id its `identifier`. The keyboard's keys are not read (the keyboard is a window of its own).
 - It is stamped when the frame is built, so `watch` diffs say `screen_identity` when it moved and a receiver applies it as it does Android's.
 
 The SDK's route (AutoMobile's first tier) isn't a tier here yet: `sdk_events`' navigation events carry it (#4553).

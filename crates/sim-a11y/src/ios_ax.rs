@@ -275,6 +275,7 @@ pub mod trait_bit {
 mod kind {
     pub const APPLICATION: i64 = 1;
     pub const WINDOW: i64 = 2;
+    pub const SHEET: i64 = 5;
     pub const ALERT: i64 = 7;
     pub const BUTTON: i64 = 9;
     pub const RADIO: i64 = 10;
@@ -666,13 +667,25 @@ fn any(n: &RawNode, pred: &dyn Fn(&RawNode) -> bool) -> bool {
     pred(n) || n.children.iter().any(|c| any(c, pred))
 }
 
+/// The views of an alert controller: a node of one of these classes is an alert whatever its
+/// element type says (the recorded location prompt's view is a plain group, type 3).
+const ALERT_VIEW_CLASSES: [&str; 2] = ["_UIAlertControllerView", "_UIAlertControllerPhoneTVMacView"];
+
+/// Whether a node is an alert: an alert element (type 7) or an alert controller's view. The one rule
+/// for "this is an alert", for the window kind ([`WindowKind::Alert`]) and the frame's `screen_identity`
+/// (`ios_identity`, which names it from the node's `native.automation_type` and `native.class`).
+pub(crate) fn is_alert_view(automation_type: Option<i64>, class: Option<&str>) -> bool {
+    automation_type == Some(kind::ALERT) || class.is_some_and(|c| ALERT_VIEW_CLASSES.contains(&c))
+}
+
+/// Whether a node is an action sheet element (type 5).
+pub(crate) fn is_sheet_type(automation_type: Option<i64>) -> bool {
+    automation_type == Some(kind::SHEET)
+}
+
 /// A window showing an alert: SpringBoard's alert window, or an alert controller's view anywhere in it.
 fn is_alert(w: &RawNode) -> bool {
-    fn class(n: &RawNode) -> &str {
-        n.class.as_deref().unwrap_or("")
-    }
-    class(w) == "SBAlertItemWindow"
-        || any(w, &|n| n.kind == Some(kind::ALERT) || matches!(class(n), "_UIAlertControllerView" | "_UIAlertControllerPhoneTVMacView"))
+    w.class.as_deref() == Some("SBAlertItemWindow") || any(w, &|n| is_alert_view(n.kind, n.class.as_deref()))
 }
 
 fn is_keyboard(w: &RawNode) -> bool {

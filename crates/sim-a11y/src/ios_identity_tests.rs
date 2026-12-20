@@ -102,9 +102,9 @@ fn a_popover_is_a_high_confidence_modal_with_its_first_label() {
 
 #[test]
 fn a_frame_with_no_usable_signal_says_null_not_a_guess() {
-    // Safari's page, the app behind SpringBoard's prompt, a Safari view controller and a text view: no title bar, tab,
-    // alert, focus or keyboard in the foreground app's tree.
-    for (name, capture) in [("web", WEB), ("alert", ALERT), ("safarivc", SAFARI_VC), ("textview", TEXTVIEW)] {
+    // Safari's page, a Safari view controller and a text view: no title bar, tab, alert, focus or keyboard
+    // in the foreground app's tree.
+    for (name, capture) in [("web", WEB), ("safarivc", SAFARI_VC), ("textview", TEXTVIEW)] {
         let frame = captured(capture);
         assert_eq!(identity(&frame), None, "{name}");
         assert!(frame.as_object().expect("frame").contains_key("screen_identity"), "{name}: present, as null");
@@ -148,7 +148,8 @@ fn an_alert_or_sheet_is_a_high_confidence_modal_with_its_class_and_first_text() 
     assert_eq!(id.components.modal_title.as_deref(), Some("Delete photo?"), "trimmed, the first text");
     assert_eq!(id.key, r#"[["bundle","com.example.app"],["modalClass","UIAlertController"],["modalTitle","Delete photo?"]]"#);
     // The element types the XCTest tree names: an alert (7) and a sheet (5).
-    for (t, class) in [(7, "XCUIElementTypeAlert"), (5, "XCUIElementTypeSheet")] {
+    // One name per alert, whichever rule matched: the runner's own (`UIAlertController`, `UIActionSheet`).
+    for (t, class) in [(7, "UIAlertController"), (5, "UIActionSheet")] {
         let modal = json!({"label": "Sure?", "native": {"automation_type": t}, "children": []});
         assert_eq!(who(&app_frame(vec![modal])).components.modal_class.as_deref(), Some(class));
     }
@@ -190,15 +191,136 @@ fn confidence_and_key_follow_the_references_order() {
     );
 }
 
+/// The recorded location prompt's capture, with `edit` applied to its processes: SpringBoard's alert
+/// window (`SBAlertItemWindow`) and Maps' one window are the recorded ones.
+fn alert_capture(edit: impl FnOnce(&mut Vec<Value>, Value)) -> Value {
+    let mut capture: Value = serde_json::from_str(ALERT).expect("json");
+    let processes = capture["processes"].as_array_mut().expect("processes");
+    let springboard = processes.iter_mut().find(|p| p["bundle"] == "com.apple.springboard").expect("SpringBoard");
+    let windows = springboard["tree"]["children"].as_array_mut().expect("windows");
+    let at = windows.iter().position(|w| w["class"] == "SBAlertItemWindow").expect("the alert window");
+    let alert = windows.remove(at);
+    edit(processes, alert);
+    captured(&capture.to_string())
+}
+
+fn app_process<'a>(processes: &'a mut [Value], bundle: &str) -> &'a mut Value {
+    processes.iter_mut().find(|p| p["bundle"] == bundle).expect("process")
+}
+
+const PROMPT: &str = "Allow \u{201c}Maps\u{201d} to use your location?";
+
+fn is_the_prompt(id: &ScreenIdentity, bundle: &str) {
+    assert_eq!(id.confidence, IdentityConfidence::High);
+    assert_eq!(id.components.bundle_id.as_deref(), Some(bundle));
+    assert_eq!(id.components.modal_class.as_deref(), Some("UIAlertController"), "one name for an alert, whichever rule matched");
+    assert_eq!(id.components.modal_title.as_deref(), Some(PROMPT));
+    assert_eq!(id.key, format!(r#"[["bundle","{bundle}"],["modalClass","UIAlertController"],["modalTitle","{PROMPT}"]]"#));
+}
+
 #[test]
-fn only_the_foreground_app_window_is_read() {
-    // Settings' keyboard capture has a second app window and SpringBoard's windows: the focused app window's tree is the one read.
-    let frame = captured(KEYBOARD);
-    assert_eq!(who(&frame).components.bundle_id.as_deref(), Some("com.apple.Preferences"));
-    // A system alert (SpringBoard's) is not the app's tree.
-    let alert = captured(ALERT);
-    assert!(alert["windows"].as_array().expect("windows").iter().any(|w| w["kind"] == "alert"));
-    assert_eq!(identity(&alert), None);
+fn a_springboard_alert_over_an_app_is_that_apps_modal_as_the_runner_appends_it() {
+    // The recording itself: SpringBoard's alert window over Maps' one window (ElementLocator.swift:585-590).
+    let frame = captured(ALERT);
+    assert!(frame["windows"].as_array().expect("windows").iter().any(|w| w["kind"] == "alert" && w["app"] == "com.apple.springboard"));
+    is_the_prompt(&who(&frame), "com.apple.Maps");
+    assert_eq!(frame["screen_identity"]["components"]["bundle_id"], "com.apple.Maps");
+}
+
+#[test]
+fn an_apps_own_alert_is_reported_whether_it_is_the_whole_window_or_a_second_one() {
+    // The recorded alert view as the only window of an app: the window's kind is `alert`, not `app`.
+    let alone = alert_capture(|processes, alert| {
+        processes.retain(|p| p["bundle"] != "com.apple.Maps");
+        let mut app = processes[0].clone();
+        app["bundle"] = json!("com.example.app");
+        app["role"] = json!("app");
+        app["pid"] = json!(4242);
+        app["tree"]["children"] = json!([alert]);
+        processes.push(app);
+    });
+    let window = alone["windows"].as_array().expect("windows").iter().find(|w| w["app"] == "com.example.app").expect("the app's window");
+    assert_eq!(window["kind"], "alert");
+    is_the_prompt(&who(&alone), "com.example.app");
+    // As a second window of an app that has a window of its own.
+    let second = alert_capture(|processes, alert| {
+        app_process(processes, "com.apple.Maps")["tree"]["children"].as_array_mut().expect("windows").push(alert);
+    });
+    assert_eq!(second["windows"].as_array().expect("windows").iter().filter(|w| w["app"] == "com.apple.Maps").count(), 2);
+    is_the_prompt(&who(&second), "com.apple.Maps");
+}
+
+#[test]
+fn an_alert_over_the_home_screen_is_springboards_own() {
+    // No app in front: the runner's foreground is SpringBoard, and the alert is in its tree.
+    let home = alert_capture(|processes, alert| {
+        processes.retain(|p| p["bundle"] == "com.apple.springboard");
+        processes[0]["tree"]["children"].as_array_mut().expect("windows").push(alert);
+    });
+    is_the_prompt(&who(&home), "com.apple.springboard");
+    // The Home Screen with no alert has no signal.
+    let bare = alert_capture(|processes, _| processes.retain(|p| p["bundle"] == "com.apple.springboard"));
+    assert_eq!(identity(&bare), None);
+}
+
+fn window(app: &str, kind: &str, layer: i64, focused: bool, children: Vec<Value>) -> Value {
+    json!({"id": layer, "kind": kind, "app": app, "display": 0, "layer": layer, "active": focused, "focused": focused,
+           "root": {"role": "group", "native": {"base_class": "UIWindow"}, "children": children}})
+}
+
+fn frame_of(windows: Vec<Value>) -> Value {
+    json!({"platform": "ios", "displays": [{"id": 0, "width": 1206, "height": 2622, "scale": 3.0}], "windows": windows})
+}
+
+#[test]
+fn every_window_of_the_app_is_read_and_alerts_come_last() {
+    let bar = |title: &str| node("UINavigationBar", None, vec![node("UILabel", Some(title), vec![])]);
+    // An overlay window above the app's own (and first in the frame) with no title of its own
+    // doesn't hide the title beneath it.
+    let overlay = window("com.example.app", "app", 3, false, vec![node("UIView", Some("Toast"), vec![])]);
+    let main = window("com.example.app", "app", 2, true, vec![bar("Inbox")]);
+    assert_eq!(who(&frame_of(vec![overlay, main])).components.navigation_title.as_deref(), Some("Inbox"));
+    // An alert's own field is read after the app's: the app's focused field names the screen.
+    let field = |id: &str| json!({"role": "text_field", "identifier": id, "focused": true, "native": {"base_class": "UITextField"}, "children": []});
+    let alert = json!({"label": "Sign in", "native": {"automation_type": 7}, "children": [field("alert.user")]});
+    let before = window("com.example.app", "alert", 4, true, vec![alert]);
+    let app = window("com.example.app", "app", 2, false, vec![field("app.search")]);
+    let id = who(&frame_of(vec![before, app]));
+    assert_eq!(id.components.focused_element_id.as_deref(), Some("app.search"));
+    assert_eq!(id.components.modal_title.as_deref(), Some("Sign in"));
+}
+
+#[test]
+fn a_view_service_in_front_is_keyed_by_its_host() {
+    let remote = json!({"role": "group", "native": {"remote_app": "com.apple.SafariViewService"}, "children": []});
+    let host = window("com.example.host", "app", 2, false, vec![remote]);
+    let service = window("com.apple.SafariViewService", "app", 3, true, vec![node("UINavigationBar", Some("Example Domain"), vec![])]);
+    let id = who(&frame_of(vec![service, host]));
+    assert_eq!(id.components.bundle_id.as_deref(), Some("com.example.host"), "not the service");
+    assert_eq!(id.components.navigation_title.as_deref(), Some("Example Domain"), "the service's windows are read");
+    assert_eq!(id.key, r#"[["bundle","com.example.host"],["nav","Example Domain"]]"#);
+    // The recording has that link: the host's tree names the service.
+    let recorded = captured(SAFARI_VC);
+    let hosted =
+        recorded["windows"].as_array().expect("windows").iter().any(|w| {
+            w["app"] == "dev.simee.remoteprobe" && w["root"].to_string().contains("\"remote_app\":\"com.apple.SafariViewService\"")
+        });
+    assert!(hosted, "the recorded host names its view service");
+}
+
+#[test]
+fn the_first_focused_node_with_a_name_is_the_focus() {
+    let anon = json!({"role": "group", "focused": true, "native": {}, "children": []});
+    let named =
+        json!({"role": "text_field", "focused": true, "identifier": "email", "native": {"base_class": "UITextField"}, "children": []});
+    let id = who(&frame_of(vec![window("com.example.app", "app", 2, true, vec![anon, named])]));
+    assert_eq!(id.components.focused_element_id.as_deref(), Some("email"));
+    // A field with no identifier or label is named by its class.
+    let plain = json!({"role": "text_field", "focused": true, "native": {"base_class": "UITextField"}, "children": []});
+    assert_eq!(
+        who(&frame_of(vec![window("com.example.app", "app", 2, true, vec![plain])])).components.focused_element_id.as_deref(),
+        Some("UITextField")
+    );
 }
 
 #[test]

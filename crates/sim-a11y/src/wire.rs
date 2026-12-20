@@ -1801,7 +1801,8 @@ impl Frame {
 
     /// Puts `primary_window`, `a11y_focus`, `foreground_activity` and `screen_identity` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
-    /// for the diff that led here. An iOS frame has none of them.
+    /// for the diff that led here. An iOS frame has none of them: its reader sends `screen_identity`
+    /// (`ios_wire::observe_frame`) and the frames' own diff carries it.
     pub fn refresh_derived(&mut self) -> Derived {
         if self.head.get("platform").and_then(Value::as_str) != Some("android") {
             return Derived::default();

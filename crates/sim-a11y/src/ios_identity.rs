@@ -7,19 +7,17 @@
 //! The reference's rules, which this follows (line numbers are of `IosScreenIdentity.ts`):
 //!
 //! - **Navigation title** (`findNavigationTitle`, 138-167): the first descendant, in pre-order, of a
-//!   navigation bar (`UINavigationBar`, `XCUIElementTypeNavigationBar`) that is a
-//!   `_UINavigationBarTitleControl`, `UILabel` or static text and has text; else the text of the
-//!   last navigation bar that has any.
+//!   navigation bar (`UINavigationBar`, element type 21) that is a `_UINavigationBarTitleControl`,
+//!   `UILabel` or static text (48) and has text; else the text of the last navigation bar that has any.
 //! - **Selected tab** (`findSelectedTab`, 173-200): the first selected node that has the `tab` role
-//!   or is a button (`UITabBarButton`, `UIButton`, a button element) inside a tab bar (`UITabBar`,
-//!   `XCUIElementTypeTabBar`): its text, else its identifier.
-//! - **Modal** (`findModal`, 202-223): the first node of class `UIActionSheet`, `UIAlertController`,
-//!   `UIAlertView`, `UIPopoverPresentationController`, `XCUIElementTypeAlert` or
-//!   `XCUIElementTypeSheet`: its class and the first text at or under it. Else a popover
-//!   (`findPopover`, 225-255): the node whose children include `PopoverDismissRegion`, with the
-//!   first label or static text among that node's other children, as `presentation: "popover"`.
-//! - **Focused element** (`findFocusedElementId`, 257-271): the first focused node's identifier,
-//!   else its text, else its class.
+//!   or is a button (`UITabBarButton`, `UIButton`, element type 9) inside a tab bar (`UITabBar`, 22):
+//!   its text, else its identifier.
+//! - **Modal** (`findModal`, 202-223): the first alert or action sheet, with the first text at or under
+//!   it. Else a popover (`findPopover`, 225-255): the node whose children include
+//!   `PopoverDismissRegion`, with the first label or static text among that node's other children, as
+//!   `presentation: "popover"`.
+//! - **Focused element** (`findFocusedElementId`, 257-271): the first focused node that has an
+//!   identifier, text or class: its identifier, else its text, else its class.
 //! - **Keyboard** (`isIosKeyboardVisible`, 342-357): up or not. AutoMobile reads the keyboard's
 //!   classes in the same tree; a frame has its own answer for it (`keyboard.shown`, from the
 //!   keyboard's window), which is used so the two never disagree.
@@ -30,39 +28,66 @@
 //! - **Nothing usable** (`deriveIosScreenIdentity`, 407-418): without any of those signals (the bundle
 //!   id alone is not one) there is no identity, `None`, never a guess.
 //!
-//! How a simee node answers AutoMobile's attributes. A class matches when `native.base_class` or
-//! `native.class` is the UIKit name, or, for the `XCUIElementType` names, when `native.automation_type`
-//! is that element type's number (`xcui`). The text of a node is its label, trimmed (an empty one is
-//! none), as the reference's `text`; its resource id is the node's `identifier`. The tree read is the
-//! foreground app window's (the focused, else the active, else the topmost application window,
-//! [`screen::foreground_app`]): one hierarchy, as the reference reads the app's, so a system alert
-//! of another process (SpringBoard's location prompt) is not part of it, as it isn't of the app's tree.
+//! What AutoMobile's runner (`ios/control-proxy/Sources/CtrlProxy`, at auto-mobile `ef05c5ab8`) gives the
+//! reference, and how a frame answers it:
 //!
-//! Pure, no I/O; reads the frame as JSON, as `wire::stamp_screen_identity` stamps it.
+//! - **The tree is one app's, all its windows.** The runner snapshots the foreground app, which holds
+//!   every window of it, and `getSystemAlerts` (`ElementLocator+Snapshot.swift:107`, called at
+//!   `ElementLocator.swift:568`, appended at `:585-590`) takes the alerts and sheets out of that tree
+//!   (`shouldIncludeSnapshotChild`) and appends them last, then SpringBoard's (a snapshot of SpringBoard
+//!   on each capture of another app, `collectAlertElements`), all under the app's bundle id. So here:
+//!   the bundle is the foreground app's, its windows (kinds `app` and `alert`) are read in the frame's
+//!   order with their alerts and sheets left out, then those alerts, then SpringBoard's alerts. For the
+//!   location prompt over Maps that is bundle `com.apple.Maps`, the alert's class and title, `high`.
+//!   With no app in front (the Home Screen, the lock screen) the foreground is SpringBoard, whose own
+//!   windows are the tree, as the runner reads SpringBoard's snapshot when it is the foreground app
+//!   (`getSystemAlerts` runs no second snapshot then).
+//! - **A view service is its host.** SafariViewService and the like are windows of their own here; the
+//!   runner's host snapshot holds their content under a remote node. A frame names the host through
+//!   that node's `native.remote_app`: the identity is keyed by the host app, and the service's windows
+//!   are read after the host's.
+//! - **Alerts are named by element type**: `UIAlertController` for an alert, `UIActionSheet` for a sheet
+//!   (`ElementLocator+Optimization.swift:52-53`); the runner never emits an `XCUIElementType*` name, so
+//!   neither does a frame, whichever rule matched (the node's element type 7 or 5, or an alert
+//!   controller's view class: [`ios_ax::is_alert_view`](crate::ios_ax), the rule that gives a window the kind
+//!   `alert`, as the recorded location prompt's views are plain groups). A node of the class
+//!   `UIAlertController`, `UIAlertView` or `UIActionSheet` counts too.
+//! - **A node's `text` is its `label`** (`snapshot.label`, `ElementLocator+Snapshot.swift:521-544`),
+//!   trimmed; its resource id is its `identifier`.
+//!
+//! Differences from the reference, deliberate:
+//!
+//! - **Focus skips the runner's `view-id`.** The reference falls back from the resource id to
+//!   `view-id`, an id the runner generates (`viewId`); that means nothing to a caller who can't see it,
+//!   so a focused node with neither an identifier nor text is named by its class.
+//! - **Keyboard keys are not read** (the keyboard is a window of its own here), so a key can't be the
+//!   focused element or the selected tab.
+//! - The reference's `UIPopoverPresentationController` class is not matched: the runner never emits it, and
+//!   a popover is told by its dismiss region.
+//!
+//! A class matches when `native.base_class` or `native.class` is the UIKit name, or when
+//! `native.automation_type` is the element type's number. Pure, no I/O; reads the frame as JSON, as
+//! `wire::stamp_screen_identity` stamps it.
 
 use serde_json::Value;
 
+use crate::ios_ax::{is_alert_view, is_sheet_type};
 use crate::keyboard;
-use crate::screen::{self, IdentityComponents, IdentityConfidence, IdentityPlatform, IdentitySource, ScreenIdentity};
+use crate::screen::{IdentityComponents, IdentityConfidence, IdentityPlatform, IdentitySource, ScreenIdentity};
+
+const SPRINGBOARD: &str = crate::ios_ax::SPRINGBOARD;
 
 /// `XCUIElementType` raw values the reference's class names stand for.
 mod xcui {
-    pub const SHEET: i64 = 5;
-    pub const ALERT: i64 = 7;
     pub const BUTTON: i64 = 9;
     pub const NAVIGATION_BAR: i64 = 21;
     pub const TAB_BAR: i64 = 22;
     pub const STATIC_TEXT: i64 = 48;
 }
 
-const MODAL_CLASSES: [&str; 6] = [
-    "UIActionSheet",
-    "UIAlertController",
-    "UIAlertView",
-    "UIPopoverPresentationController",
-    "XCUIElementTypeAlert",
-    "XCUIElementTypeSheet",
-];
+/// The name the runner gives an alert element, and a sheet.
+const ALERT: &str = "UIAlertController";
+const SHEET: &str = "UIActionSheet";
 
 fn children(n: &Value) -> &[Value] {
     n.get("children").and_then(Value::as_array).map_or(&[], Vec::as_slice)
@@ -91,25 +116,54 @@ fn is_class(n: &Value, uikit: &[&str], xcui_type: Option<i64>) -> bool {
         || xcui_type.is_some_and(|t| automation_type(n) == Some(t))
 }
 
-/// The class a node reports as AutoMobile's `class`: the UIKit base class, else the class.
+/// The class AutoMobile reports for a node: the UIKit base class, else the class.
 fn class_of(n: &Value) -> Option<&str> {
     native_str(n, "base_class").or_else(|| native_str(n, "class")).filter(|c| !c.is_empty())
 }
 
-/// `visit` over `n` and its descendants in pre-order, stopping when it answers `Some`.
-fn find<'a, T>(n: &'a Value, visit: &mut impl FnMut(&'a Value) -> Option<T>) -> Option<T> {
-    visit(n).or_else(|| children(n).iter().find_map(|c| find(c, visit)))
+/// What the runner calls the node when it is an alert or a sheet.
+fn modal_class(n: &Value) -> Option<&'static str> {
+    let own = native_str(n, "class");
+    let named = |c: &str| native_str(n, "base_class") == Some(c) || own == Some(c);
+    if is_alert_view(automation_type(n), own) || named("UIAlertController") || named("UIAlertView") {
+        Some(ALERT)
+    } else if is_sheet_type(automation_type(n)) || named("UIActionSheet") {
+        Some(SHEET)
+    } else {
+        None
+    }
 }
 
-fn navigation_title(root: &Value) -> Option<&str> {
+/// A tree to read: a window's, with its alerts and sheets left out (`prune`, the runner's main tree), or
+/// an alert's own subtree.
+#[derive(Clone, Copy)]
+struct Root<'a> {
+    node: &'a Value,
+    prune: bool,
+}
+
+fn kids(n: &Value, prune: bool) -> impl Iterator<Item = &Value> {
+    children(n).iter().filter(move |c| !(prune && modal_class(c).is_some()))
+}
+
+/// `visit` over `n` and its descendants in pre-order, stopping when it answers `Some`.
+fn find<'a, T>(n: &'a Value, prune: bool, visit: &mut impl FnMut(&'a Value) -> Option<T>) -> Option<T> {
+    visit(n).or_else(|| kids(n, prune).find_map(|c| find(c, prune, visit)))
+}
+
+fn find_in<'a, T>(roots: &[Root<'a>], visit: &mut impl FnMut(&'a Value) -> Option<T>) -> Option<T> {
+    roots.iter().find_map(|r| if r.prune && modal_class(r.node).is_some() { None } else { find(r.node, r.prune, visit) })
+}
+
+fn navigation_title<'a>(roots: &[Root<'a>]) -> Option<&'a str> {
     let mut fallback = None;
     let mut found = None;
-    find::<()>(root, &mut |bar| {
+    find_in::<()>(roots, &mut |bar| {
         if found.is_some() || !is_class(bar, &["UINavigationBar"], Some(xcui::NAVIGATION_BAR)) {
             return None;
         }
         fallback = text(bar).or(fallback);
-        found = find(bar, &mut |d| {
+        found = find(bar, false, &mut |d| {
             if is_class(d, &["_UINavigationBarTitleControl", "UILabel"], Some(xcui::STATIC_TEXT)) { text(d) } else { None }
         });
         None
@@ -117,7 +171,7 @@ fn navigation_title(root: &Value) -> Option<&str> {
     found.or(fallback)
 }
 
-fn selected_tab(n: &Value, in_tab_bar: bool) -> Option<&str> {
+fn selected_tab(n: &Value, in_tab_bar: bool, prune: bool) -> Option<&str> {
     let in_bar = in_tab_bar || is_class(n, &["UITabBar"], Some(xcui::TAB_BAR));
     if n.get("selected").and_then(Value::as_bool) == Some(true) {
         let by_role = n.get("role").and_then(Value::as_str) == Some("tab");
@@ -126,44 +180,38 @@ fn selected_tab(n: &Value, in_tab_bar: bool) -> Option<&str> {
             return text(n).or_else(|| text_member(n, "identifier"));
         }
     }
-    children(n).iter().find_map(|c| selected_tab(c, in_bar))
-}
-
-/// The class AutoMobile reports for an alert or sheet node, `None` when it is neither.
-fn modal_class(n: &Value) -> Option<String> {
-    if let Some(c) = MODAL_CLASSES.iter().find(|c| is_class(n, &[*c], None)) {
-        return Some((*c).to_owned());
-    }
-    match automation_type(n) {
-        Some(xcui::ALERT) => Some("XCUIElementTypeAlert".to_owned()),
-        Some(xcui::SHEET) => Some("XCUIElementTypeSheet".to_owned()),
-        _ => None,
-    }
+    kids(n, prune).find_map(|c| selected_tab(c, in_bar, prune))
 }
 
 /// `(modal_class, modal_title, presentation)`.
 type Modal = (Option<String>, Option<String>, Option<String>);
 
-fn modal(root: &Value) -> Modal {
-    if let Some((node, class)) = find(root, &mut |n| modal_class(n).map(|c| (n, c))) {
-        return (Some(class), find(node, &mut |n| text(n)).map(str::to_owned), None);
+fn modal(roots: &[Root<'_>]) -> Modal {
+    // The alerts are the roots that are not pruned: the first one.
+    if let Some(alert) = roots.iter().find(|r| !r.prune).and_then(|r| modal_class(r.node).map(|c| (r.node, c))) {
+        return (Some(alert.1.to_owned()), find(alert.0, false, &mut |n| text(n)).map(str::to_owned), None);
     }
     // A popover: the node whose children include the dismiss region.
-    let siblings = find(root, &mut |n| {
+    let siblings = find_in(roots, &mut |n| {
         let kids = children(n);
         let region = kids.iter().position(|c| c.get("identifier").and_then(Value::as_str) == Some("PopoverDismissRegion"))?;
         Some(kids.iter().enumerate().filter(|(i, _)| *i != region).map(|(_, c)| c).collect::<Vec<_>>())
     });
     let Some(siblings) = siblings else { return (None, None, None) };
     // The first label with text, the siblings in order, each pre-order.
-    let title =
-        siblings.iter().find_map(|s| find(s, &mut |n| if is_class(n, &["UILabel"], Some(xcui::STATIC_TEXT)) { text(n) } else { None }));
+    let title = siblings
+        .iter()
+        .find_map(|s| find(s, false, &mut |n| if is_class(n, &["UILabel"], Some(xcui::STATIC_TEXT)) { text(n) } else { None }));
     (None, title.map(str::to_owned), Some("popover".to_owned()))
 }
 
-fn focused_element(root: &Value) -> Option<String> {
-    let n = find(root, &mut |n| (n.get("focused").and_then(Value::as_bool) == Some(true)).then_some(n))?;
-    text_member(n, "identifier").or_else(|| text(n)).or_else(|| class_of(n)).map(str::to_owned)
+fn focused_element(roots: &[Root<'_>]) -> Option<String> {
+    find_in(roots, &mut |n| {
+        if n.get("focused").and_then(Value::as_bool) != Some(true) {
+            return None;
+        }
+        text_member(n, "identifier").or_else(|| text(n)).or_else(|| class_of(n)).map(str::to_owned)
+    })
 }
 
 fn make_key(c: &IdentityComponents) -> String {
@@ -181,22 +229,107 @@ fn make_key(c: &IdentityComponents) -> String {
     Value::Array(pairs).to_string()
 }
 
+fn app_of(w: &Value) -> Option<&str> {
+    w.get("app").and_then(Value::as_str)
+}
+
+fn kind_of(w: &Value) -> &str {
+    w.get("kind").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn root_of(w: &Value) -> Option<&Value> {
+    w.get("root").filter(|r| !r.is_null())
+}
+
+/// Every `native.remote_app` named in `n`, pre-order.
+fn remote_apps<'a>(n: &'a Value, out: &mut Vec<&'a str>) {
+    if let Some(app) = native_str(n, "remote_app") {
+        out.push(app);
+    }
+    for c in children(n) {
+        remote_apps(c, out);
+    }
+}
+
+/// The alerts and sheets of `n`, outermost, in pre-order (`collectAlertElements`).
+fn collect_modals<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
+    if modal_class(n).is_some() {
+        out.push(n);
+    } else {
+        for c in children(n) {
+            collect_modals(c, out);
+        }
+    }
+}
+
+/// The app whose screen it is, and the trees to read for it, in the order the runner's hierarchy has them.
+fn trees(windows: &[Value]) -> Option<(String, Vec<Root<'_>>)> {
+    let readable = |w: &Value| root_of(w).is_some() && matches!(kind_of(w), "app" | "alert");
+    let flag = |w: &Value, name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
+    let candidates: Vec<&Value> = windows.iter().filter(|w| readable(w) && app_of(w).is_some_and(|a| a != SPRINGBOARD)).collect();
+    let layer = |w: &Value| w.get("layer").and_then(Value::as_i64).unwrap_or_default();
+    let front = candidates
+        .iter()
+        .find(|w| flag(w, "focused"))
+        .or_else(|| candidates.iter().find(|w| flag(w, "active")))
+        .or_else(|| candidates.iter().max_by_key(|w| layer(w)))
+        .and_then(|w| app_of(w));
+    let mut main: Vec<&Value> = Vec::new();
+    let bundle = match front {
+        None => {
+            // No app in front: SpringBoard is the foreground and its own windows are the tree.
+            main.extend(windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && root_of(w).is_some() && kind_of(w) != "keyboard"));
+            if main.is_empty() {
+                return None;
+            }
+            SPRINGBOARD.to_owned()
+        }
+        Some(front) => {
+            // A view service in front is its host's screen: the host names it in a remote node.
+            let host = candidates.iter().filter(|w| app_of(w) != Some(front)).find(|w| {
+                let mut apps = Vec::new();
+                root_of(w).iter().for_each(|r| remote_apps(r, &mut apps));
+                apps.contains(&front)
+            });
+            let bundle = host.and_then(|w| app_of(w)).unwrap_or(front);
+            let mut services = Vec::new();
+            for w in candidates.iter().filter(|w| app_of(w) == Some(bundle)) {
+                root_of(w).iter().for_each(|r| remote_apps(r, &mut services));
+            }
+            main.extend(candidates.iter().filter(|w| app_of(w) == Some(bundle) || app_of(w).is_some_and(|a| services.contains(&a))));
+            // The host's windows first, then its services'.
+            main.sort_by_key(|w| app_of(w) != Some(bundle));
+            bundle.to_owned()
+        }
+    };
+    let mut roots: Vec<Root<'_>> = main.iter().filter_map(|w| root_of(w)).map(|node| Root { node, prune: true }).collect();
+    let mut modals: Vec<&Value> = Vec::new();
+    for root in &roots {
+        collect_modals(root.node, &mut modals);
+    }
+    if bundle != SPRINGBOARD {
+        for w in windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && kind_of(w) != "keyboard") {
+            root_of(w).iter().for_each(|r| collect_modals(r, &mut modals));
+        }
+    }
+    roots.extend(modals.into_iter().map(|node| Root { node, prune: false }));
+    Some((bundle, roots))
+}
+
 /// AutoMobile's identity of the screen `observe` (an iOS frame as JSON) shows; `None` without an
 /// application window that has a tree or without any signal.
 pub fn identity(observe: &Value) -> Option<ScreenIdentity> {
     let windows = observe.get("windows")?.as_array()?;
-    let refs = crate::wire::json_window_refs(windows);
-    let window = &windows[screen::foreground_app(None, &refs)?];
-    let root = window.get("root").filter(|r| !r.is_null())?;
-    let (modal_class, modal_title, presentation) = modal(root);
+    let (bundle, roots) = trees(windows)?;
+    let (modal_class, modal_title, presentation) = modal(&roots);
     let components = IdentityComponents {
-        bundle_id: window.get("app").and_then(Value::as_str).map(str::to_owned),
-        navigation_title: navigation_title(root).map(str::to_owned),
-        selected_tab: selected_tab(root, false).map(str::to_owned),
+        bundle_id: Some(bundle),
+        navigation_title: navigation_title(&roots).map(str::to_owned),
+        selected_tab: roots.iter().find_map(|r| selected_tab(r.node, false, r.prune)).map(str::to_owned),
         modal_class,
         modal_title,
         presentation,
-        focused_element_id: focused_element(root),
+        focused_element_id: focused_element(&roots),
         keyboard_visible: keyboard::of_frame(observe).shown.then_some(true),
     };
     let c = &components;
