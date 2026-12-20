@@ -161,9 +161,7 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             }
             let info = crate::ios::call(&mut s.ios, "info", &ask)?;
             let data = info["data_path"].as_str().ok_or("the simulator service didn't say where this device's data is")?;
-            if opt_bool(p, "root")?.unwrap_or(false) {
-                return Err("`root` is Android's: an iOS simulator's files are the host user's".into());
-            }
+            ios_root(p)?;
             // `db_exec` says whether the app was running when it wrote (#4202); no other call asks.
             let running = if method == "db_exec" {
                 let mut ask = ask;
@@ -175,19 +173,47 @@ pub(crate) fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             answer(&mut IosHost::new(PathBuf::from(data)).with_running(running), method, p)
         }
         Platform::Android => {
-            let mut p = crate::params::package_alias(p)?.into_owned();
-            let root = root_param(method, &p)?;
-            if root {
-                // A copy made as root and read from there: sqlite3 never opens the app's own files, so it
-                // leaves no root-owned `-shm` or journal beside them for the app to trip over.
-                p["snapshot"] = true.into();
-            }
+            let (root, p) = android_params(method, p)?;
             let android = s.android.backend();
             let d = android.device(&udid)?;
             let adb = d.adb(android)?;
             answer(&mut AndroidGuest { adb, root, tmp: None }, method, &p).map_err(|e| crate::params::bundle_id_hint(e, &p))
         }
     }
+}
+
+/// What an iOS call is refused for by its parameters alone, before the device is asked
+/// ([`crate::refuse_early::IOS`]): `root`, then [`request`].
+pub(crate) fn ios_early(method: &str, p: &Value) -> Result<(), String> {
+    ios_root(p)?;
+    request(Platform::Ios, method, p).map(drop)
+}
+
+/// `root` is Android's.
+fn ios_root(p: &Value) -> Result<(), String> {
+    if opt_bool(p, "root")?.unwrap_or(false) {
+        return Err("`root` is Android's: an iOS simulator's files are the host user's".into());
+    }
+    Ok(())
+}
+
+/// What an Android call is refused for by its parameters alone ([`crate::android::EARLY`]).
+pub(crate) fn android_early(method: &str, p: &Value) -> Result<(), String> {
+    let (_, p) = android_params(method, p)?;
+    request(Platform::Android, method, &p).map(drop)
+}
+
+/// An Android call's `root`, and its parameters as the call reads them (the app named by either
+/// of its names).
+fn android_params(method: &str, p: &Value) -> Result<(bool, Value), String> {
+    let mut p = crate::params::package_alias(p)?.into_owned();
+    let root = root_param(method, &p)?;
+    if root {
+        // A copy made as root and read from there: sqlite3 never opens the app's own files, so it
+        // leaves no root-owned `-shm` or journal beside them for the app to trip over.
+        p["snapshot"] = true.into();
+    }
+    Ok((root, p))
 }
 
 /// Where a root read keeps its copy, before the random tag.
@@ -203,9 +229,61 @@ fn root_param(method: &str, p: &Value) -> Result<bool, String> {
     Ok(root)
 }
 
+/// What a `db_*` call reads from its parameters.
+pub(crate) struct Request<'a> {
+    app: &'a str,
+    /// The database: every method but `db_list` names one.
+    path: &'a str,
+    sql: &'a str,
+    params: Vec<(String, String)>,
+    limit: usize,
+    if_changed: Option<&'a str>,
+    snapshot: bool,
+    stop: bool,
+}
+
+/// `method`'s parameters on `platform`, read before anything runs: the app, then what each method
+/// takes, in the order the call refuses them. [`ios_early`] and [`android_early`] read it before
+/// a parked device is unparked.
+pub(crate) fn request<'a>(platform: Platform, method: &str, p: &'a Value) -> Result<Request<'a>, String> {
+    let app = need_str(p, "bundle_id")?;
+    let mut req =
+        Request { app, path: "", sql: "", params: Vec::new(), limit: DEFAULT_LIMIT, if_changed: None, snapshot: false, stop: false };
+    match method {
+        "db_list" => {}
+        "db_tables" => {
+            req.path = need_str(p, "path")?;
+            req.snapshot = opt_bool(p, "snapshot")?.unwrap_or(false);
+        }
+        "db_query" => {
+            req.sql = checked_sql(need_str(p, "sql")?)?;
+            req.params = bound(p.get("params"))?;
+            req.limit = limit(p)?;
+            req.if_changed = if_changed(p)?;
+            req.path = need_str(p, "path")?;
+            req.snapshot = opt_bool(p, "snapshot")?.unwrap_or(false);
+        }
+        "db_exec" => {
+            req.sql = checked_sql(need_str(p, "sql")?)?;
+            req.params = bound(p.get("params"))?;
+            req.limit = limit(p)?;
+            if opt_bool(p, "snapshot")?.unwrap_or(false) {
+                return Err("`snapshot` is for reads: db_exec writes the live database".into());
+            }
+            req.stop = opt_bool(p, "stop_app")?.unwrap_or(false);
+            if req.stop && platform == Platform::Ios {
+                return Err("`stop_app` is Android's: on iOS, `terminate` the app first".into());
+            }
+            req.path = need_str(p, "path")?;
+        }
+        other => return Err(format!("unknown method `{other}`")),
+    }
+    Ok(req)
+}
+
 /// Answers `method` on `target`. Every parameter is read before anything runs.
 pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result<Value, String> {
-    let app = need_str(p, "bundle_id")?;
+    let Request { app, path, sql, params, limit, if_changed, snapshot, stop } = request(target.platform(), method, p)?;
     match method {
         "db_list" => {
             let files = target.list(app)?;
@@ -223,19 +301,15 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             ))
         }
         "db_tables" => {
-            let at = target.locate(app, need_str(p, "path")?)?;
-            let snapshot = snapshot_param(target, p)?;
+            let at = target.locate(app, path)?;
+            let snapshot = snapshot_dir(target, snapshot)?;
             let plan = Plan { sql: vec![TABLES_SQL.into()], params: Vec::new(), write: false, head: None, snapshot };
             let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(Value::Array(tables(sets.into_iter().next().unwrap_or_default())))
         }
         "db_query" => {
-            let sql = checked_sql(need_str(p, "sql")?)?;
-            let params = bound(p.get("params"))?;
-            let limit = limit(p)?;
-            let if_changed = if_changed(p)?;
-            let at = target.locate(app, need_str(p, "path")?)?;
-            let snapshot = snapshot_param(target, p)?;
+            let at = target.locate(app, path)?;
+            let snapshot = snapshot_dir(target, snapshot)?;
             if let Some(seen) = if_changed
                 && let Some(stamp) = read_stamp(target, app, &at)?
                 && stamp.same_as(seen)
@@ -250,25 +324,14 @@ pub(crate) fn answer(target: &mut dyn Target, method: &str, p: &Value) -> Result
             out["token"] = stamp.map(|s| s.token()).into();
             Ok(out)
         }
-        "db_exec" => {
-            let sql = checked_sql(need_str(p, "sql")?)?;
-            let params = bound(p.get("params"))?;
-            let limit = limit(p)?;
-            if opt_bool(p, "snapshot")?.unwrap_or(false) {
-                return Err("`snapshot` is for reads: db_exec writes the live database".into());
-            }
-            let stop = opt_bool(p, "stop_app")?.unwrap_or(false);
-            if stop && target.platform() == Platform::Ios {
-                return Err("`stop_app` is Android's: on iOS, `terminate` the app first".into());
-            }
-            let at = target.locate(app, need_str(p, "path")?)?;
+        _ => {
+            let at = target.locate(app, path)?;
             let state = target.before_write(app, stop)?;
             let plan =
                 Plan { sql: vec![BEFORE_SQL.into(), sql.into(), CHANGES_SQL.into()], params, write: true, head: None, snapshot: None };
             let (sets, _, _) = run_plan(target, app, &at, &plan)?;
             Ok(exec_result(target.platform(), sets, limit, state))
         }
-        other => Err(format!("unknown method `{other}`")),
     }
 }
 
@@ -335,8 +398,8 @@ fn if_changed(p: &Value) -> Result<Option<&str>, String> {
 }
 
 /// `snapshot: true`'s directory for the copy, or `None` for a live read.
-fn snapshot_param(target: &mut dyn Target, p: &Value) -> Result<Option<String>, String> {
-    if opt_bool(p, "snapshot")?.unwrap_or(false) { target.snapshot_dir().map(Some) } else { Ok(None) }
+fn snapshot_dir(target: &mut dyn Target, snapshot: bool) -> Result<Option<String>, String> {
+    if snapshot { target.snapshot_dir().map(Some) } else { Ok(None) }
 }
 
 fn limit(p: &Value) -> Result<usize, String> {

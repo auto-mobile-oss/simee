@@ -167,6 +167,38 @@ impl Location {
     }
 }
 
+/// The place `write` writes: in a container that can be written, and not the container itself.
+/// Pure: nothing runs, so a caller can refuse a path before it reaches a device.
+pub fn writable_file(path: &str) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if loc.is_root() {
+        return Err(format!("{} is the container itself, a directory", loc.given));
+    }
+    Ok(loc)
+}
+
+/// The place `rm` removes: in a container that can be written, and not the container itself.
+pub fn removable(path: &str) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if loc.is_root() {
+        return Err(format!("refusing to remove the whole container: {} (clear_container empties it)", loc.given));
+    }
+    Ok(loc)
+}
+
+/// The place `clear_container` empties: in a container that can be written, and with `pm_clear`
+/// an app's whole data dir.
+pub fn clearable(path: &str, pm_clear: bool) -> Result<Location, String> {
+    let loc = locate(path)?;
+    loc.writable()?;
+    if pm_clear && !(loc.kind == Kind::Data && loc.is_root()) {
+        return Err(format!("{}: `pm_clear` clears an app's whole data dir; give the container (data/user/<n>/<package>)", loc.given));
+    }
+    Ok(loc)
+}
+
 /// `path` as a place in one app's container, or why it isn't one. Pure: nothing runs.
 pub fn locate(path: &str) -> Result<Location, String> {
     let mut parts = Vec::new();
@@ -576,11 +608,7 @@ impl Adb {
     /// module docs for its owner, mode and context, and why each step is safe as root in a
     /// directory the app owns).
     pub fn write_file(&self, path: &str, bytes: &[u8], allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
-        if loc.is_root() {
-            return Err(format!("{} is the container itself, a directory", loc.given));
-        }
+        let loc = writable_file(path)?;
         let access = self.access(&loc, allow)?;
         let restore = access.is_root() && loc.kind == Kind::Data;
         let (p, root, name) = (shell_quote(&loc.path), shell_quote(&loc.root), shell_quote(&format!("./{}", loc.name())));
@@ -723,11 +751,7 @@ impl Adb {
     /// Removes a file, a symlink (not what it points at) or a directory tree; never the
     /// container itself.
     pub fn remove(&self, path: &str, allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
-        if loc.is_root() {
-            return Err(format!("refusing to remove the whole container: {} (clear_container empties it)", loc.given));
-        }
+        let loc = removable(path)?;
         let access = self.access(&loc, allow)?;
         let (dir, name) = (shell_quote(loc.parent()), shell_quote(&format!("./{}", loc.name())));
         let body = format!("{}; {}; {}; rm -rf {name}", guard(&loc, loc.parent()), enter(&dir), exists(&name));
@@ -762,17 +786,10 @@ impl Adb {
     /// `pm clear --user <n>` instead, which also stops the app, wipes its external dir and
     /// resets its runtime permissions; it reaches a release app with no root.
     pub fn clear_container(&self, path: &str, allow: Allow) -> Result<(), String> {
-        let loc = locate(path)?;
-        loc.writable()?;
+        let loc = clearable(path, allow.pm_clear)?;
         let whole = loc.kind == Kind::Data && loc.is_root();
         let pm_clear = format!("pm clear --user {} {}", loc.user(), loc.package);
         if allow.pm_clear {
-            if !whole {
-                return Err(format!(
-                    "{}: `pm_clear` clears an app's whole data dir; give the container (data/user/<n>/<package>)",
-                    loc.given
-                ));
-            }
             let out = self.shell(&pm_clear, self.deadlines.install)?;
             return if out.lines().any(|l| l.trim() == "Success") { Ok(()) } else { Err(format!("{pm_clear}: {}", last_line(&out))) };
         }

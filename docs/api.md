@@ -1526,8 +1526,11 @@ pressure: a stopped process keeps its pages until macOS needs them (#1102).
       own parameters only. Still made after the unpark, though the method is listed: Android
       `tap` and `swipe`'s `retry_if_no_change`, `wait_settled` and `system_alerts`, iOS input's
       `repair` and `wait_settled`, a non-boolean recording hint, and a method the platform
-      doesn't have (`touchpad` on a simulator, `vision` on an AVD). Everything in
-      `refuse_early_later.txt` is unchanged (#4672).
+      doesn't have (`touchpad` on a simulator, `vision` on an AVD). Also after the unpark:
+      `wear` and `window_mode` with `backend: native` (they have no native path to read), `vehicle`'s
+      `area_id` (read only off a head unit), `button`'s stock command under `backend: auto` and
+      iOS's `fold` (a macOS-only reader), `ls` and `du` paths (confined against the device's
+      data directory). The rest of `refuse_early_later.txt` is unchanged (#4672).
   - **Answers parked:** `info`, `processes`, `screen` and `screenshot`, which the host answers
     (CoreSimulatorService, libproc, the display's last frame), leave it parked. An object result
     (`info`, `screen`, `screenshot`) gains `parked: true`; `processes` answers a list, which
