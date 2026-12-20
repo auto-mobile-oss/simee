@@ -412,10 +412,23 @@ fn a_client_that_ends_its_tls_session_still_gets_its_response() {
         session.conn.complete_io(&mut session.sock).expect("close_notify");
         session.sock.shutdown(Shutdown::Write).expect("half-close");
         // The server sees that the client has finished, which is not the client being gone: a
-        // client that takes an event stream is pinged to find out.
-        std::thread::sleep(ping * 5);
+        // client that takes an event stream is pinged to find out. That stream's head is what
+        // says it has: wait for it, not for a time a loaded runner can overrun (#4419). A client
+        // that takes JSON sees nothing, so it waits out the call's start and several checks.
+        let head = if accept.contains("event-stream") {
+            Some(client.read_head())
+        } else {
+            while secure.rig.fake.called("boot").is_empty() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(ping * 5);
+            None
+        };
         gate.release();
-        let reply = client.read_reply();
+        let reply = match head {
+            Some((status, headers)) => client.read_rest_of(status, headers),
+            None => client.read_reply(),
+        };
         assert_eq!(reply.status, 200, "{accept}: {reply:?}");
         let streamed = reply.header("content-type") == Some("text/event-stream");
         assert_eq!(streamed, accept.contains("event-stream"), "{accept}: {reply:?}");

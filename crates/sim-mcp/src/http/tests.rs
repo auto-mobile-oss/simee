@@ -294,6 +294,11 @@ impl Client {
 
     fn read_reply(&mut self) -> Reply {
         let (status, headers) = self.read_head();
+        self.read_rest_of(status, headers)
+    }
+
+    /// The reply whose head `read_head` has read.
+    fn read_rest_of(&mut self, status: u16, headers: Vec<(String, String)>) -> Reply {
         let find = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
         let body = if status == 204 {
             String::new()
