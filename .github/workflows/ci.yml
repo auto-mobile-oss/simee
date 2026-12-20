@@ -552,6 +552,15 @@ jobs:
           set +e
           echo "runner=$RUNNER_NAME head=$(git rev-parse HEAD) tree=$(git rev-parse HEAD^{tree})"
           prev=$(cat target/scratch-last-sha 2>/dev/null || echo none)
+          echo "reflog:"; git reflog -6 --format='%h %gs'
+          rprev=$(git rev-parse --verify -q 'HEAD@{1}' || echo none)
+          echo "HEAD@{1}=$rprev"
+          if [ "$rprev" != none ] && git cat-file -e "$rprev^{commit}" 2>/dev/null; then
+            echo "files differing from HEAD@{1} (the checkout before this one): $(git diff --name-only "$rprev" HEAD | wc -l)"
+            git diff --name-only "$rprev" HEAD | head -60
+            echo "crates/ files differing:"; git diff --name-only "$rprev" HEAD -- crates/sim-core | head
+          fi
+          find crates/sim-core -name '*.rs' -printf '%T@ %p\n' | sort -rn | head -5
           echo "previous job on this checkout: $prev"
           if [ "$prev" != none ] && git cat-file -e "$prev^{commit}" 2>/dev/null; then
             echo "files differing from the previous job's tree: $(git diff --name-only "$prev" HEAD | wc -l)"
