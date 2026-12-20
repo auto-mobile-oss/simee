@@ -503,23 +503,7 @@ pub const PORT_TAKEN: &str = "is taken by another simee instance";
 /// Tests shorten it: a phantom holder in them lets go after 100 ms.
 const SETTLE: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(300) } else { std::time::Duration::from_secs(2) };
 
-/// A held lock file that lets go with `unlock()` before it closes. A `flock` belongs to the open
-/// file description, so a child another thread forked and hasn't yet `exec`ed holds a copy of it:
-/// closing our descriptor alone leaves the lock held until that `exec`.
-pub struct Unlocking(pub std::fs::File);
-
-impl std::ops::Deref for Unlocking {
-    type Target = std::fs::File;
-    fn deref(&self) -> &std::fs::File {
-        &self.0
-    }
-}
-
-impl Drop for Unlocking {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
+pub use sim_core::hostfs::Unlocking;
 
 /// Takes `lock`, waiting out a phantom holder for a moment. A child another thread of this process
 /// forked and hasn't yet `exec`ed holds a copy of every open descriptor, and the lock lives with
