@@ -74,6 +74,43 @@ pub fn available() -> bool {
     cfg!(target_os = "macos") || cfg!(all(target_os = "linux", feature = "openh264"))
 }
 
+/// The host's real-time encoder: [`VtEncoder`] on macOS, [`OpenH264Encoder`] on Linux with the
+/// `openh264` feature. The choice is made here, by this crate's own features, so a caller never
+/// repeats it under a feature of its own: a crate that did saw `available()` say yes (some other
+/// crate switched `openh264` on) and its own copy of the choice say no (#4340).
+#[cfg(target_os = "macos")]
+pub type HostEncoder = VtEncoder;
+/// The host's real-time encoder (OpenH264 here).
+#[cfg(all(target_os = "linux", feature = "openh264"))]
+pub type HostEncoder = OpenH264Encoder;
+/// The encoder of a build that has none: it can't be made, so it never runs.
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
+pub enum HostEncoder {}
+
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
+impl<P> Encoder<P> for HostEncoder {
+    fn encode(&mut self, _: &P, _: std::time::Duration, _: bool) -> Result<Vec<AccessUnit>> {
+        match *self {}
+    }
+
+    fn set_bitrate(&mut self, _: u64) -> Result<()> {
+        match *self {}
+    }
+}
+
+/// Makes the host's encoder for `config`; [`Error::Unsupported`] where [`available`] is false.
+pub fn host_encoder(config: EncoderConfig) -> Result<HostEncoder> {
+    #[cfg(target_os = "macos")]
+    return VtEncoder::new(config);
+    #[cfg(all(target_os = "linux", feature = "openh264"))]
+    return OpenH264Encoder::new(config);
+    #[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
+    {
+        let _ = config;
+        Err(Error::Unsupported("this build has no H.264 encoder; build with --features openh264".into()))
+    }
+}
+
 /// What can go wrong encoding.
 #[derive(Debug)]
 pub enum Error {

@@ -16,43 +16,9 @@ use sim_rtc::{ProfileLevelId, Publisher, PublisherConfig, PublisherEvent, Sent};
 
 use crate::timeline::epoch_ms;
 
-/// The host's encoder: VideoToolbox on macOS, OpenH264 on Linux with the `openh264` feature.
-#[cfg(target_os = "macos")]
-pub(crate) type Host = sim_encode::VtEncoder;
-#[cfg(all(target_os = "linux", feature = "openh264"))]
-pub(crate) type Host = sim_encode::OpenH264Encoder;
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-pub(crate) type Host = NoEncoder;
-
-/// The encoder of a build that has none: it can't be made, so it never runs.
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-pub(crate) enum NoEncoder {}
-
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-impl<P> sim_encode::Encoder<P> for NoEncoder {
-    fn encode(&mut self, _: &P, _: Duration, _: bool) -> sim_encode::Result<Vec<AccessUnit>> {
-        match *self {}
-    }
-
-    fn set_bitrate(&mut self, _: u64) -> sim_encode::Result<()> {
-        match *self {}
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
-    sim_encode::VtEncoder::new(config)
-}
-
-#[cfg(all(target_os = "linux", feature = "openh264"))]
-pub(crate) fn host_encoder(config: EncoderConfig) -> sim_encode::Result<Host> {
-    sim_encode::OpenH264Encoder::new(config)
-}
-
-#[cfg(not(any(target_os = "macos", all(target_os = "linux", feature = "openh264"))))]
-pub(crate) fn host_encoder(_: EncoderConfig) -> sim_encode::Result<Host> {
-    Err(sim_encode::Error::Unsupported("this build has no H.264 encoder; build with --features openh264".into()))
-}
+/// The host's encoder, chosen by `sim-encode`'s own features and not this crate's: a workspace
+/// build that turns `openh264` on through another package must reach these tests too (#4340).
+pub(crate) use sim_encode::host_encoder;
 
 /// Why this build can't publish, if it can't: no encoder, or no DTLS backend.
 pub fn unavailable() -> Option<String> {
@@ -309,5 +275,20 @@ impl Run {
         let closed = publisher.map(|p| p.close().map_err(|e| format!("closing WHIP session: {e}"))).transpose();
         result.map_err(text)?;
         closed.map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tests start with `sim_encode::available()` and then make the encoder with `host_encoder`:
+    /// the two must agree, or a build where another package switched `openh264` on runs the tests
+    /// against an encoder that was never built (#4340: llvm-cov's `--features simee/openh264`).
+    #[test]
+    fn the_host_encoder_exists_where_the_build_has_one() {
+        let made = host_encoder(EncoderConfig::default());
+        let missing = matches!(&made, Err(sim_encode::Error::Unsupported(why)) if why.contains("build with --features openh264"));
+        assert_eq!(missing, !sim_encode::available(), "available() says {}, host_encoder() made {:?}", sim_encode::available(), made.err());
     }
 }
