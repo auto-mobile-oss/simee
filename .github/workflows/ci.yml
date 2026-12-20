@@ -542,14 +542,14 @@ jobs:
         run: |
           nproc; lscpu | grep -i 'model name'; df -h /work | tail -1; du -sm target | cat
           date +%T
-          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 --no-run 2> "$RUNNER_TEMP/fp.log"
+          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo test --no-run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --profile ci 2> "$RUNNER_TEMP/fp.log"; wc -l "$RUNNER_TEMP/fp.log"
           date +%T
-          grep -E 'dirty|stale|Fresh' "$RUNNER_TEMP/fp.log" | grep -v 'Fresh' | cut -c1-260 | head -150 || true
+          grep -E 'dirty|stale' "$RUNNER_TEMP/fp.log" | cut -c1-300 | head -120 || true
           echo "diag-only: not running the tests twice"
       - name: EXP threads
         if: github.event_name == 'pull_request'
         run: |
-          for t in 8 16 24; do
+          for t in 16 32 48 16 32; do
             echo "== threads $t"
             cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads $t 2>&1 | grep -E 'Summary|FAIL|Starting' | head -8
           done
