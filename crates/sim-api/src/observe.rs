@@ -750,6 +750,14 @@ fn stock_prints() -> MutexGuard<'static, Prints> {
     PRINTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a stock read looked like, for [`Reader::frame_current_stock`]: the screen's fingerprint with
+/// each node's draw order (#4679). `retry_if_no_change` and `wait_settled` leave the draw order out
+/// (a pressed button flips it, #4660), but a gesture sent with an older frame must be refused when two
+/// overlapping views swapped places, as the same point then lands on the other one.
+fn stock_print(frame: &ObserveFrame) -> u64 {
+    sim_core::act_settle::Snapshot::of(frame).fingerprint_ordered()
+}
+
 /// One stock read of the device `adb` reaches, as an observe frame; what it looked like is kept
 /// under its `epoch` and `seq` (#4470).
 fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
@@ -763,7 +771,7 @@ fn stock_observe(adb: &sim_android::apps::Adb) -> Result<Value, String> {
     };
     let frame = sim_a11y::uiautomator_wire::observe_frame(&printed, &read).map_err(|e| coded(code::EXTRACT, e))?;
     if let (Some(stamp), Ok(typed)) = (Stamp::of_frame(&frame), ObserveFrame::from_value(&frame)) {
-        stock_prints().record(&adb.serial, stamp, sim_core::act_settle::Snapshot::of(&typed).fingerprint());
+        stock_prints().record(&adb.serial, stamp, stock_print(&typed));
     }
     Ok(frame)
 }

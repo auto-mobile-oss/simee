@@ -3226,7 +3226,7 @@ routed call, so the wait isn't ported yet (#4465).
   (200: the first change takes a moment to reach the tree, as AutoMobile's CtrlProxy waits 200 ms for its first
   accessibility event), reads the device's UI reader, and reads again every `poll_ms` (150) until `stable_reads`
   (2) consecutive reads match or `timeout_ms` (2500, AutoMobile's standalone wait) passes. The comparison is per
-  node: shape (role, bounds, flags, actions, native fields) and text, over every window but SystemUI's status bar
+  node: shape (role, bounds, flags, actions, and every native field but `drawing-order` and the `occlu*` marks, which flip when a button is pressed with nothing visible changing, #4660) and text, over every window but SystemUI's status bar
   (the reader reports it as a `system` window of `com.android.systemui` along the top edge; its root, clock and
   chrome ids are left out wherever they show, as AutoMobile's `isStatusBarDiffSubtree` does, unless a dialog
   makes them touchable). A node whose text changed in two of the last three comparisons (a clock, a typing

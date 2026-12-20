@@ -4,7 +4,8 @@
 //! `act_around.rs` read frames and send the gestures; this module decides.
 //!
 //! - A [`Snapshot`] is one observe frame reduced to what settling compares: per node a shape hash
-//!   (role, bounds, flags, actions, native fields) and a text hash (label, value, hint, `text` and
+//!   (role, bounds, flags, actions, and the native fields but `drawing-order` and the `occlu*` marks:
+//!   see `DRAWN_NATIVE`) and a text hash (label, value, hint, `text` and
 //!   `desc`), over the windows of the app, not the status bar (its clock, battery and signal change
 //!   on their own).
 //! - [`wait`] reads until [`Options::stable_reads`] consecutive snapshots hold still (150 ms apart
@@ -13,7 +14,8 @@
 //!   screen with one ticking node settles once everything else does, as AutoMobile's
 //!   `VolatileTextTracker` does. A different screen (another set of windows) starts the count over.
 //! - [`judge`] says whether a tap changed the screen: the fingerprint before against the one after
-//!   (text included, status bar left out). [`RETRY_AFTER_MS`] and [`PRE_RETRY_DELAY_MS`] are
+//!   (text included, status bar left out, draw order left out too; [`Snapshot::fingerprint_ordered`]
+//!   keeps it, for the check that a frame a gesture carries is still current, #4679). [`RETRY_AFTER_MS`] and [`PRE_RETRY_DELAY_MS`] are
 //!   AutoMobile's waits before judging and before the one retry.
 //!
 //! Reading and sleeping are closures, so the whole wait runs in a test with a fake clock.
@@ -189,6 +191,9 @@ type Id = (i64, String);
 struct Sig {
     shape: u64,
     text: u64,
+    /// The node's draw order (0 when it has none): not in `shape`, so settling and [`judge`] don't
+    /// see it; only [`Snapshot::fingerprint_ordered`] does.
+    order: u64,
 }
 
 /// One frame as the wait compares it.
@@ -229,7 +234,10 @@ impl Snapshot {
                 window.app.as_deref().unwrap_or("").as_bytes(),
                 format!("{:?}{}{}{}", window.bounds, window.layer, window.active, window.focused).as_bytes(),
             ]);
-            snap.nodes.insert((window.id, String::new()), Sig { shape, text: fnv(&[window.title.as_deref().unwrap_or("").as_bytes()]) });
+            snap.nodes.insert(
+                (window.id, String::new()),
+                Sig { shape, text: fnv(&[window.title.as_deref().unwrap_or("").as_bytes()]), order: 0 },
+            );
             if let Some(root) = &window.root {
                 add(&mut snap.nodes, window.id, root, false);
             }
@@ -242,6 +250,18 @@ impl Snapshot {
         let mut h = fnv(&[b"screen"]);
         for ((window, key), sig) in &self.nodes {
             h = fnv(&[&h.to_le_bytes(), &window.to_le_bytes(), key.as_bytes(), &sig.shape.to_le_bytes(), &sig.text.to_le_bytes()]);
+        }
+        h
+    }
+
+    /// [`Self::fingerprint`] with each node's draw order: which of two overlapping views is on top.
+    /// A draw order flips on a tap that changed nothing (#4660), so settling and [`judge`] leave it
+    /// out; a gesture sent at a position from an older frame must not (#4679), for after a swap the
+    /// same point lands on the other view.
+    pub fn fingerprint_ordered(&self) -> u64 {
+        let mut h = self.fingerprint();
+        for ((window, key), sig) in &self.nodes {
+            h = fnv(&[&h.to_le_bytes(), &window.to_le_bytes(), key.as_bytes(), &sig.order.to_le_bytes()]);
         }
         h
     }
@@ -320,7 +340,11 @@ fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node, inside_actionable:
     let inside_actionable = inside_actionable || actionable(node);
     let mut native: Vec<String> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
+    let mut order = 0;
     for (k, v) in &node.native {
+        if k == "drawing-order" {
+            order = fnv(&[format!("{v}").as_bytes()]);
+        }
         if TEXT_NATIVE.contains(&k.as_str()) {
             texts.push(format!("{k}={v}"));
         } else if !k.starts_with("occlu") && !DRAWN_NATIVE.contains(&k.as_str()) {
@@ -348,7 +372,7 @@ fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node, inside_actionable:
         node.hint.as_deref().unwrap_or("").as_bytes(),
         texts.join(",").as_bytes(),
     ]);
-    out.insert((window, node.key.clone()), Sig { shape, text });
+    out.insert((window, node.key.clone()), Sig { shape, text, order });
     for child in &node.children {
         add(out, window, child, inside_actionable);
     }
