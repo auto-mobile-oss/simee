@@ -18,15 +18,18 @@ use super::*;
 const PEM: &str = include_str!("../../testdata/adb-testkey.pem");
 const LIMIT: Duration = Duration::from_secs(10);
 
-/// A loopback port that refuses every connection for as long as the returned socket lives: bound
-/// and never listening, so the OS answers a connect with a reset and no other test's `bind(0)` can
-/// be given the number (a listener dropped to free one could be). Hold it to the end of the test.
-fn refusing_port() -> (socket2::Socket, u16) {
-    use socket2::{Domain, SockAddr, Socket, Type};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).expect("socket");
-    socket.bind(&SockAddr::from(std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))).expect("bind");
-    let port = socket.local_addr().expect("addr").as_socket().expect("an inet address").port();
-    (socket, port)
+/// A loopback port that refuses every connection for as long as the returned sockets live: its
+/// listener is gone and a connection that used it stays open. No socket listens on it, so a connect
+/// is reset on every OS, and while the connection holds the number a `bind(0)` in another test or
+/// process is never given it (a port freed by dropping a listener could be, #4534). Hold the sockets
+/// to the end of the test. (A socket bound and never listening isn't one: macOS drops the SYN, so
+/// a connect times out.)
+fn refusing_port() -> ((TcpStream, TcpStream), u16) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    let (server, _) = listener.accept().expect("accept");
+    ((client, server), port)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -701,15 +704,13 @@ fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// What the tests that need "nobody listens" rely on (#4534): a connect is refused, and the number
-/// can't be given to a listener another test binds meanwhile.
+/// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused
+/// while its listener's connection is held.
 #[test]
-fn a_refusing_port_refuses_connects_and_cannot_be_bound_by_another_test() {
+fn a_refusing_port_refuses_connects() {
     let (_held, port) = refusing_port();
     let refused = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).expect_err("refused");
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
-    let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect_err("taken");
-    assert_eq!(taken.kind(), std::io::ErrorKind::AddrInUse, "{taken}");
 }
 
 #[test]
