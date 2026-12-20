@@ -461,7 +461,18 @@ class Crate:
                      for h, lines in self.sections if h == "bin" for ln in lines if ln.startswith("path")]
 
     def deps(self, dev=False):
-        """[(dependency name, target cfg or None)] from the build, normal (and dev) sections."""
+        """((dependency name, target cfg or None), ...) from the build, normal (and dev) sections.
+        Kept per `dev` while the `[workspace.dependencies]` renames it resolves against are the
+        same (the other input, `sections`, is fixed when the crate is read); a tuple, so no caller
+        can edit it."""
+        renames = workspace_packages()
+        cache = self.__dict__.setdefault("_deps", {})
+        got = cache.get(dev)
+        if got is None or got[0] != renames:
+            got = cache[dev] = (dict(renames), tuple(self._read_deps(dev)))
+        return got[1]
+
+    def _read_deps(self, dev):
         kinds = ("dependencies", "build-dependencies") + (("dev-dependencies",) if dev else ())
         out = []
         for h, lines in self.sections:
@@ -1022,8 +1033,20 @@ def linux_closure(packages):
     return seen
 
 
+_gated = {}
+
+
 def gated_spans(text, env, overrides=None):
-    """[(start, end)] of the items whose #[cfg] is surely off on env."""
+    """((start, end), ...) of the items whose #[cfg] is surely off on env. Kept per text, env and
+    overrides by value (nothing else it reads varies), so a changed file or target is a new key;
+    a tuple, so no caller can edit it."""
+    key = (text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _gated:
+        _gated[key] = tuple(_gated_spans(text, env, overrides))
+    return _gated[key]
+
+
+def _gated_spans(text, env, overrides):
     spans = []
     for start, end, inner, is_inner, item in attributes(text):
         if is_inner or not re.match(r"cfg\s*\(", inner):
@@ -1036,10 +1059,22 @@ def gated_spans(text, env, overrides=None):
     return spans
 
 
+_included = {}
+
+
 def includes(f, env, overrides=None):
-    """[(path or None, line)] for what f's include_str!/include_bytes! read on env outside the
-    items gated off there; None is a path ci-scope can't read (not a string literal)."""
+    """((path or None, line), ...) for what f's include_str!/include_bytes! read on env outside the
+    items gated off there; None is a path ci-scope can't read (not a string literal). Kept per
+    path, text, env and overrides by value (the path names the files read, the text is what it
+    holds now); a tuple, so no caller can edit it."""
     text = scan(f)[2]
+    key = (f, text, frozenset(env.items()), frozenset((overrides or {}).items()))
+    if key not in _included:
+        _included[key] = tuple(_includes(f, text, env, overrides))
+    return _included[key]
+
+
+def _includes(f, text, env, overrides):
     if "include_" not in text:
         return []  # a plain substring search is far quicker than INCLUDE's leading \b
     spans = None

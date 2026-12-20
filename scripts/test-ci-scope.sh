@@ -333,6 +333,51 @@ expect("a sim-core change reaches its dependents (about two dozen), not all: %d"
 out = subprocess.run(["python3", "-I", os.environ["SIMEE_CI_SCOPE"], "changes", "--all"], input="", capture_output=True, text=True).stdout
 expect("changes prints tests_linux=: %r" % out[-80:], re.search(r"^tests_linux=all$", out, re.M) is not None)
 
+# gated_spans, includes and Crate.deps keep what they computed: a changed text, target, override,
+# `[workspace.dependencies]` rename or dependency table must never get an earlier answer, and no
+# caller can edit a kept answer.
+gate = '#[cfg(target_os = "macos")]\nmod a { fn f() {} }\n#[cfg(test)]\nmod t { }\n'
+mac_spans, linux_spans = cs.gated_spans(gate, cs.MAC), cs.gated_spans(gate, cs.LINUX)
+expect("gated_spans: macOS gates off nothing, Linux the macOS module: %r %r" % (mac_spans, linux_spans), len(mac_spans) == 0 and len(linux_spans) == 1)
+expect("gated_spans: `test` is open without an override, off with one", len(cs.gated_spans(gate, cs.LINUX)) == 1 and len(cs.gated_spans(gate, cs.LINUX, {"test": False})) == 2)
+moved = dict(cs.MAC)
+expect("gated_spans: macOS env", len(cs.gated_spans(gate, moved)) == 0)
+moved["target_os"] = "linux"  # the same dict object, other contents
+expect("gated_spans: an env edited in place is a new key", len(cs.gated_spans(gate, moved)) == 1)
+expect("gated_spans: another text gets its own spans", len(cs.gated_spans("#[cfg(windows)]\nmod w { }\n", cs.LINUX)) == 1 and len(cs.gated_spans("mod w { }\n", cs.LINUX)) == 0)
+expect("gated_spans: the kept answer is immutable", isinstance(linux_spans, tuple) and all(isinstance(x, tuple) for x in linux_spans))
+
+def write(root, rel, text):
+    os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+    with open(os.path.join(root, rel), "w") as fh:
+        fh.write(text)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root_toml = lambda pkg: '[workspace]\nmembers = ["c"]\n[workspace.dependencies]\nfoo = { package = "%s" }\n' % pkg
+    write(tmp, "Cargo.toml", root_toml("one"))
+    write(tmp, "c/Cargo.toml", '[package]\nname = "c"\n[dependencies]\nfoo.workspace = true\n[dev-dependencies]\nd = "1"\n')
+    write(tmp, "c/src/lib.rs", 'const A: &str = include_str!("a.txt");\n#[cfg(target_os = "macos")]\nconst B: &str = include_str!("b.txt");\n')
+    def read_back():
+        crate = cs.workspace()["c"]
+        return crate, crate.deps(), crate.deps(dev=True), cs.includes("c/src/lib.rs", cs.LINUX), cs.includes("c/src/lib.rs", cs.MAC)
+    crate, deps, dev, lin, mac = cs.at_root(tmp, read_back)
+    expect("deps: a workspace rename resolves: %r" % (deps,), deps == (("one", None),))
+    expect("deps: dev adds the dev section: %r" % (dev,), dev == (("one", None), ("d", None)))
+    expect("includes: macOS reads both files, Linux the first: %r %r" % (mac, lin), [p for p, _ in lin] == ["c/src/a.txt"] and [p for p, _ in mac] == ["c/src/a.txt", "c/src/b.txt"])
+    expect("deps and includes: kept answers are immutable", all(isinstance(v, tuple) for v in (deps, dev, lin, mac)))
+    # The same tree path, rewritten: a new rename, a new dependency table, another source.
+    write(tmp, "Cargo.toml", root_toml("two"))
+    write(tmp, "c/Cargo.toml", '[package]\nname = "c"\n[dependencies]\nfoo.workspace = true\ne = "1"\n')
+    write(tmp, "c/src/lib.rs", 'const A: &str = include_str!("z.txt");\n')
+    cs._WORKSPACE_PACKAGES.pop(tmp, None)
+    crate2, deps2, dev2, lin2, mac2 = cs.at_root(tmp, read_back)
+    expect("deps: a rewritten manifest and rename give new deps: %r" % (deps2,), deps2 == (("two", None), ("e", None)))
+    expect("includes: a rewritten source gives its new reads: %r" % (lin2,), [p for p, _ in lin2] == ["c/src/z.txt"] and [p for p, _ in mac2] == ["c/src/z.txt"])
+    # The same Crate object, its root's renames changed under it.
+    write(tmp, "Cargo.toml", root_toml("three"))
+    cs._WORKSPACE_PACKAGES.pop(tmp, None)
+    expect("deps: a Crate read before a rename change follows it", cs.at_root(tmp, lambda: crate2.deps()) == (("three", None), ("e", None)))
+
 for f in fails:
     print("test-ci-scope: FAIL: " + f, file=sys.stderr)
 if fails:
