@@ -412,7 +412,9 @@ mod adb {
         let mut streams = Streams::new(RING_BYTES, Duration::from_secs(60), Arc::new(Instant::now));
 
         assert_eq!(read(&mut streams, &rig, A, 1), ["11-29 10:00:00.000   1   1 I a-boot: first"], "the backlog, before any line is added");
-        assert_eq!(read(&mut streams, &rig, B, 2).len(), 2);
+        // The first call returns at the first line the reader has put in the ring; the second can
+        // still be on its way on a loaded host.
+        wait_for("b's two backlog lines", || read(&mut streams, &rig, B, 2).len() == 2);
         let (pa, pb) = (rig.fake.logcat_pid(A).expect("a's adb"), rig.fake.logcat_pid(B).expect("b's adb"));
         assert_ne!(pa, pb, "one adb logcat per device");
 

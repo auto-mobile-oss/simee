@@ -12,8 +12,7 @@ fn fake_engine(dir: &Path, body: &str) -> std::ffi::OsString {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     let exe = bin.join("espeak-ng");
-    std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).expect("script");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    sim_android::testing::write_script(&exe, &format!("{body}\n"));
     bin.into_os_string()
 }
 

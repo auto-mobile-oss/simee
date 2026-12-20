@@ -1,4 +1,5 @@
-//! Which iOS methods connect to the simulator service (#409), as lists that build and are checked
+//! Which iOS methods connect to the simulator service (#409; the perf methods connect only to list
+//! simulators when given a device name, #4544), as lists that build and are checked
 //! on every host (#1612). `ios.rs`'s tests, on macOS, run each method against a fake service and
 //! compare what connected with these lists, in the method table's order; the order and the names
 //! are checked here, so a Linux host catches a list out of step before CI's macOS job does.
@@ -46,7 +47,8 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "device_lease",
     // Shapes drawn over a device's frames: a file on the host (#2525).
     "highlight",
-    // The performance store: files on the host, keyed by device id (#664).
+    // The performance store: files on the host, keyed by device id (#664). A `device` given as a
+    // name lists the simulators through the service to find its id (#4544); a UDID or none doesn't.
     "perf_series",
     "perf_metrics",
     "perf_records",
