@@ -232,7 +232,9 @@ fn a_gesture_that_keeps_the_screen_moving_reports_unsettled_after_the_timeout() 
         .expect("the gesture was sent");
     assert_eq!(r["settle"]["settled"], false);
     assert!(r["settle"]["unsettled_by"].as_array().is_some_and(|a| !a.is_empty()), "{r}");
-    assert!(r["settle"]["waited_ms"].as_u64().is_some_and(|ms| ms <= 80), "{r}");
+    // It ends at its own 60 ms, not at a longer default. A loaded runner wakes 20 ms and more late (#4419), so
+    // the bound only has to stay well under the shortest default.
+    assert!(r["settle"]["waited_ms"].as_u64().is_some_and(|ms| ms < 500), "{r}");
 }
 
 #[test]
