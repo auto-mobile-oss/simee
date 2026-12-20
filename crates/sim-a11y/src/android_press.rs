@@ -61,8 +61,10 @@ impl Blocked {
                     (None, Some(a)) => format!(" ({a})"),
                     (None, None) => String::new(),
                 };
+                // What is left of the node is covered by this window; others (the keyboard) may cover
+                // the rest, so it says what covers, not how much.
                 format!(
-                    "the node is covered: the {} window {}{what} is drawn over all of it, at ({}, {}) {}x{}; nothing was sent (dismiss it, \
+                    "the node is covered by the {} window {}{what}, at ({}, {}) {}x{}; no part of it is left to tap and nothing was sent (dismiss it, \
                      or scroll the node clear, then observe again)",
                     c.kind, c.window, c.bounds.x, c.bounds.y, c.bounds.width, c.bounds.height
                 )
@@ -89,6 +91,14 @@ pub fn press_point(frame: &ObserveFrame, window: i64, key: &str) -> Result<(i32,
 
 /// [`press_point`] for a node already found in window `own` (the `place`th of `frame`).
 pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) -> Result<(i32, i32), Blocked> {
+    tap_target(frame, place, own, node).map(|(point, _)| point)
+}
+
+/// [`tap_point`] with the clear box the point is in: the part of the node that shows (on its
+/// display and window) and nothing covers, the piece of it holding the point. A scroll swipes
+/// inside it (#4503), so it starts and ends where a finger reaches the node, not under a window
+/// over it or outside the screen.
+pub fn tap_target(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) -> Result<((i32, i32), Bounds), Blocked> {
     let screen = frame.displays.iter().find(|d| d.id == own.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
     let mut visible = node.bounds.and_then(|b| intersect(b, own.bounds)).ok_or(Blocked::OffScreen)?;
     if let Some(s) = screen {
@@ -136,7 +146,8 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     };
     let point = if clear(&left, center) { Some(center) } else { largest(&left) };
     if let Some(point) = point {
-        return bar_safe(frame, own, visible, point, &left).map_err(|(bar, at)| Blocked::UnderBar { bar, at });
+        let point = bar_safe(frame, own, visible, point, &left).map_err(|(bar, at)| Blocked::UnderBar { bar, at })?;
+        return Ok((point, left.iter().find(|r| r.contains(point.0, point.1)).copied().unwrap_or(visible)));
     }
     // Named for what holds the node's center: the topmost cover with a node there, else the one
     // that covers most of the node.
@@ -161,7 +172,7 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
 /// Whether `package` is SystemUI's or one of its siblings (`com.android.systemui.accessibility.accessibilitymenu`,
 /// `com.android.systemui.xr`...): AutoMobile's `isSystemUiPackage` is a prefix test (#4571), and the bars
 /// sit above an app's windows, not these.
-fn is_system_ui(package: &str) -> bool {
+pub(crate) fn is_system_ui(package: &str) -> bool {
     package.starts_with("com.android.systemui")
 }
 

@@ -198,6 +198,11 @@ stream (`logs` with `stream`; its in-device `log stream` is signaled, not left t
 socket and its camera feed sockets, and exits 130 (SIGINT) or 143 (SIGTERM). It keeps listening
 until it has removed its socket, so another `simee serve` can't take the path meanwhile. A second
 signal exits at once. From the signal on, `call_cancelled` is true for every call in the process.
+A recording's stop that is running (a stock recording's lease stop on its own thread: the pull and the
+remux can take 135 s or more) is waited for, up to 600 s, and the exit logs which recordings it is
+finishing, and again if the wait runs out (to stderr: in `simee mcp` stdout is the protocol). The host
+service units (`simee host`) give the server 660 s (`ExitTimeOut`, `TimeoutStopSec`) before the manager
+kills it, above the 10 s and the 600 s together.
 
 A shutdown leaves alone the devices the server didn't start, but it can stop or delete ones it
 did:

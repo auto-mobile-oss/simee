@@ -853,6 +853,11 @@ pub fn is_secure(automation_type: Option<i64>, traits: u64, class: Option<&str>)
 /// placeholder out as its value. Text is kept as read, whitespace included. A secure field's value
 /// is one `•` per grapheme and null when empty; empty is decided before masking, so a secure
 /// field showing its placeholder is empty too.
+///
+/// Typed text that equals the placeholder reads empty as well: the helper's `value`, `placeholder` and
+/// `traits` are the same for it as for an empty field, so nothing tells them apart (no capture has a field
+/// typed with its own placeholder; a simulator may show a signal). A limit of the data, documented in
+/// docs/automobile-observe.md.
 fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
     let text = raw.value.as_deref();
     let input = secure || role == Role::TextField || matches!(raw.kind, Some(kind::TEXT_FIELD | kind::SEARCH_FIELD | kind::TEXT_VIEW));

@@ -84,7 +84,7 @@ declares it; `io.modelcontextprotocol/ui` (MCP Apps) is how the view reaches a h
 apps, and costs a host that doesn't nothing, since the view tool also answers with text.
 
 Stdout carries protocol messages and nothing else; diagnostics go to stderr. The server exits when
-stdin closes, after answering the requests it has in flight (waiting at most 10 s).
+stdin closes, after answering the requests it has in flight (waiting at most 10 s), then finishes the recordings it holds (up to 600 s, logged on stderr).
 
 ### Conformance
 

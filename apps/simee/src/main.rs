@@ -1126,7 +1126,7 @@ enum Cmd {
     },
     /// A plan run's record as JSON: `running`, `passed`, `failed`, `canceled` or `interrupted`.
     PlanStatus { run: String },
-    /// Cancel a running plan: the step in progress finishes, then the run ends `canceled`.
+    /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
     Pools { name: Option<String> },

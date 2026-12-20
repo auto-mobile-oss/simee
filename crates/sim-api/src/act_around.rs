@@ -241,6 +241,11 @@ fn put(result: &mut Value, key: &str, value: Value) {
     result[key] = value;
 }
 
+/// Whether the caller's cancel (`plan_run`'s, through the UI server start bound) has been asked for.
+fn canceled() -> bool {
+    sim_android::ui::start_bound().is_some_and(|b| (b.canceled)())
+}
+
 /// Runs `method` on the Android device `udid` with what `p` asks around it. `send` is the method's
 /// own dispatch (`p` without these parameters).
 pub(crate) fn run(
@@ -274,6 +279,17 @@ pub(crate) fn run(
 
     // Right before the gesture: what the policy answered and the read above are part of the screen it lands on.
     let checked = want.frame.as_ref().map(|stamp| check_frame(s, udid, method, stamp, backend)).transpose()?;
+    // A cancel that came during the reads before the gesture (they give way to it and go on) stops
+    // the gesture: a run that was canceled doesn't tap. This check is last, straight before the
+    // send: the frame check above reads the device, so a cancel can arrive while it runs.
+    if canceled() {
+        // The gesture is held back, but the alert check may already have answered an alert.
+        let pressed =
+            before.as_ref().map(|r| r.answered.iter().filter_map(|a| a.button.as_deref()).collect::<Vec<_>>()).unwrap_or_default();
+        let also =
+            if pressed.is_empty() { String::new() } else { format!(" (the alert check had already pressed {})", pressed.join(", ")) };
+        return Err(format!("{}: canceled before the gesture{also}", sim_android::ui::NOT_SENT));
+    }
     let mut result = send(s, &inner)?;
 
     // The time spent after the gesture, waiting: what the result reports.
@@ -297,7 +313,7 @@ pub(crate) fn run(
         if judged == Judgment::Unchanged {
             std::thread::sleep(Duration::from_millis(act_settle::PRE_RETRY_DELAY_MS));
             retried = true;
-            match send(s, &inner) {
+            match if canceled() { Err("canceled before the second tap".to_owned()) } else { send(s, &inner) } {
                 Ok(again) => {
                     result = again;
                     if let Some(options) = want.settle {

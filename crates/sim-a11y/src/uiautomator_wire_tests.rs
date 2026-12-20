@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::act::Act;
-use crate::wire::{Frame, ObserveFrame};
+use crate::wire::{Frame, ObserveFrame, Window};
 
 /// `READ` on an API 36 emulator (720x1280, 320 dpi) showing Settings' main list.
 const SETTINGS: &str = include_str!("../testdata/a11y-uiautomator-read-api36-settings.txt");
@@ -177,6 +177,9 @@ fn window_kinds_follow_the_native_rules_where_a_dump_can() {
         ["alert", "app"]
     );
     assert_eq!(kinds(&dump("com.android.systemui", "com.android.systemui:id/clock")), ["system", "app"]);
+    // SystemUI's siblings are system windows too, as AutoMobile's prefix test has them (#4503): the
+    // accessibility menu's overlay lets a tap through, it is no app window over the node.
+    assert_eq!(kinds(&dump("com.android.systemui.accessibility.accessibilitymenu", "x:id/y")), ["system", "app"]);
     let v = frame_of(&dump("com.android.systemui", "x:id/y"));
     let active: Vec<bool> = v["windows"].as_array().expect("w").iter().map(|w| w["active"].as_bool().expect("bool")).collect();
     assert_eq!(active, [false, true], "no focus: the first app window is the active one");
@@ -247,6 +250,30 @@ fn a_scroll_swipes_across_the_node() {
     let back = plan(&f, &act(&f, &key, "scroll_backward", Value::Null)).expect("plan");
     assert_eq!(back.lines, ["input swipe 360 488 360 984 300"]);
     assert!(fwd.offered && back.offered);
+}
+
+#[test]
+fn a_scroll_swipes_inside_the_part_of_the_node_a_finger_reaches() {
+    let mut f = settings();
+    let key = key_of(&f, "com.android.settings:id/recycler_view");
+    let (fwd, back) = (act(&f, &key, "scroll_forward", Value::Null), act(&f, &key, "scroll_backward", Value::Null));
+    let app = f.windows[0].clone();
+    // Gboard over the lower half: the list [0,240][720,1232] shows 240..674, so the swipe runs from three
+    // quarters of that to a quarter of it, not through keys it would press.
+    let keyboard = Window { id: 15, kind: "keyboard".into(), bounds: Bounds { x: 0, y: 674, width: 720, height: 606 }, root: None, ..app };
+    f.windows.insert(0, keyboard);
+    assert_eq!(plan(&f, &fwd).expect("plan").lines, ["input swipe 360 565 360 348 300"]);
+    assert_eq!(plan(&f, &back).expect("plan").lines, ["input swipe 360 348 360 565 300"]);
+}
+
+#[test]
+fn a_scroll_of_a_node_reaching_past_the_display_swipes_inside_the_display() {
+    // The same dump on a display 900 px tall: the list [0,240][720,1232] is in a window 1280 px
+    // tall, which doesn't cut it, but only 240..900 of it is on the screen.
+    let f = ObserveFrame::from_value(&frame_of(&SETTINGS.replace("Physical size: 720x1280", "Physical size: 720x900"))).expect("typed");
+    let key = key_of(&f, "com.android.settings:id/recycler_view");
+    let fwd = plan(&f, &act(&f, &key, "scroll_forward", Value::Null)).expect("plan");
+    assert_eq!(fwd.lines, ["input swipe 360 735 360 405 300"]);
 }
 
 #[test]

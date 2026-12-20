@@ -339,3 +339,69 @@ fn a_watch_diff_says_the_identity_changed_and_a_receiver_applies_it() {
     let blank = Frame::new(&captured(WEB)).expect("frame");
     assert_eq!(pane.diff(&blank).screen_identity, Some(None));
 }
+
+#[test]
+fn an_element_of_the_sheet_type_is_a_sheet_even_on_an_alert_controllers_view() {
+    // Type 5 on the view of an alert controller (`_UIAlertControllerView`): the sheet type is asked first.
+    for class in ["_UIAlertControllerView", "_UIAlertControllerPhoneTVMacView", "UIAlertController"] {
+        let sheet = json!({"label": "Share", "native": {"automation_type": 5, "class": class}, "children": []});
+        assert_eq!(who(&app_frame(vec![sheet])).components.modal_class.as_deref(), Some("UIActionSheet"), "{class}");
+        // Neighbor: the same view as an alert (type 7, or no type) stays an alert.
+        for t in [json!(7), Value::Null] {
+            let alert = json!({"label": "Sure?", "native": {"automation_type": t, "class": class}, "children": []});
+            assert_eq!(who(&app_frame(vec![alert])).components.modal_class.as_deref(), Some("UIAlertController"), "{class}");
+        }
+    }
+}
+
+#[test]
+fn a_prompt_over_an_app_whose_read_failed_is_keyed_to_that_app() {
+    // The recorded prompt, but Maps' own read failed (an app just launched answers `AX 5`): the prompt is
+    // still Maps', as `foreground` says.
+    let failed = alert_capture(|processes, alert| {
+        let maps = app_process(processes, "com.apple.Maps");
+        let object = maps.as_object_mut().expect("process");
+        object.remove("tree");
+        object.insert("error".into(), json!("AX 5"));
+        let springboard = app_process(processes, "com.apple.springboard");
+        springboard["tree"]["children"].as_array_mut().expect("windows").push(alert);
+    });
+    assert!(failed["errors"].as_array().expect("errors").iter().any(|e| e["app"] == "com.apple.Maps"), "the read failed");
+    is_the_prompt(&who(&failed), "com.apple.Maps");
+    // Neighbor: with no failed read the same frame's prompt over SpringBoard's own home screen stays SpringBoard's.
+    let home = alert_capture(|processes, alert| {
+        processes.retain(|p| p["bundle"] == "com.apple.springboard");
+        processes[0]["tree"]["children"].as_array_mut().expect("windows").push(alert);
+    });
+    is_the_prompt(&who(&home), "com.apple.springboard");
+    // A failed read of a SpringBoard-hosted process (the widget renderer) is not an app in front.
+    let mut widgets = alert_capture(|processes, alert| {
+        processes.retain(|p| p["bundle"] == "com.apple.springboard");
+        processes[0]["tree"]["children"].as_array_mut().expect("windows").push(alert);
+    });
+    widgets["errors"] = json!([{"pid": 9, "app": "com.apple.chrono.WidgetRenderer-Default", "error": "AX 5"}]);
+    is_the_prompt(&who(&widgets), "com.apple.springboard");
+}
+
+#[test]
+fn a_view_service_whose_host_cannot_be_found_is_keyed_by_the_service() {
+    let service = window("com.apple.SafariViewService", "app", 3, true, vec![node("UINavigationBar", Some("Example Domain"), vec![])]);
+    let stranger = window("com.example.other", "app", 2, false, vec![node("UINavigationBar", Some("Other"), vec![])]);
+    let id = who(&frame_of(vec![service, stranger]));
+    assert_eq!(id.components.bundle_id.as_deref(), Some("com.apple.SafariViewService"));
+    assert_eq!(id.components.navigation_title.as_deref(), Some("Example Domain"), "only its own windows");
+}
+
+#[test]
+fn an_apps_alert_window_is_read_after_its_other_windows() {
+    let bar = |title: &str| node("UINavigationBar", None, vec![node("UILabel", Some(title), vec![])]);
+    // The alert window is first in the frame (it is in front) and has a title of its own; the app's
+    // own window is read first, as the app's own order has it.
+    let alert = window("com.example.app", "alert", 4, true, vec![bar("Overlay")]);
+    let app = window("com.example.app", "app", 2, false, vec![bar("Inbox")]);
+    assert_eq!(who(&frame_of(vec![alert, app])).components.navigation_title.as_deref(), Some("Inbox"));
+    // Neighbor: two app windows keep the frame's order.
+    let front = window("com.example.app", "app", 3, true, vec![bar("Front")]);
+    let back = window("com.example.app", "app", 2, false, vec![bar("Back")]);
+    assert_eq!(who(&frame_of(vec![front, back])).components.navigation_title.as_deref(), Some("Front"));
+}

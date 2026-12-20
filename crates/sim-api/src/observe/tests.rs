@@ -1600,6 +1600,103 @@ fn carries_merge_into_one_diff_and_come_before_the_next_real_diff() {
     call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
 }
 
+/// #4612: one caller's answer gives the empty diff a position, which is no news to another caller
+/// blocked on the same feed. The polling caller answers at once and often while only content outside
+/// the view changes (and events a blocked caller didn't ask for notify it); the blocked one keeps
+/// waiting for its time or a real change, and the diffs each applies lead from the frame it holds.
+#[test]
+fn two_callers_on_one_view_feed_dont_wake_each_other_with_an_empty_diff() {
+    let mut fake = Fake::default();
+    let dev = device("two-callers");
+    let (c, first) = watch_view(&mut fake, &dev, two_displays(1, "Pay", 0), json!({"display": 1}));
+    let mut blocked_holds = sim_a11y::wire::Frame::new(&first).expect("frame");
+    let mut polling_holds = sim_a11y::wire::Frame::new(&first).expect("frame");
+    let started = Instant::now();
+    let blocked = {
+        let (mut fake, dev, c) = (fake.clone(), dev.clone(), c.clone());
+        std::thread::spawn(move || {
+            let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 1500, "display": 1, "kinds": ["toast"]}));
+            (answer, started.elapsed())
+        })
+    };
+    let mut at = c.clone();
+    for seq in 2..=7 {
+        // Content outside the view, and an event the blocked caller didn't ask for (it notifies it).
+        fake.send(Step::Diff(diff(seq), two_displays(seq, &format!("Pay {seq}"), 0)));
+        fake.send(Step::Event(ui_event(Kind::Announcement, &format!("Copied {seq}"), 1000 * seq)));
+        std::thread::sleep(Duration::from_millis(80));
+        let answer = watch(&mut fake, &dev, json!({"cursor": at, "wait_ms": 20, "display": 1}));
+        for d in diffs_of(&answer) {
+            polling_holds.apply(&d).expect("each diff leads from the frame the polling caller holds");
+        }
+        at = cursor(&answer);
+    }
+    assert!(!blocked.is_finished(), "an empty diff ended the blocked caller's wait after {:?}", started.elapsed());
+    let (answer, took) = blocked.join().expect("the blocked caller");
+    assert!(took >= Duration::from_millis(1400), "woken after {took:?}: {answer}");
+    assert_eq!(answer["events"], json!([]), "it asked for toasts only: {answer}");
+    let got = diffs_of(&answer);
+    assert!(!got.is_empty() && got.iter().all(|d| d.is_empty()), "only what the polling caller settled: {answer}");
+    assert_eq!(got.last().map(|d| d.seq), Some(7), "the answer at its time carries the newer seq: {answer}");
+    for d in &got {
+        blocked_holds.apply(d).expect("each diff leads from the frame the blocked caller holds");
+    }
+    // A real change of the view wakes a blocked caller at once.
+    let blocked = {
+        let (mut fake, dev, c) = (fake.clone(), dev.clone(), cursor(&answer));
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let answer = watch(&mut fake, &dev, json!({"cursor": c, "wait_ms": 10_000, "display": 1, "kinds": ["toast"]}));
+            (answer, started.elapsed())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(150));
+    fake.send(Step::Diff(diff(8), with_pane_title(two_displays(8, "Pay 7", 0), 2, "Other")));
+    let (real, took) = blocked.join().expect("the blocked caller");
+    assert!(took < Duration::from_secs(5), "{took:?}: {real}");
+    let diffs = diffs_of(&real);
+    assert!(diffs.last().is_some_and(|d| !d.is_empty() && d.seq == 8), "{real}");
+    for d in &diffs {
+        blocked_holds.apply(d).expect("the real diff leads from the frame held");
+    }
+    call(&mut fake, Platform::Android, &dev, "observe_stop", &json!({})).expect("stops");
+}
+
+/// #4612: the merged empty diff names every cause of the reads it stands for, not the first's.
+#[test]
+fn a_merged_carry_keeps_the_causes_of_every_read_it_stands_for() {
+    let mut fake = Fake::default();
+    let feed = Feed::start(fake.watch("x", Automation::Off).expect("stream"), FEED_BYTES, FEED_IDLE).expect("feed");
+    let c0 = feed.poll(None, Duration::ZERO, &Kind::ALL)["cursor"].as_str().expect("cursor").to_owned();
+    let cause = |source: &str, count: u64| json!({"source": source, "count": count});
+    let carry = |seq: u64, causes: Value| {
+        let mut d = diff(seq);
+        d["causes"] = causes;
+        d
+    };
+    let frame = |seq| Frame::new(&frame(seq, "same")).expect("frame");
+    {
+        let mut state = feed.state();
+        state.carry(carry(2, json!([cause("a", 2), cause("b", 1)])), frame(2));
+        state.carry(carry(3, json!([cause("b", 4), cause("c", 1)])), frame(3));
+        // A read that says nothing of its causes leaves the held ones as they are.
+        state.carry(diff(4), frame(4));
+        let many: Vec<Value> = (0..20).map(|i| cause(&format!("s{i}"), 1)).chain([cause("more", 3)]).collect();
+        state.carry(carry(5, json!(many)), frame(5));
+    }
+    let answer = feed.poll(Some(&c0), Duration::ZERO, &Kind::ALL);
+    let frames = answer["frames"].as_array().expect("frames");
+    assert_eq!(frames.len(), 1, "{answer}");
+    assert_eq!(frames[0]["seq"], 5);
+    let causes = frames[0]["causes"].as_array().expect("causes");
+    // a, b (counts added), c, then s0..s12 fill the 16, and the other 7 s's and the 3 `more` are one `more`.
+    assert_eq!(causes.len(), 17, "{causes:?}");
+    assert_eq!((causes[0].clone(), causes[1].clone(), causes[2].clone()), (cause("a", 2), cause("b", 5), cause("c", 1)));
+    assert_eq!(causes[3], cause("s0", 1));
+    assert_eq!(causes[16], cause("more", 10));
+    feed.end(None);
+}
+
 /// The reader's reads are 250 ms apart at the least: a screen that changes outside the view every 300 ms
 /// must not end a blocked watch each time, or a clock ticking would wake a caller every second.
 #[test]

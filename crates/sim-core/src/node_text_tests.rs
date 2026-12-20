@@ -141,3 +141,31 @@ fn the_field_is_found_by_key_or_by_focus() {
     assert_eq!((w, k.as_str(), f.text.as_str()), (7, "search[0]", "wifi"));
     assert!(read_back(&json!({"focus": null, "windows": []}), 3, "k").is_none());
 }
+
+#[test]
+fn every_secure_node_the_read_masks_is_secure_to_the_field_check() {
+    // The table `sim-a11y`'s read tests use: a type, the private trait, or a class named `SecureTextField`
+    // (#4503). One rule answers both, so the stricter one is the only one.
+    let secure = [
+        (50, 0_u64, None),
+        (50, 0, Some("UITextField")),
+        (0, 1 << 24, Some("WebAccessibilityObjectWrapper")),
+        (49, 0, Some("UISecureTextField")),
+        (49, 0, Some("UIKit.UISecureTextField")),
+        (49, 0, Some("_UISecureTextField")),
+        (0, 0, Some("SecureTextField")),
+        (49, 0, Some("XCUIElementTypeSecureTextField")),
+    ];
+    for (kind, traits, class) in secure {
+        let mut n = node(Some("hunter2"), None, false, kind);
+        n["native"]["traits"] = json!(traits);
+        n["native"]["class"] = json!(class);
+        let f = Field::from_node(&n).expect("field");
+        assert!(f.secure, "{kind} {traits} {class:?}");
+    }
+    for class in ["UITextField", "UISearchBarTextField", "WebAccessibilityObjectWrapper", "UITextView"] {
+        let mut n = node(Some("hello"), None, false, 49);
+        n["native"]["class"] = json!(class);
+        assert!(!Field::from_node(&n).expect("field").secure, "{class}");
+    }
+}

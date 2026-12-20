@@ -18,7 +18,8 @@
 //!   (`screenshot`, or `observe`) goes through the step's port first; a failed capture is recorded
 //!   beside the step, never as the run's error.
 //! - The cancel flag is read before each step, so the step in progress finishes and is recorded,
-//!   then the run ends `canceled`.
+//!   then the run ends `canceled`. A port may cut the step itself (`PortError::Interrupted`: the
+//!   step is `interrupted`, never `passed`, and its error says whether its calls went out).
 //! - A port answering [`PortError::Interrupted`] (the device went away, the lease was lost) ends
 //!   the run `interrupted` with no retry. A run is never resumed: plans aren't idempotent.
 //! - `${name}` in a call's strings is replaced from [`RunOptions::params`]; an unknown name stays
@@ -79,6 +80,16 @@ pub trait StepPort {
     /// before the call goes out. The default fills nothing.
     fn resolve(&mut self, _resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         Ok(())
+    }
+
+    /// Told once before a step's first attempt: a port that counts what the step has sent (across
+    /// its retries and its calls) starts again. The default ignores it.
+    fn step_started(&mut self) {}
+
+    /// The failure capture (`method` is the [`Capture`]'s): a read whose own failure never fails
+    /// the run. The default is a plain call.
+    fn capture(&mut self, method: &str) -> Result<Value, PortError> {
+        self.call(method, Value::Object(Map::new()))
     }
 
     /// Told before each call of a step which calls come just before and after it in the same step
@@ -592,6 +603,7 @@ fn run_step(
         return rec;
     };
     let mut last: Result<(), PortError> = Ok(());
+    port.step_started();
     for attempt in 0..=step.retries {
         if attempt > 0 && opts.retry_delay_ms > 0 {
             clock.sleep_ms(opts.retry_delay_ms);
@@ -628,7 +640,7 @@ fn run_step(
                 PortError::Failed(_) => StepStatus::Failed,
             };
             if rec.status == StepStatus::Failed && opts.screenshots_on_failure {
-                match port.call(opts.capture.method(), Value::Object(Map::new())) {
+                match port.capture(opts.capture.method()) {
                     Ok(v) => rec.capture = Some(redactor.value(&v)),
                     Err(e) => rec.capture_error = Some(redactor.text(e.message())),
                 }
