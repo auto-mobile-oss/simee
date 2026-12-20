@@ -14,8 +14,9 @@ use super::{Plan, PlanError, PlanPlatform, Pos, Step, invalid, unsupported};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolve {
     /// Tap (or hold) the center of the element a selector (`text`, `textAny`, `id`, ...) finds in
-    /// the `a11y_tree`: fills `x` and `y`.
-    Element { selector: Map<String, Value> },
+    /// the `a11y_tree`: fills `x` and `y`. With `stable` (AutoMobile's `preTapStability`, Android
+    /// only), the element is read again until two reads in a row agree on its bounds.
+    Element { selector: Map<String, Value>, stable: bool },
     /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
     /// A swipe or scroll in `direction` across the screen, or across the element `container`
@@ -285,7 +286,7 @@ pub(super) fn map_step(plan: &Plan, target: Target, index: usize, step: &Step) -
             let id = p.need_text(&["appId", "bundleId", "packageName"])?;
             vec![call("terminate", object(json!({"bundle_id": id})))]
         }
-        "tapOn" | "tapOnText" => tap(&mut p)?,
+        "tapOn" | "tapOnText" => tap(plan, target, &mut p)?,
         "observe" => observe(&mut p)?,
         "inputText" => input_text(plan, target, &mut p)?,
         "sendKeys" => send_keys(&mut p)?,
@@ -483,7 +484,7 @@ fn rotate(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, Plan
     Ok(vec![call("rotate", args)])
 }
 
-fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
+fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanError> {
     let x = p.number(&["x"])?;
     let y = p.number(&["y"])?;
     let duration = p.number(&["duration"])?;
@@ -499,6 +500,19 @@ fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
         Some(a) => a,
     };
     let selector = p.selector()?;
+    let stable = p.flag(&["preTapStability"])?.unwrap_or(false);
+    if stable {
+        if selector.is_empty() {
+            return Err(p.bad("`preTapStability` needs a selector, not `x` and `y`: there is no element to read again"));
+        }
+        if platform(plan, p.step, target).is_some_and(|x| x != PlanPlatform::Android) {
+            return Err(unsupported(
+                p.step.at,
+                "tapOn",
+                "tapOn with `preTapStability` is not supported on iOS: simee reads an Android element again before the tap only",
+            ));
+        }
+    }
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {
@@ -506,7 +520,7 @@ fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             args.insert("x".into(), x);
             args.insert("y".into(), y);
         }
-        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector }),
+        (None, None) if !selector.is_empty() => resolve = Some(Resolve::Element { selector, stable }),
         (None, None) => return Err(p.bad("needs a selector (`text`, `id`, ...) or `x` and `y`")),
         _ => return Err(p.bad("takes a selector, or both `x` and `y`")),
     }
@@ -526,7 +540,17 @@ fn tap(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             ));
         }
     };
-    Ok((0..taps).map(|_| Call { method: "tap", args: args.clone(), resolve: resolve.clone() }).collect())
+    // A double tap's two calls must land inside the platform's double-tap window: only the first waits
+    // for the element to hold still.
+    Ok((0..taps)
+        .map(|i| {
+            let resolve = match &resolve {
+                Some(Resolve::Element { selector, .. }) if i > 0 => Some(Resolve::Element { selector: selector.clone(), stable: false }),
+                other => other.clone(),
+            };
+            Call { method: "tap", args: args.clone(), resolve }
+        })
+        .collect())
 }
 
 fn observe(p: &mut Params) -> Result<Vec<Call>, PlanError> {
@@ -580,7 +604,7 @@ fn send_keys(p: &mut Params) -> Result<Vec<Call>, PlanError> {
     };
     let mut calls = Vec::new();
     if !selector.is_empty() {
-        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector }) });
+        calls.push(Call { method: "tap", args: Map::new(), resolve: Some(Resolve::Element { selector, stable: false }) });
     }
     let mut clear = false;
     for (i, c) in commands.iter().enumerate() {

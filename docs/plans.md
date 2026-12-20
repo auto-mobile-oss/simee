@@ -109,6 +109,18 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   one that finds anything decides (AutoMobile's `tapOn`); it doesn't pool them.
 - **A hint** (a placeholder) names an input field when no text matches: an Android `editable` node or
   text field, an iOS text field. No other node's hint counts.
+- **`preTapStability: true`** on a `tapOn` (#4561, AutoMobile's option of that name; Android only)
+  reads the element again before the tap until two reads in a row agree on its bounds (every edge
+  within 3 px), then taps the center of the visible part in the last frame, with the same covered-window
+  checks as a plain tap. The step's own look is not one of the two reads. It polls 150 ms apart for
+  2.5 s of reading and at least 8 reads (both), raised to 10 s and 32 reads while a progress bar or
+  shimmer shows; a run of agreeing reads at the deadline gets two more reads to finish. A target
+  that is gone, covered or moving at the end fails the step and sends no tap (never the coordinates of the first look);
+  one whose resource id changes between reads fails as a stale target; 12 failed reads in a row
+  end it. A cancel stops it before the next read and says nothing was sent. A `doubleTap` waits before
+  its first tap only, so the two stay inside the double-tap window. iOS refuses the option;
+  `ensureTap` (which also turns on `retryIfNoChange`) is not read yet. With the option absent the step
+  reads once and taps, as before.
 - Scrolling until an element shows is `lookFor`, below.
 
 ## Scrolling until an element shows: `lookFor` (#4461, #4456)

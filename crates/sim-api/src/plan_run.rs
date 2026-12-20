@@ -28,6 +28,8 @@
 //! - A swipe or scroll with `lookFor` (#4461) is `sim_core::selector::scroll_search`: swipes across
 //!   the scroll container until the element shows, the same way on both platforms. The search reads
 //!   this run's clock for `maxTime` and its cancel flag between swipes, as a `waitFor` does.
+//! - A `tapOn` with `preTapStability` (#4561, Android) reads the element again until two reads agree on
+//!   its bounds before it taps: `sim_core::selector::stable_tap`, under this run's cancel and clock.
 //!
 //! Limits, until their issues: a step naming a plan `device` label has no port (a plan runs on the
 //! one device the call names).
@@ -44,7 +46,7 @@ use sim_core::perf::store::Store;
 use sim_core::platform::Platform;
 use sim_core::selector as lookup;
 use sim_core::selector::scroll_search::{self, Direction, Ended, Limits, Move, Surface};
-use sim_core::selector::{Intent, Query};
+use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
@@ -850,9 +852,17 @@ impl StepPort for Port<'_> {
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
         match resolve {
-            Resolve::Element { selector } => {
+            Resolve::Element { selector, stable } => {
                 let query = self.query(selector)?;
+                if *stable && self.dispatch.platform() != Some(PlanPlatform::Android) {
+                    return Err(PortError::Failed(
+                        "`preTapStability` is for Android: simee reads an Android element again before the tap only".into(),
+                    ));
+                }
                 let frame = self.observe_within(None, "looking for the element")?;
+                if *stable {
+                    return self.stable_point(selector, &query, &frame_of(&frame)?, args);
+                }
                 let (x, y) = tap_point(&frame, &query)
                     .map_err(|e| PortError::Failed(format!("selector {}: {e}", Value::Object(selector.clone()))))?
                     .ok_or_else(|| not_found(selector))?;
@@ -920,6 +930,50 @@ impl StepPort for Port<'_> {
 }
 
 impl Port<'_> {
+    /// A tap's `preTapStability` (#4561): reads the element again until two reads agree on its
+    /// bounds (`sim_core::selector::stable_tap`), then fills `x` and `y` from the last frame. Each
+    /// read is under this run's cancel; a cancel sends nothing, and says so.
+    fn stable_point(
+        &mut self,
+        selector: &Map<String, Value>,
+        query: &Query,
+        first: &ObserveFrame,
+        args: &mut Map<String, Value>,
+    ) -> Result<(), PortError> {
+        let mut reader = Holding { port: self };
+        let done = stable_tap::wait_stable(&mut reader, query, first);
+        let name = Value::Object(selector.clone());
+        match done {
+            Ok(stable) => {
+                args.insert("x".into(), json!(stable.point.0));
+                args.insert("y".into(), json!(stable.point.1));
+                Ok(())
+            }
+            Err(stable_tap::Failure::Canceled) => {
+                self.stopped_wait = true;
+                Err(PortError::Interrupted(format!(
+                    "canceled while waiting for the element to hold still: nothing was sent{}",
+                    self.sent.earlier()
+                )))
+            }
+            Err(stable_tap::Failure::Selector(e)) => Err(lookup_error(selector, &e)),
+            Err(stable_tap::Failure::Stale { was, now }) => Err(PortError::Failed(format!(
+                "selector {name}: stale tap target: the element read again has id {} where it had `{was}`; observe again before acting",
+                now.map_or_else(|| "none".to_owned(), |n| format!("`{n}`"))
+            ))),
+            Err(stable_tap::Failure::NoFrames { count, last }) => Err(PortError::Failed(format!(
+                "selector {name}: tap aborted: the screen could not be read {count} times in a row ({last}); the UI server may need a restart"
+            ))),
+            Err(stable_tap::Failure::Unstable { polls, last }) => {
+                let why = last.map_or_else(String::new, |l| format!(" Last read: {l}"));
+                Err(PortError::Failed(format!(
+                    "selector {name}: tap aborted: could not re-find the element with stable bounds after {polls} reads (refusing to tap where it was first seen). \
+                     The UI may still be updating (a list, the keyboard, a loading overlay or an animation).{why}"
+                )))
+            }
+        }
+    }
+
     /// [`StepPort::search`]'s work: the step's answer, and `swipes` set to what was sent even when
     /// the search fails, so the record shows what was tried.
     fn searching(&mut self, method: &str, resolve: &Resolve, swipes: &mut u32) -> Result<Value, PortError> {
@@ -984,6 +1038,33 @@ impl Port<'_> {
                 }
             }
         }
+    }
+}
+
+/// The stability loop's view of the device: this run's observe, clock and cancel.
+struct Holding<'a, 'p> {
+    port: &'a mut Port<'p>,
+}
+
+impl stable_tap::Reader for Holding<'_, '_> {
+    fn observe(&mut self) -> Result<ObserveFrame, String> {
+        let message = |e: PortError| match e {
+            PortError::Failed(m) | PortError::Interrupted(m) => m,
+        };
+        let frame = self.port.observe_within(None, "waiting for the element to hold still").map_err(message)?;
+        frame_of(&frame).map_err(message)
+    }
+
+    fn now_ms(&mut self) -> u64 {
+        self.port.clock.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.port.clock.sleep_ms(ms);
+    }
+
+    fn canceled(&mut self) -> bool {
+        self.port.watch.poll()
     }
 }
 

@@ -8,13 +8,13 @@ use sim_a11y::wire::ObserveFrame;
 
 use super::*;
 
-const SETTINGS: &str = include_str!("../../testdata/observe/android-settings-api36.json");
+pub(super) const SETTINGS: &str = include_str!("../../testdata/observe/android-settings-api36.json");
 const DIALOG: &str = include_str!("../../../sim-a11y/testdata/a11y-observe-android-api36-permission.json");
 
 /// The Settings screen, and over it the permission dialog, stretched to the screen's width over the
 /// band of the "Network & internet" row: the rows are as wide as the screen, so a narrower dialog
 /// would leave their ends showing, and a taller one would cover "Connected devices" too.
-fn with_dialog() -> Value {
+pub(super) fn with_dialog() -> Value {
     let mut raw: Value = serde_json::from_str(SETTINGS).expect("settings");
     let dialog: Value = serde_json::from_str(DIALOG).expect("dialog");
     let mut window = dialog["windows"][0].clone();
@@ -28,13 +28,13 @@ fn with_dialog() -> Value {
     raw
 }
 
-fn typed(v: &Value) -> ObserveFrame {
+pub(super) fn typed(v: &Value) -> ObserveFrame {
     ObserveFrame::from_value(v).expect("frame")
 }
 
 /// Every node of window `window` named `text` loses `visible_to_user`, as a device may send a node
 /// another window hides.
-fn hide(raw: &mut Value, window: usize, text: &str) {
+pub(super) fn hide(raw: &mut Value, window: usize, text: &str) {
     fn walk(n: &mut Value, text: &str) {
         if n["native"]["text"] == text {
             n["native"]["flags"] = json!(["enabled", "important"]);
