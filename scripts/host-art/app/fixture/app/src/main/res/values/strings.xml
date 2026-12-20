@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="title">Host ART fixture</string>
+  <string name="name_hint">Your name</string>
+  <string name="password_hint">Password</string>
+  <string name="notifications">Notifications</string>
+  <string name="save">Save</string>
+  <string name="details">Open details</string>
+</resources>

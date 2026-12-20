@@ -1,0 +1,32 @@
+diff --git a/libunwindstack/ElfInterface.cpp b/libunwindstack/ElfInterface.cpp
+index 8dcee5b..ec9eab6 100644
+--- a/libunwindstack/ElfInterface.cpp
++++ b/libunwindstack/ElfInterface.cpp
+@@ -15,6 +15,11 @@
+  */
+ 
+ #include <elf.h>
++
++// glibc before 2.36 (Ubuntu 22.04) lacks the zstd compression type.
++#ifndef ELFCOMPRESS_ZSTD
++#define ELFCOMPRESS_ZSTD 2
++#endif
+ #include <stdint.h>
+ 
+ #include <memory>
+diff --git a/libunwindstack/RegsRiscv64.cpp b/libunwindstack/RegsRiscv64.cpp
+index ef63884..a4a73a7 100644
+--- a/libunwindstack/RegsRiscv64.cpp
++++ b/libunwindstack/RegsRiscv64.cpp
+@@ -15,6 +15,11 @@
+  */
+ 
+ #include <elf.h>
++
++// glibc before 2.36 (Ubuntu 22.04) lacks the RISC-V vector note type.
++#ifndef NT_RISCV_VECTOR
++#define NT_RISCV_VECTOR 0x900
++#endif
+ #include <stdint.h>
+ #include <string.h>
+ #include <sys/ptrace.h>

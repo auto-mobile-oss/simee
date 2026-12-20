@@ -1,0 +1,9 @@
+# Natives special.c implements, as <class>.<method>.
+android.view.DisplayEventReceiver.nativeInit
+android.view.DisplayEventReceiver.nativeGetDisplayEventReceiverFinalizer
+android.view.DisplayEventReceiver.nativeScheduleVsync
+android.view.DisplayEventReceiver.nativeGetLatestVsyncEventData
+android.graphics.BLASTBufferQueue.nativeCreate
+android.graphics.BLASTBufferQueue.nativeDestroy
+android.graphics.BLASTBufferQueue.nativeGetSurface
+android.graphics.BLASTBufferQueue.nativeUpdate

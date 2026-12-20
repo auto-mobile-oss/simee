@@ -31,7 +31,9 @@ for apex in "$out"/system/apex/*.apex "$out"/system/apex/*.capex; do
   name=$(basename "$apex")
   name=${name%.*}
   rm -rf "${work:?}"/*
-  if [[ $apex == *.capex ]]; then
+  # A compressed APEX wraps the real one as original_apex, whatever its extension (the Google APIs
+  # images ship com.google.android.*.apex that way).
+  if unzip -l "$apex" original_apex >/dev/null 2>&1; then
     unzip -q -o "$apex" original_apex -d "$work"
     unzip -q -o "$work/original_apex" apex_payload.img -d "$work"
   else
