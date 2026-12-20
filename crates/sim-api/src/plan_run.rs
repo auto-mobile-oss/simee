@@ -263,26 +263,34 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
-    /// What each Android step that acts is asked to do around its gesture (`act_around.rs`):
-    /// `wait_settled` (on unless the call says `false` or its own settings), `retry_if_no_change`
-    /// and `system_alerts`. Added to a step's call only when the step names none of its own.
+    /// What each Android step that acts is asked to do around its gesture (`act_around.rs`), by
+    /// [`around_of`]. Added to a step's call only when the step names none of its own.
     around: Map<String, Value>,
 }
 
-/// The parameters `plan_run` hands each acting step (#4465, #4471): the wait is on by default, as
-/// AutoMobile's steps settle, and the retry and the alert mode are the call's when it names them.
-fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
+/// The parameters `plan_run` hands the steps that act (#4465, #4471), as AutoMobile runs them:
+/// - `wait_settled`: after a `tap` only, AutoMobile's embedded gate, 1 s and half a second more on a
+///   ticking screen. The call may raise it to 3 s (`{timeout_ms}`, as AutoMobile's per-call
+///   `settleTimeoutMs`, whose 0 skips the wait) or turn it off with `false`; a swipe or a node action
+///   is not followed by a wait, as in AutoMobile.
+/// - `retry_if_no_change`: a tap's, off unless the call turns it on.
+/// - `system_alerts`: around every acting step, the call's mode, else the device's policy.
+pub(crate) fn around_of(p: &Value) -> Result<Map<String, Value>, String> {
     let mut around = Map::new();
-    let settle = p.get("wait_settled").filter(|v| !v.is_null()).cloned().unwrap_or(json!(true));
-    sim_core::act_settle::Options::parse(Some(&settle), true)?;
-    around.insert("wait_settled".into(), settle);
-    for key in ["retry_if_no_change", "system_alerts"] {
-        if let Some(v) = p.get(key).filter(|v| !v.is_null()) {
-            around.insert(key.into(), v.clone());
-        }
+    if let Some(wait) = sim_core::act_settle::Options::embedded_settings(p.get("wait_settled"))? {
+        around.insert("wait_settled".into(), wait);
     }
-    if let Some(mode) = around.get("system_alerts").and_then(Value::as_str) {
+    match p.get("retry_if_no_change") {
+        None | Some(Value::Null) => {}
+        Some(v @ Value::Bool(_)) => {
+            around.insert("retry_if_no_change".into(), v.clone());
+        }
+        Some(other) => return Err(format!("`retry_if_no_change` is true or false, not {other}")),
+    }
+    if let Some(v) = p.get("system_alerts").filter(|v| !v.is_null()) {
+        let mode = v.as_str().ok_or_else(|| format!("`system_alerts` is one of {}, not {v}", sim_core::alert_policy::Mode::CHOICES))?;
         sim_core::alert_policy::Mode::parse(mode)?;
+        around.insert("system_alerts".into(), v.clone());
     }
     Ok(around)
 }
@@ -667,8 +675,9 @@ impl Port<'_> {
         gesture_args(method, &mut args);
         if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
             for (k, v) in &self.around {
-                // A retry is a tap's: a swipe or a node action is never sent twice.
-                if k != "retry_if_no_change" || method == "tap" {
+                // The wait and the retry are a tap's (AutoMobile settles after taps only, and a swipe
+                // or a node action is never sent twice); the alert policy goes around every action.
+                if k == "system_alerts" || method == "tap" {
                     args.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -895,10 +904,6 @@ impl Surface for Probe<'_, '_> {
         let mut args = json!({"gesture": {"x": mv.x, "y": mv.y, "dx": mv.dx, "dy": mv.dy}});
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
-        }
-        // The search reads and waits on its own clock after each swipe: no second wait for a settled tree (#4465).
-        if self.port.dispatch.platform() == Some(PlanPlatform::Android) {
-            args["wait_settled"] = json!(false);
         }
         let sent = self.port.send(self.method, args).map(|_| ());
         if sent.is_err() {

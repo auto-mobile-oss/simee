@@ -4997,10 +4997,15 @@ mod tests {
         assert!(log().iter().any(|l| l == "act 27 ffffffff00000017 click"), "{:?}", log());
         assert!(!sim_android::testing::wait_for(&emulator.display, 2).is_empty(), "both taps reached the display socket");
 
-        // Stock: the tap is `input`, the wait reads the dump.
-        let r = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "stock", "wait_settled": fast})).expect("swipe");
+        // Stock: the tap is `input`, the wait reads the dump; a swipe takes the alert policy but no wait (AutoMobile settles after taps).
+        let r = run(&mut s, "tap", json!({"x": 3, "y": 4, "backend": "stock", "wait_settled": fast})).expect("tap");
         assert_eq!((r["backend_used"].as_str(), r["settle"]["via"].as_str()), (Some("stock"), Some("uiautomator")));
+        let r = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "backend": "stock", "system_alerts": "report"}))
+            .expect("swipe");
+        assert_eq!(r["system_alerts"]["before"]["reads"], 1);
         assert!(adb.calls().iter().any(|c| c.starts_with("shell input touchscreen swipe 1 2 3 4")), "{:?}", adb.calls());
+        let e = run(&mut s, "swipe", json!({"x1": 1, "y1": 2, "x2": 3, "y2": 4, "wait_settled": true})).expect_err("swipe takes no wait");
+        assert!(e.contains("wait_settled"), "{e}");
 
         // A tap that changed nothing is repeated once.
         let before = adb.calls().iter().filter(|c| c.starts_with("shell input touchscreen tap 7 8")).count();

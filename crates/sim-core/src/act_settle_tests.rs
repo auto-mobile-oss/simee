@@ -19,13 +19,18 @@ fn frame(windows: Vec<Value>) -> Value {
            "read_ms": 1, "displays": [], "windows": windows})
 }
 
+/// SystemUI's status bar as the Android reader reports it: a `system` window (it has no
+/// `status_bar` kind) along the top edge.
+fn bar_window(id: i64, root: Value) -> Value {
+    let mut w = window(id, "system", "com.android.systemui", root);
+    w["bounds"] = json!({"x": 0, "y": 0, "width": 720, "height": 48});
+    w
+}
+
 /// An app screen of one list whose rows are `rows` and whose clock reads `clock`.
 fn screen(rows: &[&str], clock: &str) -> Value {
     let kids: Vec<Value> = rows.iter().map(|r| node(r, r, vec![])).collect();
-    frame(vec![
-        window(1, "app", "com.example", node("root", "", kids)),
-        window(2, "status_bar", "com.android.systemui", node("bar", clock, vec![])),
-    ])
+    frame(vec![window(1, "app", "com.example", node("root", "", kids)), bar_window(2, node("bar", clock, vec![]))])
 }
 
 fn opts() -> Options {
@@ -106,7 +111,7 @@ fn a_screen_that_stops_moving_settles_on_the_first_frame_of_the_still_run() {
 }
 
 #[test]
-fn a_ticking_text_is_masked_once_it_changes_in_two_of_three_comparisons() {
+fn a_ticking_text_is_masked_from_its_third_change() {
     // One node keeps its key and counts up on every read; nothing else moves.
     let frames: Vec<Value> = (0..12)
         .map(|i| {
@@ -122,8 +127,78 @@ fn a_ticking_text_is_masked_once_it_changes_in_two_of_three_comparisons() {
     let out = rig.wait(opts(), frames, 1);
     assert!(out.settled, "{out:?}");
     assert_eq!(out.volatile_nodes, 1);
-    // Reads: 1 (base), 2 (tick 1: loud), 3 (tick 2: masked, run 2 of the same screen).
-    assert_eq!(out.polls, 3);
+    // Reads: 1 (base), 2 (change 1: loud), 3 (change 2: marks it volatile, still loud), 4 (change 3:
+    // masked, run 2 of the same screen).
+    assert_eq!(out.polls, 4);
+}
+
+fn label_frame(label: &str) -> Value {
+    frame(vec![window(1, "app", "com.example", node("root", "", vec![node("a", "a", vec![]), node("title", label, vec![])]))])
+}
+
+/// AutoMobile's #17692: a transition that rewrites one node's text twice and then stops is a
+/// transition, not a tick. The change that marks a node volatile still counts, so two quick changes
+/// don't read as settled one poll early.
+#[test]
+fn two_quick_label_changes_are_not_taken_for_a_tick() {
+    let rig = Rig::new();
+    let out = rig.wait(opts(), vec![label_frame("A"), label_frame("B"), label_frame("C"), label_frame("C")], 1);
+    assert!(out.settled);
+    assert_eq!(out.polls, 4, "A, B, C are three reads that differ; the fourth repeats C");
+    assert_eq!(out.volatile_nodes, 1, "it is marked on the second change");
+    assert_eq!(out.frame.as_ref().expect("frame")["windows"][0]["root"]["children"][1]["label"], "C");
+}
+
+#[test]
+fn a_node_marked_volatile_masks_only_the_changes_after_the_mark() {
+    // Changes at reads 2 and 3 mark the node; read 4's change is the first one masked.
+    let rig = Rig::new();
+    let out = rig.wait(opts(), vec![label_frame("A"), label_frame("B"), label_frame("C"), label_frame("D")], 1);
+    assert!(out.settled);
+    assert_eq!(out.polls, 4);
+    // One quiet read between two changes still counts as "two of the last three".
+    let rig = Rig::new();
+    let frames = ["A", "B", "B", "C", "D", "D"].map(label_frame).to_vec();
+    let out = rig.wait(Options { stable_reads: 3, ..opts() }, frames, 1);
+    assert!(out.settled, "{out:?}");
+    assert_eq!((out.polls, out.volatile_nodes), (6, 1));
+}
+
+#[test]
+fn a_ticking_screen_gets_the_tick_extension_and_another_change_withdraws_it() {
+    let ticking: Vec<Value> = (0..30).map(|i| label_frame(&format!("t{i}"))).collect();
+    // Reads cost 5 ms and polls 10: without an extension the wait ends after 3 reads, before the third change.
+    let tight = Options { timeout_ms: 30, poll_ms: 10, ..opts() };
+    let out = Rig::new().wait(tight, ticking.clone(), 5);
+    assert!(!out.settled, "{out:?}");
+    let out = Rig::new().wait(Options { tick_extension_ms: 60, ..tight }, ticking, 5);
+    assert!(out.settled, "{out:?}");
+    // A change that isn't a tick withdraws it: a list that keeps growing runs out of time all the same.
+    let growing: Vec<Value> = (0..30)
+        .map(|i| {
+            frame(vec![window(1, "app", "com.example", node("root", "", (0..=i).map(|r| node(&format!("r{r}"), "row", vec![])).collect()))])
+        })
+        .collect();
+    let out = Rig::new().wait(Options { tick_extension_ms: 60, ..tight }, growing, 5);
+    assert!(!out.settled, "{out:?}");
+}
+
+#[test]
+fn a_plan_steps_wait_is_the_embedded_gate_and_raises_only_to_three_seconds() {
+    let gate = Options::embedded_settings(None).expect("default").expect("a wait");
+    assert_eq!((gate["timeout_ms"].as_u64(), gate["tick_extension_ms"].as_u64()), (Some(1000), Some(500)));
+    assert_eq!(Options::embedded_settings(Some(&json!(true))), Ok(Some(gate.clone())));
+    assert_eq!(Options::embedded_settings(Some(&json!(false))), Ok(None));
+    assert_eq!(Options::embedded_settings(Some(&json!({"timeout_ms": 0}))), Ok(None), "0 skips it");
+    let raised = Options::embedded_settings(Some(&json!({"timeout_ms": 3000}))).expect("raised").expect("a wait");
+    assert_eq!((raised["timeout_ms"].as_u64(), raised["tick_extension_ms"].as_u64()), (Some(3000), Some(500)));
+    let shorter = Options::embedded_settings(Some(&json!({"timeout_ms": 400}))).expect("shorter").expect("a wait");
+    assert_eq!(shorter["tick_extension_ms"], 200, "at most half the budget");
+    assert!(Options::embedded_settings(Some(&json!({"timeout_ms": 3001}))).is_err());
+    assert!(Options::embedded_settings(Some(&json!("soon"))).is_err());
+    // What a step carries parses back as the same wait.
+    let back = Options::parse(Some(&gate), false).expect("parse").expect("a wait");
+    assert_eq!(back, Options::embedded());
 }
 
 #[test]
@@ -263,4 +338,155 @@ fn a_lead_longer_than_the_timeout_is_cut_to_it_and_one_read_is_still_taken() {
     assert_eq!(*rig.sleeps.borrow(), [400]);
     assert_eq!(out.polls, 1);
     assert!(!out.settled);
+}
+
+// ---- The status bar on a recorded tree ---------------------------------------------------------
+
+/// AutoMobile's API 36 capture (`test/fixtures/android-wrapper-pruning/a36-off.json`, 1080x2400):
+/// window 0 is the app, window 1 SystemUI's status bar (128 px tall) with its clock, notification
+/// icons, cell signal and battery.
+const CAPTURE: &str = include_str!("../../sim-a11y/testdata/automobile-wrapper-pruning/a36-off.json");
+
+/// One captured node as the Android reader frames it: the label is the text or the description,
+/// the resource id its identifier, and `edit` rewrites the text of the nodes it names.
+fn captured(n: &Value, key: &str, edit: &dyn Fn(&str) -> Option<String>) -> Value {
+    let id = n["resource-id"].as_str();
+    let (mut text, mut desc) = (n["text"].as_str().map(str::to_owned), n["content-desc"].as_str().map(str::to_owned));
+    if let Some(new) = id.and_then(edit) {
+        text = text.map(|_| new.clone());
+        desc = desc.map(|_| new);
+    }
+    let b = &n["bounds"];
+    let kids: Vec<Value> = match &n["node"] {
+        Value::Array(a) => a.iter().collect(),
+        Value::Null => Vec::new(),
+        one => vec![one],
+    }
+    .into_iter()
+    .enumerate()
+    .map(|(i, k)| captured(k, &format!("{key}.{i}"), edit))
+    .collect();
+    let actions: Vec<&str> = n["actions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    json!({"key": key, "role": "group", "label": text.clone().or(desc.clone()), "identifier": id,
+           "bounds": {"x": b["left"], "y": b["top"], "width": b["right"].as_i64().unwrap_or(0) - b["left"].as_i64().unwrap_or(0),
+                      "height": b["bottom"].as_i64().unwrap_or(0) - b["top"].as_i64().unwrap_or(0)},
+           "native": {"text": text, "desc": desc}, "actions": actions, "children": kids})
+}
+
+/// The capture as a frame whose status bar window is `bar_app`'s and `bar_kind`'s; `edit` rewrites labels.
+fn capture_frame(bar_kind: &str, bar_app: &str, edit: &dyn Fn(&str) -> Option<String>) -> Value {
+    let hierarchy: Value = serde_json::from_str(CAPTURE).expect("capture");
+    let roots = hierarchy["hierarchy"]["node"].as_array().expect("two windows");
+    let mut app = window(1, "app", "com.example", captured(&roots[0], "0", edit));
+    app["bounds"] = json!({"x": 0, "y": 0, "width": 1080, "height": 2400});
+    let mut bar = window(2, bar_kind, bar_app, captured(&roots[1], "1", edit));
+    bar["bounds"] = json!({"x": 0, "y": 0, "width": 1080, "height": 128});
+    let mut f = frame(vec![app, bar]);
+    f["displays"] = json!([{"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0}]);
+    f
+}
+
+fn fingerprint_of(v: &Value) -> u64 {
+    Snapshot::of(&ObserveFrame::from_value(v).expect("frame")).fingerprint()
+}
+
+/// The clock turning over, the signal and the battery changing: what the status bar does on its own.
+fn status_bar_churn(id: &str) -> Option<String> {
+    match id {
+        "com.android.systemui:id/clock" => Some("3:50".into()),
+        "com.android.systemui:id/mobile_combo" => Some("T-Mobile, three bars.".into()),
+        "com.android.systemui:id/battery" => Some("Battery charging, 99 percent.".into()),
+        _ => None,
+    }
+}
+
+#[test]
+fn the_recorded_status_bar_is_left_out_as_the_android_reader_frames_it() {
+    // A `system` window of SystemUI along the top: the reader has no `status_bar` kind.
+    let before = capture_frame("system", "com.android.systemui", &|_| None);
+    let after = capture_frame("system", "com.android.systemui", &status_bar_churn);
+    assert_ne!(before, after, "the capture's labels did change");
+    assert_eq!(fingerprint_of(&before), fingerprint_of(&after));
+    let rig = Rig::new();
+    let out = rig.wait(opts(), vec![before, after], 1);
+    assert!(out.settled);
+    assert_eq!(out.polls, 2, "the second read matches the first: the clock is no instability");
+}
+
+#[test]
+fn a_status_bar_subtree_is_left_out_wherever_its_ids_show() {
+    // Not SystemUI's window as far as the frame says: its roots and chrome ids still are the status bar's.
+    let before = capture_frame("system", "com.example.other", &|_| None);
+    let after = capture_frame("system", "com.example.other", &status_bar_churn);
+    assert_eq!(fingerprint_of(&before), fingerprint_of(&after));
+}
+
+#[test]
+fn the_apps_own_text_still_counts_beside_the_status_bar() {
+    let before = capture_frame("system", "com.android.systemui", &|_| None);
+    let hierarchy: Value = serde_json::from_str(CAPTURE).expect("capture");
+    let some_app_id = {
+        fn first_id(n: &Value) -> Option<String> {
+            if let Some(id) = n["resource-id"].as_str().filter(|i| i.starts_with("android:id/")) {
+                return Some(id.to_owned());
+            }
+            match &n["node"] {
+                Value::Array(a) => a.iter().find_map(first_id),
+                Value::Null => None,
+                one => first_id(one),
+            }
+        }
+        first_id(&hierarchy["hierarchy"]["node"][0]).expect("an app node with an id")
+    };
+    // Give that node a label the capture lacks: add text through the node's identifier.
+    let mut changed = capture_frame("system", "com.android.systemui", &|_| None);
+    fn relabel(n: &mut Value, id: &str) {
+        if n["identifier"] == id {
+            n["label"] = json!("changed");
+        }
+        if let Some(kids) = n["children"].as_array_mut() {
+            kids.iter_mut().for_each(|k| relabel(k, id));
+        }
+    }
+    relabel(&mut changed["windows"][0]["root"], &some_app_id);
+    assert_ne!(fingerprint_of(&before), fingerprint_of(&changed), "{some_app_id}");
+}
+
+#[test]
+fn the_notification_shade_is_not_the_status_bar() {
+    // SystemUI too, but the whole screen tall; its rows are not on the chrome allowlist.
+    let shade = |text: &str| {
+        let mut w = window(
+            2,
+            "system",
+            "com.android.systemui",
+            node(
+                "shade",
+                "",
+                vec![{
+                    let mut row = node("row", text, vec![]);
+                    row["identifier"] = json!("com.android.systemui:id/notification_row_1");
+                    row
+                }],
+            ),
+        );
+        w["bounds"] = json!({"x": 0, "y": 0, "width": 1080, "height": 2400});
+        let mut f = frame(vec![window(1, "app", "com.example", node("root", "", vec![])), w]);
+        f["displays"] = json!([{"id": 0, "width": 1080, "height": 2400, "scale": 2.625, "rotation": 0}]);
+        f
+    };
+    assert_ne!(fingerprint_of(&shade("New message")), fingerprint_of(&shade("Another message")));
+}
+
+#[test]
+fn a_dialogs_wifi_toggle_that_reuses_a_chrome_id_still_counts() {
+    // `wifi_*` ids in a dialog: the row is checkable, so it is not chrome (#19155).
+    let row = |checked: bool| {
+        let mut r = node("toggle", "Wi-Fi", vec![]);
+        r["identifier"] = json!("com.android.systemui:id/wifi_toggle");
+        r["checked"] = json!(checked);
+        r["actions"] = json!(["click"]);
+        frame(vec![window(1, "app", "com.example", node("root", "", vec![r]))])
+    };
+    assert_ne!(fingerprint_of(&row(true)), fingerprint_of(&row(false)));
 }

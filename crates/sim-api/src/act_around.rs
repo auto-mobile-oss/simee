@@ -1,12 +1,15 @@
 //! What an Android `act`, `tap` or `swipe` does around the gesture (#4465, #4471), asked for by
 //! three optional parameters and left out of the call when none is given:
 //!
-//! - `wait_settled` (#4465): after the gesture, read the device's UI reader (`observe`, or
-//!   `uiautomator dump` where the reader can't run, or when `backend: stock`) until the tree holds
-//!   still for two reads, 150 ms apart, up to 2.5 s: `sim_core::act_settle::wait`, AutoMobile's
-//!   `SettleObserve`. The result says `settle {settled, waited_ms, polls, via, ...}`. A plan's steps
-//!   ask for it by default (`plan_run.rs`); a direct call asks with `wait_settled: true` (or an
-//!   object: `timeout_ms`, `poll_ms`, `stable_reads`, `lead_ms`), and `false` is no wait.
+//! - `wait_settled` (#4465, `act` and `tap`; AutoMobile settles after taps, not swipes): after the
+//!   gesture, read the device's UI reader (`observe`, or `uiautomator dump` where the reader can't
+//!   run, or when `backend: stock`) until the tree holds still for two reads, 150 ms apart, up to
+//!   2.5 s: `sim_core::act_settle::wait`, AutoMobile's `SettleObserve`. The result says
+//!   `settle {settled, waited_ms, polls, via, ...}`. A direct call asks with `wait_settled: true` (or
+//!   an object: `timeout_ms`, `poll_ms`, `stable_reads`, `lead_ms`, `tick_extension_ms`); `false` is
+//!   no wait. `plan_run` and `plan_suite` ask it of their `tap` steps by default with AutoMobile's
+//!   embedded gate instead (1 s, half a second more while only text ticks, at most 3 s raised;
+//!   `plan_run.rs`).
 //! - `retry_if_no_change` (#4465, `tap` only): read the tree before the tap, and 300 ms after it
 //!   judge whether the screen changed; when it didn't, tap once more after 100 ms
 //!   (`androidGhostTapRetry.ts`). The result says `retry {judged, retried}`. A node action is never

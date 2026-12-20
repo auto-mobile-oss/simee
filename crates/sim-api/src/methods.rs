@@ -1251,18 +1251,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `lookFor.maxUnchangedSwipes` of them in a row (default 2) end `direction`, then it sweeps back with half-container swipes, and when that ends too the step fails \
          with `reached end of container in both directions`. `lookFor.maxTime` (default 15000 ms) and `lookFor.maxSwipes` (default no cap; a step's `maxSwipes` is the \
          fallback) end it earlier; a `plan_cancel` stops it between swipes and ends the run canceled. The step's answer is {found, element: {x, y, width, height, text?, id?}, \
-         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. Android steps that act (`tapOn`, a swipe, a node action) wait for the settled tree after the gesture (#4465): `wait_settled` (default true; false or \
-         {timeout_ms?, poll_ms?, stable_reads?, lead_ms?}) is `tap`'s, `retry_if_no_change` (default false) taps again once when a tap changed nothing, and \
-         `system_alerts` (default: the device's `system_alert_policy`) answers system alerts around each (#4471); each step's calls show what they did (settle, retry, system_alerts). \
+         swipes, moved_swipes, reached_end, elapsed_ms}, and its record shows one call with the swipes sent. A `tapOn` step on Android waits for the settled tree after its tap, as AutoMobile does (#4465; a default that older runs didn't have, and a swipe or a node action waits for nothing): \
+         `wait_settled` is its embedded gate, 1 s and 1.5 s while only text ticks, `{timeout_ms}` raises it to 3000 at most and `false` (or `{timeout_ms: 0}`) skips it; \
+         `retry_if_no_change` (default false) taps once more when a tap changed nothing; `system_alerts` (default: the device's `system_alert_policy`) answers system alerts before and \
+         after every acting step (#4471). A step's calls show what they did (settle, retry, system_alerts). \
          Not yet: a step naming a plan `device` label fails the step; iOS steps don't wait for a settled tree (the parameters are refused there)",
     ),
     (
         "plan_suite",
-        "device, dir, params?, screenshots?(on_failure|never), exact?, filter?, recursive?, fail_fast?, suite?, report?, owner?",
+        "device, dir, params?, screenshots?(on_failure|never), exact?, filter?, recursive?, fail_fast?, suite?, report?, owner?, wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once)",
         "Runs every plan in a directory on one device (#4118, docs/plans.md), one after another in the order of their paths, each as `plan_run` runs it (record \
          and captures kept under `<state dir>/broker/plans/<suite>_<nnn>/`). `dir` is an absolute path: `.yaml` and `.yml` files, the subdirectories too with \
-         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params`, `screenshots` and `exact` \
-         go to every plan. A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
+         `recursive`; a name starting with `_` or `.` is an include fragment and is left out; `filter` keeps the paths containing it. `params`, `screenshots`, `exact`, `wait_settled`, `retry_if_no_change` and `system_alerts` \
+         go to every plan (the same default and opt-out as `plan_run`'s). A failing plan doesn't stop the rest unless `fail_fast`; a canceled plan stops the suite, and the plans left out are `not_run`. A directory \
          with no plan is refused. Answers {suite, device, dir, status: passed|failed (failed unless every plan passed or was skipped), total, passed, skipped, \
          failed, errors, canceled, interrupted, not_run, duration_ms, reruns, report, results: [{index, plan, path, name?, run?, status, duration_ms, record?, \
          error?, rerun?}]}: `rerun` is the `simee plan-run` command for a plan that didn't pass, its `secretParameters` left out, and `error` is a plan that \
@@ -1427,12 +1428,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?; iOS: set?, panel?, repair?",
+        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
         "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), wait_settled?, system_alerts?; iOS: set?, panel?, repair?",
+        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS); Android: backend?(auto|native|stock), system_alerts?(off|report|allow|deny|allow_once); iOS: set?, panel?, repair?",
         "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
     ),
     (

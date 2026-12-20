@@ -135,6 +135,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // act, tap, swipe and plan_run (#4465, #4471): `wait_settled` is a switch or its settings; the retry a switch;
         // `system_alert_policy`'s `match` the buttons to press by an alert's text.
         "wait_settled" => Doc,
+        // The alert mode (`off|report|allow|deny|allow_once`, from each method's row).
         "system_alerts" => Str,
         "retry_if_no_change" => Bool,
         "match" if method == "system_alert_policy" => Objects,

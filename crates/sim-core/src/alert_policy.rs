@@ -11,6 +11,8 @@
 //! - The mode answers only an OS permission prompt (permission, location, paste): an ANR, a crash
 //!   or an app's own dialog is never answered by mode, only by a match entry, and an ANR of a
 //!   system process only ever with Wait ([`crate::system_alert::pick`]).
+//! - After a press [`run`] waits [`SETTLE_INTERVAL_MS`] before it reads again (a dialog still
+//!   animating out would read as one that stayed).
 //! - [`run`] answers at most [`MAX_ANSWERS_PER_ACTION`] alerts in a row, each only after two reads
 //!   [`SETTLE_INTERVAL_MS`] apart agree on its text and where its buttons are (up to
 //!   [`SETTLE_MAX_READS`] reads: a dialog still animating in takes a tap badly), and stops at an
@@ -315,6 +317,9 @@ pub fn run(phase: Phase, policy: &Policy, io: &mut dyn Io) -> Report {
                     report.warnings.push(format!("failed to answer the {} with \"{}\": {e}", describe(&alert), label_of(&button)));
                     return report;
                 }
+                // The dialog takes a moment to go: a read at once would find it still on its way out
+                // and call it "still showing". Wait as long as the gate waits between settle reads.
+                io.sleep_ms(SETTLE_INTERVAL_MS);
                 last = Some((alert_key(&alert), label_of(&button)));
                 report.answered.push(Answer {
                     kind: alert.kind,

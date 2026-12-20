@@ -173,7 +173,7 @@ fn an_alert_is_pressed_once_two_reads_agree_and_the_next_read_finds_none() {
     let mut io = Script::new(vec![Ok(Some(permission(0))), Ok(Some(permission(40))), Ok(Some(permission(40))), Ok(None)]);
     let r = run(Phase::After, &policy(Mode::Allow), &mut io);
     assert_eq!(io.pressed, ["While using the app"]);
-    assert_eq!(io.slept, [250, 250], "two settle reads, 250 ms apart");
+    assert_eq!(io.slept, [250, 250, 250], "two settle reads 250 ms apart, then the wait after the press");
     assert_eq!(r.answered.len(), 1);
     assert_eq!(r.answered[0].button.as_deref(), Some("While using the app"));
     assert!(r.warnings.is_empty());
@@ -186,7 +186,7 @@ fn a_dialog_that_never_stops_moving_is_answered_after_eight_settle_reads() {
     let reads: Vec<_> = (0..20).map(|i| Ok(Some(permission(i * 10)))).collect();
     let mut io = Script::new(reads);
     let r = run(Phase::Before, &policy(Mode::Deny), &mut io);
-    assert_eq!(io.slept.len(), SETTLE_MAX_READS as usize);
+    assert_eq!(io.slept.len(), SETTLE_MAX_READS as usize + 1, "eight settle reads, then the wait after the press");
     assert_eq!(io.pressed.first().map(String::as_str), Some("Don't allow"));
     assert!(r.pressed());
 }
@@ -263,4 +263,26 @@ fn the_report_serializes_what_was_answered() {
     assert_eq!(j["answered"][0]["kind"], "location");
     assert_eq!(j["answered"][0]["button_kind"], "allow_once");
     assert_eq!(j["reads"], 3);
+}
+
+#[test]
+fn the_gate_waits_after_a_press_before_it_reads_again() {
+    /// Records the order of reads, presses and pauses.
+    struct Order(Vec<String>, VecDeque<Option<Alert>>);
+    impl Io for Order {
+        fn read(&mut self) -> Result<Option<Alert>, String> {
+            self.0.push("read".into());
+            Ok(self.1.pop_front().flatten())
+        }
+        fn press(&mut self, b: &Button) -> Result<(), String> {
+            self.0.push(format!("press {}", label_of(b)));
+            Ok(())
+        }
+        fn sleep_ms(&mut self, ms: u64) {
+            self.0.push(format!("sleep {ms}"));
+        }
+    }
+    let mut io = Order(Vec::new(), vec![Some(permission(0)), Some(permission(0)), None].into());
+    run(Phase::Before, &policy(Mode::Allow), &mut io);
+    assert_eq!(io.0, ["read", "sleep 250", "read", "press While using the app", "sleep 250", "read"]);
 }

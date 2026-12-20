@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
-use crate::a11y::wire::{Node, ObserveFrame};
+use crate::a11y::wire::{Node, ObserveFrame, Window};
 
 /// AutoMobile's `DEFAULT_SETTLE_TIMEOUT_MS`.
 pub const DEFAULT_TIMEOUT_MS: u64 = 2500;
@@ -36,6 +36,18 @@ pub const DEFAULT_STABLE_READS: u32 = 2;
 pub const DEFAULT_LEAD_MS: u64 = 200;
 /// The most a caller may ask a wait to run.
 pub const MAX_TIMEOUT_MS: u64 = 60_000;
+/// AutoMobile's embedded settle gate, the one a tap runs after itself
+/// (`EMBEDDED_OBSERVATION_SETTLE_TIMEOUT_MS`): tighter than the standalone wait, because a screen
+/// that never settles (a ticking clock, a blinking caret) would otherwise cost every tap the full
+/// 2.5 s. A screen that is only finishing its inflation settles in two polls.
+pub const EMBEDDED_TIMEOUT_MS: u64 = 1000;
+/// The most a per-call budget may raise the embedded gate to
+/// (`EMBEDDED_OBSERVATION_SETTLE_MAX_TIMEOUT_MS`); `0` skips it.
+pub const EMBEDDED_MAX_TIMEOUT_MS: u64 = 3000;
+/// Extra time the embedded gate may spend while only ticking or blinking text changes between its
+/// reads (`EMBEDDED_OBSERVATION_SETTLE_TICK_EXTENSION_MS`): a running stopwatch needs three polls to
+/// prove its tick and a terminal read, which a 1 s budget would cut off every time.
+pub const EMBEDDED_TICK_EXTENSION_MS: u64 = 500;
 /// Wait before judging whether a tap changed the screen (`POST_TAP_SETTLE_MS`): activity
 /// transitions can take a second or two.
 pub const RETRY_AFTER_MS: u64 = 300;
@@ -52,19 +64,78 @@ pub struct Options {
     pub stable_reads: u32,
     /// Pause before the first read, at most `timeout_ms`.
     pub lead_ms: u64,
+    /// Time past `timeout_ms` the wait may spend while the only changes between its reads are
+    /// text that ticks (a clock, a blink); any other change withdraws it. 0: none.
+    pub tick_extension_ms: u64,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { timeout_ms: DEFAULT_TIMEOUT_MS, poll_ms: DEFAULT_POLL_MS, stable_reads: DEFAULT_STABLE_READS, lead_ms: DEFAULT_LEAD_MS }
+        Options {
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            poll_ms: DEFAULT_POLL_MS,
+            stable_reads: DEFAULT_STABLE_READS,
+            lead_ms: DEFAULT_LEAD_MS,
+            tick_extension_ms: 0,
+        }
     }
 }
 
+/// The tick extension for an embedded budget: at most half of it, so a shortened budget shrinks
+/// its extension with it (`embeddedObservationSettleTickExtensionMs`).
+pub fn embedded_tick_extension_ms(budget_ms: u64) -> u64 {
+    EMBEDDED_TICK_EXTENSION_MS.min(budget_ms / 2)
+}
+
 impl Options {
+    /// The settings of AutoMobile's embedded gate: 1 s, and half a second more on a ticking screen.
+    pub fn embedded() -> Options {
+        Options {
+            timeout_ms: EMBEDDED_TIMEOUT_MS,
+            tick_extension_ms: embedded_tick_extension_ms(EMBEDDED_TIMEOUT_MS),
+            ..Options::default()
+        }
+    }
+
+    /// What a plan step's `wait_settled` asks, as the object each step's call carries, or `None`
+    /// for no wait. Left out or `true` is the embedded gate; `false` (or `timeout_ms: 0`, AutoMobile's
+    /// skip) is no wait; an object may name `timeout_ms` up to [`EMBEDDED_MAX_TIMEOUT_MS`] and the
+    /// other settings of [`Options::parse`], and a tick extension follows its budget unless named.
+    pub fn embedded_settings(value: Option<&Value>) -> Result<Option<Value>, String> {
+        let settings = |o: Options| {
+            Some(json!({"timeout_ms": o.timeout_ms, "poll_ms": o.poll_ms, "stable_reads": o.stable_reads, "lead_ms": o.lead_ms,
+                        "tick_extension_ms": o.tick_extension_ms}))
+        };
+        match value {
+            None | Some(Value::Null) | Some(Value::Bool(true)) => Ok(settings(Options::embedded())),
+            Some(Value::Bool(false)) => Ok(None),
+            Some(Value::Object(o)) => {
+                if o.get("timeout_ms").and_then(Value::as_u64) == Some(0) {
+                    return Ok(None);
+                }
+                let mut named = o.clone();
+                let named_tick = named.contains_key("tick_extension_ms");
+                named.entry("timeout_ms").or_insert(json!(EMBEDDED_TIMEOUT_MS));
+                let mut parsed = Options::parse(Some(&Value::Object(named)), false)?.unwrap_or_default();
+                if parsed.timeout_ms > EMBEDDED_MAX_TIMEOUT_MS {
+                    return Err(format!(
+                        "a plan step's `wait_settled.timeout_ms` is at most {EMBEDDED_MAX_TIMEOUT_MS} (AutoMobile's cap on the wait after a tap; 0 skips it), not {}",
+                        parsed.timeout_ms
+                    ));
+                }
+                if !named_tick {
+                    parsed.tick_extension_ms = embedded_tick_extension_ms(parsed.timeout_ms);
+                }
+                Ok(settings(parsed))
+            }
+            Some(_) => Err("`wait_settled` is true, false or {timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}".into()),
+        }
+    }
+
     /// `wait_settled`'s value: `true` (the defaults), `false` (no wait: `None`), or an object
-    /// `{timeout_ms?, poll_ms?, stable_reads?}`. A call that leaves it out gets `when_absent`.
+    /// `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. A call that leaves it out gets `when_absent`.
     pub fn parse(value: Option<&Value>, when_absent: bool) -> Result<Option<Options>, String> {
-        let bad = || "`wait_settled` is true, false or {timeout_ms?, poll_ms?, stable_reads?, lead_ms?}".to_owned();
+        let bad = || "`wait_settled` is true, false or {timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}".to_owned();
         match value {
             None | Some(Value::Null) => Ok(when_absent.then(Options::default)),
             Some(Value::Bool(on)) => Ok(on.then(Options::default)),
@@ -77,6 +148,8 @@ impl Options {
                         "timeout_ms" => return Err(format!("`wait_settled.timeout_ms` is 1 to {MAX_TIMEOUT_MS}, not {n}")),
                         "poll_ms" if n >= 1 => options.poll_ms = n,
                         "poll_ms" => return Err("`wait_settled.poll_ms` is at least 1".into()),
+                        "tick_extension_ms" if n <= 5000 => options.tick_extension_ms = n,
+                        "tick_extension_ms" => return Err(format!("`wait_settled.tick_extension_ms` is 0 to 5000, not {n}")),
                         "lead_ms" if n <= 5000 => options.lead_ms = n,
                         "lead_ms" => return Err(format!("`wait_settled.lead_ms` is 0 to 5000, not {n}")),
                         "stable_reads" if (1..=20).contains(&n) => options.stable_reads = n as u32,
@@ -130,7 +203,8 @@ impl Snapshot {
     /// `frame` without its status bar windows.
     pub fn of(frame: &ObserveFrame) -> Snapshot {
         let mut snap = Snapshot::default();
-        for window in frame.windows.iter().filter(|w| w.kind != "status_bar") {
+        let tallest = frame.windows.iter().map(|w| w.bounds.height).chain(frame.displays.iter().map(|d| d.height)).max().unwrap_or(0);
+        for window in frame.windows.iter().filter(|w| !is_status_bar_window(w, tallest)) {
             snap.screen.insert((window.kind.clone(), window.app.clone().unwrap_or_default(), window.title.clone().unwrap_or_default()));
             // The window's own geometry and focus are part of its shape: a dialog moving counts.
             let shape = fnv(&[
@@ -140,7 +214,7 @@ impl Snapshot {
             ]);
             snap.nodes.insert((window.id, String::new()), Sig { shape, text: fnv(&[window.title.as_deref().unwrap_or("").as_bytes()]) });
             if let Some(root) = &window.root {
-                add(&mut snap.nodes, window.id, root);
+                add(&mut snap.nodes, window.id, root, false);
             }
         }
         snap
@@ -164,7 +238,69 @@ impl Snapshot {
     }
 }
 
-fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node) {
+/// The SystemUI package: its status bar is a window of its own.
+const SYSTEM_UI: &str = "com.android.systemui";
+
+/// The SystemUI status bar window: one the reader labels `status_bar`, or (as the Android reader
+/// does, which has no such kind) a `system` window of SystemUI along the top edge that is at most
+/// an eighth of the screen tall. The notification shade is SystemUI too, but it is tall: it counts.
+fn is_status_bar_window(w: &Window, tallest: i32) -> bool {
+    w.kind == "status_bar"
+        || (w.kind == "system"
+            && w.app.as_deref() == Some(SYSTEM_UI)
+            && w.bounds.y <= 0
+            && w.bounds.height > 0
+            && i64::from(w.bounds.height) * 8 <= i64::from(tallest))
+}
+
+/// AutoMobile's status bar roots (`STATUS_BAR_ROOT_IDS`) and the clock, which are chrome wherever they
+/// show: even the clock of the expanded shade, clickable, rolls over every minute on its own.
+fn is_status_bar_root(id: &str) -> bool {
+    matches!(
+        id,
+        "com.android.systemui:id/status_bar_launch_animation_container"
+            | "com.android.systemui:id/status_bar_container"
+            | "com.android.systemui:id/status_bar"
+            | "com.android.systemui:id/clock"
+    )
+}
+
+/// AutoMobile's allowlist of status bar chrome ids (`SYSTEMUI_STATUS_BAR_ID_PATTERN`, and the cell
+/// signal rows of `SYSTEMUI_SIGNAL_ROW_ID_PATTERN`, whose descriptions follow the simulated signal
+/// strength): letters and underscores after the SystemUI prefix. The notification shade's rows
+/// (`notification_row_1`, ...) aren't on it.
+fn is_status_bar_chrome_id(id: &str) -> bool {
+    let Some(name) = id.strip_prefix("com.android.systemui:id/") else { return false };
+    if !name.chars().all(|c| c.is_ascii_alphabetic() || c == '_') {
+        return false;
+    }
+    ["status_bar", "battery", "wifi_", "mobile_", "signal_cluster"].iter().any(|p| name.starts_with(p))
+        || matches!(name, "system_icons" | "statusIcons" | "notification_icon_area" | "notificationIcons")
+}
+
+/// Whether a node does something when touched (AutoMobile's `AFFORDANCE_ATTRIBUTES`).
+fn actionable(node: &Node) -> bool {
+    node.checked.is_some() || node.actions.iter().any(|a| a == "click" || a == "long_click" || a.starts_with("scroll"))
+}
+
+fn any_actionable(node: &Node) -> bool {
+    actionable(node) || node.children.iter().any(any_actionable)
+}
+
+/// Whether `node` and its subtree are status bar chrome that screen-change detection leaves out
+/// (`isStatusBarDiffSubtree`): a root or the clock always; an allowlisted id only when nothing in
+/// its subtree and no ancestor is actionable, since dialogs reuse `wifi_*` and `mobile_*` ids for
+/// toggle rows whose changes must still count.
+fn is_status_bar_node(node: &Node, inside_actionable: bool) -> bool {
+    let Some(id) = node.identifier.as_deref().or_else(|| node.native.get("resource-id").and_then(Value::as_str)) else { return false };
+    is_status_bar_root(id) || (is_status_bar_chrome_id(id) && !any_actionable(node) && !inside_actionable)
+}
+
+fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node, inside_actionable: bool) {
+    if is_status_bar_node(node, inside_actionable) {
+        return;
+    }
+    let inside_actionable = inside_actionable || actionable(node);
     let mut native: Vec<String> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     for (k, v) in &node.native {
@@ -197,7 +333,7 @@ fn add(out: &mut BTreeMap<Id, Sig>, window: i64, node: &Node) {
     ]);
     out.insert((window, node.key.clone()), Sig { shape, text });
     for child in &node.children {
-        add(out, window, child);
+        add(out, window, child, inside_actionable);
     }
 }
 
@@ -224,28 +360,39 @@ fn diff(previous: &Snapshot, next: &Snapshot) -> Diff {
     out
 }
 
-/// A node whose text changed in two of the last three comparisons is volatile.
+/// Nodes whose text keeps changing (a clock, a stopwatch, a typing indicator): AutoMobile's
+/// `VolatileTextTracker`. A node whose text changed in two of the last three comparisons is volatile
+/// for the rest of the wait, and only the changes that come after it became volatile are ignored:
+/// the two comparisons that marked it still count, so it takes three changes of one node before
+/// they are masked, and a transition that rewrites one node's text twice and then stops is not
+/// taken for a tick (#17692).
 #[derive(Default)]
 struct Tracker {
-    /// Per node: the last three comparisons, newest in the low bit (1: its text changed).
-    bits: BTreeMap<Id, u8>,
+    volatile: BTreeSet<Id>,
+    /// The text changes of the last two comparisons, newest last.
+    recent: Vec<BTreeSet<Id>>,
 }
 
 impl Tracker {
-    /// Records this comparison and returns the text changes that aren't volatile.
-    fn mask(&mut self, text_changed: &[Id], compared: &Snapshot) -> Vec<Id> {
-        for bits in self.bits.values_mut() {
-            *bits = (*bits << 1) & 0b111;
+    /// Records this comparison's text changes and returns those that still count: every one that
+    /// wasn't already volatile before it.
+    fn mask(&mut self, text_changed: &[Id]) -> Vec<Id> {
+        let changes: BTreeSet<Id> = text_changed.iter().cloned().collect();
+        let loud: Vec<Id> = text_changed.iter().filter(|id| !self.volatile.contains(*id)).cloned().collect();
+        for id in &changes {
+            if self.recent.iter().any(|earlier| earlier.contains(id)) {
+                self.volatile.insert(id.clone());
+            }
         }
-        for id in text_changed {
-            *self.bits.entry(id.clone()).or_insert(0) |= 1;
+        self.recent.push(changes);
+        if self.recent.len() > 2 {
+            self.recent.remove(0);
         }
-        self.bits.retain(|id, bits| *bits != 0 && compared.nodes.contains_key(id));
-        text_changed.iter().filter(|id| self.bits.get(*id).is_none_or(|b| b.count_ones() < 2)).cloned().collect()
+        loud
     }
 
     fn volatile(&self) -> usize {
-        self.bits.values().filter(|b| b.count_ones() >= 2).count()
+        self.volatile.len()
     }
 }
 
@@ -315,6 +462,8 @@ pub fn wait(
     let mut previous: Option<Snapshot> = None;
     let mut run = 0u32;
     let mut tracker = Tracker::default();
+    // Whether the last comparison changed nothing but text that ticks: it earns the tick extension.
+    let mut only_ticking = false;
     loop {
         match read().and_then(|v| ObserveFrame::from_value(&v).map(|f| (v, f))) {
             Err(e) => {
@@ -328,7 +477,8 @@ pub fn wait(
                 match previous.take() {
                     Some(prev) if prev.screen == snap.screen => {
                         let d = diff(&prev, &snap);
-                        let loud = tracker.mask(&d.text, &snap);
+                        let loud = tracker.mask(&d.text);
+                        only_ticking = d.structural.is_empty() && (!d.text.is_empty() || only_ticking);
                         if d.structural.is_empty() && loud.is_empty() {
                             run += 1;
                         } else {
@@ -340,6 +490,7 @@ pub fn wait(
                     // The first read, or another screen: nothing before it says anything about this.
                     _ => {
                         tracker = Tracker::default();
+                        only_ticking = false;
                         out.unsettled_by.clear();
                         run = 1;
                     }
@@ -355,7 +506,8 @@ pub fn wait(
             }
         }
         let elapsed = now_ms().saturating_sub(started);
-        if elapsed + options.poll_ms > options.timeout_ms {
+        let extension = if only_ticking { options.tick_extension_ms } else { 0 };
+        if elapsed + options.poll_ms > options.timeout_ms + extension {
             break;
         }
         sleep_ms(options.poll_ms);

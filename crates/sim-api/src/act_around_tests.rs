@@ -410,7 +410,7 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
 fn only_act_tap_and_swipe_on_the_main_display_are_wrapped() {
     assert!(wanted("tap", &json!({"wait_settled": true})));
     assert!(wanted("act", &json!({"system_alerts": "allow"})));
-    assert!(wanted("swipe", &json!({"wait_settled": {"timeout_ms": 900}})));
+    assert!(wanted("swipe", &json!({"system_alerts": "report"})));
     assert!(!wanted("button", &json!({"wait_settled": true})));
     assert!(!wanted("tap", &json!({"wait_settled": true, "display": "car"})), "another display's tree is not the one that moved");
     assert!(wanted("tap", &json!({"wait_settled": true, "display": "main"})));
