@@ -938,15 +938,26 @@ impl Port<'_> {
         };
         let req = scroll_search::Request { target, direction: way, container, limits };
         let before_search = self.sent;
-        let mut probe = Probe { port: self, method, canceled: false, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
+        let mut probe =
+            Probe { port: self, method, canceled: false, cut: None, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
         let done = scroll_search::search(&mut probe, &req);
         let canceled = probe.canceled;
+        let cut = probe.cut.take();
+        // Swipes that failed in a way that leaves it open that they landed, since the search began.
+        let unsure = self.sent.unsure - before_search.unsure;
         let what = format!("element {}", Value::Object(look_for.clone()));
+        // Says what the search really did: "has scrolled" only for a swipe that was answered, "may
+        // have landed" for one that failed unsure, and "nothing was sent" only when every call
+        // counted is sure not to have gone out. The cut swipe's own error stays in.
         let interrupted = |sent: u32| {
-            PortError::Interrupted(format!(
-                "canceled while looking for {what} after {sent} swipes: the screen has scrolled, observe before retrying{}",
-                before_search.earlier()
-            ))
+            let moved = match (sent, unsure) {
+                (0, 0) => ": nothing was sent".to_owned(),
+                (_, 0) => ": the screen has scrolled, observe before retrying".to_owned(),
+                (0, u) => format!("; {u} may have landed: the screen may have scrolled, observe before retrying"),
+                (_, u) => format!("; {u} more may have landed: the screen has scrolled, observe before retrying"),
+            };
+            let cut = cut.as_ref().map_or_else(String::new, |e| format!(" (the swipe that was cut: {e})"));
+            PortError::Interrupted(format!("canceled while looking for {what} after {sent} swipes{moved}{cut}{}", before_search.earlier()))
         };
         match done {
             // A swipe or an observe a cancel cut short fails the search; the cancel is the reason,
@@ -986,6 +997,8 @@ struct Probe<'a, 'p> {
     method: &'a str,
     /// The run's cancel was seen during the search.
     canceled: bool,
+    /// The error of the swipe a cancel cut, as the device answered it.
+    cut: Option<String>,
     /// The search's `maxTime` as an instant: an observe that starts the UI server gives up there.
     ends_at: Instant,
 }
@@ -1012,7 +1025,9 @@ impl Surface for Probe<'_, '_> {
         let sent = self.port.send_bounded(self.method, args, Some(left)).map(|_| ());
         if sent.is_err() {
             // A swipe the device refused because the run was canceled is a cancel, not a failure.
-            self.canceled();
+            if self.canceled() {
+                self.cut = sent.as_ref().err().cloned();
+            }
         }
         sent
     }

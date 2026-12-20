@@ -58,6 +58,8 @@ struct Adb {
     hold_pull: Mutex<Option<String>>,
     /// A pull panics, as a bug in a stop would.
     panic_pull: std::sync::atomic::AtomicBool,
+    /// A pull of a file whose name has this in it panics.
+    panic_pull_of: Mutex<Option<String>>,
 }
 
 impl Adb {
@@ -84,6 +86,7 @@ impl Screen for FakeScreen {
 
     fn pull(&self, remote: &str, local: &Path) -> Result<(), String> {
         assert!(!self.0.panic_pull.load(Ordering::SeqCst), "the fake pull panics");
+        assert!(!self.0.panic_pull_of.lock().unwrap().as_deref().is_some_and(|p| remote.contains(p)), "the fake pull of one take panics");
         while self.0.hold_pull.lock().unwrap().as_deref().is_some_and(|h| remote.contains(h)) {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -664,4 +667,27 @@ fn record_stock_stop_all_finishes_live_takes_and_a_running_lapse_stop() {
     exit.join().unwrap();
     assert!(!rig.rec.is_stock_take(&lapsing) && !rig.rec.is_stock_take(&live));
     assert!(!rig.rec.read(&live).unwrap().1.state.is_live(), "the live take was finished");
+}
+
+/// A stop that panics during the server's exit doesn't hold the exit for its whole bound, and a
+/// second take stopping normally beside it is still finished and kept.
+#[test]
+fn record_stock_stop_all_returns_promptly_when_one_stop_panics() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (bad, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (good, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (bad, good) = (bad["id"].as_str().unwrap().to_owned(), good["id"].as_str().unwrap().to_owned());
+    *rig.adb.panic_pull_of.lock().unwrap() = Some(bad.clone());
+    let r = rig.clone();
+    let started = Instant::now();
+    let exit = std::thread::spawn(move || r.rec.stop_all_stock());
+    while !exit.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(30), "the exit is still waiting on the panicked stop");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exit.join().unwrap();
+    assert!(!rig.rec.is_stock_take(&bad) && !rig.rec.is_stock_take(&good), "no take is left stopping");
+    assert!(!rig.rec.read(&good).unwrap().1.state.is_live(), "the normal take was finished");
+    assert!(rig.rec.read(&good).is_ok(), "and kept");
 }
