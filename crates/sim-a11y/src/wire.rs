@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::keyboard::{self, Keyboard, KeyboardWindow, View};
+use super::screen::{self, ScreenIdentity};
 use super::{A11yNode, Bounds, Role};
 
 /// The abstract socket the server listens on (`adb forward tcp:0 localabstract:simee-ui`).
@@ -453,6 +454,10 @@ pub struct ObserveFrame {
     /// Android: `<package>/<class>` of the activity in front (`automobile::foreground_activity`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activity: Option<String>,
+    /// Android: AutoMobile's `screenIdentity` (`screen::identity_frame`): `[package, paneTitle]` of the
+    /// foreground app window, `null` when the app sets no pane title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_identity: Option<ScreenIdentity>,
     /// The view applied to this frame, when one was (`observe`'s and `watch`'s `view`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewSpec>,
@@ -754,6 +759,8 @@ pub struct DiffFrame {
     pub window_state: Option<Option<WindowState>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub foreground_activity: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub screen_identity: Option<Option<ScreenIdentity>>,
     /// A view frame's `incomplete`, when it changed (null: nothing is short now).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub incomplete: Option<Option<String>>,
@@ -785,6 +792,7 @@ pub struct Derived {
     pub primary_window: Option<Option<PrimaryWindow>>,
     pub a11y_focus: Option<Option<Focus>>,
     pub foreground_activity: Option<Option<String>>,
+    pub screen_identity: Option<Option<ScreenIdentity>>,
 }
 
 impl Derived {
@@ -793,6 +801,7 @@ impl Derived {
         diff.primary_window = self.primary_window;
         diff.a11y_focus = self.a11y_focus;
         diff.foreground_activity = self.foreground_activity;
+        diff.screen_identity = self.screen_identity;
     }
 }
 
@@ -805,22 +814,7 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
     }
     let windows = observe.get("windows").and_then(Value::as_array).ok_or("an observe frame has no windows")?;
     let display = observe.get("view").and_then(|v| v.get("display")).and_then(Value::as_i64).unwrap_or(0);
-    let refs: Vec<super::automobile::WindowRef<'_>> = windows
-        .iter()
-        .map(|w| {
-            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
-            super::automobile::WindowRef {
-                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
-                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
-                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
-                app: w.get("app").and_then(Value::as_str),
-                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
-                focused: flag("focused"),
-                active: flag("active"),
-                has_root: w.get("root").is_some_and(|r| !r.is_null()),
-            }
-        })
-        .collect();
+    let refs = json_window_refs(windows);
     let primary = primary_of(display, &refs);
     let state = observe.get("window_state").and_then(|s| WindowState::deserialize(s).ok());
     let activity = primary.as_ref().and_then(|p| {
@@ -851,7 +845,53 @@ pub fn derive_into(observe: &mut Value) -> Result<(), String> {
         members.insert("a11y_focus".into(), json!(focus));
         members.insert("foreground_activity".into(), json!(activity));
     }
+    stamp_screen_identity(observe);
     Ok(())
+}
+
+/// The windows of an observe frame's JSON as AutoMobile's selection rules see them.
+fn json_window_refs(windows: &[Value]) -> Vec<super::automobile::WindowRef<'_>> {
+    windows
+        .iter()
+        .map(|w| {
+            let flag = |name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
+            super::automobile::WindowRef {
+                id: w.get("id").and_then(Value::as_i64).unwrap_or_default(),
+                display: w.get("display").and_then(Value::as_i64).unwrap_or_default(),
+                kind: w.get("kind").and_then(Value::as_str).unwrap_or_default(),
+                app: w.get("app").and_then(Value::as_str),
+                layer: w.get("layer").and_then(Value::as_i64).unwrap_or_default(),
+                focused: flag("focused"),
+                active: flag("active"),
+                has_root: w.get("root").is_some_and(|r| !r.is_null()),
+            }
+        })
+        .collect()
+}
+
+/// Puts `screen_identity` in an Android observe frame's JSON, from the frame's own `primary_window`
+/// and windows (so a view that overrides the primary window stamps it again after): AutoMobile's
+/// `[package, paneTitle]` ([`screen::pane_title_identity`]), `null` when there is none. Read from
+/// the nodes the frame already has, in one pre-order walk of one window.
+pub fn stamp_screen_identity(observe: &mut Value) {
+    if observe.get("platform").and_then(Value::as_str) != Some("android") {
+        return;
+    }
+    fn first_pane_title(node: &Value) -> Option<&str> {
+        let own = node.get("native").and_then(|n| n.get("pane_title")).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+        own.or_else(|| node.get("children").and_then(Value::as_array)?.iter().find_map(first_pane_title))
+    }
+    let identity = (|| {
+        let windows = observe.get("windows")?.as_array()?;
+        let primary = observe.get("primary_window").and_then(|p| PrimaryWindow::deserialize(p).ok());
+        let foreground = screen::foreground_app(primary.as_ref(), &json_window_refs(windows))?;
+        let package = screen::identity_package(primary.as_ref(), windows[foreground].get("app").and_then(Value::as_str))?;
+        let title = first_pane_title(windows[foreground].get("root")?)?;
+        Some(screen::pane_title_identity(package, title))
+    })();
+    if let Some(members) = observe.as_object_mut() {
+        members.insert("screen_identity".into(), json!(identity));
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -879,6 +919,7 @@ impl DiffFrame {
             && self.primary_window.is_none()
             && self.window_state.is_none()
             && self.foreground_activity.is_none()
+            && self.screen_identity.is_none()
             && self.incomplete.is_none()
             && self.truncation.is_none()
             && self.covered.is_none()
@@ -1422,6 +1463,7 @@ impl Frame {
             ("primary_window", diff.primary_window.as_ref().map(serde_json::to_value)),
             ("window_state", diff.window_state.as_ref().map(serde_json::to_value)),
             ("foreground_activity", diff.foreground_activity.as_ref().map(serde_json::to_value)),
+            ("screen_identity", diff.screen_identity.as_ref().map(serde_json::to_value)),
             ("incomplete", diff.incomplete.as_ref().map(serde_json::to_value)),
         ];
         for (name, value) in derived {
@@ -1574,6 +1616,7 @@ impl Frame {
             primary_window: changed("primary_window").map(|p| serde_json::from_value(p).unwrap_or_default()),
             window_state: changed("window_state").map(|w| serde_json::from_value(w).unwrap_or_default()),
             foreground_activity: changed("foreground_activity").map(|f| serde_json::from_value(f).unwrap_or_default()),
+            screen_identity: changed("screen_identity").map(|i| serde_json::from_value(i).unwrap_or_default()),
             incomplete: changed("incomplete").map(|i| serde_json::from_value(i).unwrap_or_default()),
             truncation: changed("truncation").map(|t| serde_json::from_value(t).unwrap_or_default()),
             covered: changed("covered").map(|c| serde_json::from_value(c).unwrap_or_default()),
@@ -1664,7 +1707,25 @@ impl Frame {
         )
     }
 
-    /// Puts `primary_window`, `a11y_focus` and `foreground_activity` in the envelope (Android's reader
+    /// AutoMobile's screen identity of the held windows ([`screen::pane_title_identity`] of the
+    /// primary window's package and the first pane title, in document order, of the foreground app
+    /// window): `None` without a package, an app window or a pane title. Reads the one window's nodes,
+    /// not the screen again.
+    pub fn screen_identity(&self) -> Option<ScreenIdentity> {
+        let refs = self.window_refs();
+        let primary = self.primary_window();
+        let foreground = &refs[screen::foreground_app(primary.as_ref(), &refs)?];
+        let package = screen::identity_package(primary.as_ref(), foreground.app)?;
+        let id = foreground.id;
+        let w = &self.windows[&id];
+        let title = w.walk(id).ok()?.iter().find_map(|k| {
+            let native = w.nodes.get(k)?.fields.get("native")?;
+            native.get("pane_title")?.as_str().map(str::trim).filter(|t| !t.is_empty())
+        })?;
+        Some(screen::pane_title_identity(package, title))
+    }
+
+    /// Puts `primary_window`, `a11y_focus`, `foreground_activity` and `screen_identity` in the envelope (Android's reader
     /// doesn't send them: the client derives them as it does the keyboard), and answers what changed,
     /// for the diff that led here. An iOS frame has none of them.
     pub fn refresh_derived(&mut self) -> Derived {
@@ -1692,6 +1753,10 @@ impl Frame {
         let activity = self.foreground_activity();
         if set(&mut self.head, "foreground_activity", json!(activity)) {
             changed.foreground_activity = Some(activity);
+        }
+        let identity = self.screen_identity();
+        if set(&mut self.head, "screen_identity", json!(identity)) {
+            changed.screen_identity = Some(identity);
         }
         changed
     }
