@@ -1044,3 +1044,78 @@ fn an_ios_step_is_not_asked_to_wait() {
     let tap = &calls_of(&f.0, "tap")[0];
     assert!(tap.get("wait_settled").is_none() && tap.get("system_alerts").is_none(), "{tap}");
 }
+
+// ---- A double tap is one gesture ---------------------------------------------------------------------
+
+const DOUBLE: &str =
+    "name: double\nsteps:\n  - tool: tapOn\n    text: Settings\n    action: doubleTap\n  - tool: tapOn\n    text: Settings\n";
+
+/// Android's double-tap window is 300 ms: the wait after the first tap alone would put the second
+/// past it. Nothing is read, waited for or retried between the two; the wait comes after the second.
+#[test]
+fn a_double_taps_two_taps_go_out_with_no_wait_between_them() {
+    let d = dir("plan-double");
+    let mut f = Fake::default();
+    let req = parse_request(&json!({"plan": DOUBLE, "run": "double_run", "retry_if_no_change": true, "system_alerts": "allow"}))
+        .expect("request");
+    let rec = execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 3, "two for the double tap, one for the next step");
+    let first = taps[0].as_object().expect("args");
+    assert!(
+        ["wait_settled", "retry_if_no_change", "system_alerts"].iter().all(|k| !first.contains_key(*k)),
+        "the first tap carries nothing to wait, read or retry: {first:?}"
+    );
+    let second = taps[1].as_object().expect("args");
+    assert!(second.contains_key("wait_settled"), "the wait comes once, after the second tap: {second:?}");
+    assert!(!second.contains_key("retry_if_no_change") && !second.contains_key("system_alerts"), "{second:?}");
+    // Same place both times, and the next step's tap is an ordinary one with everything asked.
+    assert_eq!((first["x"].clone(), first["y"].clone()), (second["x"].clone(), second["y"].clone()));
+    let third = taps[2].as_object().expect("args");
+    assert!(
+        third.contains_key("wait_settled") && third.contains_key("retry_if_no_change") && third.contains_key("system_alerts"),
+        "{third:?}"
+    );
+}
+
+#[test]
+fn a_double_tap_at_a_point_is_the_same() {
+    let d = dir("plan-double-xy");
+    let mut f = Fake::default();
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    x: 10\n    y: 20\n    action: doubleTap\n";
+    let rec = execute(
+        &mut f,
+        d.path(),
+        None,
+        "A1",
+        &json!({"device": "A1"}),
+        None,
+        parse_request(&json!({"plan": yaml, "run": "double_xy"})).expect("request"),
+    )
+    .expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 2);
+    assert!(taps[0].get("wait_settled").is_none() && taps[1].get("wait_settled").is_some(), "{taps:?}");
+}
+
+/// The other multi-call steps: a `sendKeys` taps its field once and then types, which is no tap sequence.
+#[test]
+fn a_tap_that_a_step_follows_with_a_non_tap_call_still_waits() {
+    let d = dir("plan-sendkeys");
+    let mut f = Fake { ..Fake::default() };
+    let yaml = "name: k\nsteps:\n  - tool: sendKeys\n    text: Settings\n    commands:\n      - action: type\n        text: hi\n";
+    let _ = execute(
+        &mut f,
+        d.path(),
+        None,
+        "A1",
+        &json!({"device": "A1"}),
+        None,
+        parse_request(&json!({"plan": yaml, "run": "keys_run"})).expect("request"),
+    );
+    let taps = calls_of(&f, "tap");
+    assert_eq!(taps.len(), 1, "{:?}", f.calls);
+    assert!(taps[0].get("wait_settled").is_some(), "{taps:?}");
+}

@@ -3223,7 +3223,11 @@ routed call, so the wait isn't ported yet (#4465).
   change: runs before this waited for nothing): AutoMobile's embedded gate, `{timeout_ms: 1000,
   tick_extension_ms: 500}` (`EMBEDDED_OBSERVATION_SETTLE_*`), which the call may raise to 3000 at most
   (`wait_settled: {timeout_ms: 3000}`, AutoMobile's per-call `settleTimeoutMs` cap) or skip with `false` or
-  `{timeout_ms: 0}`; a swipe or a node action is followed by no wait. Default cost: 200 ms + 150 ms + two
+  `{timeout_ms: 0}`. The tick extension follows the budget (half of it, at most 500 ms) and can't be named, so a
+  step waits 3.5 s at the very most, plus the read in flight. A swipe or a node action is followed by no wait.
+  A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
+  nothing is read, waited for or retried between its taps; the wait comes after the second, and a tap sequence
+  gets neither `retry_if_no_change` nor the alert policy's reads. Default cost: 200 ms + 150 ms + two
   reads on a screen that is already still.
 - `retry_if_no_change` (`tap` only): reads the tree before the tap, 300 ms after it judges by the tree's
   fingerprint (text included) whether the screen changed, and when it didn't taps once more after 100 ms.

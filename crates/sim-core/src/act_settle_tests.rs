@@ -195,6 +195,13 @@ fn a_plan_steps_wait_is_the_embedded_gate_and_raises_only_to_three_seconds() {
     let shorter = Options::embedded_settings(Some(&json!({"timeout_ms": 400}))).expect("shorter").expect("a wait");
     assert_eq!(shorter["tick_extension_ms"], 200, "at most half the budget");
     assert!(Options::embedded_settings(Some(&json!({"timeout_ms": 3001}))).is_err());
+    // The extension can't be named: with it a step could wait 3 s + 5 s; as it is, 3.5 s at the most.
+    let e = Options::embedded_settings(Some(&json!({"timeout_ms": 3000, "tick_extension_ms": 5000}))).expect_err("not a plan setting");
+    assert!(e.contains("tick extension follows its budget"), "{e}");
+    let most = Options::parse(Options::embedded_settings(Some(&json!({"timeout_ms": 3000}))).expect("ok").as_ref(), false)
+        .expect("parse")
+        .expect("wait");
+    assert_eq!(most.timeout_ms + most.tick_extension_ms, 3500);
     assert!(Options::embedded_settings(Some(&json!("soon"))).is_err());
     // What a step carries parses back as the same wait.
     let back = Options::parse(Some(&gate), false).expect("parse").expect("a wait");

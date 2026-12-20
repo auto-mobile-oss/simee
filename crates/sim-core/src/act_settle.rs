@@ -100,7 +100,8 @@ impl Options {
     /// What a plan step's `wait_settled` asks, as the object each step's call carries, or `None`
     /// for no wait. Left out or `true` is the embedded gate; `false` (or `timeout_ms: 0`, AutoMobile's
     /// skip) is no wait; an object may name `timeout_ms` up to [`EMBEDDED_MAX_TIMEOUT_MS`] and the
-    /// other settings of [`Options::parse`], and a tick extension follows its budget unless named.
+    /// other settings of [`Options::parse`]. The tick extension always follows the budget (half of it,
+    /// at most 500 ms) and can't be named, so a step waits 3.5 s at the very most.
     pub fn embedded_settings(value: Option<&Value>) -> Result<Option<Value>, String> {
         let settings = |o: Options| {
             Some(json!({"timeout_ms": o.timeout_ms, "poll_ms": o.poll_ms, "stable_reads": o.stable_reads, "lead_ms": o.lead_ms,
@@ -113,8 +114,12 @@ impl Options {
                 if o.get("timeout_ms").and_then(Value::as_u64) == Some(0) {
                     return Ok(None);
                 }
+                if o.contains_key("tick_extension_ms") {
+                    return Err(format!(
+                        "a plan step's tick extension follows its budget (half of it, at most {EMBEDDED_TICK_EXTENSION_MS} ms, as AutoMobile's): name `timeout_ms`, up to {EMBEDDED_MAX_TIMEOUT_MS}"
+                    ));
+                }
                 let mut named = o.clone();
-                let named_tick = named.contains_key("tick_extension_ms");
                 named.entry("timeout_ms").or_insert(json!(EMBEDDED_TIMEOUT_MS));
                 let mut parsed = Options::parse(Some(&Value::Object(named)), false)?.unwrap_or_default();
                 if parsed.timeout_ms > EMBEDDED_MAX_TIMEOUT_MS {
@@ -123,9 +128,7 @@ impl Options {
                         parsed.timeout_ms
                     ));
                 }
-                if !named_tick {
-                    parsed.tick_extension_ms = embedded_tick_extension_ms(parsed.timeout_ms);
-                }
+                parsed.tick_extension_ms = embedded_tick_extension_ms(parsed.timeout_ms);
                 Ok(settings(parsed))
             }
             Some(_) => Err("`wait_settled` is true, false or {timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}".into()),

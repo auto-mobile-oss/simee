@@ -520,6 +520,7 @@ pub(crate) fn execute_on(
         stopped_wait: false,
         exact: req.exact,
         around: req.around.clone(),
+        neighbors: (None, None),
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -664,6 +665,8 @@ struct Port<'a> {
     exact: bool,
     /// What an acting step on Android is asked around its gesture ([`Request::around`]).
     around: Map<String, Value>,
+    /// The methods just before and after the call being sent, in its step (`StepPort::surrounded_by`).
+    neighbors: (Option<String>, Option<String>),
 }
 
 impl Port<'_> {
@@ -674,10 +677,20 @@ impl Port<'_> {
         };
         gesture_args(method, &mut args);
         if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
+            // A double tap is two calls that must land inside Android's 300 ms double-tap window: nothing
+            // is read, waited for or retried between them. The wait comes once, after the second; the
+            // retry and the alert policy (which reads before and after) are left out of a tap sequence.
+            let (before, after) = (self.neighbors.0.as_deref() == Some("tap"), self.neighbors.1.as_deref() == Some("tap"));
+            let in_sequence = method == "tap" && (before || after);
             for (k, v) in &self.around {
-                // The wait and the retry are a tap's (AutoMobile settles after taps only, and a swipe
-                // or a node action is never sent twice); the alert policy goes around every action.
-                if k == "system_alerts" || method == "tap" {
+                let wanted = match k.as_str() {
+                    "system_alerts" => !in_sequence,
+                    // The wait and the retry are a tap's (AutoMobile settles after taps only, and a swipe
+                    // or a node action is never sent twice).
+                    "wait_settled" => method == "tap" && !after,
+                    _ => method == "tap" && !in_sequence,
+                };
+                if wanted {
                     args.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
@@ -743,6 +756,10 @@ fn lookup_error(selector: &Map<String, Value>, e: &lookup::Error) -> PortError {
 }
 
 impl StepPort for Port<'_> {
+    fn surrounded_by(&mut self, previous: Option<&str>, next: Option<&str>) {
+        self.neighbors = (previous.map(str::to_owned), next.map(str::to_owned));
+    }
+
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
         self.send(method, args).map_err(PortError::Failed)
     }
