@@ -704,13 +704,20 @@ fn an_auth_request_is_signed_with_the_key_in_the_host_key_directory() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused
-/// while its listener's connection is held.
+/// What the tests that need "nobody listens" rely on (#4534): a connect to the port is refused at
+/// once (not dropped until a timeout, as a bound socket that never listens is on macOS), and no
+/// `bind(0)` listener is given the held number.
 #[test]
-fn a_refusing_port_refuses_connects() {
+fn a_refusing_port_refuses_at_once_and_is_never_handed_out() {
     let (_held, port) = refusing_port();
+    let started = Instant::now();
     let refused = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), LIMIT).expect_err("refused");
     assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused, "{refused}");
+    // Windows retries a refused connect for about two seconds.
+    let bound = if cfg!(windows) { Duration::from_secs(5) } else { Duration::from_millis(500) };
+    assert!(started.elapsed() < bound, "refused after {:?}", started.elapsed());
+    let listeners: Vec<TcpListener> = (0..2000).map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind")).collect();
+    assert!(listeners.iter().all(|l| l.local_addr().expect("addr").port() != port), "handed the held port {port}");
 }
 
 #[test]
