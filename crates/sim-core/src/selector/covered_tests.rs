@@ -130,3 +130,40 @@ fn the_view_that_dropped_the_covered_row_names_the_dialog() {
     assert_eq!(tap(&f, json!({"text": "No such row anywhere"})).expect_err("none"), Error::NotFound);
     assert!(tap(&f, json!({"text": "Connected devices"})).is_ok_and(|r| r.tap_point(&f).is_ok()), "a row the dialog doesn't cover");
 }
+
+// ---- a device that reads no window under the one on top ---------------------------------------
+
+/// `READ` on an API 36 emulator showing Camera's location prompt: a dump holds that window alone.
+const STOCK_PROMPT: &str = include_str!("../../../sim-a11y/testdata/a11y-uiautomator-read-api36-permission.txt");
+
+fn stock_prompt() -> ObserveFrame {
+    use sim_a11y::uiautomator_wire::{StockRead, observe_frame, split_read};
+    let read = StockRead { device: "emulator-5554".into(), epoch: "stock-0001".into(), seq: 1, captured_ns: 1, read_ms: 1 };
+    typed(&observe_frame(&split_read(STOCK_PROMPT), &read).expect("frame"))
+}
+
+#[test]
+fn a_miss_in_a_stock_dump_says_windows_under_the_one_on_top_are_not_searched() {
+    let f = stock_prompt();
+    assert_eq!(f.windows.len(), 1);
+    let err = tap(&f, json!({"text": "Network & internet"})).expect_err("under the prompt");
+    let Error::NotSearched(top) = &err else { panic!("{err:?}") };
+    assert_eq!((top.kind.as_str(), top.app.as_deref()), ("alert", Some("com.google.android.permissioncontroller")));
+    let said = err.to_string();
+    assert!(said.starts_with("no element matches"), "{said}");
+    assert!(said.contains(&format!("alert window {}", top.window)) && said.contains("com.google.android.permissioncontroller"), "{said}");
+    assert!(said.contains("isn't searched"), "{said}");
+}
+
+#[test]
+fn only_a_tap_on_a_stock_dump_says_so() {
+    let f = stock_prompt();
+    let q = Query::from_json(json!({"text": "Network & internet"}).as_object().expect("object")).expect("query");
+    assert_eq!(resolve(&f, &q, Intent::Inspect).expect_err("a look"), Error::NotFound, "waitFor is unchanged");
+    // The native reader lists every window, so a miss there is a plain miss.
+    let mut native = with_dialog();
+    native["windows"].as_array_mut().expect("windows").remove(1);
+    assert_eq!(tap(&typed(&native), json!({"text": "Network & internet"})).expect_err("none"), Error::NotFound);
+    // A node the dump does hold is tapped as before.
+    assert!(tap(&f, json!({"text": "Allow"})).is_ok() || tap(&f, json!({"text": "Don’t allow"})).is_ok());
+}

@@ -50,6 +50,18 @@ pub(super) fn covering(frame: &ObserveFrame, q: &Query) -> Option<Cover> {
     None
 }
 
+/// The window on top of a stock dump's frame when it holds that window alone: the dump reads the
+/// active window only (docs/observe.md, "Stock reads"), so what lies under a dialog or an overlay
+/// app is not there to match, and a miss can't say the node doesn't exist. `None` for a frame from
+/// the native reader, which lists every window.
+pub(super) fn only_on_top(frame: &ObserveFrame) -> Option<Cover> {
+    let [top] = frame.windows.as_slice() else { return None };
+    if frame.platform != "android" || frame.source != "uiautomator" {
+        return None;
+    }
+    Some(Cover { window: top.id, kind: top.kind.clone(), app: top.app.clone(), title: top.title.clone(), bounds: top.bounds })
+}
+
 /// The node and its subtree as the resolver's `on_screen` counts them: with `visible_to_user`.
 fn show(node: &mut Node) {
     if let Some(flags) = node.native.get_mut("flags").and_then(Value::as_array_mut)
