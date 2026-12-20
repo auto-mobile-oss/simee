@@ -16,9 +16,10 @@ pub enum Resolve {
     /// Tap (or hold) the center of the element a selector (`text`, `textAny`, `id`, ...) finds in
     /// the `a11y_tree`: fills `x` and `y`. With `stable` (AutoMobile's `preTapStability`, Android
     /// only; elsewhere the runner taps as without it), the element is read again until two reads in a row agree on its bounds.
-    /// With `retry` (AutoMobile's `retryIfNoChange`, which `ensureTap` turns on with `stable`), the
-    /// runner asks the tap to tap once more when it changed nothing (`retry_if_no_change`); where
-    /// the device isn't Android the key is left off the call.
+    /// With `retry` (AutoMobile's `retryIfNoChange`, alone or turned on by `ensureTap` with `stable`),
+    /// the runner asks the tap to tap once more when it changed nothing (`retry_if_no_change`); a
+    /// `doubleTap`'s first call carries it and the runner retries the pair. Where the device isn't
+    /// Android the key is left off the call.
     Element { selector: Map<String, Value>, stable: bool, retry: bool },
     /// Poll `observe` until the selector matches, at most `timeout_ms`; the call is the poll.
     Wait { selector: Map<String, Value>, timeout_ms: u64 },
@@ -510,14 +511,13 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
     let stable = if reads_stable { p.flag(&["preTapStability"])?.unwrap_or(false) } else { false };
     // AutoMobile's `ensureTap: true` replaces both keys, whatever the step set them to
     // (`TapExecution.ts:223-225`); `false` is as absent. It reads the key where it reads
-    // `preTapStability`. A double tap takes the wait on its first tap only: `tap`'s retry sends one
-    // tap again, not the pair, and nothing may come between the two taps.
+    // `preTapStability`. `retryIfNoChange` stands on its own as written where `ensureTap` doesn't
+    // turn it on (`TapExecution.ts:788-789` reads `options.retryIfNoChange`). A double tap takes the
+    // wait before its first tap and the retry of the pair after its second.
     let ensure = if reads_stable { p.flag(&["ensureTap"])?.unwrap_or(false) } else { false };
-    if ensure {
-        p.flag(&["retryIfNoChange"])?;
-    }
+    let retry_key = if reads_stable { p.flag(&["retryIfNoChange"])?.unwrap_or(false) } else { false };
     let stable = stable || ensure;
-    let retry = ensure && action != "doubleTap";
+    let retry = ensure || retry_key;
     let mut args = Map::new();
     let mut resolve = None;
     match (x, y) {

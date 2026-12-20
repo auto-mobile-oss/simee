@@ -524,6 +524,7 @@ pub(crate) fn execute_on(
         around: req.around.clone(),
         neighbors: (None, None),
         sent: Sent::default(),
+        pair: None,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -672,6 +673,8 @@ struct Port<'a> {
     neighbors: (Option<String>, Option<String>),
     /// What this step has sent so far, retries and earlier taps of a double tap included.
     sent: Sent,
+    /// A double tap whose first tap asked for the retry, until its second tap is answered (#4639).
+    pair: Option<pair::Pair>,
 }
 
 /// The calls of one step that went out: sure (answered) and unsure (failed in a way that leaves it
@@ -717,7 +720,8 @@ impl Port<'_> {
                     "system_alerts" => !in_sequence,
                     // The wait and the retry are a tap's (AutoMobile settles after taps only, and a swipe
                     // or a node action is never sent twice).
-                    "wait_settled" => method == "tap" && !after,
+                    // The wait after a pair that is retried comes after the last pair sent (`plan_run_pair.rs`).
+                    "wait_settled" => method == "tap" && !after && self.pair.is_none(),
                     _ => method == "tap" && !in_sequence,
                 };
                 if wanted {
@@ -829,7 +833,9 @@ impl StepPort for Port<'_> {
             self.stopped_wait = true;
             return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent{earlier}")));
         }
-        let answer = self.send_bounded(method, args, None);
+        let mut args = args;
+        self.pair_start(method, &mut args)?;
+        let answer = if self.is_pair_second(method) { self.pair_second(args) } else { self.send_bounded(method, args, None) };
         if !self.watch.poll() {
             return answer.map_err(PortError::Failed);
         }
@@ -847,6 +853,7 @@ impl StepPort for Port<'_> {
     }
 
     fn step_started(&mut self) {
+        self.pair = None;
         self.sent = Sent::default();
     }
 
@@ -1201,6 +1208,9 @@ fn gesture_args(method: &str, args: &mut Map<String, Value>) {
         args.insert("dy".into(), json!(dy));
     }
 }
+
+#[path = "plan_run_pair.rs"]
+mod pair;
 
 #[cfg(test)]
 #[path = "plan_run_tests.rs"]

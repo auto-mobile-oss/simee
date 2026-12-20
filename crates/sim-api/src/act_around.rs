@@ -10,9 +10,11 @@
 //!   no wait. `plan_run` and `plan_suite` ask it of their `tap` steps by default with AutoMobile's
 //!   embedded gate instead (1 s, half a second more while only text ticks, at most 3 s raised;
 //!   `plan_run.rs`).
-//! - `retry_if_no_change` (#4465, `tap` only): read the tree before the tap, and 300 ms after it
-//!   judge whether the screen changed; when it didn't, tap once more after 100 ms
-//!   (`androidGhostTapRetry.ts`). The result says `retry {judged, retried}`. A node action is never
+//! - `retry_if_no_change` (#4465, #4639, `tap` only): read the tree before the tap, and judge on one
+//!   read 300 ms after it (1.5 s to answer) whether the screen changed; when it didn't, tap once more
+//!   after 100 ms, and never when that read failed or ran out (`sim_core::act_retry`, AutoMobile's
+//!   `androidGhostTapRetry.ts`). With `wait_settled`, that read is the wait's first, and the wait runs
+//!   after the last tap sent. The result says `retry {judged, retried}`. A node action is never
 //!   sent twice (it may have run) and a swipe is not idempotent, so `act` and `swipe` refuse it.
 //! - `system_alerts` (#4471): a mode (`off`, `report`, `allow`, `deny`, `allow_once`) for this call,
 //!   over the device's `system_alert_policy`, which applies without the parameter. The policy
@@ -39,7 +41,8 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use sim_core::act_settle::{self, Judgment, Options, Snapshot};
+use sim_core::act_retry::{self, Clock, TapIo};
+use sim_core::act_settle::{self, Options};
 use sim_core::alert_policy::{self, Mode, Phase, Policy};
 use sim_core::backend::Requested;
 use sim_core::frame_stamp::{Stamp, stale_message};
@@ -187,21 +190,76 @@ impl Reads {
     }
 }
 
-fn settle_now(s: &mut Session, udid: &str, reads: &mut Reads, options: Options) -> act_settle::Outcome {
+fn settle_now(s: &mut Session, udid: &str, reads: &mut Reads, options: Options, clock: &mut dyn Clock) -> act_settle::Outcome {
     let reader = s.observe.reader(Platform::Android);
-    let started = Instant::now();
+    let started = clock.now_ms();
+    let clock = std::cell::RefCell::new(clock);
     act_settle::wait(
         options,
         || reads.read(&mut *reader, udid),
-        || started.elapsed().as_millis() as u64,
-        |ms| std::thread::sleep(Duration::from_millis(ms)),
+        || clock.borrow_mut().now_ms().saturating_sub(started),
+        |ms| clock.borrow_mut().sleep_ms(ms),
     )
 }
 
-/// One read as a [`Snapshot`]'s fingerprint, `None` when it failed.
+/// One read as a fingerprint, `None` when it failed.
 fn fingerprint(s: &mut Session, udid: &str, reads: &mut Reads) -> Option<u64> {
     let frame = reads.read(s.observe.reader(Platform::Android), udid).ok()?;
-    sim_core::a11y::wire::ObserveFrame::from_value(&frame).ok().map(|f| Snapshot::of(&f).fingerprint())
+    act_retry::fingerprint_of(&frame)
+}
+
+/// The host's clock.
+struct Wall(Instant);
+
+impl Clock for Wall {
+    fn now_ms(&mut self) -> u64 {
+        self.0.elapsed().as_millis() as u64
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// A single tap's retry on the device: reads through the call's path, sends the call again.
+struct OneTap<'a> {
+    s: &'a mut Session,
+    udid: &'a str,
+    reads: &'a mut Reads,
+    clock: &'a mut dyn Clock,
+    send: &'a dyn Fn(&mut Session, &Value) -> Result<Value, String>,
+    call: &'a Value,
+    /// The second tap's answer, which stands for the call's when it went through.
+    answer: Option<Value>,
+}
+
+impl Clock for OneTap<'_> {
+    fn now_ms(&mut self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.clock.sleep_ms(ms);
+    }
+}
+
+impl TapIo for OneTap<'_> {
+    fn read(&mut self, limit_ms: Option<u64>) -> Result<Value, String> {
+        let reader = self.s.observe.reader(Platform::Android);
+        match limit_ms {
+            Some(ms) => sim_android::ui::with_answer_limit(Duration::from_millis(ms), || self.reads.read(reader, self.udid)),
+            None => self.reads.read(reader, self.udid),
+        }
+    }
+
+    fn canceled(&mut self) -> bool {
+        canceled()
+    }
+
+    fn resend(&mut self) -> Result<(), String> {
+        // The first tap went through: its answer stands if the second doesn't.
+        (self.send)(self.s, self.call).map(|again| self.answer = Some(again))
+    }
 }
 
 /// The gate's reads and presses over the session's reader.
@@ -255,6 +313,18 @@ pub(crate) fn run(
     p: &Value,
     send: &dyn Fn(&mut Session, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
+    run_on(&mut Wall(Instant::now()), s, udid, method, p, send)
+}
+
+/// [`run`] on the clock `clock`, which a test moves.
+pub(crate) fn run_on(
+    clock: &mut dyn Clock,
+    s: &mut Session,
+    udid: &str,
+    method: &str,
+    p: &Value,
+    send: &dyn Fn(&mut Session, &Value) -> Result<Value, String>,
+) -> Result<Value, String> {
     // Everything is checked before anything is sent.
     let want = wants(method, udid, p)?;
     let backend = str_param(p, "backend");
@@ -297,44 +367,16 @@ pub(crate) fn run(
     let mut settled: Option<act_settle::Outcome> = None;
     let mut retry = None;
     if want.retry {
-        let slept = Instant::now();
-        std::thread::sleep(Duration::from_millis(act_settle::RETRY_AFTER_MS));
-        let (after_fp, outcome) = match want.settle {
-            Some(options) => {
-                let o = settle_now(s, udid, &mut reads, Options { lead_ms: 0, ..options });
-                (o.fingerprint, Some(o))
-            }
-            None => (fingerprint(s, udid, &mut reads), None),
-        };
-        let judged = act_settle::judge(before_fp, after_fp);
-        let mut retried = false;
-        let mut retry_error = None;
-        settled = outcome;
-        if judged == Judgment::Unchanged {
-            std::thread::sleep(Duration::from_millis(act_settle::PRE_RETRY_DELAY_MS));
-            retried = true;
-            match if canceled() { Err("canceled before the second tap".to_owned()) } else { send(s, &inner) } {
-                Ok(again) => {
-                    result = again;
-                    if let Some(options) = want.settle {
-                        settled = Some(settle_now(s, udid, &mut reads, options));
-                    }
-                }
-                // The first tap went through: say the second didn't, rather than fail the call.
-                Err(e) => retry_error = Some(e),
-            }
+        let mut io = OneTap { s, udid, reads: &mut reads, clock, send, call: &inner, answer: None };
+        let mut done = act_retry::after_tap(before_fp, want.settle, &mut io);
+        if let Some(again) = io.answer.take() {
+            result = again;
         }
-        waited += slept.elapsed();
-        let mut r = json!({
-            "judged": match judged { Judgment::Changed => "changed", Judgment::Unchanged => "unchanged", Judgment::Unavailable => "unavailable" },
-            "retried": retried,
-        });
-        if let Some(e) = retry_error {
-            r["error"] = json!(e);
-        }
-        retry = Some(r);
+        waited += Duration::from_millis(done.waited_ms);
+        settled = done.settled.take();
+        retry = Some(done.to_json());
     } else if let Some(options) = want.settle {
-        let o = settle_now(s, udid, &mut reads, options);
+        let o = settle_now(s, udid, &mut reads, options, clock);
         waited += Duration::from_millis(o.waited_ms);
         settled = Some(o);
     }
@@ -342,7 +384,7 @@ pub(crate) fn run(
     let after = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::After));
     // An answered alert changed the screen again: the settled frame is the one after it.
     if let (Some(options), true) = (want.settle, after.as_ref().is_some_and(alert_policy::Report::pressed)) {
-        let o = settle_now(s, udid, &mut reads, options);
+        let o = settle_now(s, udid, &mut reads, options, clock);
         waited += Duration::from_millis(o.waited_ms);
         settled = Some(o);
     }

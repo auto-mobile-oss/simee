@@ -7,6 +7,8 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 use sim_a11y::act::{Act, Acted};
+use sim_core::act_retry::Clock;
+use sim_core::act_settle;
 
 use super::*;
 use crate::observe::{Reader, Stream, code, coded};
@@ -33,6 +35,29 @@ pub(crate) struct State {
     pub version: u64,
     /// The content a frame was read at, by its `seq`: what the reader and the stock path both judge it by.
     pub seen: std::collections::HashMap<u64, u64>,
+    /// The fake clock, in ms ([`FakeClock`]): reads and sleeps move it, never the real time.
+    pub now: u64,
+    /// The screen's rows from this time on, instead of `rows` (a screen that changes later on its own).
+    pub change: Option<(u64, Vec<String>)>,
+    /// What an `observe` costs, in ms; one that costs more than the answer limit in force fails after it.
+    pub read_cost: u64,
+    /// The answer limit each `observe` ran under, in ms.
+    pub limits: Vec<u64>,
+    /// The fake time of each gesture sent.
+    pub sent_at: Vec<u64>,
+}
+
+/// The test's clock: the state's `now`, moved by sleeping.
+pub(crate) struct FakeClock(pub Shared);
+
+impl Clock for FakeClock {
+    fn now_ms(&mut self) -> u64 {
+        self.0.lock().expect("state").now
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        self.0.lock().expect("state").now += ms;
+    }
 }
 
 /// The epoch of the fake's reader frames, and of its stock reads.
@@ -56,7 +81,11 @@ fn frame_of(st: &State, epoch: &str) -> Value {
     if st.alert_up {
         return recorded(1);
     }
-    let mut kids: Vec<Value> = st.rows.iter().map(|r| node(r, r, vec![])).collect();
+    let rows = match &st.change {
+        Some((at, rows)) if st.now >= *at => rows,
+        _ => &st.rows,
+    };
+    let mut kids: Vec<Value> = rows.iter().map(|r| node(r, r, vec![])).collect();
     if st.drift {
         kids.push(node(&format!("drift{}", st.reads), "x", vec![]));
     }
@@ -75,6 +104,13 @@ impl Reader for FakeReader {
         st.log.push("observe".into());
         if st.fail_reads {
             return Err(coded(code::NOT_BOOTED, "gone"));
+        }
+        let limit = sim_android::ui::answer_limit();
+        st.limits.push(limit.as_millis() as u64);
+        let cost = st.read_cost;
+        st.now += cost.min(limit.as_millis() as u64);
+        if cost > limit.as_millis() as u64 {
+            return Err(format!("the UI server didn't answer `observe` within {}ms", limit.as_millis()));
         }
         st.reads += 1;
         let (reads, version) = (st.reads as u64, st.version);
@@ -157,6 +193,8 @@ fn gesture(state: &Shared, effect: impl Fn(&mut State) + 'static) -> impl Fn(&mu
     move |_, p| {
         let mut st = state.lock().expect("state");
         st.log.push(format!("send {}", p.get("x").map_or_else(|| "act".to_owned(), |x| x.to_string())));
+        let now = st.now;
+        st.sent_at.push(now);
         effect(&mut st);
         Ok(json!({"backend_used": "native"}))
     }
@@ -694,6 +732,143 @@ fn a_cancel_after_the_first_tap_skips_the_retry() {
     })
     .expect("the first tap's answer");
     assert_eq!(gestures(&st), ["send 1"], "no second tap");
-    assert_eq!(r["retry"]["retried"], true);
-    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("canceled")), "{r}");
+    assert_eq!(r["retry"]["retried"], false, "nothing was sent again");
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("canceled") && e.contains("the tap was sent")), "{r}");
+}
+
+// ---- retry_if_no_change as AutoMobile's retryIfNoChange (#4639), on a clock the test moves ---------------
+
+/// A tap with the retry, with and without `wait_settled` (the embedded gate, as `plan_run` asks it),
+/// on a fake device whose screen `effect` changes by the time it says.
+fn tapped(wait: bool, state: &Shared, effect: impl Fn(&mut State) + 'static) -> Result<Value, String> {
+    let mut p = json!({"x": 1, "retry_if_no_change": true});
+    if wait {
+        p["wait_settled"] = act_settle::Options::embedded_settings(None).expect("settings").expect("on");
+    }
+    let mut s = session(state);
+    run_on(&mut FakeClock(state.clone()), &mut s, "pixel", "tap", &p, &gesture(state, effect))
+}
+
+/// The row "next" shows `ms` after the gesture (once: a second gesture doesn't move it).
+fn changes_after(ms: u64) -> impl Fn(&mut State) + 'static {
+    move |st| {
+        if st.change.is_none() {
+            st.change = Some((st.now + ms, vec!["a".into(), "next".into()]));
+        }
+    }
+}
+
+fn clock_now(state: &Shared) -> u64 {
+    state.lock().expect("state").now
+}
+
+fn sent_at(state: &Shared) -> Vec<u64> {
+    state.lock().expect("state").sent_at.clone()
+}
+
+#[test]
+fn a_screen_that_changes_at_200_ms_is_not_retried_and_the_wait_adds_one_poll() {
+    for (wait, added) in [(false, 300), (true, 450)] {
+        let st = state();
+        let r = tapped(wait, &st, changes_after(200)).expect("tap");
+        assert_eq!(r["retry"], json!({"judged": "changed", "retried": false}), "wait {wait}");
+        assert_eq!(sent_at(&st), [0]);
+        assert_eq!(clock_now(&st), added, "wait {wait}");
+        // The tree is read before the tap, as a plain tap's retry always did.
+        assert_eq!(&log(&st)[..2], ["observe", "send 1"]);
+        assert_eq!(r.get("settle").is_some(), wait);
+    }
+}
+
+/// AutoMobile judges one read 300 ms after the tap: a screen that changes at 400 ms is "unchanged"
+/// there, with `wait_settled` too (simee used to judge the tree the wait ended on).
+#[test]
+fn a_screen_that_changes_at_400_ms_is_tapped_again_100_ms_after_the_read_at_300() {
+    for (wait, added) in [(false, 400), (true, 400 + 200 + 150)] {
+        let st = state();
+        let r = tapped(wait, &st, changes_after(400)).expect("tap");
+        assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}), "wait {wait}");
+        assert_eq!(sent_at(&st), [0, 400], "wait {wait}");
+        assert_eq!(clock_now(&st), added, "wait {wait}");
+        if wait {
+            // The wait ran after the second tap, on the screen that changed meanwhile.
+            assert_eq!(r["settle"]["settled"], true, "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_screen_that_never_changes_is_tapped_once_more_and_no_more() {
+    for wait in [false, true] {
+        let st = state();
+        let r = tapped(wait, &st, nothing).expect("tap");
+        assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}));
+        assert_eq!(sent_at(&st), [0, 400]);
+    }
+}
+
+/// The judging read gets AutoMobile's 1500 ms; the wait's reads and the pre-tap read get the reader's own.
+#[test]
+fn a_judging_read_that_runs_out_is_no_retry_never_a_failed_tap() {
+    for wait in [false, true] {
+        let st = state();
+        let r = tapped(wait, &st, |st| st.read_cost = 15_000).expect("the tap was sent: the call doesn't fail");
+        assert_eq!(r["retry"], json!({"judged": "unavailable", "retried": false}), "wait {wait}");
+        assert_eq!(sent_at(&st), [0], "not tapped again: it is unclear whether the screen changed");
+        assert_eq!(clock_now(&st), 300 + 1500, "the read costs its limit, not the 15 s");
+        let limits = st.lock().expect("state").limits.clone();
+        assert_eq!(limits, [15_000, 1500], "the read before the tap and the judging read, and no read after it");
+        assert_eq!(r.get("settle").is_some(), wait);
+        if wait {
+            assert!(r["settle"]["error"].as_str().is_some_and(|e| e.contains("within 1500ms")), "{r}");
+        }
+    }
+}
+
+/// A target that is gone has changed the tree: the retry is for an unchanged tree only, so nothing is
+/// sent to the place it was.
+#[test]
+fn a_target_that_is_gone_is_not_tapped_again() {
+    for wait in [false, true] {
+        let st = state();
+        let r = tapped(wait, &st, |st| st.change = Some((st.now + 100, vec![]))).expect("tap");
+        assert_eq!(r["retry"], json!({"judged": "changed", "retried": false}), "wait {wait}");
+        assert_eq!(gestures(&st), ["send 1"]);
+    }
+}
+
+#[test]
+fn a_cancel_before_the_retry_sends_nothing_more_and_says_a_tap_was_sent() {
+    for wait in [false, true] {
+        let st = state();
+        let seen = st.clone();
+        let bound = sim_android::ui::StartBound {
+            deadline: Instant::now() + std::time::Duration::from_secs(600),
+            canceled: Box::new(move || seen.lock().expect("state").now >= 350),
+        };
+        let r = sim_android::ui::with_start_bound(bound, || tapped(wait, &st, nothing)).expect("the first tap's answer");
+        assert_eq!(gestures(&st), ["send 1"], "wait {wait}");
+        assert_eq!(r["retry"]["judged"], "unchanged");
+        assert_eq!(r["retry"]["retried"], false);
+        assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("canceled") && e.contains("the tap was sent")), "{r}");
+        assert!(r.get("settle").is_none(), "a canceled call reads no more");
+    }
+}
+
+/// Without the parameter, nothing about a tap changed: no read, no wait, the call as it came.
+#[test]
+fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
+    let st = state();
+    let mut s = session(&st);
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &json!({"x": 1, "y": 2}), &gesture(&st, nothing)).expect("tap");
+    assert_eq!(r, json!({"backend_used": "native"}));
+    assert_eq!(log(&st), ["send 1"]);
+    assert_eq!(clock_now(&st), 0, "no time added");
+    // With `wait_settled` alone: the wait's own lead, one poll and its reads, and no retry field.
+    let st = state();
+    let mut s = session(&st);
+    let p = json!({"x": 1, "wait_settled": act_settle::Options::embedded_settings(None).expect("settings").expect("on")});
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)).expect("tap");
+    assert!(r.get("retry").is_none());
+    assert_eq!((log(&st), clock_now(&st)), (vec!["send 1".to_owned(), "observe".into(), "observe".into()], 350));
 }

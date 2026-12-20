@@ -680,9 +680,38 @@ mod ensure_tap {
     }
 
     #[test]
-    fn a_double_tap_waits_on_its_first_tap_and_asks_for_no_retry() {
+    fn a_double_tap_waits_and_asks_for_the_retry_on_its_first_call_for_the_pair() {
         let m = tap_with("    action: doubleTap\n    ensureTap: true\n").map(Some(PlanPlatform::Android)).unwrap();
-        assert_eq!((element(&m, 0), element(&m, 1)), ((true, false), (false, false)));
+        assert_eq!((element(&m, 0), element(&m, 1)), ((true, true), (false, false)));
+    }
+
+    #[test]
+    fn retry_if_no_change_alone_is_read_on_android_with_a_selector_as_written() {
+        let android = Some(PlanPlatform::Android);
+        let m = tap_with("    retryIfNoChange: true\n").map(android).unwrap();
+        assert_eq!(element(&m, 0), (false, true));
+        assert!(m[0].ignored.is_empty(), "{:?}", m[0].ignored);
+        // `false` is as absent, and `ensureTap: false` leaves it as written.
+        let m = tap_with("    retryIfNoChange: false\n").map(android).unwrap();
+        assert_eq!(element(&m, 0), (false, false));
+        assert!(m[0].ignored.is_empty());
+        let m = tap_with("    ensureTap: false\n    retryIfNoChange: true\n").map(android).unwrap();
+        assert_eq!(element(&m, 0), (false, true));
+        // A double tap asks on its first call, for the pair.
+        let m = tap_with("    action: doubleTap\n    retryIfNoChange: true\n").map(android).unwrap();
+        assert_eq!((element(&m, 0), element(&m, 1)), ((false, true), (false, false)));
+        assert!(tap_with("    retryIfNoChange: soon\n").map(android).is_err());
+    }
+
+    #[test]
+    fn retry_if_no_change_is_ignored_on_ios_and_at_a_point() {
+        let m = tap_with("    retryIfNoChange: true\n").map(Some(PlanPlatform::Ios)).unwrap();
+        assert_eq!(element(&m, 0), (false, false));
+        assert_eq!(m[0].ignored, ["retryIfNoChange"]);
+        let p = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    x: 1\n    y: 2\n    retryIfNoChange: true\n").unwrap();
+        let m = p.map(Some(PlanPlatform::Android)).unwrap();
+        assert_eq!(m[0].ignored, ["retryIfNoChange"]);
+        assert_eq!(m[0].calls[0].resolve, None);
     }
 
     #[test]
