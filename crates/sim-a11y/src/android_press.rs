@@ -158,6 +158,13 @@ pub fn tap_point(frame: &ObserveFrame, place: usize, own: &Window, node: &Node) 
     }))
 }
 
+/// Whether `package` is SystemUI's or one of its siblings (`com.android.systemui.accessibility.accessibilitymenu`,
+/// `com.android.systemui.xr`...): AutoMobile's `isSystemUiPackage` is a prefix test (#4571), and the bars
+/// sit above an app's windows, not these.
+fn is_system_ui(package: &str) -> bool {
+    package.starts_with("com.android.systemui")
+}
+
 /// `point` judged against the bars of `own`'s display ([`android_bars::resolve`]): the point itself
 /// when no bar takes it, else one in the part of `visible` the bars leave, kept off what covers the
 /// node (`left` is the clear pieces of `visible`); `Err` names the bar a node wholly under takes.
@@ -174,7 +181,7 @@ fn bar_safe(
         "app" => true,
         "alert" => own.origin.as_deref() != Some("system"),
         _ => false,
-    } && own.app.as_deref() != Some("com.android.systemui");
+    } && !own.app.as_deref().is_some_and(is_system_ui);
     let Some(display) = frame.displays.iter().find(|d| d.id == own.display).filter(|_| app_window) else { return Ok(point) };
     let Some(insets) = &display.insets else { return Ok(point) };
     match android_bars::resolve(insets, display.height, visible, point) {

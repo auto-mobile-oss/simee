@@ -709,7 +709,8 @@ pub const INCOMPLETE_NO_APP_WINDOW_ROOT: &str = "no_app_window_root";
 /// active window's): why the tree is short of what the device shows, when it is. An active window
 /// with no root comes first, then the primary window's, then no application window with a root
 /// unless SystemUI is in front. The reasons of reads that were skipped (`window_read_skipped`,
-/// `window_list_skipped`) are the extractor's own timeouts, which simee's reader has none of.
+/// `window_list_skipped`) are the extractor's own timeouts; simee's reader says its own (`root_timeout`,
+/// `read_busy`, `window_list_timeout`) in `truncation`, not here.
 pub fn incomplete_reason(windows: &[WindowRef<'_>], primary: Option<i64>, main_package: Option<&str>) -> Option<&'static str> {
     if windows.is_empty() {
         return None;
