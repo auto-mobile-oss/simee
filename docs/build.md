@@ -833,12 +833,48 @@ What the numbers show, for each way of cutting the overflow that was considered:
   within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
   far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
   stay busy.
-- **Lint jobs on a Fly runner (not done, not measured).** The four Fly runners ran `linux` (251 s) and
-  `linux-coverage` (19 s) per pull request, so they are free most of the time, and a lint job there
-  would share `target` with `linux`. Nothing here says how long `linux-lint` or `linux-tls-off` take
-  there, whether the clippy metadata and the test build evict each other under `CARGO_INCREMENTAL=1`
-  (the job-started hook's 80% rule would then remove a `target` more often), or what a lint job in
-  front of `linux` costs when it queues. That needs a measured run on a Fly runner (issue below).
+- **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
+  Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
+  each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot
+  touch `linux`'s build. Six runs each over an hour, empty commits and a touched `sim-core` and `simee`
+  source among them, with `linux` and `linux-coverage` running beside them:
+
+  | job | Fly (wall, each run) | Fly median | Namespace median | hosted median |
+  |---|---|---|---|---|
+  | `linux-lint` | 213 (cold), 203, 207, 217, 189, 191 s | 205 s | 106 s | 175 s |
+  | `linux-tls-off` | 158 (cold), 151, 154, 155, 168, 54 s | 155 s | 112 s | 194 s |
+
+  Per step, `linux-lint` on Fly took 74 to 86 s for the first clippy, 45 to 67 s for `cargo doc` and
+  46 s for the second clippy; on Namespace they take about 42, 21 and 22 s, and hosted 75, 43 and 41 s (the last eight pull-request runs). A Fly
+  runner has 8 CPUs and 16 GB (about 15 GB available and a load under 1 when a job starts), so memory
+  and cores were free: the job is simply no faster there than on a hosted runner's four CPUs. Warm is no better than cold: the second clippy run on an unchanged
+  commit rechecked every workspace crate (29 `Checking` lines) and took 74 s against 86 s cold. One
+  `linux-tls-off` took 54 s (nothing to build); the same runner and an equal tree took 151 s the next
+  time, unexplained.
+  Sizes: `linux-lint`'s `target` is 0.77 GB and `linux-tls-off`'s 1.46 GB, against `linux`'s 32 GB
+  growing to 48 GB over the hour (incremental state), on a 147 GB volume that was at 25% and then 36%;
+  the two add 2.2 GB, so the 80% rule in `job-started.sh` is not what limits this.
+  What it costs is the place: a runner takes one job, so a lint job in front of `linux` makes it wait.
+  Replayed with `linux-pool-sim.py --fly-lint linux-lint=205,linux-tls-off=155` over the same 50
+  runs, with a lint job allowed on Fly only while more than `--fly-keep` runners stay free after
+  `linux` is placed (2026-12-20):
+
+  | rules | lint jobs hosted, of 200 | lint job seconds | `linux` wait before it starts |
+  |---|---|---|---|
+  | now (`order+soon`) | 41 | 26,064 | 50 s |
+  | both on Fly after Namespace, 1 runner kept | 34 | 25,870 | 58 s |
+  | both on Fly before Namespace, 1 kept | 37 | 29,010 | 145 s |
+  | `linux-tls-off` only, after Namespace, 1 kept | 35 | 25,841 | 58 s |
+  | both, after Namespace, 2 kept | 40 | 26,093 | 50 s |
+
+  The best of them cuts 6 or 7 hosted jobs and 0.7 to 0.9% of the lint seconds, makes `linux` wait
+  longer, and changes neither the median nor the longest pull request (`linux` still ends them).
+  Fly first is worse: the job takes 40% to 90% longer there than on Namespace. `linux-lint` is slower
+  on Fly (205 s) than hosted (175 s), so there it would lose even when Namespace is full;
+  `linux-tls-off` gains 39 s over hosted (155 against 194 s) in the jobs that overflow. That is not
+  enough to add a third route to the routing script and a Fly variant of each job's steps (every
+  guard `linux` has would need the same test again). Not done; the Fly runners stay `linux` and `linux-coverage`. Reopen if a Fly runner gets faster cores
+  or if Namespace's places shrink.
 - **Folding a small job into another (not done).** `linux-lint` and `linux-tls-off` share a toolchain
   and a cache, but a job's own setup (checkout, scope, `ci-setup`, apt) is 15 to 25 s of 104 to 112 s,
   so folding the two saves at most that much place time and makes one job of about 190 s, longer than

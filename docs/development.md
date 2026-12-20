@@ -1722,7 +1722,8 @@ or running on each pool in the open pull request runs and fills the free places:
   free, else hosted. A running Namespace job whose usual time ends within 25 s counts as free, as its
   place is by the time this run's jobs start (`LINUX_POOL_NS_SOON_SECONDS`). The measurements, and
   what was left out, are in docs/build.md "Namespace places"; `scripts/ci/linux-pool-sim.py` replays
-  saved runs through the rules.
+  saved runs through the rules. Lint jobs on the Fly runners were measured and left out (docs/build.md,
+  "Namespace places").
 
 Namespace's places are the repository variable `SIMEE_NS_POOL_SLOTS` (default 4: the trial plan
 runs about 4 of these machines at once; raise it on a paid plan), Fly's are `SIMEE_FLY_POOL_SLOTS`
