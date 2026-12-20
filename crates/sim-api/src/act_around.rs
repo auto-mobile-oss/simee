@@ -228,7 +228,12 @@ pub(crate) fn run(
     // A cancel that came during the reads before the gesture (they give way to it and go on) stops
     // the gesture: a run that was canceled doesn't tap.
     if canceled() {
-        return Err(format!("{}: canceled before the gesture", sim_android::ui::NOT_SENT));
+        // The gesture is held back, but the alert check may already have answered an alert.
+        let pressed =
+            before.as_ref().map(|r| r.answered.iter().filter_map(|a| a.button.as_deref()).collect::<Vec<_>>()).unwrap_or_default();
+        let also =
+            if pressed.is_empty() { String::new() } else { format!(" (the alert check had already pressed {})", pressed.join(", ")) };
+        return Err(format!("{}: canceled before the gesture{also}", sim_android::ui::NOT_SENT));
     }
     let mut result = send(s, &inner)?;
 

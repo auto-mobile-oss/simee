@@ -771,7 +771,7 @@ impl Port<'_> {
         match sim_android::ui::with_start_bound(bound, || self.observe()) {
             Err(_) if self.watch.poll() => {
                 self.stopped_wait = true;
-                Err(PortError::Interrupted(format!("canceled while {doing}")))
+                Err(PortError::Interrupted(format!("canceled while {doing}{}", self.sent.earlier())))
             }
             frame => frame,
         }
@@ -807,9 +807,17 @@ impl StepPort for Port<'_> {
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
         if is_read(method) {
-            // A read sends nothing: a cancel in it ends it, and the run's cancel flag ends the run (a
-            // failure capture must leave the step's own failure standing).
-            return self.send_bounded(method, args, None).map_err(PortError::Failed);
+            // A read sends nothing, but a cancel that cuts it ends the step `interrupted` and the run
+            // `canceled` (once: no retry), with what the step's earlier calls sent. The failure
+            // capture isn't this: it goes through `capture` and never ends the run.
+            let earlier = self.sent.earlier();
+            return match self.send_bounded(method, args, None) {
+                Err(_) if self.watch.poll() => {
+                    self.stopped_wait = true;
+                    Err(PortError::Interrupted(format!("canceled during {method}{earlier}")))
+                }
+                answer => answer.map_err(PortError::Failed),
+            };
         }
         // A cancel anywhere in the call ends the step `canceled`, never passed, and says whether the
         // gesture went out. Only what is certain is "not sent": a cancel checked before the call, or
@@ -829,6 +837,11 @@ impl StepPort for Port<'_> {
             Err(e) if e.starts_with(sim_android::ui::NOT_SENT) => format!("canceled during {method}: it was not sent ({e}){earlier}"),
             Err(e) => format!("canceled during {method}: it may or may not have been sent ({e}); observe before retrying{earlier}"),
         }))
+    }
+
+    fn capture(&mut self, method: &str) -> Result<Value, PortError> {
+        // A cancel here ends the capture, never the failure it follows.
+        self.send_bounded(method, json!({}), None).map_err(PortError::Failed)
     }
 
     fn step_started(&mut self) {
@@ -853,7 +866,7 @@ impl StepPort for Port<'_> {
                 loop {
                     if self.watch.poll() {
                         self.stopped_wait = true;
-                        return Err(PortError::Interrupted("canceled while waiting".into()));
+                        return Err(PortError::Interrupted(format!("canceled while waiting{}", self.sent.earlier())));
                     }
                     // The observe may start the UI server, which can take minutes in software mode:
                     // it gets only what's left of the step's timeout, and gives way to a cancel.
@@ -924,13 +937,15 @@ impl Port<'_> {
             max_unchanged: max_unchanged.unwrap_or(default.max_unchanged),
         };
         let req = scroll_search::Request { target, direction: way, container, limits };
+        let before_search = self.sent;
         let mut probe = Probe { port: self, method, canceled: false, ends_at: Instant::now() + Duration::from_millis(limits.max_time_ms) };
         let done = scroll_search::search(&mut probe, &req);
         let canceled = probe.canceled;
         let what = format!("element {}", Value::Object(look_for.clone()));
         let interrupted = |sent: u32| {
             PortError::Interrupted(format!(
-                "canceled while looking for {what} after {sent} swipes: the screen has scrolled, observe before retrying"
+                "canceled while looking for {what} after {sent} swipes: the screen has scrolled, observe before retrying{}",
+                before_search.earlier()
             ))
         };
         match done {

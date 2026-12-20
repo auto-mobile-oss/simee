@@ -1253,3 +1253,37 @@ fn plan_run_look_for_swipes_run_under_the_time_left() {
     let left = f.swipe_bounds.first().copied().flatten().expect("the swipe ran under a start bound");
     assert!(left > Duration::from_secs(4) && left <= Duration::from_secs(8), "{left:?}");
 }
+
+/// #4601: a plain `observe` step that a cancel cuts ends the run `canceled`, once, even with
+/// `retries`; the failure capture's own cancel still leaves the run `failed`.
+#[test]
+fn plan_run_a_cancel_in_an_observe_step_ends_canceled_once_even_with_retries() {
+    for (tag, retries) in [("obs_plain", ""), ("obs_retry", "    retries: 2\n")] {
+        let d = dir(tag);
+        let mut f = Fake {
+            file_cancel_on_observe: Some((tag.into(), d.path().to_owned(), 1)),
+            fail_observe_when_canceled: true,
+            ..Fake::default()
+        };
+        let rec = go(&mut f, d.path(), tag, &format!("name: t\nsteps:\n  - tool: observe\n{retries}"));
+        assert_eq!(rec["status"], "canceled", "{rec}");
+        assert_eq!(rec["steps"][0]["status"], "interrupted", "{rec}");
+        assert_eq!(f.observes, 1, "never attempted again: {rec}");
+    }
+}
+
+/// A cancel in a retry's lookup says what the first attempt's tap may have done.
+#[test]
+fn plan_run_a_cancel_in_a_retrys_lookup_mentions_the_earlier_tap() {
+    let d = dir("retry-lookup");
+    let mut f = Fake {
+        tap_failures: 1,
+        file_cancel_on_observe: Some(("retry_lookup".into(), d.path().to_owned(), 2)),
+        fail_observe_when_canceled: true,
+        ..Fake::default()
+    };
+    let rec = go(&mut f, d.path(), "retry_lookup", "name: t\nsteps:\n  - tool: tapOn\n    text: Settings\n    retries: 1\n");
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    let e = rec["steps"][0]["error"].as_str().unwrap_or_default();
+    assert!(e.contains("1 earlier call(s) of this step may have been sent"), "{e}");
+}

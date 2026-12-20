@@ -86,6 +86,12 @@ pub trait StepPort {
     /// its retries and its calls) starts again. The default ignores it.
     fn step_started(&mut self) {}
 
+    /// The failure capture (`method` is the [`Capture`]'s): a read whose own failure never fails
+    /// the run. The default is a plain call.
+    fn capture(&mut self, method: &str) -> Result<Value, PortError> {
+        self.call(method, Value::Object(Map::new()))
+    }
+
     /// Told before each call of a step which calls come just before and after it in the same step
     /// (their methods): a port that does something around a call (waits, reads, retries) needs to
     /// know it is one of a gesture's taps, such as a double tap's two, which must go out inside the
@@ -634,7 +640,7 @@ fn run_step(
                 PortError::Failed(_) => StepStatus::Failed,
             };
             if rec.status == StepStatus::Failed && opts.screenshots_on_failure {
-                match port.call(opts.capture.method(), Value::Object(Map::new())) {
+                match port.capture(opts.capture.method()) {
                     Ok(v) => rec.capture = Some(redactor.value(&v)),
                     Err(e) => rec.capture_error = Some(redactor.text(e.message())),
                 }

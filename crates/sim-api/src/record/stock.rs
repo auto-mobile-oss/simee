@@ -884,22 +884,42 @@ impl Recorders {
 
     /// Ends every stock take of this process, finishing its files: for the server's exit.
     pub(super) fn stop_all_stock(&self) {
+        // One deadline for the takes this stops itself and the lease stops already running.
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
         let ids: Vec<String> = self.stock().keys().cloned().collect();
-        for id in ids {
-            let _ = self.stop_stock(&id);
-        }
-        let running: Vec<String> = self.stopping().keys().cloned().collect();
-        if running.is_empty() {
+        let mut named = ids.clone();
+        named.extend(self.stopping().keys().cloned());
+        if named.is_empty() {
             return;
         }
         // The exit can take minutes: say what it is finishing (the log, never stdout: that is the
         // protocol in `simee mcp`).
         sim_core::serve_log::warn(
             "sim_api",
-            &format!("simee: finishing recording(s) {} before exiting (up to {} s)", running.join(", "), SHUTDOWN_WAIT.as_secs()),
+            &format!("simee: finishing recording(s) {} before exiting (up to {} s)", named.join(", "), SHUTDOWN_WAIT.as_secs()),
         );
-        if !self.wait_for_stops(SHUTDOWN_WAIT) {
-            let left: Vec<String> = self.stopping().keys().cloned().collect();
+        // Each stop on a thread of its own, so one slow pull doesn't spend the others' time.
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(ids.len()));
+        for id in ids {
+            let done = pending.clone();
+            let stop = move |rec: &Recorders, id: &str| {
+                let _ = rec.stop_stock(id);
+                done.fetch_sub(1, Ordering::SeqCst);
+            };
+            match self.me.upgrade() {
+                Some(rec) => {
+                    let (rec2, id2) = (rec.clone(), id.clone());
+                    let stop2 = stop.clone();
+                    if std::thread::Builder::new().name("simee-record-stock-exit".into()).spawn(move || stop2(&rec2, &id2)).is_err() {
+                        stop(&rec, &id);
+                    }
+                }
+                None => stop(self, &id),
+            }
+        }
+        if !self.wait_until(deadline, &pending) {
+            let mut left: Vec<String> = self.stock().keys().cloned().collect();
+            left.extend(self.stopping().keys().cloned());
             sim_core::serve_log::warn(
                 "sim_api",
                 &format!(
@@ -914,8 +934,12 @@ impl Recorders {
     /// Waits up to `bound` for the stops running (a lease's, on its own thread) to finish their
     /// recordings; leaving sooner would leave them crashed. False if some were still running.
     pub(super) fn wait_for_stops(&self, bound: Duration) -> bool {
-        let deadline = Instant::now() + bound;
-        while !self.stopping().is_empty() {
+        self.wait_until(Instant::now() + bound, &std::sync::atomic::AtomicUsize::new(0))
+    }
+
+    /// Waits until `deadline` for no stop to be running and `pending` stops not yet begun to be 0.
+    fn wait_until(&self, deadline: Instant, pending: &std::sync::atomic::AtomicUsize) -> bool {
+        while pending.load(Ordering::SeqCst) > 0 || !self.stopping().is_empty() {
             if Instant::now() >= deadline {
                 return false;
             }

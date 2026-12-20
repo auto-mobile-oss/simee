@@ -472,6 +472,8 @@ fn a_cancel_during_the_reads_before_a_tap_sends_no_tap() {
     let e = sim_android::ui::with_start_bound(bound, || go("tap", json!({"x": 1, "system_alerts": "allow"}), &st, nothing))
         .expect_err("canceled");
     assert!(e.starts_with(sim_android::ui::NOT_SENT), "{e}");
+    // The alert check answered the prompt before the cancel was seen: the error says the screen changed.
+    assert!(e.contains("the alert check had already pressed"), "{e}");
     assert!(gestures(&st).iter().all(|g| !g.starts_with("send")), "no tap went out: {:?}", log(&st));
     // The same call with no bound taps.
     go("tap", json!({"x": 1, "system_alerts": "allow"}), &st, nothing).expect("tap");

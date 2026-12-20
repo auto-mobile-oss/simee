@@ -639,3 +639,29 @@ fn record_stock_a_lapsing_take_is_not_the_newest_on_its_device() {
     let none = rig.call("record_mark", json!({"device": "pixel", "label": "now"}));
     assert!(none.is_err(), "no running take is left: {none:?}");
 }
+
+/// The server's exit stops every live take and waits for a lapse stop already running, together
+/// and under one deadline: it returns when all are finished.
+#[test]
+fn record_stock_stop_all_finishes_live_takes_and_a_running_lapse_stop() {
+    let Some(rig) = with_ffmpeg() else { return };
+    let rig = Arc::new(rig);
+    let (lapsing, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));
+    let (live, _) = rig.start(json!({"backend": "stock", "lease_s": 0}));
+    let (lapsing, live) = (lapsing["id"].as_str().unwrap().to_owned(), live["id"].as_str().unwrap().to_owned());
+    *rig.adb.hold_pull.lock().unwrap() = Some(lapsing.clone());
+    rig.at(31, from);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while rig.rec.stock_take(&lapsing).is_some() {
+        assert!(Instant::now() < deadline, "the lapse stop never began");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let r = rig.clone();
+    let exit = std::thread::spawn(move || r.rec.stop_all_stock());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!exit.is_finished(), "the exit waits for the lapse stop");
+    *rig.adb.hold_pull.lock().unwrap() = None;
+    exit.join().unwrap();
+    assert!(!rig.rec.is_stock_take(&lapsing) && !rig.rec.is_stock_take(&live));
+    assert!(!rig.rec.read(&live).unwrap().1.state.is_live(), "the live take was finished");
+}
