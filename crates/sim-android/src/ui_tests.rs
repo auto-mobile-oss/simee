@@ -488,12 +488,14 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 5] = [
+const HARNESSES: [(&str, &str); 7] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
     ("SimeeUiBudgetHarness", BUDGET_HARNESS),
     ("SimeeUiFrameworkHarness", FRAMEWORK_HARNESS),
+    ("SimeeUiInsetsHarness", INSETS_HARNESS),
+    ("SimeeUiGeometryHarness", GEOMETRY_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -551,6 +553,10 @@ fn harness_classes(tools: &Toolchain) -> PathBuf {
 /// Runs the harness class `class` on this host's JVM against the shared classes and answers what
 /// it printed.
 fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
+    run_harness_with(tools, java, class, &[])
+}
+
+fn run_harness_with(tools: &Toolchain, java: &Path, class: &str, args: &[&str]) -> String {
     let classes = harness_classes(tools).join("classes");
     let cp = std::env::join_paths([classes, tools.android_jar.clone()]).expect("classpath");
     // UTF-8 out whatever the host's console encoding is (Windows' isn't).
@@ -558,6 +564,7 @@ fn run_harness(tools: &Toolchain, java: &Path, class: &str) -> String {
         .args(["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-cp"])
         .arg(&cp)
         .arg(class)
+        .args(args)
         .output()
         .expect("java");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -2023,4 +2030,226 @@ fn a_server_that_answered_restarted_with_no_death_notice_is_replaced_for_the_sec
         "the old server answered `restarted`, a new one answered the read"
     );
     assert_eq!(d.start_logs().len(), 1, "one launch, for the second read: {:?}", d.calls());
+}
+
+/// `SimeeUi.insetsJson` over a recorded `dumpsys window displays`: the file, the display's id and
+/// size, and its cutout's boxes (`none`, or `l,t,r,b;..`).
+const INSETS_HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+public final class SimeeUiInsetsHarness {
+    public static void main(String[] a) throws Exception {
+        String text = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(a[0])), "UTF-8");
+        int id = Integer.parseInt(a[1]);
+        int w = Integer.parseInt(a[2]);
+        int h = Integer.parseInt(a[3]);
+        List<int[]> cutout = null;
+        if (!a[4].equals("none")) {
+            cutout = new ArrayList<>();
+            for (String r : a[4].split(";")) {
+                String[] n = r.split(",");
+                cutout.add(new int[] {Integer.parseInt(n[0]), Integer.parseInt(n[1]), Integer.parseInt(n[2]), Integer.parseInt(n[3])});
+            }
+        }
+        Map<Integer, List<SimeeUi.Source>> parsed = SimeeUi.parseInsetSources(text);
+        TreeMap<String, Object> insets = SimeeUi.insetsJson(parsed.get(id), w, h, cutout);
+        StringBuilder sb = new StringBuilder();
+        SimeeUi.json(sb, insets);
+        System.out.println(sb);
+    }
+}
+"#;
+
+/// What `SimeeUi` decides without a device: which rotation a read vouches for, the cutout's
+/// shape, the insets of a display with no source, and the names an `InsetsSource` goes by.
+const GEOMETRY_HARNESS: &str = r#"
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+public final class SimeeUiGeometryHarness {
+    static String json(Object o) {
+        StringBuilder sb = new StringBuilder();
+        SimeeUi.json(sb, o);
+        return sb.toString();
+    }
+
+    static List<int[]> one(int l, int t, int r, int b) {
+        return new ArrayList<>(Arrays.asList(new int[] {l, t, r, b}));
+    }
+
+    static String settle(long start, Long end, boolean withInsets) {
+        TreeMap<Integer, Object> described = new TreeMap<>();
+        TreeMap<String, Object> d = SimeeUi.obj();
+        d.put("id", 0L);
+        d.put("rotation", start);
+        if (withInsets) {
+            TreeMap<String, Object> insets = SimeeUi.obj();
+            insets.put("display_cutout_info", SimeeUi.cutoutInfo(one(0, 0, 100, 50), 1080, 2400));
+            d.put("insets", insets);
+        }
+        described.put(0, d);
+        SimeeUi.rotationNow = id -> end;
+        SimeeUi.settleRotation(described, new HashMap<Integer, Long>());
+        return json(d);
+    }
+
+    public static void main(String[] a) {
+        // A read's rotation: the same at both ends, and, when display changes are counted, no change counted between.
+        System.out.println("holds " + SimeeUi.rotationHolds(false, 0, 0, 1, 1L) + " " + SimeeUi.rotationHolds(true, 4, 4, 1, 1L));
+        System.out.println("turned " + SimeeUi.rotationHolds(false, 0, 0, 1, 2L) + " " + SimeeUi.rotationHolds(true, 4, 4, 1, 0L));
+        System.out.println("counted " + SimeeUi.rotationHolds(true, 4, 5, 1, 1L) + " " + SimeeUi.rotationHolds(false, 4, 5, 1, 1L));
+        System.out.println("unreadable " + SimeeUi.rotationHolds(false, 0, 0, 1, null));
+        // The read settles each display's rotation: kept, or left out with the cutout unknown.
+        System.out.println("settled " + settle(1, 1L, true));
+        System.out.println("raced " + settle(1, 3L, true));
+        System.out.println("gone " + settle(1, null, false));
+
+        // AutoMobile's DisplayCutoutInfo.fromBoundingRects on a 1080x2400 screen.
+        System.out.println("none " + json(SimeeUi.cutoutInfo(null, 1080, 2400)));
+        System.out.println("notch " + json(SimeeUi.cutoutInfo(one(340, 0, 740, 80), 1080, 2400)));
+        System.out.println("hole " + json(SimeeUi.cutoutInfo(one(500, 40, 580, 120), 1080, 2400)));
+        System.out.println("narrow " + json(SimeeUi.cutoutInfo(one(0, 0, 100, 50), 1080, 2400)));
+        System.out.println("outside " + json(SimeeUi.cutoutInfo(one(1000, 0, 1200, 80), 1080, 2400)));
+        List<int[]> two = one(340, 0, 740, 80);
+        two.add(new int[] {0, 2300, 400, 2400});
+        System.out.println("two " + json(SimeeUi.cutoutInfo(two, 1080, 2400)));
+        System.out.println("empty " + json(SimeeUi.cutoutInfo(new ArrayList<int[]>(), 1080, 2400)));
+        System.out.println("unknown " + json(SimeeUi.cutoutUnknown()));
+
+        // A display the dump has no source for has no insets; the type names of two releases.
+        System.out.println("nosource " + SimeeUi.insetsJson(null, 1080, 2400, null) + " " + SimeeUi.insetsJson(new ArrayList<SimeeUi.Source>(), 1080, 2400, null));
+        StringBuilder types = new StringBuilder();
+        for (String t : new String[] {"statusBars", "ITYPE_STATUS_BAR", "navigationBars", "ITYPE_NAVIGATION_BAR", "ITYPE_EXTRA_NAVIGATION_BAR",
+                "captionBar", "displayCutout", "ITYPE_DISPLAY_CUTOUT", "systemGestures", "ITYPE_LEFT_GESTURES", "mandatorySystemGestures",
+                "ITYPE_LEFT_MANDATORY_GESTURES", "tappableElement", "ITYPE_BOTTOM_TAPPABLE_ELEMENT", "ime", "ITYPE_IME"}) {
+            types.append(SimeeUi.insetType(t)).append(' ');
+        }
+        System.out.println("types " + types.toString().trim());
+    }
+}
+"#;
+
+/// The insets of each recorded `dumpsys window displays` (sim-core's testdata, API 36 emulator
+/// images), which the host's `safe_area` reads too: the bars, gestures and cutout as AutoMobile's
+/// `WindowInsets` would give them, and the safe area agreeing with the host's reading.
+#[test]
+fn the_java_server_reads_the_recorded_window_manager_insets() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sim-core/testdata");
+    let edges = |top: i64, bottom: i64, left: i64, right: i64| json!({"top": top, "bottom": bottom, "left": left, "right": right});
+    let chrome = json!({"visibility": "visible", "status_bar": "visible", "navigation_bar": "visible"});
+    // (file, size, the cutout's boxes, what the display's insets are)
+    let cases = [
+        (
+            "dumpsys-window-displays-nocutout-api36.txt",
+            (720, 1280),
+            "none",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(48, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "display_cutout": edges(0, 0, 0, 0), "display_cutout_info": {"classification": "none"},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(48, 64, 0, 0),
+                "tappable_element": edges(48, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+        (
+            "dumpsys-window-displays-hole-r0-api36.txt",
+            (720, 1280),
+            "0,0,136,136",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(136, 48, 0, 0), "stable": edges(136, 48, 0, 0)},
+                "display_cutout": edges(136, 0, 0, 0),
+                "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 0, "width": 136, "height": 136}]},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(160, 64, 0, 0),
+                "tappable_element": edges(136, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+        (
+            // Turned a quarter: the display is 1280x720, the bar is on the bottom still and the cutout on the left.
+            "dumpsys-window-displays-hole-r1-api36.txt",
+            (1280, 720),
+            "0,584,136,720",
+            json!({
+                "source": "window-manager-dump", "units": "physical-pixels",
+                "system_bars": {"visible": edges(48, 48, 0, 0), "stable": edges(48, 48, 0, 0)},
+                "display_cutout": edges(0, 0, 136, 0),
+                "display_cutout_info": {"classification": "unknown", "bounds": [{"x": 0, "y": 584, "width": 136, "height": 136}]},
+                "system_gestures": edges(0, 0, 60, 60), "mandatory_system_gestures": edges(48, 64, 0, 0),
+                "tappable_element": edges(48, 0, 0, 0), "system_chrome": chrome,
+            }),
+        ),
+    ];
+    for (file, (w, h), cutout, expected) in cases {
+        let path = dir.join(file);
+        let out = run_harness_with(
+            &tools,
+            &java,
+            "SimeeUiInsetsHarness",
+            &[path.to_str().expect("utf-8 path"), "0", &w.to_string(), &h.to_string(), cutout],
+        );
+        let got: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("{file}: {e}: {out}"));
+        assert_eq!(got, expected, "{file}");
+        // The host's own reading of the same dump: the safe area is the largest visible bar or cutout inset.
+        let safe = sim_core::safe_area::android(&std::fs::read_to_string(&path).expect("fixture")).expect("a safe area").insets;
+        let max = |side: &str| {
+            ["system_bars", "display_cutout"]
+                .iter()
+                .map(|k| {
+                    let e = if *k == "system_bars" { &got[k]["visible"] } else { &got[k] };
+                    e[side].as_f64().unwrap_or(0.0)
+                })
+                .fold(0.0, f64::max)
+        };
+        let host = [("top", safe.top), ("bottom", safe.bottom), ("left", safe.left), ("right", safe.right)];
+        for (side, inset) in host {
+            assert_eq!(f64::from(inset), max(side), "{file}: the host's safe area {side}");
+        }
+    }
+}
+
+#[test]
+fn the_java_server_vouches_for_a_rotation_only_when_the_display_held_still() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiGeometryHarness");
+    let got: Vec<&str> = text.lines().collect();
+    let unknown = r#"{"classification":"unknown"}"#;
+    assert_eq!(
+        got,
+        [
+            "holds true true",
+            "turned false false",
+            "counted false true",
+            "unreadable false",
+            // A display change counted meanwhile (A -> B -> A) is caught by the count, not the rotation.
+            r#"settled {"id":0,"insets":{"display_cutout_info":{"bounds":[{"height":50,"width":100,"x":0,"y":0}],"classification":"unknown"}},"rotation":1}"#,
+            r#"raced {"id":0,"insets":{"display_cutout_info":{"classification":"unknown"}}}"#,
+            r#"gone {"id":0}"#,
+            r#"none {"classification":"none"}"#,
+            r#"notch {"bounds":[{"height":80,"width":400,"x":340,"y":0}],"classification":"notch"}"#,
+            r#"hole {"bounds":[{"height":80,"width":80,"x":500,"y":40}],"classification":"hole_punch"}"#,
+            r#"narrow {"bounds":[{"height":50,"width":100,"x":0,"y":0}],"classification":"unknown"}"#,
+            &format!("outside {unknown}"),
+            r#"two {"bounds":[{"height":80,"width":400,"x":340,"y":0},{"height":100,"width":400,"x":0,"y":2300}],"classification":"unknown"}"#,
+            &format!("empty {unknown}"),
+            &format!("unknown {unknown}"),
+            "nosource null null",
+            "types statusBars statusBars navigationBars navigationBars null captionBar displayCutout displayCutout systemGestures systemGestures mandatorySystemGestures mandatorySystemGestures tappableElement tappableElement null null",
+        ],
+        "{text}"
+    );
 }

@@ -216,7 +216,10 @@ fn a_landscape_interface_turns_the_display_and_says_how_far() {
         let v = observe_frame(&o, IPHONE_17, &Read { rotation, ..read(1) });
         let typed = ObserveFrame::from_value(&v).expect("typed");
         let d = &typed.displays[0];
-        assert_eq!(((d.width, d.height, d.rotation), display_size(IPHONE_17, rotation)), ((size.0 as i32, size.1 as i32, rotation), size));
+        assert_eq!(
+            ((d.width, d.height, d.rotation), display_size(IPHONE_17, rotation)),
+            ((size.0 as i32, size.1 as i32, Some(rotation)), size)
+        );
         Frame::new(&v).expect("a receiver holds it").verify().expect("verifies");
     }
     // A turn past 3 is the same turn.
@@ -304,7 +307,7 @@ fn errors_and_a_turn_ride_on_a_diff_that_applies() {
 
     let d = b.diff(&c);
     assert!(d.errors.is_none());
-    assert_eq!(d.displays.as_ref().map(|v| (v[0].width, v[0].height, v[0].rotation)), Some((2622, 1206, 1)));
+    assert_eq!(d.displays.as_ref().map(|v| (v[0].width, v[0].height, v[0].rotation)), Some((2622, 1206, Some(1))));
     let mut held = b.clone();
     held.apply(&d).expect("applies");
     assert_eq!(held.to_value(), c.to_value());

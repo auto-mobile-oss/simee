@@ -806,7 +806,11 @@ fn observe_and_watch_read_every_window() {
         snap.device_uptime_ms,
         snap.epoch
     );
-    assert!(!snap.displays.is_empty() && snap.displays.iter().all(|d| d.scale > 0.0 && d.rotation < 4), "{:?}", snap.displays);
+    assert!(
+        !snap.displays.is_empty() && snap.displays.iter().all(|d| d.scale > 0.0 && d.rotation.is_none_or(|r| r < 4)),
+        "{:?}",
+        snap.displays
+    );
     // The Java server's hash of each window, recomputed here from the JSON it sent.
     for w in raw["windows"].as_array().expect("windows") {
         let sent = w["hash"].as_str().expect("a hash");

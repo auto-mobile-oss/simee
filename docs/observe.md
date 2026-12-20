@@ -256,7 +256,7 @@ give is left out or null, never filled in:
 | `epoch`, `seq` | per host process: `seq` counts that process's stock reads |
 | `read_ms` | the host's round trip of the read (a dump doesn't time itself) |
 | `device_uptime_ms` | `/proc/uptime` before the dump |
-| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump |
+| `displays` | one, `wm size` (override first, turned with `rotation`) and `wm density` over 160; `rotation` from the dump; no `insets` or `logical_*` (a dump gives neither) |
 | `keyboard`, `automation`, `errors` | left out: a dump lists no input method window (`keyboard`'s stock path reads `dumpsys input_method`) |
 | `focus` | the first node the dump marks `focused` |
 | `windows` | the dump's windows: on API 36 the active window only (no status bar, navigation bar or keyboard) |
@@ -273,7 +273,7 @@ give is left out or null, never filled in:
 
 `act {window, key, action, args?, expect?, backend: "stock"}` reads the screen the same way, finds
 the window by its stock id and the node by its key, checks `expect`, and runs `input` at the part
-of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center and sends nothing; `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
+of the node inside its window, off any app or dialog window drawn over its own (`sim_a11y::android_press`, #4460, AutoMobile's rule: only the nodes of such a window cover, so its empty part, the status bar, the navigation bars and `overlay` windows let a tap through; the center of the visible part, else of the largest clear piece; a node with nothing clear answers an error naming the window over its center and sends nothing; a point under a visible status bar or three-button navigation bar moves into the part of the node the bar leaves, and a node wholly under one is refused naming the bar, as AutoMobile's does, when the display has `insets` ([Display geometry](#display-geometry-android)); `plan_run`'s element taps use it too). A uiautomator dump lists no keyboard window, so the stock path does not avoid the keyboard: a frame from the native reader, which lists it, does (stock keyboard detection is #4502). `click` and `focus` tap that point, `long_click` holds it 1 s
 (`input swipe` in place), `scroll_forward` and `scroll_backward` swipe across the middle half of it
 (across its width for a `Horizontal*` or `ViewPager` class, else its height), `set_text` and
 `clear_text` tap it, press `KEYCODE_MOVE_END` and one `KEYCODE_DEL` per character it holds (none for a field showing its hint; a multi-line field adds as many `KEYCODE_FORWARD_DEL`), then
@@ -565,7 +565,7 @@ Every observe frame is one envelope:
 | `source` | string | The reader: `uiautomation` (Android), `uiautomator` (Android's stock path) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
-| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)). |
+| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `logical_width`, `logical_height` and `insets` where the reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read. |
 | `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
@@ -602,7 +602,7 @@ Dividing a pixel box by `scale` gives points, within half a pixel of what the he
 clockwise quarter turns, 0 to 3. The content turns the opposite way to the device: turning a phone a
 quarter turn counterclockwise makes the content turn clockwise, which is `1`.
 
-- Android: `Display.getRotation()`, the `Surface.ROTATION_*` constant (`ROTATION_90` is `1`).
+- Android: `Display.getRotation()`, the `Surface.ROTATION_*` constant (`ROTATION_90` is `1`). Absent (null) when the display changed while the read ran ([Display geometry](#display-geometry-android)).
 - iOS: the interface orientation of the scene the windows are in (not the device orientation, which
   can be face up or locked): `portrait` 0, `landscapeRight` 1, `portraitUpsideDown` 2, `landscapeLeft`
   3 (`UIInterfaceOrientation.landscapeRight` is `UIDeviceOrientation.landscapeLeft`, the device turned
@@ -620,6 +620,52 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   windows (home screen, dock, switcher) are read in the stored panel's space and are turned to the
   display's, so every box on that screen is in the pixels `tap --display inner` takes. The outer
   screen's SpringBoard windows (1398x2034, dark while unfolded) are still listed as read.
+
+### Display geometry (Android)
+
+The native reader describes each display beside its pixels (#4464, #4473), as AutoMobile's
+observation does. The stock path's dump gives none of it.
+
+- `rotation` is the display's `Surface.ROTATION_*` as the read began. It is left out (null) when the
+  display could have changed while the read ran: the reader counts display changes (a display added
+  or removed, or changed in its size or rotation) from before the window list to the end of the last
+  window, and drops `rotation` if the count moved, if the rotation read at the end is another one, or
+  if the events before the check couldn't be drained (AutoMobile's `RotationProvenanceTracker`: the
+  count also catches a turn there and back, which the two rotations alone don't). The display's
+  `insets.display_cutout_info` is then `unknown` with no bounds, as AutoMobile's. A release whose hidden
+  display listener can't be registered compares the two rotations only (the reader says so in its
+  log); AutoMobile nulls the rotation then.
+- `logical_width` and `logical_height` are the display's logical size in its current rotation
+  (`DisplayInfo.logicalWidth` and `logicalHeight`), sent only where they differ from `width` and
+  `height`, the real size `getRealSize` gives. AutoMobile reads them as `maximumWindowMetrics`
+  (API 31+), which needs a window context the reader's shell process doesn't have.
+- `insets` is AutoMobile's `ObservationInsetsInfo` in simee's names, API 30 and later (absent below, and
+  where the window manager can't be read in time). Every edge is `{top, bottom, left, right}` in the
+  display's pixels as it shows (`units: "physical-pixels"`). `source` is `window-manager-dump`: the
+  reader reads the `window` service's `dump displays` (what `dumpsys window displays` prints) in its
+  own process, at most once a second, and takes the `InsetsSource` lines of each display as
+  `WindowInsets` would: on each side the largest source of the type. The dump of API 35 and 36 is the
+  recorded one; the older shapes are read by the same lines (`ITYPE_*` names, `mFrame=`) and are not
+  recorded yet.
+
+  | Field | Meaning |
+  | --- | --- |
+  | `system_bars` | `{visible, stable}`: the status bar, navigation bar and caption bar where they show now, and where they could be while hidden |
+  | `display_cutout` | the cutout's edges |
+  | `display_cutout_info` | `{classification, bounds?}`: `none`, `notch` (one broad shallow box along an edge), `hole_punch` (one small box clear of every edge) or `unknown` (anything else, several boxes included, which keep their `bounds`); `bounds` are `{x, y, width, height}` from `Display.getCutout()` |
+  | `system_gestures`, `mandatory_system_gestures` | the areas the system takes gestures in |
+  | `tappable_element` | the part of the bars that takes touches: the bar's height on three-button navigation, 0 at the bottom on gesture navigation |
+  | `system_chrome` | `{visibility, status_bar, navigation_bar}`: `visible` or `hidden` for each bar, and `partial` for the pair when one shows |
+
+A tap on an Android node is judged against `system_bars.visible` (the tap point, under [The stock path](#the-stock-path-android);
+`sim_a11y::android_bars`, AutoMobile's `resolveAppTapUnderSystemBar`): the point is left alone when
+its row is clear of the bars. A point under the status bar or the navigation bar moves to the middle
+of the rows of the node's visible box the bars leave, and a node wholly under the status bar, or under
+a navigation bar whose `tappable_element.bottom` is above 0, is refused naming the bar and nothing is
+sent. A gesture navigation bar takes no touch, so a node inside it is tapped where it is. Only the
+windows of an app (`app` and `alert` windows, not SystemUI's) are judged, only on a display with
+`insets`, and there is no option to turn it off, as in AutoMobile. A coordinate `tap` has no node box
+to move within and is not judged.
 
 ## Windows
 

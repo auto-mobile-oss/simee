@@ -268,8 +268,74 @@ pub struct Display {
     pub height: i32,
     /// Pixels per point: Android's density in dpi over 160.
     pub scale: f64,
-    /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3.
-    pub rotation: u8,
+    /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3. Absent
+    /// (null) on Android when the display changed during the read, so the rotation can't be vouched
+    /// for (#4473, AutoMobile's `RotationProvenanceTracker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<u8>,
+    /// Android: the display's logical size in its current rotation, only where it differs from
+    /// `width` and `height` (#4473).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_height: Option<i32>,
+    /// Android, API 30+: the system bars, cutout and gesture areas (#4464); absent where the window
+    /// manager couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insets: Option<DisplayInsets>,
+}
+
+/// The four edges of a display an inset takes, in the display's pixels as it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeInsets {
+    pub top: i32,
+    pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
+}
+
+/// The system bars: where they are now (`visible`: a hidden bar takes nothing) and where they could
+/// be (`stable`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemBarsInsets {
+    pub visible: EdgeInsets,
+    pub stable: EdgeInsets,
+}
+
+/// The physical cutout: `none`, `notch`, `hole_punch` or `unknown`, and its boxes when Android gives
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutoutInfo {
+    pub classification: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Vec<Bounds>>,
+}
+
+/// Which bars are showing: `visibility` is `visible`, `hidden` or `partial`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemChrome {
+    pub visibility: String,
+    pub status_bar: String,
+    pub navigation_bar: String,
+}
+
+/// A display's insets, AutoMobile's `ObservationInsetsInfo` in simee's names (#4464).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DisplayInsets {
+    /// Where they were read from: `window-manager-dump`.
+    pub source: String,
+    /// `physical-pixels`, the display's own.
+    pub units: String,
+    pub system_bars: SystemBarsInsets,
+    /// The cutout's edges.
+    pub display_cutout: EdgeInsets,
+    pub display_cutout_info: CutoutInfo,
+    pub system_gestures: EdgeInsets,
+    pub mandatory_system_gestures: EdgeInsets,
+    /// The part of the bars that takes touches: the bar's height on three-button navigation, 0 at
+    /// the bottom on gesture navigation.
+    pub tappable_element: EdgeInsets,
+    pub system_chrome: SystemChrome,
 }
 
 /// A read that failed (iOS: an app or SpringBoard whose accessibility server didn't answer, or the
@@ -516,8 +582,9 @@ impl ObserveFrame {
         let rules = Rules::for_api(api);
         let mut root = A11yNode::new(Role::Application);
         let shown = self.displays.iter().find(|d| d.id == display);
-        if let Some(d) = shown {
-            root.native.insert("rotation".into(), json!(d.rotation.to_string()));
+        // A rotation the read couldn't vouch for is left out, as AutoMobile's null is (#4473).
+        if let Some(r) = shown.and_then(|d| d.rotation) {
+            root.native.insert("rotation".into(), json!(r.to_string()));
         }
         let screen = shown.map(|d| (d.width, d.height));
         let (on, meta) = self.display_windows(display);

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod act;
+pub mod android_bars;
 pub mod android_press;
 pub mod audit;
 pub mod audit_baseline;
