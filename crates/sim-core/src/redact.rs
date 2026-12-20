@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 7;
+pub const RULES: u32 = 8;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -40,12 +40,35 @@ const MAX_STRING: usize = 256;
 
 /// Arguments that are what the client typed, wrote or delivered: the log keeps their size, not
 /// their text (a password typed into a device is still a password).
-fn content_fields(tool: &str) -> &'static [&'static str] {
+///
+/// Every parameter of the method table that may carry such text is either here or in
+/// [`REVIEWED`] with the reason it stays; a test in `sim-api` fails for a text-like parameter name
+/// in neither.
+pub fn content_fields(tool: &str) -> &'static [&'static str] {
     match tool {
         // Clipboard text is often a password or a one-time code, like what `type` types.
         "type" | "clipboard_set" => &["text"],
         "write" => &["text", "base64"],
         "defaults_write" | "prefs_write" => &["value"],
+        // Android's settings provider takes any text: a Wi-Fi password, a custom keyboard's word list (#4625).
+        "settings" => &["value"],
+        // A notification's title and text are a message's content (#4625).
+        "notification_post" => &["text", "title"],
+        // What is spoken into the WAV, and later into the microphone (#4625).
+        "audio_synthesize" => &["text"],
+        // A key press is a character of typed text: a PIN typed key by key is a run of them, as in a
+        // recording's `key` events ([`redact_event_row`]; #4625).
+        "key" => &["usage", "android_keycode"],
+        // Rows a provider is given and extras an intent or a launch carries: a shared text, a message body (#4625).
+        "content" => &["values", "extras"],
+        "intent" | "launch" => &["extras"],
+        // Values bound into a SQL statement and what a held request is edited to (#4625).
+        "db_query" | "db_exec" => &["params"],
+        "network_release" => &["edit"],
+        // An SDK request's payload is what an app is told (#4625).
+        "sdk_request" => &["payload"],
+        // The values a plan's `${name}` placeholders fill: typed by its `type` steps (#4625).
+        "plan_run" | "plan_suite" => &["params"],
         "prefs_batch" => &["ops"],
         "push" => &["payload"],
         // An SMS body is often a one-time code; the console's commands carry SMS text, finger and event injection.
@@ -67,11 +90,81 @@ fn content_fields(tool: &str) -> &'static [&'static str] {
     }
 }
 
-/// `args` as the log keeps them: secret keys and what a tool carries as content removed, secrets
-/// inside text masked, long strings cut.
-pub fn redact(tool: &str, args: &Value) -> Value {
+/// Parameters whose names read as text but stay in the log, as `(method, parameter, why)`. A
+/// parameter that carries typed text or a message's content is in [`content_fields`] instead. A
+/// test in `sim-api` walks the method table: a text-like parameter name in neither fails it, and
+/// so does an entry here that names no parameter or one redacted now.
+pub const REVIEWED: &[(&str, &str, &str)] = &[
+    ("scene_play", "script", "a scene script: a 3D scene's choreography, not text typed on a device"),
+    ("scene_record", "script", "a scene script: a 3D scene's choreography, not text typed on a device"),
+    ("perf_record_query", "query", "a query over a recorded trace's own data, not typed device text"),
+    ("mem_artifact", "content", "a boolean: whether to include contents"),
+    ("stream_start", "input", "a boolean: whether the stream takes input"),
+    ("record_mark", "label", "a name the caller gives a mark, shown with it"),
+    ("record_save", "label", "a name the caller gives a saved recording"),
+    ("recording", "label", "a name that picks a recording"),
+    ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
+    ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),
+    ("gym_check", "params", "the values a task's generator drew, a test fixture"),
+    (
+        "plan_run",
+        "plan",
+        "a plan file's path; an inline plan (a value with a newline) is masked by redact_content, since its steps hold typed text",
+    ),
+    ("a11y_audit", "rules", "audit rule names"),
+    ("open_url", "url", "a URL to open; credentials in it are masked by scrub_string"),
+    ("launch", "args", "an app's launch arguments: a command line, not typed text"),
+    ("content", "arg", "a provider call's argument: a name or identifier"),
+    ("content", "uri", "a content:// URI; credentials in it are masked by scrub_string"),
+    ("content", "where", "a selection clause naming columns"),
+    ("connectivity", "data", "a boolean"),
+    ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
+    ("prototype", "spec", "a prototype's design document, not typed text"),
+    ("locale", "value", "language tags, a region, a time zone or a flag"),
+    ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),
+    ("exec", "args", "a command line run on the device, which is what an audit should show"),
+    ("logs", "predicate", "a log filter"),
+    ("db_query", "sql", "the statement, which is what an audit should show; bound values go in params, which is redacted"),
+    ("db_exec", "sql", "the statement, which is what an audit should show; bound values go in params, which is redacted"),
+    ("network_shape", "rules", "shaping rules: hosts and numbers"),
+    ("network_mock", "expect", "the request shape a mock answers, a test fixture"),
+    (
+        "network_mock",
+        "rules",
+        "mock rules: matchers and canned responses written as test fixtures; a secret-named key is masked by is_secret_key",
+    ),
+    ("network_breakpoints", "rules", "breakpoint matchers"),
+    ("device_finish", "body", "a body model's name"),
+    ("cellular", "data", "a data network's name"),
+    ("phone_call", "number", "the dialed number: dialing data, not typed content or a secret"),
+    ("sensor", "values", "sensor readings (numbers)"),
+    ("prototype_launch", "args", "an app's launch arguments: a command line, not typed text"),
+    ("car_start", "input", "an input source's name"),
+    ("vehicle", "value", "a vehicle property's value (a gear, a speed, a flag)"),
+];
+
+/// Whether `tool`'s parameter `name` is removed from the log as content.
+pub fn is_content_field(tool: &str, name: &str) -> bool {
+    content_fields(tool).contains(&name)
+}
+
+/// `args` with only the content fields of `tool` replaced (see [`content_fields`]): what a record
+/// that keeps its own arguments whole needs, with no scrubbing or cutting of the rest.
+pub fn redact_content(tool: &str, args: &Value) -> Value {
     let mut out = args.clone();
-    if let Some(fields) = out.as_object_mut() {
+    mask_content(tool, &mut out);
+    out
+}
+
+fn mask_content(tool: &str, args: &mut Value) {
+    if let Some(fields) = args.as_object_mut() {
+        // `plan_run`'s plan is a path or the YAML itself: the YAML's `type` steps hold typed text.
+        if tool == "plan_run"
+            && let Some(v) = fields.get_mut("plan")
+            && v.as_str().is_some_and(|s| s.contains('\n'))
+        {
+            *v = format!("{REDACTED} ({} bytes)", v.as_str().map_or(0, str::len)).into();
+        }
         for name in content_fields(tool) {
             if let Some(v) = fields.get_mut(*name) {
                 *v = match v {
@@ -82,6 +175,12 @@ pub fn redact(tool: &str, args: &Value) -> Value {
             }
         }
     }
+}
+
+/// `args` as the log keeps them: secret keys and what a tool carries as content removed, secrets
+/// inside text masked, long strings cut.
+pub fn redact(tool: &str, args: &Value) -> Value {
+    let mut out = redact_content(tool, args);
     scrub(&mut out, 0);
     out
 }

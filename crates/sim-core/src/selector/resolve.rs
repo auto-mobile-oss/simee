@@ -757,7 +757,12 @@ fn names_its_content(flat: &[Flat<'_>], outer: usize, inner: usize) -> bool {
 fn legacy_hits(flat: &[Flat<'_>], q: &Query, ios: bool) -> Vec<usize> {
     // An empty field (iOS sends `""` for one, #4494) is no name.
     let same = |have: &[Option<&str>], want: &str| !want.is_empty() && have.iter().flatten().any(|h| *h == want);
-    let named = |n: &Node, t: &String| same(&[n.label.as_deref(), n.value.as_deref(), native_str_raw(n, "text")], t);
+    // A password's value and text are bullets the reader masked: a selector naming bullets must not
+    // match it by them, as in the other paths (its label still names it).
+    let named = |n: &Node, t: &String| {
+        let masked = password(n);
+        same(&[n.label.as_deref(), n.value.as_deref().filter(|_| !masked), native_str_raw(n, "text").filter(|_| !masked)], t)
+    };
     let mut pool: Vec<usize> = (0..flat.len())
         .filter(|&i| {
             let n = flat[i].node;

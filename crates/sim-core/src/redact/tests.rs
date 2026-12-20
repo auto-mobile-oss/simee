@@ -73,7 +73,7 @@ fn a_log_rows_msg_is_scrubbed_and_the_rest_kept() {
 #[test]
 fn the_rules_version_is_pinned() {
     // Bump RULES with any change to the keys, words or content fields, then update this.
-    assert_eq!(RULES, 7);
+    assert_eq!(RULES, 8);
 }
 
 #[test]
@@ -215,4 +215,58 @@ fn routes_and_urls_keep_their_home_segment_and_real_home_paths_are_masked() {
     let mut v = json!({"url": "file:///home/dev/a"});
     mask_home_in(&mut v, &home);
     assert_eq!(v["url"], "file://~/a");
+}
+
+#[test]
+fn text_a_person_typed_or_a_message_carries_never_reaches_the_log() {
+    // A made-up secret in every parameter that carries typed text or a message's content (#4625).
+    let secret = "hunter2-made-up";
+    for (tool, field) in [
+        ("settings", "value"),
+        ("notification_post", "text"),
+        ("notification_post", "title"),
+        ("audio_synthesize", "text"),
+        ("key", "usage"),
+        ("key", "android_keycode"),
+        ("content", "values"),
+        ("content", "extras"),
+        ("intent", "extras"),
+        ("launch", "extras"),
+        ("db_query", "params"),
+        ("db_exec", "params"),
+        ("network_release", "edit"),
+        ("sdk_request", "payload"),
+        ("plan_run", "params"),
+        ("plan_suite", "params"),
+        ("type", "text"),
+    ] {
+        let args = json!({"device": "d", field: {"k": secret}, "other": "kept"});
+        for out in [redact(tool, &args), redact_content(tool, &args)] {
+            assert!(!out.to_string().contains(secret), "{tool}.{field}: the log repeats typed text");
+            assert_eq!(out["other"], "kept", "{tool}: the rest stays");
+        }
+        let text = json!({"device": "d", field: secret});
+        assert!(!redact(tool, &text).to_string().contains(secret), "{tool}.{field}");
+    }
+}
+
+#[test]
+fn redact_content_keeps_the_rest_of_the_arguments_whole() {
+    let long = "x".repeat(MAX_STRING + 10);
+    let out = redact_content("type", &json!({"text": "abc", "note": long, "pw": "password=x"}));
+    assert_eq!(out["text"], "[redacted] (3 bytes)");
+    assert_eq!(
+        (out["note"].as_str().map(str::len), out["pw"].as_str()),
+        (Some(MAX_STRING + 10), Some("password=x")),
+        "no cutting or scrubbing"
+    );
+}
+
+#[test]
+fn an_inline_plan_is_masked_and_a_plan_path_is_kept() {
+    let inline = "name: t\nsteps:\n  - tool: inputText\n    text: hunter2-made-up\n";
+    let out = redact("plan_run", &json!({"device": "d", "plan": inline}));
+    assert!(!out.to_string().contains("hunter2"), "the audit repeats a typed step's text");
+    assert_eq!(redact("plan_run", &json!({"plan": "/plans/login.yaml"}))["plan"], "/plans/login.yaml");
+    assert_eq!(redact("plan_list", &json!({"plan": inline}))["plan"], json!(inline), "other methods are as they were");
 }
