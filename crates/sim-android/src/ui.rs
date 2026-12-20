@@ -500,6 +500,25 @@ pub fn server_gone(e: &str) -> bool {
         && (e.contains(RESTARTED) || e.contains("closed the connection") || e.contains("couldn't reach the UI server"))
 }
 
+/// Whether `e`, a failed start, connect or first read, is what a framework that is still coming up
+/// answers (#4524): the server's UiAutomation connect met a system_server that was dying or not
+/// there yet (`DeadObjectException`, a connect that timed out), the server said it was told of a
+/// restart, a read found no display, or the server went away under the ask ([`server_gone`]). Asked
+/// again on a new server a moment later, such a failure passes; a `NullPointerException` counts only
+/// at connect time (`registerUiTestAutomationService` finds no accessibility service while
+/// system_server's services are absent), not from a read; any other (a busy connection, no
+/// d8, a device that is gone) is the start's own and ends it.
+pub fn framework_coming_up(e: &str) -> bool {
+    !e.contains(MAY_HAVE_RUN)
+        && (server_gone(e)
+            || e.contains("DeadObjectException")
+            || e.contains("DeadSystemException")
+            || (e.contains("UiAutomation didn't connect") && e.contains("NullPointerException"))
+            || e.contains("no display the windows are on")
+            || e.contains("TimeoutException")
+            || e.contains("system_server restarted"))
+}
+
 /// A read through `connect` (which starts the server when it isn't running), asked once more on a
 /// new connection when the server went away under it ([`server_gone`]): a framework restart
 /// (`locale`, an `am restart`) leaves the server it killed or retired between two reads, and the
@@ -648,8 +667,7 @@ impl Adb {
                     // the deadline or a cancel, then say what adb said last.
                     Err(e) => {
                         if bound.as_ref().is_some_and(|b| (b.canceled)()) {
-                            let _ = self.shell(&format!("rm -f {log}"), query);
-                            return Err("canceled while the UI server was starting".into());
+                            return Err(self.cancel_start(launched, &log, query));
                         }
                         if Instant::now() >= deadline {
                             let _ = self.shell(&format!("rm -f {log}"), query);
@@ -687,7 +705,7 @@ impl Adb {
                         }
                         let now = Instant::now();
                         if bound.as_ref().is_some_and(|b| (b.canceled)()) {
-                            return Err("canceled while the UI server was starting".into());
+                            return Err(self.cancel_start(launched, &log, query));
                         }
                         if now + connect_retry_min(limit) < start_deadline {
                             deadline = start_deadline;
@@ -708,8 +726,7 @@ impl Adb {
                     None => {
                         let now = Instant::now();
                         if bound.as_ref().is_some_and(|b| (b.canceled)()) {
-                            let _ = self.shell(&format!("rm -f {log}"), query);
-                            return Err("canceled while the UI server was starting".into());
+                            return Err(self.cancel_start(launched, &log, query));
                         }
                         if now < next_check && now < deadline {
                             std::thread::sleep(POLL);
@@ -759,6 +776,15 @@ impl Adb {
                 return outcome;
             }
         }
+    }
+
+    /// Ends a start that was canceled after it launched its server: stops that process by the pid
+    /// its launch line printed (only if it is a `SimeeUi` server, never by name) and removes the
+    /// log, so a canceled start leaves nothing that comes up later and holds UiAutomation.
+    fn cancel_start(&self, launched: Option<u32>, log: &str, query: Duration) -> String {
+        let kill = launched.map(kill_script).unwrap_or_default();
+        let _ = self.shell(&format!("{kill}\nrm -f {log}"), query);
+        "canceled while the UI server was starting".into()
     }
 
     /// Whether the server process this start launched (`pid`, from the start line's `$!`) runs:

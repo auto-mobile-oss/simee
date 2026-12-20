@@ -2988,3 +2988,48 @@ fn an_observe_without_a_limit_scope_names_the_default_answer_limit() {
     let e = client.expect("observe", Instant::now() - Duration::from_millis(1), ANSWER_LIMIT).expect_err("late");
     assert!(e.contains("within 15s"), "{e}");
 }
+
+#[test]
+fn a_framework_that_is_coming_up_is_told_from_a_start_that_failed_for_good() {
+    for coming in [
+        "the UI server couldn't start: connect: UiAutomation didn't connect: android.os.DeadObjectException",
+        "extract: the UI server closed the connection",
+        "the UI server's watch failed (restarted): system_server restarted",
+        "the UI server refused `observe` (extract): IllegalStateException: no display the windows are on could be read: [0, 0, 0]",
+        "connect: UiAutomation didn't connect: java.util.concurrent.TimeoutException",
+        // The services are absent while the new system_server comes up (#4524 review).
+        "the UI server couldn't start: connect: UiAutomation didn't connect: NullPointerException: Attempt to invoke virtual method on a null object reference",
+        "connect: UiAutomation didn't connect: android.os.DeadSystemException",
+    ] {
+        assert!(framework_coming_up(coming), "{coming}");
+    }
+    for failed in [
+        "busy: another UiAutomation client holds the device's accessibility connection",
+        "the UI server couldn't start: no d8",
+        // An NPE from anywhere but the connect is a bug to show, not a framework to wait for.
+        "the UI server refused `observe` (extract): NullPointerException: Attempt to read from a null array",
+        "not_booted: adb: device 'emulator-5554' not found",
+        "the action may or may not have run: the connection failed after `act` was sent (closed the connection)",
+    ] {
+        assert!(!framework_coming_up(failed), "{failed}");
+    }
+}
+
+/// #4524 review: a start canceled after it launched its server stops that process by the pid it
+/// printed (never by name) and leaves no log, so nothing comes up later holding UiAutomation.
+#[cfg(unix)]
+#[test]
+fn a_start_canceled_after_launching_stops_the_server_it_launched() {
+    let d = FakeDevice::new("cancel-kills");
+    d.set("probe", "api 36\npushed\n");
+    d.set("launched", "812\n");
+    d.set("log", "");
+    let bound = StartBound { deadline: Instant::now() + Duration::from_secs(600), canceled: Box::new(|| true) };
+    let err = with_start_bound(bound, || d.adb.ui_start_with(&no_build)).expect_err("canceled");
+    assert!(err.starts_with("canceled"), "{err}");
+    let calls = d.calls();
+    let kill = calls.iter().find(|c| c.contains("kill 812")).unwrap_or_else(|| panic!("no kill: {calls:?}"));
+    assert!(kill.contains("app_process"), "guarded by the command line: {kill}");
+    assert!(calls.iter().any(|c| c.contains("rm -f /data/local/tmp/simee-ui-start-")), "log removed: {calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("pkill") || c.contains("killall")), "{calls:?}");
+}

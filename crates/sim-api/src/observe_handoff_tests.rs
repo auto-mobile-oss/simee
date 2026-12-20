@@ -265,6 +265,185 @@ fn a_watch_follows_the_server_across_a_framework_restart_and_not_across_a_stop()
     assert!(err.contains("didn't come back after the framework restarted") && err.contains("no d8"), "{err}");
 }
 
+// ---- A watch across a framework restart that takes a while (#4524) ----------------------------
+
+const RESTARTED: &str = "the UI server's watch failed (restarted): system_server restarted";
+const DEAD: &str = "the UI server couldn't start: connect: UiAutomation didn't connect: android.os.DeadObjectException";
+
+/// A watch whose frame has no window: what a server on a system_server still coming up reads.
+fn empty_watch() -> FakeWatch {
+    let mut f = frame(1, "empty");
+    f["windows"] = json!([]);
+    FakeWatch { rx: channel().1, frame: Frame::new(&f).expect("frame") }
+}
+
+/// A stream on `device` that reopens through `reopen` and pauses `pause` between tries.
+fn restarting(device: &Device, serial: &str, wait: Duration, reopen: Reopen<FakeWatch>) -> Resuming<FakeWatch> {
+    Resuming::new(device.open().expect("watch"), serial, reopen).waiting(wait).pausing(Duration::from_millis(5))
+}
+
+#[test]
+fn a_watch_waits_for_a_server_that_answers_after_a_few_failures() {
+    let s = serial("slow");
+    let device = Device::default();
+    *device.label.lock().expect("lock") = "before".into();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let reopen = {
+        let (device, tries) = (device.clone(), tries.clone());
+        move |_: &AtomicBool| {
+            if tries.fetch_add(1, Ordering::SeqCst) < 3 {
+                return Err(DEAD.to_owned());
+            }
+            *device.label.lock().expect("lock") = "after".into();
+            device.open()
+        }
+    };
+    let mut stream = restarting(&device, &s, Duration::from_secs(10), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Reset)), "a whole frame after the gap, as a reset");
+    assert_eq!((tries.load(Ordering::SeqCst), label(&stream).as_deref()), (4, Some("after")));
+    device.send(Step::Diff(json!({"seq": 5})));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Diff(json!({"seq": 5})))), "and it goes on");
+}
+
+#[test]
+fn a_server_that_never_comes_back_ends_the_watch_at_its_limit() {
+    let s = serial("never");
+    let device = Device::default();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let reopen = {
+        let tries = tries.clone();
+        move |_: &AtomicBool| -> Result<FakeWatch, String> {
+            tries.fetch_add(1, Ordering::SeqCst);
+            Err(DEAD.to_owned())
+        }
+    };
+    let mut stream = restarting(&device, &s, Duration::from_millis(150), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    let began = Instant::now();
+    let err = stream.next(Duration::from_secs(1)).expect_err("ended");
+    assert!(err.contains("didn't come back after the framework restarted within 150ms") && err.contains("DeadObjectException"), "{err}");
+    assert!(tries.load(Ordering::SeqCst) > 1, "tried more than once");
+    assert!(began.elapsed() < Duration::from_secs(3), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_device_that_is_gone_ends_the_watch_at_the_first_try() {
+    let s = serial("gone-device");
+    let device = Device::default();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let reopen = {
+        let tries = tries.clone();
+        move |_: &AtomicBool| -> Result<FakeWatch, String> {
+            tries.fetch_add(1, Ordering::SeqCst);
+            Err("not_booted: adb: device 'emulator-5554' not found".to_owned())
+        }
+    };
+    let mut stream = restarting(&device, &s, Duration::from_secs(60), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    let err = stream.next(Duration::from_secs(1)).expect_err("ended");
+    assert!(err.contains("didn't come back") && err.contains("not found"), "{err}");
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_cancel_in_the_gap_ends_the_watch_at_once() {
+    let s = serial("cancel");
+    let device = Device::default();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let reopen = {
+        let tries = tries.clone();
+        move |_: &AtomicBool| -> Result<FakeWatch, String> {
+            tries.fetch_add(1, Ordering::SeqCst);
+            Err(DEAD.to_owned())
+        }
+    };
+    let mut stream = Resuming::new(device.open().expect("watch"), &s, Box::new(reopen)).waiting(Duration::from_secs(600));
+    let flag = stream.end_flag().expect("flag");
+    device.send(Step::Fail(RESTARTED.into()));
+    let feed = std::thread::spawn(move || stream.next(Duration::from_secs(1)));
+    while tries.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    flag.store(true, Ordering::SeqCst);
+    assert!(feed.join().expect("feed").is_err());
+    assert!(began.elapsed() < Duration::from_secs(2), "ended in {:?}, not at the 600 s limit", began.elapsed());
+}
+
+#[test]
+fn a_window_list_that_is_empty_while_the_framework_comes_up_isnt_the_screen() {
+    let s = serial("empty");
+    let device = Device::default();
+    *device.label.lock().expect("lock") = "before".into();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let reopen = {
+        let (device, tries) = (device.clone(), tries.clone());
+        move |_: &AtomicBool| {
+            if tries.fetch_add(1, Ordering::SeqCst) < 2 {
+                return Ok(empty_watch());
+            }
+            *device.label.lock().expect("lock") = "after".into();
+            device.open()
+        }
+    };
+    let mut stream = restarting(&device, &s, Duration::from_secs(10), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Reset)));
+    assert_eq!((tries.load(Ordering::SeqCst), label(&stream).as_deref()), (3, Some("after")), "the empty ones were dropped");
+}
+
+/// A server that stays healthy but reads no windows (the screen is off) gives its frame at the
+/// deadline, not an error.
+#[test]
+fn a_server_that_keeps_reading_no_windows_gives_its_frame_at_the_deadline() {
+    let s = serial("empty-deadline");
+    let device = Device::default();
+    let reopen = |_: &AtomicBool| Ok(empty_watch());
+    let mut stream = restarting(&device, &s, Duration::from_millis(100), Box::new(reopen));
+    device.send(Step::Fail(RESTARTED.into()));
+    assert_eq!(stream.next(Duration::from_secs(1)), Ok(Some(Change::Reset)));
+    assert!(stream.frame().observe().expect("frame").windows.is_empty(), "the frame is given as it reads");
+}
+
+/// Two feeds on one device (two views of it) both recover, and one server starts for both: their
+/// reopens take turns in the device's slot, and the second finds the server the first started.
+#[test]
+fn two_callers_recover_and_start_one_server() {
+    static CONNS: crate::observe::Conns<()> = crate::observe::Conns::new(|| false);
+    let s = serial("two");
+    let dev = s.clone();
+    let device = Device::default();
+    let (tries, started) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let up = Arc::new(AtomicBool::new(false));
+    let stream = || {
+        let (opener, tries, started, up, dev) = (device.clone(), tries.clone(), started.clone(), up.clone(), dev.clone());
+        let reopen = move |ended: &AtomicBool| {
+            reopen_unless_ended(&CONNS, &dev, ended, || {
+                if tries.fetch_add(1, Ordering::SeqCst) < 2 {
+                    return Err(DEAD.to_owned());
+                }
+                if !up.swap(true, Ordering::SeqCst) {
+                    started.fetch_add(1, Ordering::SeqCst);
+                }
+                opener.open()
+            })
+        };
+        restarting(&device, &s, Duration::from_secs(10), Box::new(reopen))
+    };
+    let (mut a, mut b) = (stream(), stream());
+    // Each stream's own watch fails with the restart.
+    let watches = device.watches.lock().expect("lock").clone();
+    for tx in watches {
+        let _ = tx.send(Step::Fail(RESTARTED.into()));
+    }
+    let a = std::thread::spawn(move || a.next(Duration::from_secs(5)));
+    let b = std::thread::spawn(move || b.next(Duration::from_secs(5)));
+    assert_eq!(a.join().expect("a"), Ok(Some(Change::Reset)));
+    assert_eq!(b.join().expect("b"), Ok(Some(Change::Reset)));
+    assert_eq!(started.load(Ordering::SeqCst), 1, "one server for both");
+}
+
 #[test]
 fn a_server_that_doesnt_come_back_ends_the_watch_saying_so() {
     let s = serial("gone");
