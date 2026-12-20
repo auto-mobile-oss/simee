@@ -7439,7 +7439,36 @@ pub(crate) mod tests {
         let port = listener.local_addr().expect("addr").port();
         assert!(adb_server_listening(Some(&port.to_string())));
         drop(listener);
-        assert!(!adb_server_listening(Some(&port.to_string())));
+        // A listener dropped here would be held on by any child another test thread forked and has
+        // not yet exec-ed, and the port would keep answering until then: the closed port comes from
+        // a child that bound it and exited, so no process of this test ever held a listener on it.
+        let closed = closed_port();
+        assert!(!adb_server_listening(Some(&closed.to_string())));
+    }
+
+    const CLOSED_PORT_FILE: &str = "SIMEE_CLOSED_PORT_FILE";
+
+    /// A loopback port nothing listens on, from a child process that bound it, wrote it down and exited.
+    fn closed_port() -> u16 {
+        let dir = sim_core::scratch::Scratch::new("closed-port");
+        let file = dir.path().join("port");
+        let status = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args(["--exact", "methods::tests::closed_port_child", "--test-threads=1"])
+            .env(CLOSED_PORT_FILE, &file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn");
+        assert!(status.success(), "the child that picks the port failed: {status}");
+        std::fs::read_to_string(&file).expect("the child wrote its port").trim().parse().expect("a port")
+    }
+
+    /// The child of [`closed_port`]: binds an unused port, writes it down, and exits.
+    #[test]
+    fn closed_port_child() {
+        let Some(file) = std::env::var_os(CLOSED_PORT_FILE) else { return };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        std::fs::write(file, listener.local_addr().expect("addr").port().to_string()).expect("write");
     }
 
     #[test]
