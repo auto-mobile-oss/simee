@@ -253,8 +253,7 @@ mod tests {
 
     #[test]
     fn gathering_reads_the_cache_and_reports_what_is_missing() {
-        let dir = std::env::temp_dir().join(format!("emu-sdk-gather-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = sim_core::scratch::Scratch::new("emu-sdk-gather");
         let mut sdk = Sdk::new(&dir).expect("sdk");
         sdk.quiet = true;
         sdk.offline = true;
@@ -270,6 +269,5 @@ mod tests {
         assert_eq!(g.manifests.len(), 1);
         assert_eq!(g.errors.len(), 1, "the site list isn't cached: {:?}", g.errors);
         assert!(g.oldest().is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

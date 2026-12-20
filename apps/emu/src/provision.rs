@@ -80,11 +80,25 @@ fn provision_line(api: &str, tag: &str, abi: &str) -> String {
     format!("emu -provision {api} -tag {tag} -abi {abi}")
 }
 
-/// What a failed QEMU download tells the user to do (#4507).
-fn qemu_retry_warning(e: &dyn std::fmt::Display, api: &str, tag: &str, abi: &str) -> String {
+/// What a failed QEMU download tells the user to do (#4507): the command that provisions the same
+/// image, with the channel and renderer options of this run, so a retry installs nothing else.
+fn qemu_retry_warning(e: &dyn std::fmt::Display, image: &str, opts: &Opts) -> String {
+    let (api, tag, abi) = match emu_sdk::SysImagePath::parse(image) {
+        Some(p) => (p.api(), p.tag, p.abi),
+        None => ("", "", ""),
+    };
+    let mut command = provision_line(api, tag, abi);
+    if let Some(channel) = &opts.channel {
+        command.push_str(&format!(" -channel {channel}"));
+    }
+    if opts.no_renderer {
+        command.push_str(" -no-renderer");
+    }
+    if opts.provision_renderer {
+        command.push_str(" -provision-renderer");
+    }
     format!(
-        "emu: warning: QEMU wasn't installed: {e}\nemu: software mode needs one to boot: run `{}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))",
-        provision_line(api, tag, abi)
+        "emu: warning: QEMU wasn't installed: {e}\nemu: software mode needs one to boot: run `{command}` again to retry, or build one with scripts/qemu-build.sh (export EMU_QEMU=$(scripts/qemu-build.sh))"
     )
 }
 
@@ -180,7 +194,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
     // A separate step: the image and the AVD are what the user asked for; a QEMU that can't be
     // fetched now is fetched by running this again, and a boot says what is missing.
     if let Err(e) = qemu(&sdk, opts) {
-        eprintln!("{}", qemu_retry_warning(&format!("{e:#}"), api, tag, abi));
+        eprintln!("{}", qemu_retry_warning(&format!("{e:#}"), &image, opts));
     }
     if !opts.no_renderer {
         if BOOTS {
@@ -593,10 +607,15 @@ fn install_dhu(sdk: &Sdk, plan: &emu_sdk::dhu::Plan, opts: &Opts) -> Result<()> 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_qemu_retry_hint_names_the_tag_and_abi() {
-        let hint = super::qemu_retry_warning(&"offline", "34", "google_apis_playstore", "x86_64");
+    fn the_qemu_retry_hint_names_the_image_and_keeps_the_options() {
+        let image = "system-images;android-34;google_apis_playstore;x86_64";
+        let hint = super::qemu_retry_warning(&"offline", image, &super::Opts::default());
         assert!(hint.contains("`emu -provision 34 -tag google_apis_playstore -abi x86_64`"), "{hint}");
         assert!(hint.contains("QEMU wasn't installed: offline"), "{hint}");
+        let opts = super::Opts { channel: Some("beta".into()), no_renderer: true, ..super::Opts::default() };
+        let hint = super::qemu_retry_warning(&"offline", image, &opts);
+        assert!(hint.contains("-abi x86_64 -channel beta -no-renderer`"), "{hint}");
+        assert!(!hint.contains("-provision-renderer"), "{hint}");
     }
 
     #[test]

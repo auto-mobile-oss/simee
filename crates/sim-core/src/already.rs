@@ -49,9 +49,27 @@ pub fn pm_uninstall_found_nothing(error: &str) -> bool {
     error.contains("DELETE_FAILED_INTERNAL_ERROR")
 }
 
+/// Whether a failed `pm uninstall --user N`'s text says the package isn't installed for that user:
+/// AOSP's `runUninstall` prints `Failure [not installed for N]` there, not
+/// `DELETE_FAILED_INTERNAL_ERROR`. A user that doesn't exist says so on Android 15 (`User N doesn't
+/// exist`), which doesn't match; Android 11 prints this same text for both, so a nonexistent user
+/// reads as "already uninstalled" there.
+pub fn pm_uninstall_not_installed_for_user(error: &str) -> bool {
+    error.split("not installed for ").nth(1).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_the_user_doesnt_have_is_told_apart_from_other_pm_failures() {
+        assert!(pm_uninstall_not_installed_for_user("adb failed: Failure [not installed for 10]"));
+        for other in ["Failure [DELETE_FAILED_INTERNAL_ERROR]", "Failure [not installed for all users]", "Error: User 10 doesn't exist", ""]
+        {
+            assert!(!pm_uninstall_not_installed_for_user(other), "{other}");
+        }
+    }
 
     #[test]
     fn the_answer_is_already_true_and_only_that_is_already() {

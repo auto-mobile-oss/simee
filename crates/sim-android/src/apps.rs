@@ -355,14 +355,32 @@ impl Adb {
     }
 
     /// [`Adb::uninstall_for`], told apart from an uninstall of a package that isn't installed
-    /// (#4205): `Ok(false)` when `pm` failed with `DELETE_FAILED_INTERNAL_ERROR` and `pm path`
-    /// finds no such package, so nothing was left to remove. Any other failure stays an error.
+    /// (#4205): `Ok(false)` when nothing was left to remove: with a user, `pm` said `not installed
+    /// for <id>` (or failed with `DELETE_FAILED_INTERNAL_ERROR` and `pm path --user` finds nothing);
+    /// without one, `pm` failed with `DELETE_FAILED_INTERNAL_ERROR` and no user has the package
+    /// (`pm uninstall` removes it for all users, `pm path` alone asks about one). Any other failure
+    /// stays an error.
     pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
         match self.uninstall_for(package, user) {
             Ok(()) => Ok(true),
-            Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed(package, user)? => Ok(false),
+            Err(e) if user.is_some() && sim_core::already::pm_uninstall_not_installed_for_user(&e) => Ok(false),
+            Err(e) if sim_core::already::pm_uninstall_found_nothing(&e) && !self.is_installed_for(package, user)? => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    /// [`Adb::is_installed`] for `user`, or for any user on the device when there is none.
+    fn is_installed_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+        if user.is_some() {
+            return self.is_installed(package, user);
+        }
+        let (_, out) = self.shell_output("pm list users", self.deadlines.query)?;
+        for u in sim_core::android_users::parse_list(&out)? {
+            if self.is_installed(package, Some(&sim_core::intent::User::Id(u.id)))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether `pm path` knows `package` for `user` (`pm path --user id`; without one, the user `pm`
@@ -1432,7 +1450,9 @@ mod tests {
             [
                 "shell pm uninstall com.example.app",
                 "shell pm uninstall com.missing.app",
-                "shell pm path com.missing.app",
+                "shell pm list users",
+                "shell pm path --user 0 com.missing.app",
+                "shell pm path --user 10 com.missing.app",
                 "shell pidof -s com.example.app",
                 "shell am force-stop com.example.app",
                 "shell pidof -s com.missing.app",
@@ -1444,16 +1464,26 @@ mod tests {
         std::fs::remove_dir_all(&f.root).ok();
     }
 
-    /// `uninstall --user 10` asks `pm path` about user 10, not the default user (#4446): an app
-    /// that only the work profile has is not "already uninstalled".
+    /// An app that only the work profile has is not "already uninstalled" when `pm uninstall` fails
+    /// without a user (#4446: `pm path` alone asks about user 0); `--user 10` of an app that user
+    /// doesn't have is, by AOSP's `not installed for 10`.
     #[test]
     fn the_already_uninstalled_check_asks_about_the_users_it_was_given() {
         let f = fixture("already-user");
         let work = sim_core::intent::User::Id(10);
-        let err = f.adb.uninstall_if_installed("com.work.app", Some(&work)).expect_err("installed for user 10: a real failure");
+        let err = f.adb.uninstall_if_installed("com.work.app", None).expect_err("installed for user 10: a real failure");
         assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
-        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work)), Ok(false));
-        assert_eq!(f.calls.calls()[1], "shell pm path --user 10 com.work.app");
+        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work)), Ok(false), "not installed for 10");
+        assert_eq!(
+            f.calls.calls(),
+            [
+                "shell pm uninstall com.work.app",
+                "shell pm list users",
+                "shell pm path --user 0 com.work.app",
+                "shell pm path --user 10 com.work.app",
+                "shell pm uninstall --user 10 com.missing.app",
+            ]
+        );
         std::fs::remove_dir_all(&f.root).ok();
     }
 

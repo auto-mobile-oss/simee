@@ -4039,17 +4039,26 @@ fn keep_vision(key: VisionKey, state: VisionState) {
 
 /// What goes with a device that has stopped: its camera feed and `vision`'s state.
 fn after_stop(udid: &str) {
-    crate::camera::ios_stopped(udid);
-    forget_vision(udid);
+    run_cleanups(udid, &STOPPED_CLEANUPS[1..]);
 }
 
 /// The answer to `shutdown` of a device that is off already (#4205): `{already: true}` after the
 /// same cleanups a shutdown runs (the hinge, the camera feed, `vision`'s state), so a device that
 /// stopped some other way doesn't keep them (#4446).
 fn already_off(udid: &str) -> Value {
-    end_hinge(udid);
-    after_stop(udid);
+    run_cleanups(udid, &STOPPED_CLEANUPS);
     sim_core::already::answer()
+}
+
+/// What `shutdown` of an off device cleans up, by name, in order.
+type Cleanup = (&'static str, fn(&str));
+
+const STOPPED_CLEANUPS: [Cleanup; 3] = [("hinge", end_hinge), ("camera", crate::camera::ios_stopped), ("vision", forget_vision)];
+
+fn run_cleanups(udid: &str, steps: &[Cleanup]) {
+    for (_, step) in steps {
+        step(udid);
+    }
 }
 
 /// Forgets `vision`'s state for a device that shut down, was erased or deleted (in any device set:
@@ -7008,6 +7017,23 @@ impl crate::device_reset::Target for IosResetTarget<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shutting_down_a_device_that_is_off_runs_the_hinge_camera_and_vision_cleanups() {
+        // Dropping a step from the list fails here; each step is the function the normal path calls.
+        let names: Vec<&str> = super::STOPPED_CLEANUPS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["hinge", "camera", "vision"]);
+        // `run_cleanups` calls every step with the device's UDID, in order.
+        static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        fn a(u: &str) {
+            SEEN.lock().expect("seen").push(format!("a {u}"));
+        }
+        fn b(u: &str) {
+            SEEN.lock().expect("seen").push(format!("b {u}"));
+        }
+        super::run_cleanups("U", &[("a", a as fn(&str)), ("b", b)]);
+        assert_eq!(*SEEN.lock().expect("seen"), ["a U", "b U"]);
+    }
+
     #[test]
     fn shutting_down_a_device_that_is_off_still_forgets_what_it_kept() {
         let key = (None, "00000000-0000-0000-0000-4446".to_owned());
