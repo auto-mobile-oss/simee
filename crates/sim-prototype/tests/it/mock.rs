@@ -64,7 +64,7 @@ fn call(engine: &mut MockBackend, method: &str, target: &str, body: Option<Value
 
 #[test]
 fn every_fixture_case_answers_as_it_says() {
-    let fixture: Value = serde_json::from_str(include_str!("../testdata/prototype-mock/requests.json")).expect("present");
+    let fixture: Value = serde_json::from_str(include_str!("../../testdata/prototype-mock/requests.json")).expect("present");
     let cases = fixture["cases"].as_array().expect("present");
     assert_eq!(cases.len(), 7);
     for case in cases {

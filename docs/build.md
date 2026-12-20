@@ -1503,3 +1503,27 @@ Both features are now named on `simee-core`'s normal dependencies (root `Cargo.t
 and the same step re-checks 8 (369 s, 42 units). `scripts/check-feature-unification.py` compares the
 commands' unit graphs and fails on a new case; CI's `checks` job runs it. `ci` does not force a second
 build in any job. The follow-ups are filed under #3309.
+
+## One test binary per crate (#1656)
+
+Every `tests/*.rs` file is a crate of its own: compiled alone, linked alone, with its own copy of the
+test harness and of whatever it pulls from the crate. A Linux profile of a `sim-core` edit
+(nightly `-Zself-profile`, 4 vCPUs, rust-build#315) shows linking at 36% of the CPU time of the
+rebuild (96 links, median 0.7 s each), against 3% of a clean build. `simee-prototype` has 28 test
+files; as one binary (`tests/it/main.rs`, a `mod` line per file, the files moved into `tests/it/`;
+a new file there needs a `mod` line, and a new `tests/*.rs` would still be a binary of its own):
+
+| `cargo nextest run -p simee-prototype --no-run`, 3 rounds alternated | 28 binaries | 1 binary |
+|---|---|---|
+| clean | 69.0 s (68.7–70.7) | 58.6 s (58.4–60.5) |
+| after a one-line edit in `src/lib.rs` | 4.95 s (4.8–5.1, 6 runs) | 3.65 s (3.4–3.9, 6 runs) |
+| `target/debug` | 1,436 MB | 697 MB |
+
+The test run is unchanged (nextest runs a process per test): 388 tests before and after. The names
+change: `embed_export::every_valid_spec_...` in binary `it`, which `.config/nextest.toml`'s override
+for the two corpus tests now says. The published row, taken through the quiet-host gate on the whole
+workspace's test build, is [Build times](benchmarks.md#one-integration-test-binary-for-simee-prototype-1656).
+
+Not done: the other crates with several test files (`apps/simee` 13, `sim-rtc` 5, `apps/emu` 5,
+`sim-encode` 4, `sim-coresim` 4). `apps/simee`'s e2e files serialize on statics and a nextest test
+group (`binary(e2e)`, `.config/nextest.toml`), so they need care; the rest is mechanical.
