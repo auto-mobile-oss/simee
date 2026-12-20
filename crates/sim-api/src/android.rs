@@ -305,32 +305,16 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             }
         }
         "uninstall" => {
-            let package = need_str(p, "bundle_id")?;
-            let user = user_param(p)?;
+            let (package, user) = package_user(p)?;
             // A package that isn't installed is already uninstalled (#4205).
             Ok(if d.adb(android)?.uninstall_if_installed(package, user.as_ref())? { Value::Null } else { sim_core::already::answer() })
         }
         "launch" => {
-            let package = need_str(p, "bundle_id")?;
-            reject_ios_params(method, p, IOS_LAUNCH_PARAMS)?;
-            let restart = opt_bool(p, "restart")?.unwrap_or(true);
-            if sim_core::launch::wants_intent(p) {
-                if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
-                    return Err(format!(
-                        "`malloc_stack_logging` starts the app's launcher activity: leave out {}",
-                        sim_core::launch::INTENT_KEYS.map(|k| format!("`{k}`")).join(", ")
-                    ));
-                }
-                return launch_intent(android, d, package, restart, p);
+            let LaunchRequest { package, restart, intent, backtraces } = launch_request(p)?;
+            if let Some(plan) = intent {
+                return launch_intent(android, d, package, restart, plan, p);
             }
-            if opt_bool(p, "malloc_stack_logging")?.unwrap_or(false) {
-                if !restart {
-                    return Err(
-                        "`malloc_stack_logging` starts the app with malloc_debug backtraces on, which only a new process gets: leave \
-                         `restart` at its default (true)"
-                            .into(),
-                    );
-                }
+            if backtraces {
                 let b = d.adb(android)?.launch_with_backtraces(package)?;
                 let mut answer = json!({"pid": b.launched.pid, "activity": b.launched.activity, "malloc_stack_logging": b.verified});
                 if !b.verified {
@@ -351,8 +335,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             Ok(answer)
         }
         "startup_time" => {
-            let (package, kind, runs) = crate::startup::options(p)?;
-            reject_ios_params(method, p, IOS_STARTUP_PARAMS)?;
+            let (package, kind, runs) = startup_request(p)?;
             let t = d.adb(android)?.startup_time(package, kind, runs)?;
             let samples: Vec<f64> = t.runs.iter().map(|r| r.total_ms as f64).collect();
             let mut answer = crate::startup::report(kind, "am start -W TotalTime (the logcat Displayed time)", &samples)?;
@@ -363,8 +346,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             Ok(answer)
         }
         "terminate" => {
-            let package = need_str(p, "bundle_id")?;
-            let user = user_param(p)?;
+            let (package, user) = package_user(p)?;
             // An app that wasn't running is already stopped (#4205).
             Ok(if d.adb(android)?.terminate_reporting(package, user.as_ref())? { Value::Null } else { sim_core::already::answer() })
         }
@@ -373,7 +355,7 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             d.adb(android)?.apps(all).map(|names| json!(names))
         }
         _ => {
-            let url = need_str(p, "url")?;
+            let url = url_param(p)?;
             let adb = d.adb(android)?;
             adb.open_url(url)?;
             // The app that received the URL (#3135): the resumed activity's package, read once
@@ -385,9 +367,67 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
     }
 }
 
+/// The URL `open_url` opens.
+fn url_param(p: &Value) -> Result<&str, String> {
+    need_str(p, "url")
+}
+
+/// The package and the optional `user` of `uninstall` and `terminate`.
+fn package_user(p: &Value) -> Result<(&str, Option<sim_core::intent::User>), String> {
+    Ok((need_str(p, "bundle_id")?, user_param(p)?))
+}
+
+/// What `launch` asks for, as its parameters say.
+struct LaunchRequest<'a> {
+    package: &'a str,
+    restart: bool,
+    /// An activity, extras, flags, a user, `wait_foreground` or a `backend` came with it: the
+    /// wait for the foreground and the named component ([`intent_plan`]).
+    intent: Option<(bool, Option<String>)>,
+    /// `malloc_stack_logging`: start with malloc_debug backtraces on.
+    backtraces: bool,
+}
+
+/// `launch`'s request, and every refusal that needs no device: the iOS-only parameters, an intent
+/// with `malloc_stack_logging` (which starts the launcher activity), `malloc_stack_logging`
+/// without a restart, and what a named activity, extras and flags make of an intent.
+fn launch_request<'a>(p: &'a Value) -> Result<LaunchRequest<'a>, String> {
+    let package = need_str(p, "bundle_id")?;
+    reject_ios_params("launch", p, IOS_LAUNCH_PARAMS)?;
+    let restart = opt_bool(p, "restart")?.unwrap_or(true);
+    let wants_intent = sim_core::launch::wants_intent(p);
+    let backtraces = opt_bool(p, "malloc_stack_logging")?.unwrap_or(false);
+    let mut intent = None;
+    if wants_intent {
+        if backtraces {
+            return Err(format!(
+                "`malloc_stack_logging` starts the app's launcher activity: leave out {}",
+                sim_core::launch::INTENT_KEYS.map(|k| format!("`{k}`")).join(", ")
+            ));
+        }
+        intent = Some(intent_plan(package, p)?);
+    } else if backtraces && !restart {
+        return Err("`malloc_stack_logging` starts the app with malloc_debug backtraces on, which only a new process gets: leave \
+                    `restart` at its default (true)"
+            .into());
+    }
+    Ok(LaunchRequest { package, restart, intent, backtraces })
+}
+
 /// The optional `user` of `uninstall` and `terminate`: an id, `current` or `all`.
 fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
     p.get("user").filter(|v| !v.is_null()).map(sim_core::intent::User::parse).transpose()
+}
+
+/// An intent launch's `wait_foreground` and named component, with the extras, flags and user read
+/// before anything runs, against the component (or a stand-in for the launcher activity, which is
+/// looked up on the device).
+fn intent_plan(package: &str, p: &Value) -> Result<(bool, Option<String>), String> {
+    let wait = sim_core::launch::wait_foreground(p)?;
+    let named = sim_core::launch::activity(p)?.map(|a| sim_core::launch::component(package, a)).transpose()?;
+    let probe = named.clone().unwrap_or_else(|| format!("{package}/.Launcher"));
+    sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&probe, p))?;
+    Ok((wait, named))
 }
 
 /// `launch` with a named activity, extras, flags, a user, `wait_foreground` or a `backend` (#2439):
@@ -396,13 +436,14 @@ fn user_param(p: &Value) -> Result<Option<sim_core::intent::User>, String> {
 /// (30 s) for the app to be in front. Two backends (#2428): native sends the start through simee's
 /// guest agent (`startActivityAndWait`, as `intent`'s native path), stock runs `am start -W` over
 /// adb. An agent that never started (after the stop, before any start) is a refusal, so `auto` runs stock. The answer is `launch`'s, `pid` and `activity`, with `backend_used`.
-fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, restart: bool, p: &Value) -> Result<Value, String> {
-    let wait = sim_core::launch::wait_foreground(p)?;
-    let named = sim_core::launch::activity(p)?.map(|a| sim_core::launch::component(package, a)).transpose()?;
-    // The extras, flags and user read before anything runs, against the component (or a stand-in
-    // for the launcher activity, which is looked up on the device).
-    let probe = named.clone().unwrap_or_else(|| format!("{package}/.Launcher"));
-    sim_core::intent::Intent::parse(&sim_core::launch::intent_params(&probe, p))?;
+fn launch_intent(
+    android: &Android,
+    d: &sim_android::Device,
+    package: &str,
+    restart: bool,
+    (wait, named): (bool, Option<String>),
+    p: &Value,
+) -> Result<Value, String> {
     let start = |adb: &sim_android::apps::Adb,
                  send: &dyn Fn(&sim_android::apps::Adb, &sim_core::intent::Intent) -> Result<Value, String>| {
         let component = match &named {
@@ -447,6 +488,82 @@ fn launch_intent(android: &Android, d: &sim_android::Device, package: &str, rest
 /// The longest `exec` `timeout_s`: a day.
 const MAX_EXEC_TIMEOUT_S: u64 = 86_400;
 
+/// `startup_time`'s app, kind and runs, with no iOS-only parameter.
+fn startup_request(p: &Value) -> Result<(&str, sim_core::startup::Kind, usize), String> {
+    let request = crate::startup::options(p)?;
+    reject_ios_params("startup_time", p, IOS_STARTUP_PARAMS)?;
+    Ok(request)
+}
+
+/// What `kill` does: stop an app, or signal a process.
+enum Kill<'a> {
+    Stop(&'a str),
+    Signal { pid: i64, signal: i64, force: bool },
+}
+
+/// `kill`'s request: a `pid` (with a `signal`) or a `bundle_id`, not both and not neither.
+fn kill_request(p: &Value) -> Result<Kill<'_>, String> {
+    let pid = match p.get("pid") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_i64().ok_or("pid must be an integer")?),
+    };
+    let force = opt_bool(p, "force")?.unwrap_or(false);
+    match (pid, str_param(p, "bundle_id")) {
+        (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
+        (None, Some(package)) => Ok(Kill::Stop(package)),
+        (Some(pid), None) => {
+            let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
+            Ok(Kill::Signal { pid, signal, force })
+        }
+        (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
+    }
+}
+
+/// `exec`'s program, arguments, environment and limits.
+type ExecRequest<'a> = (&'a str, Vec<String>, Vec<(String, String)>, sim_android::procs::ExecLimits);
+
+fn exec_request(p: &Value) -> Result<ExecRequest<'_>, String> {
+    let program = need_str(p, "program")?;
+    // Unlike iOS's, a value that isn't a string is refused: dropping it would change the argv.
+    let args = match p.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .and_then(|a| a.iter().map(|w| w.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+            .ok_or("`args` must be a list of strings")?,
+    };
+    let env = match p.get("env") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => v
+            .as_object()
+            .and_then(|o| o.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect::<Option<Vec<_>>>())
+            .ok_or("`env` must be an object of strings (names to values)")?,
+    };
+    let defaults = sim_android::procs::ExecLimits::default();
+    let at_least_1 = |key: &str| match opt_u64(p, key) {
+        Some(0) => Err(format!("{key} must be at least 1")),
+        n => Ok(n),
+    };
+    let timeout = match at_least_1("timeout_s")? {
+        Some(s) if s > MAX_EXEC_TIMEOUT_S => return Err(format!("timeout_s must be at most {MAX_EXEC_TIMEOUT_S} (a day)")),
+        s => s,
+    };
+    let limits = sim_android::procs::ExecLimits {
+        timeout: timeout.map_or(defaults.timeout, Duration::from_secs),
+        max_bytes: at_least_1("max_bytes")?.map_or(defaults.max_bytes, |n| usize::try_from(n).unwrap_or(usize::MAX)),
+    };
+    Ok((program, args, env, limits))
+}
+
+/// `console`'s commands: the one `command`, else the strings of `commands`.
+fn console_commands(p: &Value) -> Result<Vec<String>, String> {
+    match (str_param(p, "command"), p.get("commands").and_then(Value::as_array)) {
+        (Some(c), _) => Ok(vec![c.to_owned()]),
+        (None, Some(list)) => Ok(list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
+        (None, None) => Err("give `command` or `commands`".into()),
+    }
+}
+
 /// `processes`, `kill` and `exec`, over adb, in iOS's shapes: `processes` rows with each app
 /// process's `package` too, nothing for `kill` (a signal to `pid`, or with `bundle_id` an app stop:
 /// `am force-stop`), and `exec`'s `{pid, stdout, stderr}` with `exit_code` and `truncated`.
@@ -461,52 +578,12 @@ fn debug(android: &Android, d: &sim_android::Device, method: &str, p: &Value) ->
                     "path": r.path, "package": r.package})
             })
             .collect()),
-        "kill" => {
-            let pid = match p.get("pid") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(v.as_i64().ok_or("pid must be an integer")?),
-            };
-            let force = opt_bool(p, "force")?.unwrap_or(false);
-            match (pid, str_param(p, "bundle_id")) {
-                (Some(_), Some(_)) => Err("give `pid` or `bundle_id`, not both".into()),
-                (None, Some(package)) => d.adb(android)?.terminate(package).map(|()| Value::Null),
-                (Some(pid), None) => {
-                    let signal = sim_core::input_check::signal(p.get("signal"), sim_core::input_check::Os::Linux)?;
-                    d.adb(android)?.kill(pid, signal, force).map(|()| Value::Null)
-                }
-                (None, None) => Err("give `pid` (a signal) or `bundle_id` (an app stop)".into()),
-            }
-        }
+        "kill" => match kill_request(p)? {
+            Kill::Stop(package) => d.adb(android)?.terminate(package).map(|()| Value::Null),
+            Kill::Signal { pid, signal, force } => d.adb(android)?.kill(pid, signal, force).map(|()| Value::Null),
+        },
         _ => {
-            let program = need_str(p, "program")?;
-            // Unlike iOS's, a value that isn't a string is refused: dropping it would change the argv.
-            let args = match p.get("args") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(v) => v
-                    .as_array()
-                    .and_then(|a| a.iter().map(|w| w.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
-                    .ok_or("`args` must be a list of strings")?,
-            };
-            let env = match p.get("env") {
-                None | Some(Value::Null) => Vec::new(),
-                Some(v) => v
-                    .as_object()
-                    .and_then(|o| o.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect::<Option<Vec<_>>>())
-                    .ok_or("`env` must be an object of strings (names to values)")?,
-            };
-            let defaults = sim_android::procs::ExecLimits::default();
-            let at_least_1 = |key: &str| match opt_u64(p, key) {
-                Some(0) => Err(format!("{key} must be at least 1")),
-                n => Ok(n),
-            };
-            let timeout = match at_least_1("timeout_s")? {
-                Some(s) if s > MAX_EXEC_TIMEOUT_S => return Err(format!("timeout_s must be at most {MAX_EXEC_TIMEOUT_S} (a day)")),
-                s => s,
-            };
-            let limits = sim_android::procs::ExecLimits {
-                timeout: timeout.map_or(defaults.timeout, Duration::from_secs),
-                max_bytes: at_least_1("max_bytes")?.map_or(defaults.max_bytes, |n| usize::try_from(n).unwrap_or(usize::MAX)),
-            };
+            let (program, args, env, limits) = exec_request(p)?;
             // Root is asked for exactly: a flag that isn't a boolean never runs as the shell user.
             let adb = d.adb(android)?;
             let out = if opt_bool(p, "root")?.unwrap_or(false) {
@@ -1178,6 +1255,87 @@ struct InputRun {
     lasting: Duration,
 }
 
+/// What `tap` reads from its parameters, for both paths: the touch samples and the stock command.
+/// [`refuse_early`] reads it too, so a bad tap is refused alike before and after a device unparks.
+fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
+    Ok((tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?))
+}
+
+/// What `type` reads from its parameters, checked before anything reaches the device.
+struct TypeRequest<'a> {
+    text: &'a str,
+    mode: TypeMode,
+    restore: bool,
+    settle: Duration,
+}
+
+/// `type`'s request. Text that can't be entered is refused here, before the clear: it must not
+/// leave the field emptied.
+fn type_request(p: &Value) -> Result<TypeRequest<'_>, String> {
+    crate::backend::refuse_on_bypass("type", p, "on Android")?;
+    let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
+    let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
+    let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
+    let text = need_str(p, "text")?;
+    sim_core::paste::check_length(text)?;
+    mode.check(text)?;
+    Ok(TypeRequest { text, mode, restore, settle })
+}
+
+/// `key` by HID `usage` (no `android_keycode`): the usage, after the refusals of a call that gave
+/// anything else.
+fn usage_key_request(p: &Value) -> Result<u32, String> {
+    crate::backend::refuse_on_bypass("key", p, "by HID usage")?;
+    if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
+        return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
+    }
+    let usage = opt_u64(p, "usage")
+        .ok_or("missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)")?;
+    Ok(usage as u32)
+}
+
+/// `select`'s extent and count.
+fn select_request(p: &Value) -> Result<(Extent, u32), String> {
+    crate::backend::refuse_on_bypass("select", p, "on Android")?;
+    let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
+    let count = textedit::select_count(opt_u64(p, "count"))?;
+    Ok((extent, count))
+}
+
+/// `rotary`'s ticks.
+fn rotary_ticks(p: &Value) -> Result<i32, String> {
+    let ticks = p.get("ticks").and_then(Value::as_i64).ok_or("missing number parameter `ticks`")?;
+    i32::try_from(ticks).map_err(|e| e.to_string())
+}
+
+/// What `touchpad` does: a swipe between two points over a duration, or a phase at one.
+enum Touchpad<'a> {
+    Swipe { from: (u32, u32), to: (u32, u32), duration: Duration },
+    Phase { at: (u32, u32), phase: &'a str },
+}
+
+fn touchpad_request(p: &Value) -> Result<Touchpad<'_>, String> {
+    let coord = |k: &str| -> Result<Option<u32>, String> {
+        p.get(k).map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(format!("`{k}` must be a whole number"))).transpose()
+    };
+    let at = |k: &str| coord(k)?.ok_or(format!("missing number parameter `{k}`"));
+    let (x, y) = (at("x")?, at("y")?);
+    match (coord("to_x")?, coord("to_y")?) {
+        (Some(tx), Some(ty)) => {
+            let ms = p.get("duration_ms").and_then(Value::as_u64).unwrap_or(300);
+            Ok(Touchpad::Swipe { from: (x, y), to: (tx, ty), duration: Duration::from_millis(ms) })
+        }
+        (None, None) => {
+            let phase = str_param(p, "phase").unwrap_or("tap");
+            if !["down", "move", "up", "tap"].contains(&phase) {
+                return Err(format!("unknown phase `{phase}` (down, move, up, tap)"));
+            }
+            Ok(Touchpad::Phase { at: (x, y), phase })
+        }
+        _ => Err("a swipe needs both `to_x` and `to_y`".into()),
+    }
+}
+
 /// `tap`'s command: a plain tap, or a held one when `hold_ms` is given.
 fn tap_stock_command(p: &Value) -> Result<(String, Duration), String> {
     let hold = opt_u64(p, "hold_ms").map(Duration::from_millis);
@@ -1227,6 +1385,79 @@ pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
     dispatch(s, method, &p, udid).map_err(|e| crate::params::bundle_id_hint(e, &p))
 }
 
+/// Why Android has no `display` of an iPhone Duo's.
+fn duo_screen_refusal(screen: sim_core::duo::Screen) -> String {
+    format!("display={} is an iPhone Duo's screen; an Android foldable shows the screen `fold` sets", screen.as_str())
+}
+
+/// A method's refusals by parameters alone: the functions its handler reads, run on their own.
+pub(crate) type Early = fn(&Value) -> Result<(), String>;
+
+/// The Android methods that refuse a call for its parameters before they reach the device, each
+/// as its handler reads them ([`refuse_early`]).
+pub(crate) const EARLY: &[(&str, Early)] = &[
+    ("tap", |p| tap_request(p).map(drop)),
+    ("swipe", |p| swipe_samples(p).map(drop)),
+    ("scroll", |p| scroll_params(p).map(drop)),
+    ("pinch", |p| crate::params::pinch_request(p).map(drop)),
+    ("multi_touch", |p| crate::params::multi_touch_request(p).map(drop)),
+    ("drag_path", |p| crate::params::drag_path_request(p).map(drop)),
+    ("drag_and_drop", |p| crate::params::drag_and_drop_request(p).map(drop)),
+    ("touch", |p| touch_sample(p).map(drop)),
+    // `clear` is read after the device's own check (`d.check_type`), so only this reads it early.
+    ("type", |p| type_request(p).and_then(|_| opt_bool(p, "clear")).map(drop)),
+    ("key", |p| match crate::params::android_key(p)? {
+        None => usage_key_request(p).map(drop),
+        Some(_) => Ok(()),
+    }),
+    ("select", |p| select_request(p).map(drop)),
+    ("rotary", |p| rotary_ticks(p).map(drop)),
+    ("touchpad", |p| touchpad_request(p).map(drop)),
+    ("stylus", |p| crate::params::stylus_samples(p).map(drop)),
+    ("uninstall", |p| package_user(p).map(drop)),
+    ("terminate", |p| package_user(p).map(drop)),
+    ("launch", |p| launch_request(p).map(drop)),
+    ("open_url", |p| url_param(p).map(drop)),
+    ("startup_time", |p| startup_request(p).map(drop)),
+    ("kill", |p| kill_request(p).map(drop)),
+    // `root` is read after the device's adb is had, so only this reads it early.
+    ("exec", |p| exec_request(p).and_then(|_| opt_bool(p, "root")).map(drop)),
+    ("console", |p| console_commands(p).map(drop)),
+    ("location", |p| crate::refuse_early::location_request(p).map(drop)),
+    ("audio_volume", |p| crate::params::volume_level(p).map(drop)),
+    ("audio_mute", |p| crate::params::need_bool(p, "on").map(drop)),
+    ("settings", |p| crate::android_settings_provider::parse(p).map(drop)),
+    ("system", |p| sim_core::device_system::SystemRequest::parse(p).map(drop)),
+    ("clock", |p| sim_core::device_system::ClockRequest::parse(p).map(drop)),
+    ("ime", |p| sim_core::device_ime::ImeRequest::parse(p).map(drop)),
+    ("content", |p| sim_core::content_provider::Request::parse(p).map(drop)),
+    ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
+    ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
+    ("getprop", |p| crate::android_users::keys(p).map(drop)),
+];
+
+/// What an Android call is refused for by its parameters alone, read before a parked device is
+/// unparked for it (#4541): the functions `call` reaches, with the same errors. A refusal that
+/// needs the running device (a point off the screen, a feature the image lacks, an element that
+/// isn't there) isn't made here, nor is one of a method [`EARLY`] doesn't list.
+pub(crate) fn refuse_early(method: &str, p: &Value) -> Result<(), String> {
+    // Only a method `EARLY` lists reaches `call` below with these header checks: `observe`'s
+    // `display: all` and `sdk_events`' two names for the app are valid elsewhere.
+    let Some((_, check)) = EARLY.iter().find(|(m, _)| *m == method) else { return Ok(()) };
+    let p = crate::params::package_alias(p)?;
+    let p = p.as_ref();
+    let checked = || -> Result<(), String> {
+        match crate::params::display(p)? {
+            sim_core::duo::Display::Active => {}
+            // The head unit's screen answers four methods and decides the rest after the device.
+            sim_core::duo::Display::CarPlay => return Ok(()),
+            sim_core::duo::Display::Builtin(s) => return Err(duo_screen_refusal(s)),
+        }
+        check(p)
+    };
+    checked().map_err(|e| crate::params::bundle_id_hint(e, p))
+}
+
 fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let android = s.backend().clone();
     let d = android.device(udid)?;
@@ -1238,9 +1469,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             crate::backend::refuse_on_bypass(method, p, "on display car (the head unit)")?;
             return crate::android_car::display(&d, method, p);
         }
-        sim_core::duo::Display::Builtin(s) => {
-            return Err(format!("display={} is an iPhone Duo's screen; an Android foldable shows the screen `fold` sets", s.as_str()));
-        }
+        sim_core::duo::Display::Builtin(s) => return Err(duo_screen_refusal(s)),
     }
     let null = |r: Result<(), String>| r.map(|()| Value::Null);
     match method {
@@ -1581,7 +1810,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // Touch and buttons (#2452): native is emu's display socket and console, stock `adb shell input`.
         "tap" => {
             // Read once, before either path: a bad request is refused alike on both.
-            let (samples, stock) = (tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?);
+            let (samples, stock) = tap_request(p)?;
             crate::backend::run(
                 "tap",
                 sim_core::platform::Platform::Android,
@@ -1674,14 +1903,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             (|_: &mut ()| input_stock_check(&d, &android, false, button_stock_command(p)), |_: &mut (), c| input_stock(&c)),
         ),
         "type" => {
-            crate::backend::refuse_on_bypass("type", p, "on Android")?;
-            let settle = opt_u64(p, "clipboard_settle_ms").map_or(sim_android::PASTE_SETTLE, Duration::from_millis);
-            let mode = str_param(p, "mode").map_or(Ok(TypeMode::Auto), TypeMode::parse)?;
-            let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
-            let text = need_str(p, "text")?;
-            sim_core::paste::check_length(text)?;
-            // Before the clear: text that can't be entered must not leave the field emptied.
-            mode.check(text)?;
+            let TypeRequest { text, mode, restore, settle } = type_request(p)?;
             d.check_type(&android, text, mode)?;
             // Below API 34 a field can ignore the clear's chord (#1831): say so rather than null.
             let warning = if opt_bool(p, "clear")?.unwrap_or(false) { d.clear_text(&android)?.and_then(|o| o.warning()) } else { None };
@@ -1701,13 +1923,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         // By HID usage: simee's one path, as on iOS.
         "key" if crate::params::android_key(p)?.is_none() => {
-            crate::backend::refuse_on_bypass("key", p, "by HID usage")?;
-            if p.get("hold_ms").is_some_and(|v| !v.is_null()) {
-                return Err("`hold_ms` holds an `android_keycode` press; a `usage` key is pressed and released at once".into());
-            }
-            let usage = opt_u64(p, "usage").ok_or(
-                "missing parameter `usage` (a HID usage) or `android_keycode` (`simee key <device> <key>` takes a name or `--keycode`)",
-            )? as u32;
+            let usage = usage_key_request(p)?;
             d.key(usage, Direction::Down)?;
             sleep(Duration::from_millis(15));
             null(d.key(usage, Direction::Up))
@@ -1974,7 +2190,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         }
         "profile" => profile(&android, &d, p),
         "location" => {
-            let (lat, lon) = (crate::params::need_f64(p, "latitude")?, crate::params::need_f64(p, "longitude")?);
+            let (lat, lon) = crate::refuse_early::location_request(p)?;
             null(d.set_location(lat, lon))
         }
         "info" => {
@@ -1999,11 +2215,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             Ok(out)
         }
         "console" => {
-            let commands: Vec<String> = match (str_param(p, "command"), p.get("commands").and_then(Value::as_array)) {
-                (Some(c), _) => vec![c.to_owned()],
-                (None, Some(list)) => list.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect(),
-                (None, None) => return Err("give `command` or `commands`".into()),
-            };
+            let commands = console_commands(p)?;
             d.console(&commands).map(|lines| json!(lines))
         }
         // `via` picks an iPhone Duo's turn path (#3055): an Android device has one.
@@ -2028,37 +2240,15 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             Some(_) => Err("Android's rotate turns 90° clockwise per call; `orientation` is iOS-only".into()),
         },
         "fold" => fold(&d, p),
-        "rotary" => {
-            let ticks = p.get("ticks").and_then(Value::as_i64).ok_or("missing number parameter `ticks`")?;
-            null(d.rotary(i32::try_from(ticks).map_err(|e| e.to_string())?))
-        }
+        "rotary" => null(d.rotary(rotary_ticks(p)?)),
         "select" => {
-            crate::backend::refuse_on_bypass("select", p, "on Android")?;
-            let extent = Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
-            let count = textedit::select_count(opt_u64(p, "count"))?;
+            let (extent, count) = select_request(p)?;
             null(d.select_text(&android, extent, count))
         }
-        "touchpad" => {
-            let coord = |k: &str| -> Result<Option<u32>, String> {
-                p.get(k).map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(format!("`{k}` must be a whole number"))).transpose()
-            };
-            let at = |k: &str| coord(k)?.ok_or(format!("missing number parameter `{k}`"));
-            let (x, y) = (at("x")?, at("y")?);
-            match (coord("to_x")?, coord("to_y")?) {
-                (Some(tx), Some(ty)) => {
-                    let ms = p.get("duration_ms").and_then(Value::as_u64).unwrap_or(300);
-                    null(d.touchpad_swipe((x, y), (tx, ty), std::time::Duration::from_millis(ms)))
-                }
-                (None, None) => {
-                    let phase = str_param(p, "phase").unwrap_or("tap");
-                    if !["down", "move", "up", "tap"].contains(&phase) {
-                        return Err(format!("unknown phase `{phase}` (down, move, up, tap)"));
-                    }
-                    null(d.touchpad(x, y, phase))
-                }
-                _ => Err("a swipe needs both `to_x` and `to_y`".into()),
-            }
-        }
+        "touchpad" => match touchpad_request(p)? {
+            Touchpad::Swipe { from, to, duration } => null(d.touchpad_swipe(from, to, duration)),
+            Touchpad::Phase { at, phase } => null(d.touchpad(at.0, at.1, phase)),
+        },
         "stylus" => {
             let (samples, duration) = crate::params::stylus_samples(p)?;
             null(d.stylus(&samples, duration))

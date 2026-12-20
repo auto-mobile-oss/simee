@@ -638,7 +638,8 @@ The guards, from the research:
   server the farm's clients use.
 - **Unpark before anything outside simee touches the device.** `simctl io`, `simctl launch`,
   `xcodebuild test` and AutoMobile hang on a parked device until it is unparked. simee's own
-  methods that need the device unpark first on their own (the result says `unparked: true`);
+  methods that need the device unpark first on their own (the result says `unparked: true`),
+  unless the call is refused for its parameters alone: that leaves the device parked (#4541);
   `info`, `processes`, `screen` and `screenshot`, and everything the MCP server reads on its own
   (resources, subscriptions, confirmations), leave it parked. A lease that hands the device to
   another tool calls `unpark` (with `ready`, the default) first.

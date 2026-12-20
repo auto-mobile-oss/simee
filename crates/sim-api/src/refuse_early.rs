@@ -1,0 +1,547 @@
+//! What a call is refused for by its parameters alone, read before a parked device is unparked for
+//! it (#4541). The owner's rule (2026-12-20): a call simee refuses because of its parameters
+//! leaves a parked device parked.
+//!
+//! `methods::call` runs [`refuse`] only once it knows the device is parked and the method needs it
+//! running (`crate::park::before_call`, `android_park::ensure_unparked_in`): a device that isn't
+//! parked sees the same calls in the same order, and the method's own checks still run afterwards.
+//! Each entry is the function its handler reads its parameters with, run on its own, so a rule
+//! exists once and a call is refused with the same words before and after the unpark. Android's
+//! table ([`crate::android::EARLY`]) lives beside its handlers; iOS's is here, because the code it
+//! shares with `ios.rs` (macOS only) is portable and so its tests run on every host.
+//!
+//! A refusal that needs the running device (a point off the screen, an element that isn't there, a
+//! feature the image lacks, the device type for an iPhone Duo's `display`) is not made here: that
+//! call unparks first, then is refused. [`covered`] and the table test in this file make a new
+//! unparking method name which of the two it is.
+
+use std::time::Duration;
+
+use serde_json::Value;
+use sim_core::duo::Display;
+use sim_core::gesture::ScreenEdge;
+use sim_core::platform::Platform;
+
+use crate::params::{
+    button, crown_delta, display, need_bool, need_f64, need_str, opt_bool, opt_edge, opt_u64, pencil_samples, pointer_request,
+    remote_swipe_samples, scroll_params, str_param, swipe_samples, tap_samples, touch_sample,
+};
+
+/// A method's refusals by parameters alone.
+type Early = fn(&Value) -> Result<(), String>;
+
+/// Refuses `method` on a `platform` device when its parameters alone say so: the error its handler
+/// would give, with nothing done. `Ok` for a method no table lists (it decides after the unpark).
+pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), String> {
+    match platform {
+        Platform::Android => crate::android::refuse_early(method, p),
+        Platform::Ios => IOS.iter().find(|(m, _)| *m == method).map_or(Ok(()), |(_, check)| check(p)),
+    }
+}
+
+/// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
+#[cfg(test)]
+pub(crate) fn covered(platform: Platform, method: &str) -> bool {
+    match platform {
+        Platform::Android => crate::android::EARLY.iter().any(|(m, _)| *m == method),
+        Platform::Ios => IOS.iter().any(|(m, _)| *m == method),
+    }
+}
+
+/// The iOS methods that refuse a call for its parameters before they reach the device.
+const IOS: &[(&str, Early)] = &[
+    ("tap", |p| {
+        crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
+        tap_samples(p, Duration::ZERO)?;
+        screen(p).map(drop)
+    }),
+    ("swipe", |p| {
+        crate::backend::refuse_on_bypass("swipe", p, "on iOS")?;
+        swipe_samples(p)?;
+        let (which, _) = screen(p)?;
+        carplay_edge(which, opt_edge(p)?)
+    }),
+    ("scroll", |p| {
+        screen(p)?;
+        scroll_params(p).map(drop)
+    }),
+    ("pinch", |p| gesture("pinch", p)),
+    ("multi_touch", |p| gesture("multi_touch", p)),
+    ("drag_path", |p| gesture("drag_path", p)),
+    ("drag_and_drop", |p| {
+        // Read before the drag and off the input worker (`ios.rs` `input`).
+        opt_bool(p, "icon_drags")?;
+        gesture("drag_and_drop", p)
+    }),
+    ("touch", |p| {
+        touch_sample(p)?;
+        let (which, _) = screen(p)?;
+        carplay_edge(which, opt_edge(p)?)
+    }),
+    ("stylus", |p| pencil_samples(p).map(drop)),
+    ("pointer", |p| pointer_request(p).map(drop)),
+    ("vision", |p| vision_command(p).map(drop)),
+    ("rotary", |p| crown_delta(p).map(drop)),
+    ("remote_swipe", |p| remote_swipe_samples(p).map(drop)),
+    ("button", |p| {
+        crate::backend::refuse_on_bypass("button", p, "on iOS")?;
+        button(p, Duration::ZERO).map(drop)
+    }),
+    ("type", |p| type_request(p).map(drop)),
+    ("select", |p| select_request(p).map(drop)),
+    ("key", |p| {
+        crate::backend::refuse_on_bypass("key", p, "on iOS")?;
+        key_usage(p).map(drop)
+    }),
+    ("location", |p| location_request(p).map(drop)),
+    ("push", |p| push_request(p).map(drop)),
+    ("status_bar", |p| status_bar_values(p).map(drop)),
+    ("content_size", |p| content_size_request(p).map(drop)),
+    ("ca_debug", |p| ca_debug_request(p).map(drop)),
+    ("exec", |p| exec_request(p).map(drop)),
+    ("audio_volume", |p| crate::params::volume_level(p).map(drop)),
+    ("uninstall", |p| bundle_id(p).map(drop)),
+    ("terminate", |p| bundle_id(p).map(drop)),
+    ("launch", |p| launch_flags(p).map(drop)),
+    ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
+];
+
+/// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
+/// stored, unturned (what the desktop window and the display stream send), instead of upright.
+pub(crate) fn opt_panel(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "panel")?.unwrap_or(false))
+}
+
+/// The screen an input call names and whether its points are the panel's.
+fn screen(p: &Value) -> Result<(Display, bool), String> {
+    Ok((display(p)?, opt_panel(p)?))
+}
+
+/// CarPlay's screen has no edge to come in from.
+pub(crate) fn carplay_edge(which: Display, edge: Option<ScreenEdge>) -> Result<(), String> {
+    if which == Display::CarPlay && edge.is_some() {
+        return Err("`edge` is for the device's own screen, not CarPlay's".into());
+    }
+    Ok(())
+}
+
+/// The screen a multi-finger gesture plays on: the device's own, never CarPlay's.
+pub(crate) fn gesture_screen(method: &str, p: &Value) -> Result<(Display, bool), String> {
+    let (which, panel) = screen(p)?;
+    if which == Display::CarPlay {
+        return Err(format!("`{method}` is for the device's own screen, not CarPlay's"));
+    }
+    Ok((which, panel))
+}
+
+/// A multi-finger gesture's screen and its request, as the input worker reads them.
+fn gesture(method: &str, p: &Value) -> Result<(), String> {
+    gesture_screen(method, p)?;
+    match method {
+        "pinch" => crate::params::pinch_request(p).map(drop),
+        "multi_touch" => crate::params::multi_touch_request(p).map(drop),
+        "drag_and_drop" => crate::params::drag_and_drop_request(p).map(drop),
+        _ => crate::params::drag_path_request(p).map(drop),
+    }
+}
+
+/// `vision`'s command, parsed and checked.
+pub(crate) fn vision_command(p: &Value) -> Result<sim_core::vision::VisionCommand, String> {
+    let command: sim_core::vision::VisionCommand =
+        serde_json::from_value(p.clone()).map_err(|e| format!("vision: {e} ({})", sim_core::vision::USAGE))?;
+    command.check()?;
+    Ok(command)
+}
+
+/// What iOS `type` reads from its parameters. The handler (macOS) reads every field.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct TypeRequest<'a> {
+    pub text: &'a str,
+    pub clear: bool,
+    pub restore: bool,
+    /// `clipboard_settle_ms`, when given.
+    pub settle: Option<Duration>,
+}
+
+/// `type`'s request on iOS: text of a length it takes, no Android `mode`, booleans that are
+/// booleans, and no `backend: stock` (simctl sends no key input).
+pub(crate) fn type_request(p: &Value) -> Result<TypeRequest<'_>, String> {
+    let text = need_str(p, "text")?;
+    sim_core::paste::check_length(text)?;
+    if str_param(p, "mode").is_some_and(|m| m != "auto") {
+        return Err("`mode` (other than auto) is Android's: iOS types US ASCII as keys and pastes the rest by word".into());
+    }
+    let clear = opt_bool(p, "clear")?.unwrap_or(false);
+    let restore = opt_bool(p, "restore_clipboard")?.unwrap_or(false);
+    let settle = opt_u64(p, "clipboard_settle_ms").map(Duration::from_millis);
+    refuse_stock_keys("type", p)?;
+    Ok(TypeRequest { text, clear, restore, settle })
+}
+
+/// `select`'s extent and count on iOS.
+pub(crate) fn select_request(p: &Value) -> Result<(sim_core::textedit::Extent, u32), String> {
+    let extent = sim_core::textedit::Extent::parse(str_param(p, "extent").unwrap_or("all"))?;
+    let count = sim_core::textedit::select_count(opt_u64(p, "count"))?;
+    refuse_stock_keys("select", p)?;
+    Ok((extent, count))
+}
+
+/// The HID usage `key` presses: `usage` (16 bits within a page), or the one key an Android
+/// keycode name (`ENTER`, `KEYCODE_A`) stands for on a keyboard, so a key name works on both
+/// platforms. A number, a combination and a key without a keyboard usage stay Android's.
+pub(crate) fn key_usage(p: &Value) -> Result<u32, String> {
+    let name = match p.get("android_keycode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if !name.contains('+') && !name.trim().chars().all(|c| c.is_ascii_digit()) => Some(name),
+        Some(_) => {
+            return Err("`android_keycode` is Android only; on iOS press a key by HID `usage`, or by a key name such as ENTER".into());
+        }
+    };
+    if let Some(name) = name {
+        if p.get("usage").is_some_and(|v| !v.is_null()) {
+            return Err("give `usage` (a HID usage) or a key name, not both".into());
+        }
+        refuse_android_key_params(p)?;
+        let code = sim_core::keys::keycode(name)?;
+        return sim_core::keys::hid_usage(code)
+            .ok_or_else(|| format!("`{name}` has no key on an iOS keyboard (`button` presses the device's own buttons)"));
+    }
+    refuse_android_key_params(p)?;
+    sim_core::input_check::hid_usage(opt_u64(p, "usage").ok_or("missing number parameter `usage`")?)
+}
+
+/// `key` on iOS presses a HID `usage` once: `modifiers`, `long_press` and `hold_ms` belong to
+/// Android's `android_keycode`, so they are an error here, not silently ignored.
+pub(crate) fn refuse_android_key_params(p: &Value) -> Result<(), String> {
+    for name in ["modifiers", "long_press", "hold_ms"] {
+        if p.get(name).is_some_and(|v| !v.is_null()) {
+            return Err(format!("`{name}` is Android only (with `android_keycode`); on iOS `key` presses a HID `usage` once"));
+        }
+    }
+    Ok(())
+}
+
+/// Why `method` (`type`, `select`) has no stock path on iOS: simctl sends no key input.
+pub(crate) fn no_stock_keys(method: &str) -> String {
+    crate::observe::coded(
+        crate::observe::code::UNSUPPORTED,
+        format!("`{method}` has no stock path on iOS: simctl sends no key input; use backend native or auto"),
+    )
+}
+
+/// `backend: stock` on a key method with no stock path answers `unsupported` before anything runs.
+pub(crate) fn refuse_stock_keys(method: &str, p: &Value) -> Result<(), String> {
+    if str_param(p, "backend") == Some("stock") { Err(no_stock_keys(method)) } else { Ok(()) }
+}
+
+/// `location`'s latitude and longitude, in range (iOS and Android).
+pub(crate) fn location_request(p: &Value) -> Result<(f64, f64), String> {
+    let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
+    sim_core::input_check::location(latitude, longitude)?;
+    Ok((latitude, longitude))
+}
+
+/// iOS `push`'s payload and app.
+pub(crate) fn push_request(p: &Value) -> Result<(&Value, &str), String> {
+    let payload = p.get("payload").ok_or("missing parameter `payload`")?;
+    Ok((payload, need_str(p, "bundle_id")?))
+}
+
+/// iOS `content_size`'s category: the table's index for the size asked.
+pub(crate) fn content_size_request(p: &Value) -> Result<i64, String> {
+    let size = p.get("size").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `size`")?;
+    sim_core::debug::content_size(&size).ok_or_else(|| sim_core::debug::unknown_content_size(&size))
+}
+
+/// iOS `ca_debug`'s option id and switch.
+pub(crate) fn ca_debug_request(p: &Value) -> Result<(u32, bool), String> {
+    let option = p.get("option").map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)).ok_or("missing parameter `option`")?;
+    let id = sim_core::debug::ca_option(&option).ok_or_else(|| format!("unknown option `{option}`"))?;
+    Ok((id, need_bool(p, "on")?))
+}
+
+/// iOS `exec`'s program, after the refusal of `root` (a simulator has no root to give).
+pub(crate) fn exec_request(p: &Value) -> Result<&str, String> {
+    sim_core::root_access::refuse_on_ios(opt_bool(p, "root")?.unwrap_or(false))?;
+    need_str(p, "program")
+}
+
+/// What iOS `status_bar` overrides, by the index each name has in its table, and the bars and level
+/// its radios and battery take (with their defaults). The handler (macOS) reads every field.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct StatusBarValues {
+    pub data_network: Option<u64>,
+    pub wifi: Option<(u64, u64)>,
+    pub cellular: Option<(u64, u64)>,
+    pub battery: Option<(u64, u64)>,
+}
+
+/// `status_bar`'s values: names found in their tables, bars and a level within their bounds, and a
+/// time that reads as one.
+pub(crate) fn status_bar_values(p: &Value) -> Result<StatusBarValues, String> {
+    use sim_core::debug;
+    let pick = |key: &str, table: &[&str]| -> Result<Option<u64>, String> {
+        match str_param(p, key) {
+            Some(name) => debug::index_of(table, name).map(Some).ok_or_else(|| format!("unknown {key} `{name}`")),
+            None => Ok(None),
+        }
+    };
+    let check = |key: &str, max: u64, default: u64| sim_core::input_check::bounded(p, key, max, default);
+    let (wifi_bars, cellular_bars, battery_level) =
+        (check("wifi_bars", 3, 3)?, check("cellular_bars", 4, 3)?, check("battery_level", 100, 100)?);
+    if let Some(time) = str_param(p, "time") {
+        sim_core::input_check::status_time(time)?;
+    }
+    Ok(StatusBarValues {
+        data_network: pick("data_network", debug::DATA_NETWORKS)?,
+        wifi: pick("wifi_mode", debug::RADIO_MODES)?.map(|m| (m, wifi_bars)),
+        cellular: pick("cellular_mode", debug::RADIO_MODES)?.map(|m| (m, cellular_bars)),
+        battery: pick("battery_state", debug::BATTERY_STATES)?.map(|st| (st, battery_level)),
+    })
+}
+
+/// The app `uninstall`, `terminate` and `launch` name.
+pub(crate) fn bundle_id(p: &Value) -> Result<&str, String> {
+    need_str(p, "bundle_id")
+}
+
+/// What iOS `launch` reads from its parameters beyond the app. The handler (macOS) reads them.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct LaunchRequest {
+    pub restart: bool,
+    pub shaped: bool,
+    pub malloc_stack_logging: bool,
+    pub ui_trace: bool,
+    pub nav_reader: bool,
+    pub wait_alive_ms: u64,
+}
+
+/// `launch`'s `restart`: true (the default) terminates a running instance and cold-starts the
+/// app; false leaves a running app as it is.
+pub(crate) fn launch_restart(p: &Value) -> Result<bool, String> {
+    Ok(opt_bool(p, "restart")?.unwrap_or(true))
+}
+
+/// The reader is a library inserted at process start: a running app that `restart: false` leaves
+/// alone never loads it, and there would be no report to name.
+pub(crate) fn refuse_nav_reader_without_restart(nav_reader: bool, restart: bool) -> Result<(), String> {
+    if nav_reader && !restart {
+        return Err("`nav_reader` needs `restart` (true, the default): the reader is inserted when the app starts, and `restart: false` leaves a running app as it is, so no report would be written".into());
+    }
+    Ok(())
+}
+
+/// An intent's parameters are Android's: an iOS app starts with its bundle id and arguments.
+pub(crate) fn refuse_intent_keys(p: &Value) -> Result<(), String> {
+    if let Some(key) = sim_core::launch::INTENT_KEYS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
+        let hint = if *key == "backend" { "" } else { " (an Android app starts from an intent: see `intent`)" };
+        return Err(format!("`launch` takes `{key}` for Android devices only{hint}"));
+    }
+    Ok(())
+}
+
+/// The part of iOS `launch`'s request that needs no device, after the Android-only keys.
+pub(crate) fn launch_flags(p: &Value) -> Result<LaunchRequest, String> {
+    bundle_id(p)?;
+    refuse_intent_keys(p)?;
+    let shaped = p.get("shaped").and_then(Value::as_bool).unwrap_or(false);
+    let malloc_stack_logging = opt_bool(p, "malloc_stack_logging")?.unwrap_or(false);
+    let ui_trace = opt_bool(p, "ui_trace")?.unwrap_or(false);
+    let nav_reader = opt_bool(p, "nav_reader")?.unwrap_or(false);
+    let restart = launch_restart(p)?;
+    refuse_nav_reader_without_restart(nav_reader, restart)?;
+    let wait_alive_ms = sim_core::launch::wait_alive_ms(p)?;
+    Ok(LaunchRequest { restart, shaped, malloc_stack_logging, ui_trace, nav_reader, wait_alive_ms })
+}
+
+/// How `open_url` reaches the app: `auto` (the default), or `app`, which approves the app's
+/// domain first and so needs the app (`bundle_id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route<'a> {
+    Auto,
+    App(&'a str),
+}
+
+impl Route<'_> {
+    /// The `route` parameter's word for it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Route::Auto => "auto",
+            Route::App(_) => "app",
+        }
+    }
+}
+
+/// `open_url`'s `route` and the `bundle_id` it goes with. `browser` has no path on iOS yet.
+pub(crate) fn open_url_route(p: &Value) -> Result<Route<'_>, String> {
+    match str_param(p, "route").unwrap_or("auto") {
+        "auto" => Ok(Route::Auto),
+        "app" => Ok(Route::App(str_param(p, "bundle_id").ok_or("`route: \"app\"` needs `bundle_id`: the app the link is for")?)),
+        "browser" => Err("`route: \"browser\"` has no path on iOS yet: MobileSafari ignores a URL it is launched with, and \
+                          openURL routes an approved domain to its app (`app_links reset` drops simee's override)"
+            .into()),
+        other => Err(format!("unknown route `{other}` (auto, app)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn key_takes_a_usage_in_sixteen_bits_or_a_key_name() {
+        assert_eq!(key_usage(&json!({"usage": 40})), Ok(0x28));
+        assert_eq!(key_usage(&json!({"android_keycode": "ENTER"})), Ok(0x28));
+        assert_eq!(key_usage(&json!({"android_keycode": "KEYCODE_A"})), Ok(0x04));
+        let e = key_usage(&json!({"usage": 99999})).expect_err("17 bits");
+        assert!(e.contains("16 bits"), "{e}");
+        for bad in [json!({"android_keycode": 66}), json!({"android_keycode": "CTRL+C"})] {
+            assert!(key_usage(&bad).expect_err("android's").contains("`android_keycode` is Android only"), "{bad}");
+        }
+        assert!(key_usage(&json!({"android_keycode": "HOME"})).expect_err("a button").contains("no key on an iOS keyboard"));
+        assert!(key_usage(&json!({"android_keycode": "ENTER", "usage": 40})).is_err());
+        assert!(key_usage(&json!({"android_keycode": "ENTER", "long_press": true})).is_err());
+        assert!(key_usage(&json!({})).is_err());
+    }
+
+    #[test]
+    fn key_refuses_the_android_only_parameters_on_ios() {
+        for name in ["modifiers", "long_press", "hold_ms"] {
+            let e = refuse_android_key_params(&json!({"usage": 4, name: 1})).expect_err(name);
+            assert!(e.contains(name) && e.contains("Android only"), "{e}");
+        }
+        assert!(refuse_android_key_params(&json!({"usage": 4, "hold_ms": null})).is_ok());
+    }
+
+    #[test]
+    fn launch_restarts_unless_restart_is_false() {
+        assert_eq!(launch_restart(&json!({"bundle_id": "com.example"})), Ok(true));
+        assert_eq!(launch_restart(&json!({"restart": null})), Ok(true));
+        assert_eq!(launch_restart(&json!({"restart": true})), Ok(true));
+        assert_eq!(launch_restart(&json!({"restart": false})), Ok(false));
+        assert_eq!(launch_restart(&json!({"restart": "no"})), Err("`restart` must be true or false, not \"no\"".to_owned()));
+        assert!(launch_restart(&json!({"restart": 0})).is_err());
+    }
+
+    #[test]
+    fn the_reader_needs_a_restart() {
+        assert!(refuse_nav_reader_without_restart(true, true).is_ok());
+        assert!(refuse_nav_reader_without_restart(false, false).is_ok());
+        let err = refuse_nav_reader_without_restart(true, false).expect_err("refused");
+        assert!(err.contains("restart") && err.contains("no report"), "{err}");
+    }
+
+    #[test]
+    fn ios_refuses_by_parameters_what_its_handlers_refuse() {
+        let ios = |method: &str, p: Value| refuse(Platform::Ios, method, &p).expect_err(method);
+        assert!(ios("tap", json!({"x": 1})).contains("missing number parameter `y`"));
+        assert!(ios("tap", json!({"x": 1, "y": 2, "backend": "stock"})).contains("takes no `backend`"));
+        assert!(ios("type", json!({"text": "a", "mode": "keys"})).contains("`mode` (other than auto) is Android's"));
+        assert!(ios("type", json!({"text": "a", "backend": "stock"})).contains("no stock path on iOS"));
+        assert!(ios("type", json!({})).contains("missing string parameter `text`"));
+        assert!(ios("select", json!({"extent": "galaxy"})).contains("galaxy"));
+        assert!(ios("key", json!({"usage": 4, "hold_ms": 5})).contains("Android only"));
+        assert!(ios("uninstall", json!({})).contains("`bundle_id`"));
+        assert!(ios("launch", json!({"bundle_id": "a", "activity": ".Main"})).contains("for Android devices only"));
+        assert!(ios("launch", json!({"bundle_id": "a", "nav_reader": true, "restart": false})).contains("`nav_reader` needs `restart`"));
+        assert!(ios("open_url", json!({"url": "https://x", "route": "app"})).contains("needs `bundle_id`"));
+        assert!(ios("open_url", json!({"url": "https://x", "route": "moon"})).contains("unknown route"));
+        assert!(ios("swipe", json!({"x1": 1, "y1": 1, "x2": 2, "y2": 2, "display": "carplay", "edge": "left"})).contains("not CarPlay's"));
+        assert!(ios("pinch", json!({"display": "carplay"})).contains("not CarPlay's"));
+        // A good call is not refused, and a method nothing lists decides after the unpark.
+        assert_eq!(refuse(Platform::Ios, "tap", &json!({"x": 1, "y": 2})), Ok(()));
+        assert_eq!(refuse(Platform::Ios, "launch", &json!({"bundle_id": "a"})), Ok(()));
+        assert_eq!(refuse(Platform::Ios, "exec", &json!({"program": "/bin/ls"})), Ok(()));
+        assert_eq!(refuse(Platform::Ios, "apps", &json!({"all": "yes"})), Ok(()));
+    }
+
+    /// The unparking methods that take parameters their handler may refuse, with the platforms they
+    /// are on: what the table test below sorts.
+    fn unparking_with_parameters() -> Vec<(&'static str, &'static [Platform])> {
+        crate::METHODS
+            .iter()
+            .map(|(m, ..)| *m)
+            .filter(|m| sim_core::park::before(m).reaches())
+            .filter(|m| {
+                let props =
+                    crate::schema::input_schema(m).and_then(|s| s["properties"].as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()));
+                // `backend` is refused before the park decision (`call_untraced`), and `device`, `set`
+                // and `platform` only name the device.
+                props.unwrap_or_default().iter().any(|k| !matches!(k.as_str(), "device" | "set" | "platform" | "backend"))
+            })
+            .map(|m| (m, crate::platforms(m)))
+            .collect()
+    }
+
+    /// Methods whose parameter-only refusals are still made after the unpark (a baseline that only
+    /// shrinks: `refuse_early_later.txt`).
+    fn later() -> Vec<&'static str> {
+        include_str!("refuse_early_later.txt").lines().filter_map(|l| Some(l.split('#').next()?.trim()).filter(|n| !n.is_empty())).collect()
+    }
+
+    #[test]
+    fn every_unparking_method_with_parameters_is_checked_early_or_listed_as_later() {
+        let later = later();
+        let unsorted: Vec<&str> = unparking_with_parameters()
+            .into_iter()
+            .filter(|(m, platforms)| !platforms.iter().all(|pl| covered(*pl, m)) && !later.contains(m))
+            .map(|(m, _)| m)
+            .collect();
+        assert!(
+            unsorted.is_empty(),
+            "these methods wake a parked device and take parameters, but no table makes their parameter refusals before the unpark: \
+             a call simee refuses for its parameters must leave a parked device parked (#4541). List each in `android::EARLY` / \
+             `refuse_early::IOS` (with its handler reading the same function), or, if it needs the device to refuse anything, add it \
+             to `refuse_early_later.txt` with the reason in your PR: {unsorted:?}"
+        );
+        // The list only shrinks: a method now covered, or no longer a method that wakes a device, goes.
+        let known = unparking_with_parameters();
+        let stale: Vec<&str> = later
+            .iter()
+            .copied()
+            .filter(|m| known.iter().find(|(k, _)| k == m).is_none_or(|(k, platforms)| platforms.iter().all(|pl| covered(*pl, k))))
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "delete these from `refuse_early_later.txt`: they are checked early now, or not a device method: {stale:?}"
+        );
+        let mut sorted = later.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, later, "keep `refuse_early_later.txt` sorted");
+    }
+
+    #[test]
+    fn a_valid_call_of_a_method_no_table_lists_is_never_refused_early() {
+        // `observe` takes `display: all`, `sdk_events` both names of the app; neither reaches
+        // the Android header checks (`params::display`, `package_alias`).
+        let odd = json!({"display": "all", "bundle_id": "a.b", "package": "c.d"});
+        for (m, ..) in crate::METHODS {
+            for platform in [Platform::Android, Platform::Ios] {
+                if !covered(platform, m) {
+                    assert_eq!(refuse(platform, m, &odd), Ok(()), "{platform:?} {m}");
+                }
+            }
+        }
+        for m in ["observe", "watch"] {
+            assert_eq!(refuse(Platform::Android, m, &json!({"display": "all"})), Ok(()), "{m}");
+            assert_eq!(refuse(Platform::Android, m, &json!({"display": "outer"})), Ok(()), "{m}");
+        }
+        assert_eq!(refuse(Platform::Android, "sdk_events", &json!({"bundle_id": "a.b", "package": "c.d"})), Ok(()));
+    }
+
+    #[test]
+    fn what_the_tables_list_is_a_method_that_wakes_a_device() {
+        for (platform, methods) in [
+            (Platform::Android, crate::android::EARLY.iter().map(|(m, _)| *m).collect::<Vec<_>>()),
+            (Platform::Ios, IOS.iter().map(|(m, _)| *m).collect::<Vec<_>>()),
+        ] {
+            for m in methods {
+                assert!(sim_core::park::before(m).reaches(), "{platform:?} {m}: `refuse` runs only before an unpark");
+                assert!(crate::platforms(m).contains(&platform), "{platform:?} {m}: not a method of this platform");
+            }
+        }
+    }
+}

@@ -4514,8 +4514,14 @@ fn ensure_unparked(s: &mut Session, method: &str, p: &Value, passive: bool) -> R
         return Ok(Prior::Untouched);
     }
     match resolve(s, p) {
-        Ok((Platform::Ios, query)) => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive),
-        Ok((Platform::Android, avd)) => crate::android_park::ensure_unparked(&mut s.android, &avd, method, passive),
+        Ok((platform, query)) => {
+            // Asked only of a call that would wake a parked device (#4541).
+            let refuse = || crate::refuse_early::refuse(platform, method, p);
+            match platform {
+                Platform::Ios => crate::ios::ensure_unparked(&mut s.ios, &query, method, passive, &refuse),
+                Platform::Android => crate::android_park::ensure_unparked(&mut s.android, &query, method, passive, &refuse),
+            }
+        }
         _ => Ok(Prior::Untouched),
     }
 }
@@ -7506,6 +7512,75 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// Calls simee refuses for their parameters, whichever platform: what a parked device must
+    /// not be woken for (#4541). The first value of each pair names the device.
+    fn refused_calls(device: &str) -> Vec<(&'static str, Value)> {
+        vec![
+            ("tap", json!({"device": device, "x": 1})),
+            ("swipe", json!({"device": device, "x1": 1})),
+            ("type", json!({"device": device, "text": "é", "mode": "keys"})),
+            ("key", json!({"device": device, "usage": 4, "hold_ms": 5})),
+            ("select", json!({"device": device, "extent": "galaxy"})),
+            ("rotary", json!({"device": device})),
+            ("touchpad", json!({"device": device, "x": 1, "to_x": 2})),
+            ("pinch", json!({"device": device, "x": 1})),
+            ("launch", json!({"device": device, "bundle_id": "dev.x", "malloc_stack_logging": true, "activity": ".Main"})),
+            ("uninstall", json!({"device": device})),
+            ("open_url", json!({"device": device})),
+            ("location", json!({"device": device, "latitude": 91, "longitude": 0})),
+            ("exec", json!({"device": device})),
+            ("kill", json!({"device": device})),
+            ("console", json!({"device": device})),
+            ("audio_volume", json!({"device": device, "level": "loud"})),
+            ("settings", json!({"device": device, "action": "frobnicate"})),
+        ]
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_call_its_parameters_refuse_leaves_a_parked_android_device_parked() {
+        use sim_android::testing::{fake_adb, fake_emulator};
+        // This test's own AVD name: the park records are the process's, keyed by AVD name (#4541).
+        const AVD: &str = "refuse-parked";
+        let (mut s, root) = short_android_session("refuse-parked");
+        let android = s.android.backend().clone();
+        android.create(AVD, "system-images;android-36;google_apis;arm64-v8a", None).expect("create");
+        let _adb = fake_adb(&android);
+        let fake = fake_emulator(&android, AVD);
+        let clock_commands = || fake.console.lock().expect("console").iter().filter(|c| c.starts_with("clock")).count();
+        // As the methods refuse them on a device that isn't parked: the words to keep.
+        let words: Vec<String> = refused_calls(AVD).iter().map(|(m, p)| call(&mut s, m, p).expect_err(m)).collect();
+        assert_eq!(clock_commands(), 0, "a refused call on a running device asks it nothing about the clock");
+        let parked = call(&mut s, "park", &json!({"device": AVD, "force": true})).expect("park");
+        assert_eq!(parked["frozen"], true, "{parked}");
+        let (frozen, commands) = (fake.clock.lock().expect("clock").0, clock_commands());
+        assert!(frozen);
+        let records = crate::android_park::Records::default_records().expect("records");
+        let record = records.read(AVD).expect("read").expect("record");
+        for ((method, p), want) in refused_calls(AVD).iter().zip(&words) {
+            let got = call(&mut s, method, p).expect_err(method);
+            assert_eq!(&got, want, "{method}: the same words as on a device that isn't parked");
+            assert_eq!(records.read(AVD), Ok(Some(record.clone())), "{method}: the park record stays");
+            assert!(fake.clock.lock().expect("clock").0, "{method}: the guest stays frozen");
+            assert_eq!(clock_commands(), commands, "{method}: nothing was sent to the console's clock");
+        }
+        // `backend` is refused first, as it always was.
+        assert!(call(&mut s, "tap", &json!({"device": AVD, "x": 1, "y": 2, "backend": "nope"})).is_err());
+        assert_eq!(records.read(AVD), Ok(Some(record.clone())));
+        // A call only the device can refuse (a watch's crown on a phone) unparks first, then is refused.
+        let crown = call(&mut s, "rotary", &json!({"device": AVD, "ticks": 1})).expect_err("no crown");
+        assert!(!crown.contains("unpark"), "{crown}");
+        assert_eq!(records.read(AVD), Ok(None), "its parameters were fine: the device was woken to answer it");
+        assert!(!fake.clock.lock().expect("clock").0);
+        call(&mut s, "park", &json!({"device": AVD, "force": true})).expect("park again");
+        // A good call unparks as before and says so.
+        let ok = call(&mut s, "tap", &json!({"device": AVD, "x": 10, "y": 20})).expect("tap");
+        assert_eq!(ok["unparked"], true, "{ok}");
+        assert_eq!(records.read(AVD), Ok(None));
+        assert!(!fake.clock.lock().expect("clock").0, "resumed");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn running_android_devices_are_driven_through_every_method() {
         use base64::Engine;
@@ -10050,8 +10125,9 @@ pub(crate) mod tests {
                 );
             }
         }
-        // The scan finds real reads: `launch`'s bundle id, `defaults_write`'s key.
-        assert!(ios_arm_reads(source, "launch").contains(&"bundle_id".to_owned()));
+        // The scan finds real reads: `export`'s target, `defaults_write`'s key. (`launch`'s bundle id is
+        // read by `refuse_early::bundle_id`, shared with the park check: the Android probe covers it.)
+        assert!(ios_arm_reads(source, "export").contains(&"to".to_owned()));
         assert!(ios_arm_reads(source, "defaults_write").contains(&"domain".to_owned()));
         assert!(scanned >= 20, "{scanned} methods with reads");
     }

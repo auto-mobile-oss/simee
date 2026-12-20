@@ -6,9 +6,11 @@
 //! so any simee process can unpark what another parked, and `crate::park::any_parked` sees them.
 //!
 //! While frozen, adb stays connected but every shell hangs: a method that reaches the device
-//! unparks it first ([`ensure_unparked`]); only host-side reads (`info`, `thumbnail`) leave it
-//! parked. The stock emulator has no `clock` command, and only Hypervisor.framework binds the clock
-//! (KVM's is unbound, #2571): either refuses with emu's own reason.
+//! unparks it first ([`ensure_unparked`]), unless its parameters alone refuse the call
+//! (`crate::refuse_early`, #4541), which leaves it parked; only host-side reads (`info`,
+//! `thumbnail`) leave it parked otherwise. The stock emulator has no `clock` command, and only
+//! Hypervisor.framework binds the clock (KVM's is unbound, #2571): either refuses with emu's own
+//! reason.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -418,13 +420,26 @@ fn ready(adb: &sim_android::apps::Adb, timeout: Duration) -> Result<f64, String>
 /// `sim_core::park_emu::answers_parked`): a parked device is left so for a host-side read, a
 /// `passive` call that needs it is refused, and anything else unparks it first, waiting for adb
 /// when the method needs the device running. A record of another emu is dropped.
-pub(crate) fn ensure_unparked(s: &mut crate::android::Session, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
+pub(crate) fn ensure_unparked(
+    s: &mut crate::android::Session,
+    avd: &str,
+    method: &str,
+    passive: bool,
+    refuse: &dyn Fn() -> Result<(), String>,
+) -> Result<Prior, String> {
     let Ok(records) = Records::default_records() else { return Ok(Prior::Untouched) };
     let android = s.backend().clone();
-    ensure_unparked_in(&records, &android, avd, method, passive)
+    ensure_unparked_in(&records, &android, avd, method, passive, refuse)
 }
 
-pub(crate) fn ensure_unparked_in(records: &Records, android: &Android, avd: &str, method: &str, passive: bool) -> Result<Prior, String> {
+pub(crate) fn ensure_unparked_in(
+    records: &Records,
+    android: &Android,
+    avd: &str,
+    method: &str,
+    passive: bool,
+    refuse: &dyn Fn() -> Result<(), String>,
+) -> Result<Prior, String> {
     use sim_core::park::Before;
     let before = sim_core::park::before(method);
     if before == Before::Nothing {
@@ -462,6 +477,8 @@ pub(crate) fn ensure_unparked_in(records: &Records, android: &Android, avd: &str
              leaves it parked). Call the `{method}` tool, or `unpark` it first"
         ));
     }
+    // A call its parameters refuse leaves the device parked, its record as it was (#4541).
+    refuse()?;
     let wait = before != Before::Continue;
     let unparked = unpark_device(records, android, &d, wait, READY_TIMEOUT)
         .map_err(|e| format!("{avd} is parked and couldn't be unparked for `{method}`: {e}"))?;
@@ -768,7 +785,7 @@ mod tests {
             .expect("write");
         drop(lock);
         // A method that needs the device finds the record stale and drops it.
-        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Untouched));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false, &|| Ok(())), Ok(Prior::Untouched));
         assert_eq!(records.read(n).expect("read"), None);
         let lock = records.lock(n).expect("lock");
         records
@@ -797,13 +814,13 @@ mod tests {
         let emu = fake_emulator(&android, n);
         let d = android.device(n).expect(n);
         park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
-        assert_eq!(ensure_unparked_in(&records, &android, n, "devices", false), Ok(Prior::Untouched));
-        assert_eq!(ensure_unparked_in(&records, &android, n, "info", true), Ok(Prior::Parked));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "devices", false, &|| Ok(())), Ok(Prior::Untouched));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "info", true, &|| Ok(())), Ok(Prior::Parked));
         // A screenshot reads the host's frame on iOS; on Android it reaches adb or the guest.
-        let e = ensure_unparked_in(&records, &android, n, "screenshot", true).expect_err("passive");
+        let e = ensure_unparked_in(&records, &android, n, "screenshot", true, &|| Ok(())).expect_err("passive");
         assert!(e.starts_with(&format!("{n} is parked, and `screenshot` needs it running")), "{e}");
         assert!(emu.clock.lock().expect("clock").0, "still frozen");
-        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false), Ok(Prior::Unparked { wait: true }));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "tap", false, &|| Ok(())), Ok(Prior::Unparked { wait: true }));
         assert!(!emu.clock.lock().expect("clock").0, "resumed");
         assert_eq!(records.read(n).expect("read"), None);
         assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(false, None)));
@@ -811,7 +828,7 @@ mod tests {
         park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         let since = records.read(n).expect("read").expect("record").since_s;
         assert_eq!(parked_states_in(&records, std::slice::from_ref(&d)).get(n), Some(&(true, Some(since))));
-        assert_eq!(ensure_unparked_in(&records, &android, n, "shutdown", false), Ok(Prior::Unparked { wait: false }));
+        assert_eq!(ensure_unparked_in(&records, &android, n, "shutdown", false, &|| Ok(())), Ok(Prior::Unparked { wait: false }));
     }
 
     #[test]
@@ -863,7 +880,7 @@ mod tests {
         records.write(&record).expect("write");
         drop(lock);
         emu.clock.lock().expect("clock").1 = -7_000_000_000;
-        let prior = ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked");
+        let prior = ensure_unparked_in(&records, &android, n, "tap", false, &|| Ok(())).expect("unparked");
         let Prior::UnparkedWith { wait: true, warning } = prior else { panic!("no warning: {prior:?}") };
         assert!(
             warning.starts_with("unparked, but ")
@@ -875,7 +892,7 @@ mod tests {
         // A step that works has nothing to warn of.
         park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect("park");
         // (A loaded host can still time a readiness probe out, which isn't what this checks.)
-        match ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked") {
+        match ensure_unparked_in(&records, &android, n, "tap", false, &|| Ok(())).expect("unparked") {
             Prior::Unparked { wait: true } => {}
             Prior::UnparkedWith { warning, .. } => assert!(!warning.contains("clock"), "{warning}"),
             other => panic!("{other:?}"),
@@ -898,10 +915,10 @@ mod tests {
         let e = park_unbusy(&records, &android, &d, &json!({"force": true}), unsettled).expect_err("park");
         assert!(e.contains(&format!("{n}.json")), "{e}");
         assert!(clock_commands(&emu).is_empty(), "nothing frozen over a record it couldn't read");
-        let e = ensure_unparked_in(&records, &android, n, "info", true).expect_err("a read that can't unpark");
+        let e = ensure_unparked_in(&records, &android, n, "info", true, &|| Ok(())).expect_err("a read that can't unpark");
         assert!(e.contains("park record is unusable") && e.contains(&format!("{n}.json")), "{e}");
         // Anything that needs the device drops the record and says so.
-        let prior = ensure_unparked_in(&records, &android, n, "tap", false).expect("unparked");
+        let prior = ensure_unparked_in(&records, &android, n, "tap", false, &|| Ok(())).expect("unparked");
         let Prior::UnparkedWith { warning, .. } = prior else { panic!("no warning: {prior:?}") };
         assert!(warning.contains("park record couldn't be read and was dropped"), "{warning}");
         assert_eq!(records.read(n).expect("read"), None);

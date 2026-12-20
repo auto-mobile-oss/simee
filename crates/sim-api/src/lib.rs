@@ -175,6 +175,7 @@ pub mod prefs;
 mod procgroup;
 pub(crate) use sim_api_core::progress;
 mod record;
+mod refuse_early;
 mod route;
 pub mod scene;
 mod scene_layout;
