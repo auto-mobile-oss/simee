@@ -113,12 +113,13 @@ impl Unit {
              \x20 <key>RunAtLoad</key>\n  <true/>\n\
              \x20 <key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key>\n    <false/>\n  </dict>\n\
              \x20 <key>ThrottleInterval</key>\n  <integer>5</integer>\n\
-             \x20 <key>ExitTimeOut</key>\n  <integer>60</integer>\n\
+             \x20 <key>ExitTimeOut</key>\n  <integer>{stop}</integer>\n\
              \x20 <key>StandardOutPath</key>\n  <string>{log}</string>\n\
              \x20 <key>StandardErrorPath</key>\n  <string>{log}</string>\n\
              </dict>\n</plist>\n",
             cmd = self.command.word(),
             user = xml(&self.user),
+            stop = STOP_TIMEOUT_S,
         )
     }
 
@@ -126,15 +127,22 @@ impl Unit {
         let exec: Vec<String> = self.argv().iter().map(|a| systemd_quote(a)).collect();
         format!(
             "[Unit]\nDescription=simee {cmd} (host service)\nAfter=network-online.target\nWants=network-online.target\n\n\
-             [Service]\nType=simple\nUser={user}\nExecStart={exec}\nKillSignal=SIGTERM\nTimeoutStopSec=60\n\
+             [Service]\nType=simple\nUser={user}\nExecStart={exec}\nKillSignal=SIGTERM\nTimeoutStopSec={stop}\n\
              Restart=on-failure\nRestartSec=5\nSuccessExitStatus=143\nStateDirectory=simee\nRuntimeDirectory=simee\n\n\
              [Install]\nWantedBy=multi-user.target\n",
             cmd = self.command.word(),
             user = self.user,
             exec = exec.join(" "),
+            stop = STOP_TIMEOUT_S,
         )
     }
 }
+
+/// How long the service manager waits for the server to exit after its stop signal (launchd's
+/// `ExitTimeOut`, systemd's `TimeoutStopSec`) before it kills it. The server's own shutdown is the
+/// calls' drain (10 s) and then the wait for stops that are running (600 s, `SHUTDOWN_WAIT` in
+/// `sim-api`'s `record::stock`): this stays above their sum, which a test in `sim-api` checks.
+pub const STOP_TIMEOUT_S: u64 = 660;
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")

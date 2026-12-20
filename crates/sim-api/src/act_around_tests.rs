@@ -634,3 +634,66 @@ fn default_wait_cost() {
         "{plain:?} {waited:?} (the sleeps alone took {slept:?})"
     );
 }
+
+/// A cancel that arrives while the frame check reads the device (it is the last read before the
+/// gesture) still stops the tap: the cancel check comes after it.
+#[test]
+fn a_cancel_during_the_frame_check_sends_no_tap() {
+    let st = state();
+    let frame = stamped(&st, by_reader);
+    st.lock().expect("state").log.clear();
+    let seen = st.clone();
+    // Canceled from the moment the frame check has asked the device.
+    let bound = sim_android::ui::StartBound {
+        deadline: Instant::now() + std::time::Duration::from_secs(600),
+        canceled: Box::new(move || seen.lock().expect("state").log.iter().any(|l| l == "frame")),
+    };
+    let e = sim_android::ui::with_start_bound(bound, || go("tap", json!({"x": 1, "frame": frame, "system_alerts": "allow"}), &st, nothing))
+        .expect_err("canceled");
+    assert!(e.starts_with(sim_android::ui::NOT_SENT), "{e}");
+    assert!(gestures(&st).iter().all(|g| !g.starts_with("send")), "no tap went out: {:?}", log(&st));
+}
+
+/// A cancel that comes while the alert check before a tap reads (that read gives way and goes on)
+/// stops the tap: nothing is sent, and the error says so for a caller to read (`NOT_SENT`).
+#[test]
+fn a_cancel_during_the_reads_before_a_tap_sends_no_tap() {
+    let st = state();
+    st.lock().expect("state").alert_up = true;
+    let bound = sim_android::ui::StartBound { deadline: Instant::now() + std::time::Duration::from_secs(600), canceled: Box::new(|| true) };
+    let e = sim_android::ui::with_start_bound(bound, || go("tap", json!({"x": 1, "system_alerts": "allow"}), &st, nothing))
+        .expect_err("canceled");
+    assert!(e.starts_with(sim_android::ui::NOT_SENT), "{e}");
+    // The alert check answered the prompt before the cancel was seen: the error says the screen changed.
+    assert!(e.contains("the alert check had already pressed"), "{e}");
+    assert!(gestures(&st).iter().all(|g| !g.starts_with("send")), "no tap went out: {:?}", log(&st));
+    // The same call with no bound taps.
+    go("tap", json!({"x": 1, "system_alerts": "allow"}), &st, nothing).expect("tap");
+    assert!(gestures(&st).iter().any(|g| g == "send 1"));
+}
+
+/// The retry tap isn't sent after a cancel either; the first tap's answer stands.
+#[test]
+fn a_cancel_after_the_first_tap_skips_the_retry() {
+    let st = state();
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = flag.clone();
+    let bound = sim_android::ui::StartBound {
+        deadline: Instant::now() + std::time::Duration::from_secs(600),
+        canceled: Box::new(move || seen.load(std::sync::atomic::Ordering::SeqCst)),
+    };
+    let r = sim_android::ui::with_start_bound(bound, || {
+        let mut s = session(&st);
+        let state = st.clone();
+        let tap = move |_: &mut Session, p: &Value| -> Result<Value, String> {
+            state.lock().expect("state").log.push(format!("send {}", p["x"]));
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({"backend_used": "native"}))
+        };
+        run(&mut s, "pixel", "tap", &json!({"x": 1, "retry_if_no_change": true}), &tap)
+    })
+    .expect("the first tap's answer");
+    assert_eq!(gestures(&st), ["send 1"], "no second tap");
+    assert_eq!(r["retry"]["retried"], true);
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("canceled")), "{r}");
+}

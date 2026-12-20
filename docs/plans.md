@@ -18,7 +18,12 @@ simee plan-cancel <run>
   [Finding an element](#finding-an-element).
 - `plan_run` blocks until the run ends (MCP runs it as a task). Give it a `run` name (lowercase
   letters, digits, `_`) and another connection can `plan_cancel` it: the step in progress finishes,
-  then the run ends `canceled`. A `waitFor` in progress stops polling at once. A run started by
+  then the run ends `canceled`. A `waitFor` in progress stops polling at once, and so does every
+  read a step's call makes (a tap's alert check and settle wait can start the UI server, minutes in
+  software mode): a call a cancel cuts is an `interrupted` step, never `passed`, whose error says
+  whether the call was sent (`it was not sent` only when certain, else `may or may not have been
+  sent`, with what the step's earlier calls and retries sent). A cancel before a tap's gesture stops
+  the gesture. A run started by
   another process (the CLI) is reached through a `cancel` file beside its `record.json`.
 - The record is kept in memory (the last 64 runs of a process) and in
   `<state dir>/broker/plans/<run>/record.json`, with each failure capture beside it
