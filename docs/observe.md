@@ -161,8 +161,10 @@ Bad parameters are the API's usual refusal and carry no code.
   observe the screen before sending it again.
 - iOS (#2429): see [Actions on iOS](#actions-on-ios).
 - The CLI: `simee act <device> <window> <key> <action> [--text T] [--args JSON] [--expect JSON]`, `simee
-  global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N]`, each printing
-  the method's answer as one JSON line.
+  global-action <device> <action>`, `simee hit-test <device> <x> <y> [--display N] [--json]`.
+  `act` and `global-action` print the method's answer as one JSON line. `hit-test` prints text: the
+  window, the node's key and role, its `label`, `value` and `id` when it has them, and its `bounds`
+  (`no node at (x, y)` when nothing is there); `--json` prints the answer as one JSON line.
 
 ### Actions on iOS
 
