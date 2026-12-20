@@ -398,6 +398,7 @@ check "a job name can't inject a workflow command" "$(is grep -q 'evil %250A::er
 shm="$here/self-hosted-mac.sh"
 # mac [VAR=value...] phase args...: runs it as the owner's eligible pull request would, in a fake
 # runner whose workspace is $work/runner-work; GITHUB_ENV is $work/env.
+# The ref is set here too: CI runs this test on a push to main, whose own GITHUB_REF would leak in.
 mac() {
   local vars=()
   while [[ ${1:-} == *=* ]]; do
@@ -405,7 +406,7 @@ mac() {
     shift
   done
   rm -f "$work/env"
-  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
+  out=$(env GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/1/merge GITHUB_REPOSITORY=auto-mobile-oss/simee HEAD_REPO=auto-mobile-oss/simee \
     PR_AUTHOR=kaeawc GITHUB_ACTOR=kaeawc GITHUB_TRIGGERING_ACTOR=kaeawc GITHUB_JOB=lint-test \
     GITHUB_ENV="$work/env" RUNNER_NAME=simee-mac-1 RUNNER_TEMP="$work/runner-temp" RUNNER_ARCH=ARM64 \
     RUNNER_WORKSPACE="$work/runner-work" \
