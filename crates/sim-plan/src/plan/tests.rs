@@ -118,7 +118,7 @@ fn a_selectors_matching_keys_go_with_it_beside_the_tool_or_beside_its_mapping() 
         "  - tool: tapOn\n    text: Save\n    exactText: true\n    caseSensitive: true\n    index: 1\n  - tool: tapOn\n    selector:\n      text: Save\n    exactText: true\n  - tool: tapOn\n    className: android.widget.Button\n    match: exact\n",
     );
     let sel = |i: usize| match &m[i].calls[0].resolve {
-        Some(Resolve::Element { selector }) => selector.clone(),
+        Some(Resolve::Element { selector, .. }) => selector.clone(),
         other => panic!("not an element: {other:?}"),
     };
     assert_eq!(sel(0), json!({"text": "Save", "exactText": true, "caseSensitive": true, "index": 1}).as_object().unwrap().clone());
@@ -135,7 +135,7 @@ fn tap_resolves_a_selector_or_takes_coordinates() {
     let m = mapped(
         "  - tool: tapOn\n    text: Save\n  - tool: tapOn\n    x: 10\n    y: 20\n  - tool: tapOn\n    selector:\n      textAny: [A, B]\n    action: longPress\n    duration: 700\n  - tool: tapOn\n    id: a\n    action: doubleTap\n",
     );
-    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector }) if selector["text"] == "Save"));
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector, .. }) if selector["text"] == "Save"));
     assert_eq!(m[1].calls[0].args, json!({"x": 10, "y": 20}).as_object().unwrap().clone());
     assert_eq!(m[1].calls[0].resolve, None);
     assert_eq!(m[2].calls[0].args["hold_ms"], 700);
@@ -378,7 +378,7 @@ fn send_keys_and_legacy_aliases_map() {
     .unwrap();
     let methods: Vec<Vec<&str>> = m.iter().map(|s| s.calls.iter().map(|c| c.method).collect()).collect();
     assert_eq!(methods, [vec!["tap", "type", "key"], vec!["type", "type"], vec!["tap"], vec!["open_url"], vec!["button"], vec!["observe"]]);
-    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector }) if selector["text"] == "Search"));
+    assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { selector, .. }) if selector["text"] == "Search"));
     assert_eq!(m[0].calls[1].args, args(json!({"text": "cats", "clear": true})));
     assert_eq!(m[0].calls[2].args["usage"], 0x28);
     assert_eq!(m[1].calls[0].args, args(json!({"text": "a", "clear": true})));
@@ -580,5 +580,41 @@ fn corpus_plans_use_none_of_the_conditional_keys() {
         let plain =
             |s: &Step| s.include.is_none() && s.guards.is_empty() && s.source.is_none() && s.nested.iter().all(|n| n.guards.is_empty());
         assert!(p.steps.iter().all(plain), "{name}");
+    }
+}
+
+#[test]
+fn pre_tap_stability_marks_the_first_tap_of_a_tap_on_with_a_selector() {
+    let m = mapped(
+        "  - tool: tapOn\n    text: Save\n    preTapStability: true\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n    preTapStability: true\n  - tool: tapOn\n    text: Save\n  - tool: tapOn\n    text: Save\n    preTapStability: false\n",
+    );
+    let stable = |s: usize, c: usize| match &m[s].calls[c].resolve {
+        Some(Resolve::Element { stable, .. }) => *stable,
+        other => panic!("not an element: {other:?}"),
+    };
+    assert_eq!((stable(0, 0), stable(1, 0), stable(1, 1), stable(2, 0), stable(3, 0)), (true, true, false, false, false));
+    assert!(m[0].ignored.is_empty(), "the option is read, not ignored: {:?}", m[0].ignored);
+}
+
+#[test]
+fn pre_tap_stability_is_left_unread_on_ios_and_on_a_tap_at_a_point() {
+    let step = |head: &str, body: &str| {
+        Plan::parse(&format!("name: t\n{head}steps:\n  - tool: tapOn\n{body}    preTapStability: true\n")).unwrap()
+    };
+    let xy = step("", "    x: 1\n    y: 2\n").map(None).unwrap();
+    assert_eq!(xy[0].ignored, ["preTapStability"]);
+    assert_eq!(xy[0].calls[0].resolve, None);
+    let tap = step("", "    text: Save\n");
+    // iOS, from the target or the plan: ignored, and the tap resolves as a plain one.
+    for m in
+        [tap.map(Some(PlanPlatform::Ios)).unwrap(), step("platform: ios\n", "    text: Save\n").map(Some(PlanPlatform::Android)).unwrap()]
+    {
+        assert_eq!(m[0].ignored, ["preTapStability"]);
+        assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { stable: false, .. })));
+    }
+    // Android, or no platform known: read.
+    for m in [tap.map(Some(PlanPlatform::Android)).unwrap(), tap.map(None).unwrap()] {
+        assert!(m[0].ignored.is_empty());
+        assert!(matches!(&m[0].calls[0].resolve, Some(Resolve::Element { stable: true, .. })));
     }
 }

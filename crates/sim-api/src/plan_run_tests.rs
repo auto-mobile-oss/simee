@@ -1347,3 +1347,239 @@ fn plan_run_a_cancel_in_a_retry_lookup_mentions_the_earlier_tap() {
     let e = rec["steps"][0]["error"].as_str().unwrap_or_default();
     assert!(e.contains("1 earlier call(s) of this step may have been sent"), "{e}");
 }
+
+// ---- preTapStability (#4561) -------------------------------------------------------------------------
+
+/// A screen with a Save button at `y`, and a progress bar when `loading`.
+fn save_at(y: i64, loading: bool) -> Value {
+    let mut kids =
+        vec![json!({"key": "save", "role": "button", "label": "Save", "bounds": {"x": 100, "y": y, "width": 200, "height": 100},
+        "native": {"text": "Save", "resource-id": "app:id/save", "flags": ["clickable", "enabled", "visible_to_user"]}, "children": []})];
+    if loading {
+        kids.push(json!({"key": "spin", "role": "group", "bounds": {"x": 0, "y": 0, "width": 50, "height": 50},
+            "native": {"class": "android.widget.ProgressBar", "flags": ["enabled", "visible_to_user"]}, "children": []}));
+    }
+    let mut frame: Value = serde_json::from_str(FRAME).expect("frame");
+    frame["windows"][0]["root"]["children"] = Value::Array(kids);
+    frame
+}
+
+/// A device whose screen changes read by read; the last frame stays. It sends what it was asked.
+struct Shots {
+    frames: Vec<Value>,
+    observes: usize,
+    calls: Vec<(String, Value)>,
+    /// Cancel this run on the Nth `observe`.
+    cancel_at: Option<(String, usize)>,
+    platform: PlanPlatform,
+    /// The first N taps fail.
+    fail_taps: usize,
+}
+
+impl Shots {
+    fn new(frames: Vec<Value>) -> Shots {
+        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0 }
+    }
+
+    fn sent(&self, method: &str) -> Vec<&Value> {
+        self.calls.iter().filter(|(m, _)| m == method).map(|(_, a)| a).collect()
+    }
+}
+
+impl Dispatch for Shots {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        self.calls.push((method.to_owned(), args.clone()));
+        match method {
+            "observe" => {
+                self.observes += 1;
+                if let Some((run, n)) = &self.cancel_at
+                    && self.observes == *n
+                {
+                    cancel(&None, &json!({"run": run})).expect("cancel while running");
+                }
+                Ok(self.frames[(self.observes - 1).min(self.frames.len() - 1)].clone())
+            }
+            "tap" if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps => Err("tap refused".into()),
+            "tap" => Ok(json!({"ok": true})),
+            other => Err(format!("fake: no method {other}")),
+        }
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        Some(self.platform)
+    }
+}
+
+const STABLE: &str = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: true\n";
+const PLAIN: &str = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n";
+
+fn holding(f: &mut Shots, run: &str, yaml: &str) -> Value {
+    let d = dir(run);
+    let req = parse_request(&json!({"plan": yaml, "run": run})).expect("request");
+    execute_on(f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run")
+}
+
+#[test]
+fn pre_tap_stability_taps_where_a_list_that_repopulated_settled() {
+    // The step's own look finds Save at 200; the list repopulates and it sits at 600 from then on.
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "stable_moves", STABLE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let tap = f.sent("tap")[0];
+    assert_eq!(
+        (tap["x"].as_i64(), tap["y"].as_i64()),
+        (Some(200), Some(650)),
+        "the center of where it settled, not where it was first seen"
+    );
+    assert_eq!(f.observes, 3);
+}
+
+#[test]
+fn pre_tap_stability_never_taps_a_target_that_never_holds_or_vanishes() {
+    // Drifting 40 px a read: no two reads agree. 150 ms a pause on a clock that only the pauses move.
+    let drift: Vec<Value> = (0..400).map(|i| save_at(100 + 40 * i, false)).collect();
+    let mut f = Shots::new(drift);
+    let rec = holding(&mut f, "stable_drift", STABLE);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("stable bounds") && e.contains("selector")), "{rec}");
+    assert!(f.sent("tap").is_empty(), "nothing is tapped on the first look's coordinates");
+    // 2.5 s at 150 ms a pause, with the grace reads and the step's own look.
+    assert!((10..=25).contains(&f.observes), "{}", f.observes);
+    let mut gone = save_at(200, false);
+    gone["windows"][0]["root"]["children"] = json!([]);
+    let mut f = Shots::new(vec![save_at(200, false), gone]);
+    let rec = holding(&mut f, "stable_gone", STABLE);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    assert!(f.sent("tap").is_empty());
+}
+
+#[test]
+fn pre_tap_stability_waits_longer_while_a_loading_indicator_shows() {
+    let drift = |loading: bool| (0..400).map(|i| save_at(100 + 40 * i, loading)).collect::<Vec<_>>();
+    let mut plain = Shots::new(drift(false));
+    holding(&mut plain, "stable_plain", STABLE);
+    let mut loading = Shots::new(drift(true));
+    holding(&mut loading, "stable_loading", STABLE);
+    assert!(loading.observes > 3 * plain.observes, "{} reads with the bar, {} without", loading.observes, plain.observes);
+    assert!(loading.sent("tap").is_empty());
+}
+
+#[test]
+fn pre_tap_stability_cancel_between_reads_sends_nothing_and_says_so() {
+    let drift: Vec<Value> = (0..400).map(|i| save_at(100 + 40 * i, false)).collect();
+    let mut f = Shots::new(drift);
+    f.cancel_at = Some(("stable_cancel".into(), 3));
+    let rec = holding(&mut f, "stable_cancel", &format!("{STABLE}  - tool: pressButton\n    button: home\n"));
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert_eq!(f.observes, 3, "no read after the cancel");
+    assert!(f.sent("tap").is_empty() && f.sent("button").is_empty(), "{:?}", f.calls);
+    assert!(rec["steps"][0]["error"].as_str().is_some_and(|e| e.contains("nothing was sent")), "{rec}");
+}
+
+#[test]
+fn pre_tap_stability_names_the_window_that_covers_the_target() {
+    let settings: Value = serde_json::from_str(include_str!("../../sim-core/testdata/observe/android-settings-api36.json")).expect("json");
+    let dialog: Value =
+        serde_json::from_str(include_str!("../../sim-a11y/testdata/a11y-observe-android-api36-permission.json")).expect("json");
+    let mut covered = settings.clone();
+    let mut window = dialog["windows"][0].clone();
+    let band = json!({"x": 0, "y": 563, "width": 1080, "height": 206});
+    (window["layer"], window["bounds"], window["root"]["bounds"]) = (json!(1), band.clone(), band);
+    covered["windows"].as_array_mut().expect("windows").insert(0, window);
+    let mut f = Shots::new(vec![settings, covered]);
+    let yaml = "name: c\nsteps:\n  - tool: tapOn\n    text: Network & internet\n    preTapStability: true\n";
+    let rec = holding(&mut f, "stable_covered", yaml);
+    assert_eq!(rec["status"], "failed", "{rec}");
+    let error = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(error.contains("covered") && error.contains("alert window 11"), "{error}");
+    assert!(f.sent("tap").is_empty());
+}
+
+#[test]
+fn without_pre_tap_stability_the_calls_and_the_point_are_what_they_were() {
+    for (i, yaml) in [PLAIN, "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: false\n"].into_iter().enumerate() {
+        let mut f = Shots::new(vec![save_at(200, false), save_at(600, false)]);
+        let rec = holding(&mut f, &format!("stable_off_{i}"), yaml);
+        assert_eq!(rec["status"], "passed", "{rec}");
+        let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["observe", "tap"], "one read, one tap");
+        let tap = f.sent("tap")[0];
+        assert_eq!((tap["x"].as_i64(), tap["y"].as_i64()), (Some(200), Some(250)));
+    }
+}
+
+#[test]
+fn pre_tap_stability_is_ignored_on_ios_and_the_tap_goes_as_before() {
+    // The plan is mapped for the device's platform: iOS leaves the key unread.
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false)]);
+    f.platform = PlanPlatform::Ios;
+    let rec = holding(&mut f, "stable_ios", STABLE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"]);
+    assert_eq!(f.sent("tap")[0]["y"].as_i64(), Some(250));
+}
+
+/// A device that answers no platform while the plan is mapped and iOS after: the run-time check.
+struct LateIos(Shots, bool);
+
+impl Dispatch for LateIos {
+    fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
+        self.0.call(method, args)
+    }
+
+    fn platform(&mut self) -> Option<PlanPlatform> {
+        std::mem::replace(&mut self.1, true).then_some(PlanPlatform::Ios)
+    }
+}
+
+#[test]
+fn pre_tap_stability_on_a_device_that_is_not_android_taps_as_before() {
+    let mut f = LateIos(Shots::new(vec![save_at(200, false), save_at(600, false)]), false);
+    let d = dir("stable_late_ios");
+    let req = parse_request(&json!({"plan": STABLE, "run": "stable_late_ios"})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut Ticks::default()).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.0.calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["observe", "tap"], "one read, as without the option");
+    assert_eq!(f.0.sent("tap")[0]["y"].as_i64(), Some(250));
+}
+
+#[test]
+fn pre_tap_stability_on_a_tap_at_a_point_is_ignored() {
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    x: 10\n    y: 20\n    preTapStability: true\n";
+    let rec = holding(&mut f, "stable_xy", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!((f.observes, f.sent("tap").len()), (0, 1));
+}
+
+#[test]
+fn a_cancel_in_the_wait_of_a_retried_tap_does_not_say_nothing_was_sent_after_one_may_have_been() {
+    let drift: Vec<Value> = (0..400).map(|i| save_at(100 + 40 * i, false)).collect();
+    let mut stable = vec![save_at(200, false), save_at(600, false), save_at(600, false)];
+    stable.extend(drift);
+    let mut f = Shots::new(stable);
+    f.fail_taps = 1;
+    // The first attempt holds, taps and the tap fails (it may have landed); the second waits on a
+    // drifting target and is canceled at its second read.
+    f.cancel_at = Some(("stable_retry".into(), 5));
+    let yaml = "name: s\nsteps:\n  - tool: tapOn\n    text: Save\n    preTapStability: true\n    retries: 1\n";
+    let rec = holding(&mut f, "stable_retry", yaml);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    let error = rec["steps"][0]["error"].as_str().expect("error");
+    assert!(error.contains("no tap was sent for this element") && error.contains("may have been sent"), "{error}");
+    assert!(!error.contains("nothing was sent"), "{error}");
+    assert_eq!(f.sent("tap").len(), 1);
+}
+
+#[test]
+fn a_double_tap_waits_for_the_target_once_before_the_first_tap() {
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n    preTapStability: true\n";
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "stable_double", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
+    // The step's look and two reads for the first tap, one look for the second, none of them held up.
+    assert_eq!(methods, ["observe", "observe", "observe", "tap", "observe", "tap"]);
+}

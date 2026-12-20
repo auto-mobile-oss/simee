@@ -112,6 +112,24 @@ pub fn start_bound() -> Option<std::rc::Rc<StartBound>> {
     START_BOUND.with(|b| b.borrow().clone())
 }
 
+thread_local! {
+    static ANSWER_BOUND: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with every `observe` this thread makes waiting `limit` for its answer, not
+/// [`ANSWER_LIMIT`]. A read that runs out fails like any failed read: the kept connection it ran on
+/// is dropped by the caller (`Conns`), so a late answer is never taken for the next read's.
+pub fn with_answer_limit<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ANSWER_BOUND.with(|b| b.set(self.0));
+        }
+    }
+    let _restore = Restore(ANSWER_BOUND.with(|b| b.replace(Some(limit))));
+    f()
+}
+
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
@@ -1011,7 +1029,7 @@ impl UiClient {
     /// field the server sent kept.
     pub fn observe_value(&mut self) -> Result<Value, String> {
         self.send(Request::Observe)?;
-        let deadline = Instant::now() + ANSWER_LIMIT;
+        let deadline = Instant::now() + ANSWER_BOUND.with(std::cell::Cell::get).unwrap_or(ANSWER_LIMIT);
         loop {
             match self.expect("observe", deadline)? {
                 Message::Observe(v) => return Ok(v),
