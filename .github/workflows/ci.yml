@@ -318,6 +318,7 @@ jobs:
           rustup show
           echo "CARGO_TARGET_DIR=/work/_work/simee/linux-lint/target" >> "$GITHUB_ENV"
           echo "SCRATCH_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
           nproc; free -m | head -2; uptime
           df -h /work | tail -1
           du -sm /work/_work/simee/*/target 2>/dev/null || true
@@ -640,6 +641,7 @@ jobs:
           rustup show
           echo "CARGO_TARGET_DIR=/work/_work/simee/linux-tls-off/target" >> "$GITHUB_ENV"
           echo "SCRATCH_START=$(date +%s)" >> "$GITHUB_ENV"
+          echo "CARGO_LOG=cargo::core::compiler::fingerprint=info" >> "$GITHUB_ENV"
           nproc; free -m | head -2; uptime
           df -h /work | tail -1
           du -sm /work/_work/simee/*/target 2>/dev/null || true
