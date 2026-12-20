@@ -504,7 +504,7 @@ fn first_window_state(frame: &str) -> Option<Value> {
 }
 
 /// The harness classes, as (class, source), compiled together with `SimeeUi.java`.
-const HARNESSES: [(&str, &str); 10] = [
+const HARNESSES: [(&str, &str); 11] = [
     ("SimeeUiHarness", HARNESS),
     ("SimeeUiAlertHarness", ALERT_HARNESS),
     ("SimeeUiLinkHarness", LINK_HARNESS),
@@ -515,6 +515,7 @@ const HARNESSES: [(&str, &str); 10] = [
     ("SimeeUiInsetsReadHarness", INSETS_READ_HARNESS),
     ("SimeeUiListenerHarness", LISTENER_HARNESS),
     ("SimeeUiFrameHarness", FRAME_HARNESS),
+    ("SimeeUiQueueHarness", QUEUE_HARNESS),
 ];
 
 /// Where `SimeeUi.java` and every harness class are compiled, once per set of sources and javac:
@@ -2672,6 +2673,143 @@ public final class SimeeUiFrameHarness {
 }
 "#;
 
+/// The server's per-client queue (`SimeeUi.Client`): watch frames past `MAX_QUEUED` are dropped
+/// and the client rejoins with the whole screen; replies are never dropped, and a client more
+/// than `MAX_REPLIES + MAX_QUEUED` frames behind is closed. No socket: the queue is read by
+/// reflection, the socket is a stand-in that counts its shutdowns, and the writer thread writes
+/// to a byte array.
+const QUEUE_HARNESS: &str = r#"
+import android.net.LocalSocket;
+import android.os.Handler;
+import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Field;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class SimeeUiQueueHarness {
+    /** A socket that is never connected: it only counts how it was shut. */
+    public static final class Fake extends LocalSocket {
+        int shut;
+
+        @Override
+        public void shutdownInput() {
+            shut++;
+        }
+
+        @Override
+        public void shutdownOutput() {
+            shut++;
+        }
+
+        @Override
+        public synchronized void close() {
+            shut++;
+        }
+    }
+
+    static Object field(SimeeUi.Client c, String name) throws Exception {
+        Field f = SimeeUi.Client.class.getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(c);
+    }
+
+    /** The queued frames as `r:json` for a reply and `w:json` for a watch frame. */
+    @SuppressWarnings("unchecked")
+    static String queued(SimeeUi.Client c) throws Exception {
+        List<String> out = new ArrayList<>();
+        for (SimeeUi.Client.Frame f : (ArrayDeque<SimeeUi.Client.Frame>) field(c, "queue")) {
+            out.add((f.watch ? "w:" : "r:") + f.json);
+        }
+        return String.join(",", out);
+    }
+
+    static boolean resync(SimeeUi.Client c) throws Exception {
+        return (Boolean) field(c, "resync");
+    }
+
+    static Fake fake() throws Exception {
+        return SimeeUiFrameHarness.blank(Fake.class);
+    }
+
+    public static void main(String[] a) throws Exception {
+        // MAX_QUEUED watch frames fit; the next one drops them all and marks the client to be resynced.
+        SimeeUi.Client exact = new SimeeUi.Client(null);
+        boolean allQueued = true;
+        for (int i = 0; i < SimeeUi.MAX_QUEUED; i++) {
+            allQueued &= exact.push("w" + i);
+        }
+        System.out.println("exact " + allQueued + " " + ((ArrayDeque<?>) field(exact, "queue")).size() + " " + resync(exact) + " " + exact.closed);
+
+        // Replies queued before the overflow stay, in order; no watch frame is left; the flag is set.
+        SimeeUi.Client c = new SimeeUi.Client(null);
+        c.send("r1");
+        c.send("r2");
+        for (int i = 0; i < SimeeUi.MAX_QUEUED; i++) {
+            c.push("w" + i);
+        }
+        System.out.println("full " + ((ArrayDeque<?>) field(c, "queue")).size() + " " + resync(c));
+        boolean over = c.push("w-over");
+        System.out.println("overflow " + over + " [" + queued(c) + "] " + resync(c) + " " + c.closed);
+        // A reply after the overflow queues behind the kept ones, and watch frames queue again.
+        c.send("r3");
+        boolean again = c.push("w-after");
+        System.out.println("after " + again + " [" + queued(c) + "]");
+
+        // The writer writes what is left in order, then asks for the whole screen (a post to the
+        // work looper, which the stub of android.jar refuses: that refusal is how it shows here).
+        SimeeUi.Client w = new SimeeUi.Client(fake());
+        w.send("r1");
+        w.send("r2");
+        for (int i = 0; i <= SimeeUi.MAX_QUEUED; i++) {
+            w.push("w" + i);
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        w.out = bytes;
+        w.watching = true;
+        SimeeUi.work = SimeeUiFrameHarness.blank(Handler.class);
+        Throwable[] died = {null};
+        Thread t = new Thread(w::write);
+        t.setDaemon(true);
+        t.setUncaughtExceptionHandler((th, e) -> died[0] = e);
+        t.start();
+        t.join(10000);
+        String written = new String(bytes.toByteArray(), "UTF-8").replaceAll("[^a-z0-9]+", " ").trim();
+        boolean posted = false;
+        for (StackTraceElement e : died[0] == null ? new StackTraceElement[0] : died[0].getStackTrace()) {
+            posted |= e.getClassName().equals("android.os.Handler") && e.getMethodName().equals("post");
+        }
+        System.out.println("writer [" + written + "] rejoin " + posted + " " + w.closed);
+        // Not watching: the resync is dropped quietly.
+        SimeeUi.Client quiet = new SimeeUi.Client(fake());
+        for (int i = 0; i <= SimeeUi.MAX_QUEUED; i++) {
+            quiet.push("w" + i);
+        }
+        quiet.out = new ByteArrayOutputStream();
+        Throwable[] none = {null};
+        Thread q = new Thread(quiet::write);
+        q.setDaemon(true);
+        q.setUncaughtExceptionHandler((th, e) -> none[0] = e);
+        q.start();
+        Thread.sleep(200);
+        System.out.println("not watching " + (none[0] == null) + " " + q.isAlive() + " " + resync(quiet));
+        quiet.close();
+        q.join(10000);
+
+        // Replies: MAX_REPLIES + MAX_QUEUED unread are kept; one more closes the client.
+        Fake socket = fake();
+        SimeeUi.Client r = new SimeeUi.Client(socket);
+        boolean kept = true;
+        for (int i = 0; i < SimeeUi.MAX_REPLIES + SimeeUi.MAX_QUEUED; i++) {
+            kept &= r.send("r" + i);
+        }
+        System.out.println("replies " + kept + " " + ((ArrayDeque<?>) field(r, "queue")).size() + " " + r.closed + " " + socket.shut);
+        boolean last = r.send("one-too-many");
+        System.out.println("closed " + last + " " + r.closed + " " + ((ArrayDeque<?>) field(r, "queue")).size() + " " + (socket.shut > 0) + " " + r.push("w") + " " + r.send("x"));
+    }
+}
+"#;
+
 /// The window-listener overload `SimeeUi` registers: which of several `registerDisplayListener`
 /// shapes it takes (a `Handler` one, never an `Executor` one of the same arity) and what it passes.
 const LISTENER_HARNESS: &str = r#"
@@ -2932,6 +3070,38 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "first 1 true true",
             "resync 2 true",
             "quiet join 2 false",
+        ],
+        "{text}"
+    );
+}
+
+/// The watch queue (`Client.push`, `Client.send`): past `MAX_QUEUED` watch frames the queue drops
+/// them and the client rejoins with the whole screen; replies are kept in order; a client too far
+/// behind on replies is closed. The device run of it (`e2e_android`) may never overflow the
+/// socket buffers, so this one does it by construction.
+#[test]
+fn the_java_server_drops_a_slow_watchers_frames_and_closes_a_client_that_reads_no_replies() {
+    let Some((tools, java)) = host_jdk() else {
+        eprintln!("SKIP: no javac, java or android.jar on this host");
+        return;
+    };
+    let text = run_harness(&tools, &java, "SimeeUiQueueHarness");
+    let got: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        got,
+        [
+            // Exactly MAX_QUEUED (16) frames: all kept, no resync.
+            "exact true 16 false false",
+            "full 18 false",
+            // One more: both replies stay in order, no watch frame does, and the client is to be resynced.
+            "overflow false [r:r1,r:r2] true false",
+            "after true [r:r1,r:r2,r:r3,w:w-after]",
+            // The writer sends the kept replies, none of the dropped frames, then asks to rejoin.
+            "writer [r1 r2] rejoin true true",
+            "not watching true true false",
+            // MAX_REPLIES + MAX_QUEUED (80) unread replies are kept; the next closes the client.
+            "replies true 80 false 0",
+            "closed false true 0 true false false",
         ],
         "{text}"
     );
