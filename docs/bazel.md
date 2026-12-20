@@ -31,8 +31,12 @@ build:rbe --remote_executor=grpcs://<app>.fly.dev
 
 CI is `.github/workflows/bazel.yml`. It runs on main and on pull requests that touch the crates
 or the Bazel files, using the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part
-of `ci-ok`. Its summary gives Bazel's time and Cargo's for the same tests. Without the secrets, for
-example on a fork's pull request, Bazel builds on the runner with no cache.
+of `ci-ok`. Its summary gives Bazel's time. A push to main and a manual run (`workflow_dispatch`)
+also run `cargo test` on the same crates and put Cargo's time beside Bazel's, so main keeps the
+comparison; a pull request skips that step (it took 334 s after `bazel test`'s 222 s on 2026-12-20,
+so the check finished 3 to 4 minutes after `ci-ok`). Nothing else reads the comparison on a pull
+request. Without the secrets, for example on a fork's pull request, Bazel builds on the runner with
+no cache.
 
 ## What it covers
 
@@ -44,8 +48,8 @@ example on a fork's pull request, Bazel builds on the runner with no cache.
   `Cargo.lock` through crate_universe, and `MODULE.bazel` names the toolchain that
   `rust-toolchain.toml` pins. The two workspace build scripts (`simee-encode`, `simee`) do nothing
   on Linux, so Bazel doesn't run them.
-- **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates
-  (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
+- **Same tests as Cargo, nearly.** CI runs `cargo test --lib --bins` on the same crates on main
+  and on a manual run (`scripts/bazel-gen.py --packages`). Bazel skips some, listed with their reasons in
   `scripts/bazel-gen.py`: one reads the whole source tree, two read paths relative to the working
   directory (Cargo runs tests in the crate's directory, Bazel in the runfiles root), one lists
   `demos/` by file type, which a local Bazel's symlinked runfiles fail, one checks that a closed
