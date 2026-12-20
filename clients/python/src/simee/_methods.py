@@ -693,7 +693,7 @@ class Methods:
         return self.call("plan_status", {k: v for k, v in params.items() if v is not None})
 
     def plan_cancel(self, *, run: str, **extra: Any) -> Any:
-        """Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`. Refused for a run that is not running. Needs no device Platforms: Android, iOS."""
+        """Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"run": run}
         params.update(extra)
         return self.call("plan_cancel", {k: v for k, v in params.items() if v is not None})

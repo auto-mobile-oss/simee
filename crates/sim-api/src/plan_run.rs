@@ -422,7 +422,7 @@ fn read_file(state: &Option<PathBuf>, run: &str) -> Result<Option<Value>, String
     }
 }
 
-/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling), then the
+/// Asks a running run to stop: the step in progress finishes (a `waitFor` stops polling, and the reads a call makes give way), then the
 /// run ends `canceled`. A run of this process gets its flag set; a run of another live process gets
 /// a `cancel` file beside its record, which that process's executor checks.
 pub(crate) fn cancel(state: &Option<PathBuf>, p: &Value) -> Result<Value, String> {
@@ -521,6 +521,7 @@ pub(crate) fn execute_on(
         exact: req.exact,
         around: req.around.clone(),
         neighbors: (None, None),
+        sent: Sent::default(),
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -667,6 +668,33 @@ struct Port<'a> {
     around: Map<String, Value>,
     /// The methods just before and after the call being sent, in its step (`StepPort::surrounded_by`).
     neighbors: (Option<String>, Option<String>),
+    /// What this step has sent so far, retries and earlier taps of a double tap included.
+    sent: Sent,
+}
+
+/// The calls of one step that went out: sure (answered) and unsure (failed in a way that leaves it
+/// open that the gesture landed).
+#[derive(Default, Clone, Copy)]
+struct Sent {
+    sure: u32,
+    unsure: u32,
+}
+
+impl Sent {
+    /// What a cancel's message adds about the calls before the one it cut.
+    fn earlier(self) -> String {
+        match (self.sure, self.unsure) {
+            (0, 0) => String::new(),
+            (sure, 0) => format!("; {sure} earlier call(s) of this step were sent"),
+            (0, unsure) => format!("; {unsure} earlier call(s) of this step may have been sent"),
+            (sure, unsure) => format!("; {sure} earlier call(s) of this step were sent and {unsure} may have been"),
+        }
+    }
+}
+
+/// Methods that read the device and change nothing: a cancel or an error in one sends no gesture.
+fn is_read(method: &str) -> bool {
+    matches!(method, "observe" | "screenshot")
 }
 
 impl Port<'_> {
@@ -708,10 +736,19 @@ impl Port<'_> {
 
     /// [`Port::send`] for a gesture or node action. Its own reads (the alert check before and the
     /// wait after, `act_around`) can start the UI server too, so they run under this run's cancel,
-    /// as a `waitFor`'s observe does.
-    fn send_bounded(&mut self, method: &str, args: Value) -> Result<Value, String> {
-        let bound = self.start_bound(None);
-        sim_android::ui::with_start_bound(bound, || self.send(method, args))
+    /// as a `waitFor`'s observe does, and under `within_ms` when given. What goes out is counted
+    /// for the step.
+    fn send_bounded(&mut self, method: &str, args: Value, within_ms: Option<u64>) -> Result<Value, String> {
+        let bound = self.start_bound(within_ms);
+        let answer = sim_android::ui::with_start_bound(bound, || self.send(method, args));
+        if !is_read(method) {
+            match &answer {
+                Ok(_) => self.sent.sure += 1,
+                Err(e) if !e.starts_with(sim_android::ui::NOT_SENT) => self.sent.unsure += 1,
+                Err(_) => {}
+            }
+        }
+        answer
     }
 
     /// The bound a read under this run gets: its cancel, and `within_ms` of time when given.
@@ -769,22 +806,33 @@ impl StepPort for Port<'_> {
     }
 
     fn call(&mut self, method: &str, args: Value) -> Result<Value, PortError> {
+        if is_read(method) {
+            // A read sends nothing: a cancel in it ends it, and the run's cancel flag ends the run (a
+            // failure capture must leave the step's own failure standing).
+            return self.send_bounded(method, args, None).map_err(PortError::Failed);
+        }
         // A cancel anywhere in the call ends the step `canceled`, never passed, and says whether the
-        // gesture went out: an error means it did not (`act_around` reports a failed read after a
-        // sent gesture as a field of the result), an answer means it did.
+        // gesture went out. Only what is certain is "not sent": a cancel checked before the call, or
+        // an error that says it (`NOT_SENT`). Any other error may follow a gesture that landed.
+        let earlier = self.sent.earlier();
         if self.watch.poll() {
             self.stopped_wait = true;
-            return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent")));
+            return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent{earlier}")));
         }
-        let answer = self.send_bounded(method, args);
+        let answer = self.send_bounded(method, args, None);
         if !self.watch.poll() {
             return answer.map_err(PortError::Failed);
         }
         self.stopped_wait = true;
         Err(PortError::Interrupted(match answer {
-            Ok(_) => format!("canceled during {method}: it was already sent, observe before retrying"),
-            Err(e) => format!("canceled during {method}: it was not sent ({e})"),
+            Ok(_) => format!("canceled during {method}: it was already sent, observe before retrying{earlier}"),
+            Err(e) if e.starts_with(sim_android::ui::NOT_SENT) => format!("canceled during {method}: it was not sent ({e}){earlier}"),
+            Err(e) => format!("canceled during {method}: it may or may not have been sent ({e}); observe before retrying{earlier}"),
         }))
+    }
+
+    fn step_started(&mut self) {
+        self.sent = Sent::default();
     }
 
     fn resolve(&mut self, resolve: &Resolve, args: &mut Map<String, Value>) -> Result<(), PortError> {
@@ -945,7 +993,8 @@ impl Surface for Probe<'_, '_> {
         if self.method == "swipe" {
             args["duration_ms"] = json!(SEARCH_SWIPE_MS);
         }
-        let sent = self.port.send_bounded(self.method, args).map(|_| ());
+        let left = self.ends_at.saturating_duration_since(Instant::now()).as_millis() as u64;
+        let sent = self.port.send_bounded(self.method, args, Some(left)).map(|_| ());
         if sent.is_err() {
             // A swipe the device refused because the run was canceled is a cancel, not a failure.
             self.canceled();

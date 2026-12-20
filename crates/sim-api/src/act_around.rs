@@ -194,6 +194,11 @@ fn put(result: &mut Value, key: &str, value: Value) {
     result[key] = value;
 }
 
+/// Whether the caller's cancel (`plan_run`'s, through the UI server start bound) has been asked for.
+fn canceled() -> bool {
+    sim_android::ui::start_bound().is_some_and(|b| (b.canceled)())
+}
+
 /// Runs `method` on the Android device `udid` with what `p` asks around it. `send` is the method's
 /// own dispatch (`p` without these parameters).
 pub(crate) fn run(
@@ -220,6 +225,11 @@ pub(crate) fn run(
     let before = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::Before));
     let before_fp = if want.retry { fingerprint(s, udid, &mut reads) } else { None };
 
+    // A cancel that came during the reads before the gesture (they give way to it and go on) stops
+    // the gesture: a run that was canceled doesn't tap.
+    if canceled() {
+        return Err(format!("{}: canceled before the gesture", sim_android::ui::NOT_SENT));
+    }
     let mut result = send(s, &inner)?;
 
     // The time spent after the gesture, waiting: what the result reports.
@@ -243,7 +253,7 @@ pub(crate) fn run(
         if judged == Judgment::Unchanged {
             std::thread::sleep(Duration::from_millis(act_settle::PRE_RETRY_DELAY_MS));
             retried = true;
-            match send(s, &inner) {
+            match if canceled() { Err("canceled before the second tap".to_owned()) } else { send(s, &inner) } {
                 Ok(again) => {
                     result = again;
                     if let Some(options) = want.settle {

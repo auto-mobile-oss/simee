@@ -346,7 +346,10 @@ does ([api.md](api.md), "Stopping a server"):
    user's answer to a confirmation is dropped the same way, so the call is refused.
 3. Each reply is sent before the wait for its call ends, so a client reads the answer before it sees
    the process exit. Calls still running after 10 s are abandoned, with a line on stderr.
-4. The streams stop with their WHIP DELETE, every iOS device's kept log stream (a subscribed `logs`)
+4. A recording's stop that is still running (a stock recording's can take 135 s or more) is waited
+   for, up to 600 s; a line on stderr names the recordings being finished, and another says when
+   the wait gave up. The host service units allow 660 s before the manager kills the server.
+5. The streams stop with their WHIP DELETE, every iOS device's kept log stream (a subscribed `logs`)
    is signaled, and the process exits 130 (SIGINT) or 143 (SIGTERM). A second signal exits at once.
 
 Closing stdin is a different goodbye: the server waits up to 10 s for its requests and exits 0.

@@ -18,7 +18,8 @@
 //!   (`screenshot`, or `observe`) goes through the step's port first; a failed capture is recorded
 //!   beside the step, never as the run's error.
 //! - The cancel flag is read before each step, so the step in progress finishes and is recorded,
-//!   then the run ends `canceled`.
+//!   then the run ends `canceled`. A port may cut the step itself (`PortError::Interrupted`: the
+//!   step is `interrupted`, never `passed`, and its error says whether its calls went out).
 //! - A port answering [`PortError::Interrupted`] (the device went away, the lease was lost) ends
 //!   the run `interrupted` with no retry. A run is never resumed: plans aren't idempotent.
 //! - `${name}` in a call's strings is replaced from [`RunOptions::params`]; an unknown name stays
@@ -80,6 +81,10 @@ pub trait StepPort {
     fn resolve(&mut self, _resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
         Ok(())
     }
+
+    /// Told once before a step's first attempt: a port that counts what the step has sent (across
+    /// its retries and its calls) starts again. The default ignores it.
+    fn step_started(&mut self) {}
 
     /// Told before each call of a step which calls come just before and after it in the same step
     /// (their methods): a port that does something around a call (waits, reads, retries) needs to
@@ -592,6 +597,7 @@ fn run_step(
         return rec;
     };
     let mut last: Result<(), PortError> = Ok(());
+    port.step_started();
     for attempt in 0..=step.retries {
         if attempt > 0 && opts.retry_delay_ms > 0 {
             clock.sleep_ms(opts.retry_delay_ms);

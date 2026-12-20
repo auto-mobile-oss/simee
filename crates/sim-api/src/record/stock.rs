@@ -888,7 +888,27 @@ impl Recorders {
         for id in ids {
             let _ = self.stop_stock(&id);
         }
-        self.wait_for_stops(SHUTDOWN_WAIT);
+        let running: Vec<String> = self.stopping().keys().cloned().collect();
+        if running.is_empty() {
+            return;
+        }
+        // The exit can take minutes: say what it is finishing (the log, never stdout: that is the
+        // protocol in `simee mcp`).
+        sim_core::serve_log::warn(
+            "sim_api",
+            &format!("simee: finishing recording(s) {} before exiting (up to {} s)", running.join(", "), SHUTDOWN_WAIT.as_secs()),
+        );
+        if !self.wait_for_stops(SHUTDOWN_WAIT) {
+            let left: Vec<String> = self.stopping().keys().cloned().collect();
+            sim_core::serve_log::warn(
+                "sim_api",
+                &format!(
+                    "simee: exiting after {} s with recording(s) {} still being stopped: they may be left unfinished",
+                    SHUTDOWN_WAIT.as_secs(),
+                    left.join(", ")
+                ),
+            );
+        }
     }
 
     /// Waits up to `bound` for the stops running (a lease's, on its own thread) to finish their

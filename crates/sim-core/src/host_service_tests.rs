@@ -62,3 +62,11 @@ fn names_and_paths() {
     assert_eq!(path(Manager::Systemd, Command::Serve), PathBuf::from("/etc/systemd/system/simee-serve.service"));
     assert_eq!(path(Manager::Launchd, Command::Serve), PathBuf::from("/Library/LaunchDaemons/dev.simee.serve.plist"));
 }
+
+#[test]
+fn both_units_give_the_server_the_stop_timeout() {
+    let s = unit(Manager::Systemd, Command::Serve).render().unwrap();
+    assert!(s.lines().any(|l| l == format!("TimeoutStopSec={STOP_TIMEOUT_S}")), "{s}");
+    let p = unit(Manager::Launchd, Command::Serve).render().unwrap();
+    assert!(p.contains(&format!("<key>ExitTimeOut</key>\n  <integer>{STOP_TIMEOUT_S}</integer>")), "{p}");
+}

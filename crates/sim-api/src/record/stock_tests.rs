@@ -614,6 +614,14 @@ fn record_stock_shutdown_wait_covers_a_stop_that_takes_minutes() {
     assert!(SHUTDOWN_WAIT >= Duration::from_secs(240), "{SHUTDOWN_WAIT:?}");
 }
 
+/// The service manager kills a server that outlives its stop timeout: that has to cover the calls'
+/// drain and then the wait for running stops, or the wait is cut short by the manager.
+#[test]
+fn the_service_stop_timeout_covers_the_drain_and_the_shutdown_wait() {
+    let needed = crate::DRAIN + SHUTDOWN_WAIT;
+    assert!(Duration::from_secs(sim_core::host_service::STOP_TIMEOUT_S) > needed, "{needed:?}");
+}
+
 /// A take handed to its lapse stop is not the newest one a device names: `record_mark` by device
 /// goes to the take still running, and to none when the only one is lapsing.
 #[test]
