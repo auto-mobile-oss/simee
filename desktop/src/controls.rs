@@ -8,7 +8,7 @@ use rune::Icon;
 use sim_body::headnav::{BUTTON_TURN, Step};
 use sim_core::device::DeviceInfo;
 use sim_core::form_factor::{FormFactor, Posture};
-use sim_core::hid::Button;
+use sim_core::hid::{Button, Direction};
 use sim_core::platform::Platform;
 
 use crate::{Action, icons};
@@ -29,6 +29,67 @@ const fn control(key: &'static str, icon: &'static Icon, label: &'static str, ac
 pub fn failure(what: &str, err: impl std::fmt::Display) -> String {
     format!("{what} failed: {err}")
 }
+
+/// What the window shows after a control ran: its failure (`<what> failed: <why>`), or, when it
+/// worked, nothing new except that this control's older failure goes off the line. Another
+/// control's line, or any other status, stays.
+pub fn settle(status: &mut Option<String>, what: &str, result: Result<(), impl std::fmt::Display>) {
+    match result {
+        Err(e) => *status = Some(failure(what, e)),
+        Ok(()) => {
+            if status.as_deref().is_some_and(|line| line.starts_with(&format!("{what} failed: "))) {
+                *status = None;
+            }
+        }
+    }
+}
+
+/// The status line for a device's shutdown that failed: the control, the device, the reason.
+pub fn shutdown_failure(device: &str, err: impl std::fmt::Display) -> String {
+    failure("shut down", format!("{device}: {err}"))
+}
+
+/// What an iOS device does for a header control: each call returns what the device answered, so
+/// the decision to show it is [`settle`]'s and builds on every host (the live device is macOS only).
+pub trait Pad {
+    fn button(&self, button: Button, direction: Direction) -> Result<(), String>;
+    fn rotate(&mut self) -> Result<(), String>;
+    fn toggle_appearance(&mut self) -> Result<(), String>;
+    fn crown(&self, ticks: i32) -> Result<(), String>;
+}
+
+/// Presses or releases a hardware button, showing a failure under the button's own name.
+pub fn press(pad: &impl Pad, status: &mut Option<String>, button: Button, direction: Direction) {
+    settle(status, button.as_str(), pad.button(button, direction));
+}
+
+/// The Rotate control.
+pub fn rotate(pad: &mut impl Pad, status: &mut Option<String>) {
+    settle(status, ROTATE, pad.rotate());
+}
+
+/// The Appearance control.
+pub fn toggle_appearance(pad: &mut impl Pad, status: &mut Option<String>) {
+    settle(status, APPEARANCE, pad.toggle_appearance());
+}
+
+/// The Digital Crown's turn.
+pub fn crown(pad: &impl Pad, status: &mut Option<String>, ticks: i32) {
+    settle(status, CROWN, pad.crown(ticks));
+}
+
+/// An Android button as one key tap: the key `send` takes, or why the button has none.
+pub fn android_key(status: &mut Option<String>, button: Button, send: impl FnOnce(&str) -> Result<(), String>) {
+    match button.android_key() {
+        Some(key) => settle(status, button.as_str(), send(key)),
+        None => *status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
+    }
+}
+
+/// The names failures carry for the controls that aren't a [`Button`].
+pub const ROTATE: &str = "rotate";
+pub const APPEARANCE: &str = "appearance";
+pub const CROWN: &str = "crown";
 
 /// The controls for a running device, in toolbar order.
 pub fn for_device(d: &DeviceInfo) -> Vec<Control> {
@@ -398,5 +459,100 @@ mod tests {
         }
         assert_eq!(bezel(Platform::Android, FormFactor::Auto), None);
         assert_eq!(bezel(Platform::Android, FormFactor::Vision), None);
+    }
+
+    /// #251: a fake device for the iOS header controls: what it was asked, and what it answers.
+    #[derive(Default)]
+    struct Fake {
+        calls: std::cell::RefCell<Vec<String>>,
+        fail: std::cell::Cell<bool>,
+    }
+
+    impl Fake {
+        fn answer(&self, call: String) -> Result<(), String> {
+            self.calls.borrow_mut().push(call);
+            if self.fail.get() { Err("no HID service".into()) } else { Ok(()) }
+        }
+        fn calls(&self) -> Vec<String> {
+            std::mem::take(&mut *self.calls.borrow_mut())
+        }
+    }
+
+    impl Pad for Fake {
+        fn button(&self, button: Button, direction: Direction) -> Result<(), String> {
+            self.answer(format!("button {} {direction:?}", button.as_str()))
+        }
+        fn rotate(&mut self) -> Result<(), String> {
+            self.answer("rotate".into())
+        }
+        fn toggle_appearance(&mut self) -> Result<(), String> {
+            self.answer("appearance".into())
+        }
+        fn crown(&self, ticks: i32) -> Result<(), String> {
+            self.answer(format!("crown {ticks}"))
+        }
+    }
+
+    /// #251: each iOS control sends its call, shows `<control> failed: <why>` when it fails, shows
+    /// nothing new when it works, and a success takes that control's older failure off the line
+    /// but leaves another control's, or any other status, alone.
+    #[test]
+    fn each_ios_control_sends_its_call_and_shows_its_failure() {
+        type Run = fn(&mut Fake, &mut Option<String>);
+        let cases: [(&str, Run, &str); 5] = [
+            ("home", |p, s| press(p, s, Button::Home, Direction::Down), "button home Down"),
+            ("lock", |p, s| press(p, s, Button::Lock, Direction::Down), "button lock Down"),
+            ("rotate", rotate, "rotate"),
+            ("appearance", toggle_appearance, "appearance"),
+            ("crown", |p, s| crown(p, s, 3), "crown 3"),
+        ];
+        for (name, run, call) in cases {
+            let mut pad = Fake::default();
+            let mut status = None;
+            run(&mut pad, &mut status);
+            assert_eq!((pad.calls(), &status), (vec![call.to_owned()], &None), "{name}: works, shows nothing");
+            pad.fail.set(true);
+            run(&mut pad, &mut status);
+            let line = format!("{name} failed: no HID service");
+            assert_eq!((pad.calls(), status.as_deref()), (vec![call.to_owned()], Some(line.as_str())), "{name}");
+            pad.fail.set(false);
+            run(&mut pad, &mut status);
+            assert_eq!(status, None, "{name}: its older failure goes when it works");
+            status = Some("other failed: x".into());
+            run(&mut pad, &mut status);
+            assert_eq!(status.as_deref(), Some("other failed: x"), "{name}: another line stays");
+        }
+        // A button's release names the button too.
+        let pad = Fake::default();
+        pad.fail.set(true);
+        let mut status = None;
+        press(&pad, &mut status, Button::Home, Direction::Up);
+        assert_eq!((pad.calls(), status.as_deref()), (vec!["button home Up".to_owned()], Some("home failed: no HID service")));
+    }
+
+    /// #251: Android's buttons send their key and say which button failed.
+    #[test]
+    fn each_android_button_sends_its_key_and_shows_its_failure() {
+        for (button, key) in [(Button::Home, "KEY_HOME"), (Button::Lock, "KEY_POWER"), (Button::Back, "KEY_BACK"), (Button::Recents, "580")]
+        {
+            let name = button.as_str();
+            let mut status = Some(format!("{name} failed: older"));
+            android_key(&mut status, button, |k| {
+                assert_eq!(k, key);
+                Ok(())
+            });
+            assert_eq!(status, None, "{name}: a key that went clears its older failure");
+            android_key(&mut status, button, |_| Err("display socket closed".into()));
+            assert_eq!(status, Some(format!("{name} failed: display socket closed")));
+        }
+        let mut status = None;
+        android_key(&mut status, Button::Siri, |_| unreachable!("no key"));
+        assert_eq!(status.as_deref(), Some("the siri button doesn't exist on Android"));
+    }
+
+    /// #251: a failed shutdown names the control, the device and the reason.
+    #[test]
+    fn a_failed_shutdown_names_the_control_and_the_device() {
+        assert_eq!(shutdown_failure("iPhone 17", "device is busy"), "shut down failed: iPhone 17: device is busy");
     }
 }

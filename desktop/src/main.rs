@@ -1475,27 +1475,26 @@ fn head_unit_hides_phone(s: &mut State) -> bool {
     hides
 }
 
+/// The Power control's call on an iOS device: the API's `shutdown`, the same step the CLI takes.
+fn shutdown_call(call: admission::Call, device: &str) -> Result<(), String> {
+    let params = serde_json::json!({"device": device, "platform": "ios"});
+    call(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
+}
+
 /// Presses a button: on iOS now, releasing it on a later frame; on Android as one key tap.
 fn press_button(s: &mut State, button: Button, t: f64, tx: &mut Tx) {
     if head_unit_hides_phone(s) {
         return;
     }
     if let Some(sc) = &s.screen {
-        match button.android_key() {
-            Some(key) => {
-                if let Err(e) = sc.key(key) {
-                    s.status = Some(controls::failure(button.as_str(), e));
-                }
-            }
-            None => s.status = Some(format!("the {} button doesn't exist on Android", button.as_str())),
-        }
+        controls::android_key(&mut s.status, button, |key| sc.key(key));
         return;
     }
     let Some(live) = &s.live else { return };
     if let Some((held, _)) = s.held.take() {
-        live.button(held, Direction::Up);
+        controls::press(live, &mut s.status, held, Direction::Up);
     }
-    live.button(button, Direction::Down);
+    controls::press(live, &mut s.status, button, Direction::Down);
     s.held = Some((button, t + 0.06));
     tx.wake_after(Duration::from_millis(60));
 }
@@ -1562,7 +1561,7 @@ fn android_paste(s: &mut State, text: &str) {
 /// the guest didn't follow the turn.
 fn android_rotate(s: &State) {
     if let (Some(sc), Some(backend)) = (&s.screen, s.android_backend.clone()) {
-        sc.console(move |d| d.rotate(&backend).map(|r| r.note));
+        sc.console(move |d| d.rotate(&backend).map(|r| r.note).map_err(|e| controls::failure(controls::ROTATE, e)));
     }
 }
 
@@ -1700,13 +1699,12 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
                 // connection closes here and the API's `shutdown` (the same step) runs as a job.
                 let udid = live.udid.clone();
                 drop(live);
-                let device = udid.clone();
+                let (device, call) = (udid.clone(), s.api);
                 if s.run_job(&udid, jobs::SHUTTING_DOWN, move || {
                     // The device's keyboard restore (#1244) runs before it stops, not under
                     // the shutdown, even with a second pane still holding the device.
                     keyboard_follow::restore_before_stop(&device);
-                    let params = serde_json::json!({"device": device, "platform": "ios"});
-                    sim_api::call_method(&mut sim_api::Session::default(), "shutdown", &params).map(drop)
+                    shutdown_call(call, &device)
                 }) {
                     s.stop_started(&udid);
                 }
@@ -1753,7 +1751,11 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             }
         }
         Action::Button(b) => press_button(s, b, t, tx),
-        Action::ToggleAppearance => s.live.iter_mut().for_each(Live::toggle_appearance),
+        Action::ToggleAppearance => {
+            if let Some(live) = s.live.as_mut() {
+                controls::toggle_appearance(live, &mut s.status);
+            }
+        }
         Action::Screenshot => {
             if let Some(msg) = screenshot(s) {
                 s.status = Some(msg);
@@ -1763,7 +1765,7 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
         // unit (and its hinge) as they are (#1976).
         Action::Rotate | Action::Fold(_) if s.live.is_none() && head_unit_hides_phone(s) => {}
         Action::Rotate => match s.live.as_mut() {
-            Some(live) => live.rotate(),
+            Some(live) => controls::rotate(live, &mut s.status),
             // Says why when the guest stayed upright (the app in front is portrait-locked).
             None => android_rotate(s),
         },
@@ -1776,14 +1778,16 @@ fn perform(s: &mut State, action: Action, t: f64, tx: &mut Tx) {
             scene::hinge_follows(s, angle, t);
             match s.live.as_ref().map(|l| l.udid.clone()) {
                 Some(udid) => apple_fold(s, udid, posture),
-                None => android_action(s, move |d| fold_to(d, posture)),
+                None => android_action(s, move |d| fold_to(d, posture).map_err(|e| controls::failure("fold", e))),
             }
         }
         Action::Rotary(ticks) => {
-            s.live.iter().for_each(|l| l.crown(ticks));
+            if let Some(live) = &s.live {
+                controls::crown(live, &mut s.status, ticks);
+            }
             s.screen.iter().for_each(|sc| sc.wheel(ticks));
         }
-        Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop)),
+        Action::Xr(command) => android_action(s, move |d| d.xr(&command).map(drop).map_err(|e| controls::failure("xr", e))),
         Action::ToggleStylus => toggle_stylus(s),
         Action::ToggleLookAround => vision_nav::toggle(s),
         Action::Head(step) => vision_nav::step(s, step),
@@ -1850,7 +1854,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         && t >= due
     {
         s.held = None;
-        s.live.iter().for_each(|l| l.button(button, Direction::Up));
+        if let Some(live) = &s.live {
+            controls::press(live, &mut s.status, button, Direction::Up);
+        }
     }
     for (action, stepped) in devtools::take_actions(s) {
         changed = true;
@@ -1965,7 +1971,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     // Each device's job reports on its own: a failure names its device.
     for done in s.jobs.finished() {
         if let Err(e) = &done.result {
-            s.status = Some(format!("{}: {e}", s.device_name(&done.udid)));
+            s.status = Some(if done.label == jobs::SHUTTING_DOWN {
+                controls::shutdown_failure(&s.device_name(&done.udid), e)
+            } else {
+                format!("{}: {e}", s.device_name(&done.udid))
+            });
         }
         // Down the moment its stop is, not on the scan after (#1462).
         if jobs::stops(done.label) {
@@ -4889,6 +4899,32 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #251: the Power control sends the API's `shutdown` for the device, and its failure reaches
+    /// the status line naming the control, the device and the reason.
+    #[test]
+    fn a_failed_power_press_shows_which_device_would_not_shut_down() {
+        static CALLS: Mutex<Vec<(String, serde_json::Value)>> = Mutex::new(Vec::new());
+        fn api(_: &mut sim_api::Session, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+            CALLS.lock().unwrap_or_else(|e| e.into_inner()).push((method.to_owned(), params.clone()));
+            Err("device is busy".into())
+        }
+        let mut rt = polled_runtime(android_car_scene);
+        rt.update(|s, tx| {
+            let call: admission::Call = api;
+            assert!(s.run_job("pixel_9", jobs::SHUTTING_DOWN, move || shutdown_call(call, "pixel_9")));
+            let start = std::time::Instant::now();
+            while s.status.is_none() {
+                poll(s, 0.0, tx);
+                assert!(start.elapsed() < Duration::from_secs(30), "the job finished");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let name = s.device_name("pixel_9");
+            assert_eq!(s.status, Some(format!("shut down failed: {name}: device is busy")));
+        });
+        let calls = CALLS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(calls, [("shutdown".to_owned(), serde_json::json!({"device": "pixel_9", "platform": "ios"}))]);
     }
 
     /// #1969: the car button runs `car_start` through the device's job and shows the head unit; a

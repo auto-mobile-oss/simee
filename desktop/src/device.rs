@@ -20,6 +20,24 @@ pub use crate::ios::{Context, Live, boot, list, open_context};
 #[cfg(not(target_os = "macos"))]
 pub use unavailable::{Context, Live, boot, list, open_context};
 
+impl crate::controls::Pad for Live {
+    fn button(&self, button: sim_core::hid::Button, direction: sim_core::hid::Direction) -> Result<(), String> {
+        Live::button(self, button, direction)
+    }
+
+    fn rotate(&mut self) -> Result<(), String> {
+        Live::rotate(self)
+    }
+
+    fn toggle_appearance(&mut self) -> Result<(), String> {
+        Live::toggle_appearance(self)
+    }
+
+    fn crown(&self, ticks: i32) -> Result<(), String> {
+        Live::crown(self, ticks)
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 /// How long after a Rotate a read that disagrees with it is taken as stale. Measured on an iPhone
 /// 17 Pro simulator (iOS 27.2, 12 turns polled every 2 ms): backboardd reports a new orientation
@@ -577,15 +595,15 @@ mod unavailable {
             match self.never {}
         }
 
-        pub fn button(&self, _: Button, _: Direction) {
+        pub fn button(&self, _: Button, _: Direction) -> Result<(), String> {
             match self.never {}
         }
 
-        pub fn crown(&self, _: i32) {
+        pub fn crown(&self, _: i32) -> Result<(), String> {
             match self.never {}
         }
 
-        pub fn rotate(&mut self) {
+        pub fn rotate(&mut self) -> Result<(), String> {
             match self.never {}
         }
 
@@ -605,7 +623,7 @@ mod unavailable {
             match self.never {}
         }
 
-        pub fn toggle_appearance(&mut self) {
+        pub fn toggle_appearance(&mut self) -> Result<(), String> {
             match self.never {}
         }
 
