@@ -864,11 +864,27 @@ fn field_value(raw: &RawNode, role: Role, secure: bool) -> Option<String> {
     if !input {
         return text.and_then(clean);
     }
-    let shown = text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v });
     if secure {
-        return shown.filter(|v| !v.is_empty()).map(|v| "\u{2022}".repeat(v.graphemes(true).count()));
+        return mask_secure(text, raw.placeholder.as_deref());
     }
-    shown.map(str::to_owned)
+    text.map(|v| if raw.placeholder.as_deref() == Some(v) { "" } else { v }).map(str::to_owned)
+}
+
+/// The marker a secure field carries in `native.flags`, the same Android's readers use: what a
+/// selector, `set_text`'s field check and the duplicate rule ask for.
+pub fn password_flags() -> Value {
+    json!(["password"])
+}
+
+/// `native.automation_type` of a secure field (`secureTextField`), for a reader that has no traits
+/// or class for [`is_secure`] to ask.
+pub const SECURE_AUTOMATION_TYPE: i64 = kind::SECURE_TEXT_FIELD;
+
+/// A secure field's value as every iOS reader says it: one `•` per grapheme, null when the field is
+/// empty. Empty is decided before masking: a value equal to the placeholder is the placeholder
+/// showing, so that field is empty too.
+pub fn mask_secure(value: Option<&str>, placeholder: Option<&str>) -> Option<String> {
+    value.filter(|v| !v.is_empty() && placeholder != Some(*v)).map(|v| "\u{2022}".repeat(v.graphemes(true).count()))
 }
 
 fn bounds(f: [f64; 4], scale: f64) -> Option<Bounds> {
@@ -958,8 +974,7 @@ fn node(raw: &RawNode, window_pid: i32, scale: f64, key: String, in_remote: bool
         native.insert("automation_type".into(), json!(k));
     }
     if secure {
-        // The same marker Android's readers use (`native.flags` holds `password`).
-        native.insert("flags".into(), json!(["password"]));
+        native.insert("flags".into(), password_flags());
     }
     if let Some(c) = raw.window_context.filter(|&c| c != 0) {
         native.insert("window_context".into(), json!(c));

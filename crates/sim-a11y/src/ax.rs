@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
+use super::ios_ax::{SECURE_AUTOMATION_TYPE, is_secure, mask_secure, password_flags};
 use super::{A11yNode, Bounds, Role, finish, mark_clipped};
 
 /// An element's frame in points.
@@ -126,7 +127,10 @@ fn node(e: &AxElement, scale: f64) -> A11yNode {
     n.selected = e.selected;
     n.heading = Some(role == Role::Heading);
     n.actions = e.actions.iter().map(|a| action_name(a)).collect();
+    // A secure field's value is bullets, as in `ios_ax`: the translator's text is never kept.
+    let secure = is_secure(None, 0, Some(&e.role)) || e.subrole.as_deref().is_some_and(|s| is_secure(None, 0, Some(s)));
     let value = text(&e.value);
+    let value = if secure { mask_secure(value.as_deref(), None) } else { value };
     if matches!(role, Role::Switch | Role::Checkbox | Role::Radio) {
         n.checked = value.as_deref().and_then(checked);
         if n.checked.is_none() {
@@ -134,6 +138,10 @@ fn node(e: &AxElement, scale: f64) -> A11yNode {
         }
     } else {
         n.value = value.clone();
+    }
+    if secure {
+        n.native.insert("flags".into(), password_flags());
+        n.native.insert("automation_type".into(), json!(SECURE_AUTOMATION_TYPE));
     }
     n.native.insert("ax_role".into(), json!(e.role));
     if let Some(sub) = &e.subrole {

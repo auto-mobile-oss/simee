@@ -429,3 +429,24 @@ fn android_trees_keep_every_node_visible() {
         assert!(!serde_json::to_string(&root).expect("json").contains("\"visible\""));
     }
 }
+
+#[test]
+fn a_secure_ax_element_never_keeps_its_text() {
+    // #4622: the translator's value of a secure field, by role or subrole, is masked like `ios_ax`'s.
+    let field = |role: &str, subrole: Option<&str>| ax::AxElement {
+        role: role.into(),
+        subrole: subrole.map(str::to_owned),
+        value: Some("zebra-Quartz-42".into()),
+        ..Default::default()
+    };
+    for e in [field("AXSecureTextField", None), field("AXTextField", Some("AXSecureTextField"))] {
+        let tree = ax::convert(&e, 3.0);
+        let json = serde_json::to_string(&tree).expect("serializes");
+        assert!(!json.contains("zebra-Quartz-42"), "{json}");
+        assert_eq!(tree.value.as_deref(), Some("\u{2022}".repeat(15).as_str()));
+        assert_eq!((&tree.native["flags"], &tree.native["automation_type"]), (&serde_json::json!(["password"]), &serde_json::json!(50)));
+    }
+    let plain = ax::convert(&field("AXTextField", None), 3.0);
+    assert_eq!(plain.value.as_deref(), Some("zebra-Quartz-42"));
+    assert!(!plain.native.contains_key("flags"));
+}

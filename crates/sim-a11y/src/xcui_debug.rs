@@ -21,6 +21,7 @@
 
 use serde_json::json;
 
+use super::ios_ax::{SECURE_AUTOMATION_TYPE, is_secure, mask_secure, password_flags};
 use super::{A11yNode, Bounds, Role, finish};
 
 const HEADER: &str = "Element subtree:";
@@ -37,6 +38,7 @@ struct Line<'a> {
     identifier: Option<String>,
     label: Option<String>,
     value: Option<String>,
+    placeholder: Option<String>,
 }
 
 /// The tree in `dump`: the subtree's first element as the root, the rest nested by indentation.
@@ -75,15 +77,27 @@ fn attach(stack: &mut Vec<(usize, A11yNode, Frame)>) {
 
 fn node(line: &Line, frame: Frame) -> A11yNode {
     let mut n = A11yNode::new(role_for_type(line.kind));
-    // A text's value is its text; XCUI prints no label for some of them.
-    n.label = line.label.clone().or_else(|| line.value.clone());
-    n.value = line.value.clone();
+    let secure = is_secure(None, 0, Some(line.kind));
+    if secure {
+        // A password never reaches the tree as text, whatever XCUI printed: the label is the app's, and
+        // the value is `ios_ax`'s bullets (and none when empty or showing the placeholder).
+        n.label = line.label.clone();
+        n.value = mask_secure(line.value.as_deref(), line.placeholder.as_deref());
+    } else {
+        // A text's value is its text; XCUI prints no label for some of them.
+        n.label = line.label.clone().or_else(|| line.value.clone());
+        n.value = line.value.clone();
+    }
     n.identifier = line.identifier.clone();
     n.bounds = Some(bounds(frame));
     if TAPPABLE.contains(&line.kind) {
         n.actions.push("click".into());
     }
     n.native.insert("type".into(), json!(line.kind));
+    if secure {
+        n.native.insert("flags".into(), password_flags());
+        n.native.insert("automation_type".into(), json!(SECURE_AUTOMATION_TYPE));
+    }
     n
 }
 
@@ -134,10 +148,10 @@ fn parse_line(line: &str) -> Option<Line<'_>> {
     if kind.is_empty() || !(fields.is_empty() || fields.starts_with(',')) {
         return None;
     }
-    let mut out = Line { depth, kind, frame: read_frame(fields), identifier: None, label: None, value: None };
+    let mut out = Line { depth, kind, frame: read_frame(fields), identifier: None, label: None, value: None, placeholder: None };
     // A quoted field is cut out so a bare `value: ` is only looked for outside the quotes.
     let mut unquoted = fields.to_string();
-    for key in ["identifier", "label", "value"] {
+    for key in ["identifier", "label", "value", "placeholderValue"] {
         let marker = format!(", {key}: '");
         let Some(at) = fields.find(&marker) else { continue };
         let from = at + marker.len();
@@ -147,6 +161,7 @@ fn parse_line(line: &str) -> Option<Line<'_>> {
         match key {
             "identifier" => out.identifier = Some(text),
             "label" => out.label = Some(text),
+            "placeholderValue" => out.placeholder = Some(text),
             _ => out.value = Some(text),
         }
     }
