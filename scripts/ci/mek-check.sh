@@ -10,10 +10,12 @@
 #
 # Exit 0: mek's check passed (success, neutral or skipped). 1: it failed, or ended any other way.
 # 3: mek posted no finished check within MEK_WAIT seconds: for lockRules the caller runs the job itself, so a
-# mek that is down or over its limit costs time, never a red `ci-ok`.
+# mek that is down or over its limit costs time, never a red `ci-ok`. Since tinkworks/mek#349 mek posts one
+# check per commit (`mek`), when its whole pipeline is done, and no `mek / <function>`: a caller that wants
+# a function's check and not the verdict reads once (MEK_WAIT=0) rather than wait for a check that doesn't come.
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, HEAD_SHA (the pull request's head), MEK_APP_ID (mek-tinkworks),
-#      MEK_WAIT (seconds, default 60; mek answers in about 10 after a push, and ci-ok starts minutes later), GITHUB_STEP_SUMMARY.
+#      MEK_WAIT (seconds, default 60, 0 for one read; the verdict's caller sets 3300).
 # With CHECK_RUNS_JSON (a saved `check-runs` answer) it reads that once and never calls GitHub: the tests.
 set -uo pipefail
 fn=${1:?usage: mek-check.sh FUNCTION [CHECK_RUNS_JSON]}

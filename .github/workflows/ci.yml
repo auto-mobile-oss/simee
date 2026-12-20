@@ -1642,22 +1642,37 @@ jobs:
           NEEDS_JSON: ${{ toJSON(needs) }}
           DISPATCH_JOBS: ${{ inputs.jobs || github.event.client_payload.jobs }}
         run: bash scripts/ci/dispatch-verdict.sh
-      # What a pull request does to the four Cargo.lock files (#4105) is mek's job now (tinkworks/mek#161):
-      # its `mek / lockRules` check, from mek's App and no other, stands for the lock-rules job this file ran
-      # (lock-rules beside `stale`, the same options; mek/pull-request.js). When mek posts no finished check
-      # within a minute, this job runs lock-rules itself, so a mek that is down costs time, never a red
-      # `ci-ok`. A failed check is red after the verdict below has written its summary.
+      # What a pull request does to the four Cargo.lock files (#4105) is checked only when it changes one:
+      # `lock-files` reads the merge commit's diff (two commits deep, sparse, so a second or two). The check is
+      # mek's job (tinkworks/mek#161): its `mek / lockRules` check, from mek's App and no other, stands for
+      # the lock-rules job this file ran (lock-rules beside `stale`, the same options; mek/pull-request.js).
+      # Since tinkworks/mek#349 mek posts one check per commit, `mek`, once its whole pipeline is done (20
+      # minutes or more), and no `mek / lockRules`, so `mek-check.sh` reads once (MEK_WAIT=0) instead of waiting
+      # a minute for a check that doesn't come, and this job runs lock-rules itself when mek has none. A mek
+      # that is down costs time, never a red `ci-ok`. A failed check is red after the verdict below has
+      # written its summary. A pull request that touches no lock file does neither: both are no-ops then.
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # the merge commit, and the main it was merged into
           sparse-checkout: scripts/ci/mek-check.sh
           sparse-checkout-cone-mode: false
-      - id: mek-lock-rules
+      - id: lock-files
         if: github.event_name == 'pull_request'
+        run: |
+          # A diff that can't be read (no first parent) counts as a change.
+          if changed=$(git diff-tree -r --no-renames --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock) && [ -z "$changed" ]; then
+            echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - id: mek-lock-rules
+        if: steps.lock-files.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MEK_WAIT: 0
         run: |
           rc=0
           bash scripts/ci/mek-check.sh lockRules || rc=$?
@@ -1676,10 +1691,8 @@ jobs:
           tools: lock-rules
       - if: steps.mek-lock-rules.outputs.result == 'none'
         run: |
-          if [ -n "$(git diff --name-only HEAD^1 HEAD -- Cargo.lock desktop/Cargo.lock tear/Cargo.lock website/Cargo.lock)" ]; then
-            lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
-            lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
-          fi
+          lock-rules --base HEAD^1 --lock Cargo.lock --lock desktop/Cargo.lock --lock tear/Cargo.lock --lock website/Cargo.lock --warn duplicate --warn source --github
+          lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock --github
       # The verdict (https://github.com/kaeawc/ci-verdict, #4116): red for a job that failed or was
       # canceled, and for one `runner-scope`'s plan (scripts/ci/ci-plan.sh) wanted that was skipped or
       # missing, so a typo in a job's `if:` can't pass as green. The release and its checksum are pinned;

@@ -430,7 +430,14 @@ fn ios_is_refused_with_the_parameter_named() {
 #[test]
 fn default_wait_cost() {
     let mut costs = Vec::new();
+    // What the same two sleeps (200 ms lead, 150 ms poll) take on this machine right now: a loaded runner
+    // sleeps well past its time (#4592), so the bound follows it, and an extra poll still shows.
+    let mut slept = std::time::Duration::ZERO;
     for _ in 0..5 {
+        let started = Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        slept = slept.max(started.elapsed());
         let st = state();
         let started = Instant::now();
         go("act", json!({}), &st, nothing).expect("act");
@@ -447,5 +454,8 @@ fn default_wait_cost() {
     println!("act: {plain:?} without, {waited:?} with wait_settled (median of 5, fake reader)");
     // Lead 200 ms + one 150 ms poll; the fake's reads are instant.
     assert!(waited - plain >= std::time::Duration::from_millis(340), "{plain:?} {waited:?}");
-    assert!(waited - plain < std::time::Duration::from_millis(500), "{plain:?} {waited:?}");
+    assert!(
+        waited - plain < slept.max(std::time::Duration::from_millis(350)) + std::time::Duration::from_millis(100),
+        "{plain:?} {waited:?} (the sleeps alone took {slept:?})"
+    );
 }

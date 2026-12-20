@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::automobile::WindowRef;
 use crate::wire::{ObserveFrame, Window};
 use crate::{A11yNode, Role};
 
@@ -221,7 +222,8 @@ fn first_package(n: &A11yNode) -> Option<&str> {
 
 /// Where a screen's identity came from, most trustworthy first (#4475). AutoMobile's tiers are the
 /// SDK's route (high confidence), then `[package, paneTitle]` (medium); simee has no SDK route here
-/// yet, and falls back to the inferred fingerprint.
+/// yet. [`identity`] falls back to the inferred fingerprint for a screen the [`Detector`] must key;
+/// what a frame says ([`identity_frame`], `screen_identity`) is AutoMobile's: none without a pane title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IdentityTier {
@@ -231,62 +233,144 @@ pub enum IdentityTier {
     Fingerprint,
 }
 
+/// How an identity was made, AutoMobile's `ScreenIdentity.source`: `heuristic` is read off the
+/// accessibility tree, `sdk` (not produced yet, #4553) is the app's own route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentitySource {
+    Heuristic,
+}
+
+/// What a pane-title identity was made of (AutoMobile's `components`, in snake case).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdentityComponents {
+    /// The app's package: AutoMobile's `bundleId`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    /// The pane title: AutoMobile's `navigationTitle`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub navigation_title: Option<String>,
+}
+
 /// What a screen is, with how far to trust it: a key two reads of one screen share and two screens
 /// don't, in the tier that gave it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScreenIdentity {
     pub tier: IdentityTier,
+    pub source: IdentitySource,
     /// `PaneTitle`: AutoMobile's `[["package", p], ["paneTitle", t]]` (package empty when no node
     /// names one); `Fingerprint`: the fingerprint's hash.
     pub key: String,
-    /// 0 to 1.
-    pub confidence: f32,
+    /// 0 to 1. A pane title's 0.7 is AutoMobile's `medium`.
+    pub confidence: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub components: IdentityComponents,
+}
+
+fn is_default(c: &IdentityComponents) -> bool {
+    *c == IdentityComponents::default()
 }
 
 /// The confidence of an identity from a pane title (AutoMobile's "medium") and from the inferred fingerprint.
-pub const PANE_TITLE_IDENTITY_CONFIDENCE: f32 = 0.7;
-pub const FINGERPRINT_IDENTITY_CONFIDENCE: f32 = 0.5;
+pub const PANE_TITLE_IDENTITY_CONFIDENCE: f64 = 0.7;
+pub const FINGERPRINT_IDENTITY_CONFIDENCE: f64 = 0.5;
 
-/// The identity of the screen whose app window root is `root`: its pane title's, else its fingerprint's.
+/// AutoMobile's identity for `package` showing `pane_title` (`deriveAndroidScreenIdentity`'s second
+/// tier): `[["package", package], ["paneTitle", pane_title]]`, medium confidence.
+pub fn pane_title_identity(package: &str, pane_title: &str) -> ScreenIdentity {
+    ScreenIdentity {
+        tier: IdentityTier::PaneTitle,
+        source: IdentitySource::Heuristic,
+        key: serde_json::json!([["package", package], ["paneTitle", pane_title]]).to_string(),
+        confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
+        components: IdentityComponents { bundle_id: Some(package.to_owned()), navigation_title: Some(pane_title.to_owned()) },
+    }
+}
+
+/// The identity of the screen whose app window root is `root`: its pane title's, else its
+/// fingerprint's (a screen the [`Detector`] keeps needs a key; a frame's own has none without a pane
+/// title, [`identity_frame`]).
 pub fn identity(root: &A11yNode) -> ScreenIdentity {
     identity_of(root, &fingerprint(root))
 }
 
 fn identity_of(root: &A11yNode, fp: &ScreenFingerprint) -> ScreenIdentity {
     match &fp.pane_title {
-        Some(title) => ScreenIdentity {
-            tier: IdentityTier::PaneTitle,
-            key: serde_json::json!([["package", first_package(root).unwrap_or_default()], ["paneTitle", title]]).to_string(),
-            confidence: PANE_TITLE_IDENTITY_CONFIDENCE,
+        Some(title) => pane_title_identity(first_package(root).unwrap_or_default(), title),
+        None => ScreenIdentity {
+            tier: IdentityTier::Fingerprint,
+            source: IdentitySource::Heuristic,
+            key: fp.hash.clone(),
+            confidence: FINGERPRINT_IDENTITY_CONFIDENCE,
+            components: IdentityComponents::default(),
         },
-        None => ScreenIdentity { tier: IdentityTier::Fingerprint, key: fp.hash.clone(), confidence: FINGERPRINT_IDENTITY_CONFIDENCE },
     }
 }
 
-/// [`identity`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
-/// without one.
+/// The identity of an observe frame's screen, as AutoMobile's observe result says it
+/// (`screenIdentity`): the pane title of the foreground app window ([`foreground_app_window`]) under
+/// the primary window's package; `None` without a package, an app window with a tree or a pane
+/// title, as AutoMobile has none then and never guesses from text a scroll can move. Not
+/// [`identity`]'s fingerprint fallback.
 pub fn identity_frame(frame: &ObserveFrame) -> Option<ScreenIdentity> {
-    Some(identity(&foreground_app_window(frame)?.root.as_ref()?.to_a11y()))
+    let window = foreground_app_window(frame)?;
+    let package = identity_package(frame.primary_window.as_ref(), window.app.as_deref())?;
+    let root = window.root.as_ref()?.to_a11y();
+    Some(pane_title_identity(package, first_pane_title(&root)?))
 }
 
-/// The app window the user is looking at (AutoMobile's `foregroundAppWindow`): the frame's primary
-/// window when it is an application window, else the focused, the active or the topmost application
-/// window of the primary window's app (any app when it names none). System windows, the keyboard
-/// and dialogs of other kinds never name the app's screen: the status bar's own pane title is on
-/// every capture. `None` without an application window that has a tree.
-pub fn foreground_app_window(frame: &ObserveFrame) -> Option<&Window> {
-    let primary = frame.primary_window.as_ref();
-    let named = primary.and_then(|p| frame.windows.iter().find(|w| w.id == p.window));
-    if let Some(w) = named.filter(|w| w.kind == "app" && w.root.is_some()) {
-        return Some(w);
+/// The package an identity is keyed by: the primary window's (AutoMobile's capture package), else the
+/// foreground window's own; `None` when neither says one.
+pub fn identity_package<'a>(primary: Option<&'a crate::wire::PrimaryWindow>, window_app: Option<&'a str>) -> Option<&'a str> {
+    primary.and_then(|p| p.app.as_deref()).or(window_app).map(str::trim).filter(|p| !p.is_empty())
+}
+
+/// The app window the user is looking at (AutoMobile's `foregroundAppWindow`): the primary window
+/// when it is an application window with a tree, else the focused, the active or the topmost
+/// application window of the primary window's app (any app when it names none), on the primary
+/// window's display. Answers the index in `windows`.
+pub fn foreground_app(primary: Option<&crate::wire::PrimaryWindow>, windows: &[WindowRef<'_>]) -> Option<usize> {
+    let named = primary.and_then(|p| windows.iter().position(|w| w.id == p.window));
+    if let Some(i) = named.filter(|&i| windows[i].kind == "app" && windows[i].has_root) {
+        return Some(i);
     }
     let package = primary.and_then(|p| p.app.as_deref());
-    let apps: Vec<&Window> = frame
+    let display = named.map(|i| windows[i].display);
+    let apps: Vec<usize> = (0..windows.len())
+        .filter(|&i| {
+            let w = &windows[i];
+            w.kind == "app"
+                && w.has_root
+                && display.is_none_or(|d| d == w.display)
+                && (package.is_none() || w.app.is_none() || w.app == package)
+        })
+        .collect();
+    apps.iter()
+        .copied()
+        .find(|&i| windows[i].focused)
+        .or_else(|| apps.iter().copied().find(|&i| windows[i].active))
+        .or_else(|| apps.iter().copied().max_by_key(|&i| windows[i].layer))
+}
+
+/// The app window the user is looking at in `frame` ([`foreground_app`]). System windows, the
+/// keyboard and dialogs of other kinds never name the app's screen: the status bar's own pane title
+/// is on every capture. `None` without an application window that has a tree.
+pub fn foreground_app_window(frame: &ObserveFrame) -> Option<&Window> {
+    let refs: Vec<WindowRef<'_>> = frame
         .windows
         .iter()
-        .filter(|w| w.kind == "app" && w.root.is_some() && (package.is_none() || w.app.is_none() || w.app.as_deref() == package))
+        .map(|w| WindowRef {
+            id: w.id,
+            display: w.display,
+            kind: &w.kind,
+            app: w.app.as_deref(),
+            layer: w.layer,
+            focused: w.focused,
+            active: w.active,
+            has_root: w.root.is_some(),
+        })
         .collect();
-    apps.iter().find(|w| w.focused).or_else(|| apps.iter().find(|w| w.active)).or_else(|| apps.iter().max_by_key(|w| w.layer)).copied()
+    frame.windows.get(foreground_app(frame.primary_window.as_ref(), &refs)?)
 }
 
 /// [`name`] of the foreground app window of an observe frame ([`foreground_app_window`]); `None`
