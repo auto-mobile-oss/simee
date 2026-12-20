@@ -545,8 +545,8 @@ fn tap(plan: &Plan, target: Target, p: &mut Params) -> Result<Vec<Call>, PlanErr
             ));
         }
     };
-    // A double tap's two calls must land inside the platform's double-tap window: only the first waits
-    // for the element to hold still.
+    // A double tap's two calls must land inside the platform's double-tap window, with a gap the runner
+    // keeps (Android's detector wants 40 ms or more): only the first waits for the element to hold still.
     Ok((0..taps)
         .map(|i| {
             let resolve = match &resolve {

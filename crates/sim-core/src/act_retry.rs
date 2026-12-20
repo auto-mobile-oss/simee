@@ -7,11 +7,14 @@
 //! - One read, [`act_settle::RETRY_AFTER_MS`] after the tap (`androidGhostTapRetry.ts:11,29`),
 //!   with [`READ_LIMIT_MS`] to answer (`:12,33`). It is judged against the fingerprint taken
 //!   before (`:51-60`): changed means no retry, and so does a read that failed, ran out or can't be
-//!   fingerprinted (`tapGhostRetryProbe.ts:112-122`). Whether the screen is still changing later
+//!   fingerprinted (`tapGhostRetryProbe.ts:50-60`). Whether the screen is still changing later
 //!   doesn't matter: a screen that changes 400 ms after the tap is unchanged here, as there.
 //! - An unchanged tree is tapped once more, [`act_settle::PRE_RETRY_DELAY_MS`] later
 //!   (`TapGestureDispatcher.ts:597`), never twice. An unchanged tree means the point is still on
 //!   the element; a target that went has changed the tree and so isn't retried.
+//! - Android XR: AutoMobile skips the retry there because its XR taps are node clicks (`tapGhostRetryProbe.ts:34-39`).
+//!   simee's taps on an XR device are touches (the display socket, or `adb input`), never node clicks, so an
+//!   unchanged tree does mean the touch missed and the retry applies.
 //! - A cancel at any point after the tap sends nothing more, and says the tap was sent.
 //! - With `wait_settled`, the wait comes after the last tap sent. When the tap isn't retried, the
 //!   judging read is the wait's first read (no lead: it is already [`act_settle::RETRY_AFTER_MS`]
@@ -24,6 +27,19 @@ use serde_json::{Value, json};
 
 use crate::a11y::wire::ObserveFrame;
 use crate::act_settle::{self, Judgment, Options, Outcome, PRE_RETRY_DELAY_MS, RETRY_AFTER_MS, Snapshot};
+
+/// The pause between the two taps of a double tap, from the end of the first to the start of the second.
+/// Android's `GestureDetector` takes a second down less than 40 ms after the first up for another
+/// single tap (`ViewConfiguration.getDoubleTapMinTime`) and none after 300 ms; AutoMobile spaces them
+/// 200 ms start to start (`tapAtGesture.ts:8`, `DOUBLE_TAP_GAP_MS`), simee 100 ms up to down.
+pub const DOUBLE_TAP_GAP_MS: u64 = 100;
+
+/// What is left to wait before the second tap of a double tap, `since_first_ms` after the first one
+/// ended: nothing when the gap has already passed (a slow first call or a lookup between them), so the
+/// second tap never lands past the 300 ms window because of the wait.
+pub fn double_tap_wait_ms(since_first_ms: u64) -> u64 {
+    DOUBLE_TAP_GAP_MS.saturating_sub(since_first_ms)
+}
 
 /// How long the judging read may take (`POST_TAP_REFRESH_TIMEOUT_MS`, `androidGhostTapRetry.ts:12`).
 pub const READ_LIMIT_MS: u64 = 1500;

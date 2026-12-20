@@ -1706,7 +1706,7 @@ impl Clock for Wall {
     }
 }
 
-/// A device whose Save button is at 200 until `change_after` ms after the first tap, then at `after`
+/// A device whose Save button is at 200 until `change_after` ms after the pair's second tap, then at `after`
 /// (a button that moved, or gone: `None`), and whose reads take `read_cost` ms once the pair went out.
 struct Timed {
     clock: Wall,
@@ -1717,11 +1717,25 @@ struct Timed {
     /// The time of each tap, and the answer limit each `observe` ran under.
     tap_at: Vec<u64>,
     limits: Vec<u64>,
+    /// How long a tap call takes, in ms.
+    tap_cost: u64,
+    /// How long an `observe` takes between the two taps (the second tap's own lookup), in ms.
+    look_cost: u64,
 }
 
 impl Timed {
     fn new(clock: &Wall, change_after: Option<u64>) -> Timed {
-        Timed { clock: clock.clone(), change_after, after: Some(600), read_cost: 0, calls: vec![], tap_at: vec![], limits: vec![] }
+        Timed {
+            clock: clock.clone(),
+            change_after,
+            after: Some(600),
+            read_cost: 0,
+            calls: vec![],
+            tap_at: vec![],
+            limits: vec![],
+            tap_cost: 0,
+            look_cost: 0,
+        }
     }
 
     fn methods(&self) -> Vec<&str> {
@@ -1736,18 +1750,23 @@ impl Dispatch for Timed {
         match method {
             "tap" => {
                 self.tap_at.push(now);
+                self.clock.now.set(now + self.tap_cost);
                 Ok(json!({"ok": true}))
             }
             "observe" => {
                 let limit = sim_android::ui::answer_limit().as_millis() as u64;
                 self.limits.push(limit);
-                let cost = if self.tap_at.len() < 2 { 0 } else { self.read_cost };
+                let cost = match self.tap_at.len() {
+                    0 => 0,
+                    1 => self.look_cost,
+                    _ => self.read_cost,
+                };
                 self.clock.now.set(now + cost.min(limit));
                 if cost > limit {
                     return Err(format!("the UI server didn't answer `observe` within {limit}ms"));
                 }
                 let now = self.clock.now.get();
-                let changed = self.tap_at.first().zip(self.change_after).is_some_and(|(t, after)| now >= t + after);
+                let changed = self.tap_at.get(1).zip(self.change_after).is_some_and(|(t, after)| now >= t + after);
                 Ok(match (changed, self.after) {
                     (true, None) => {
                         let mut f = save_at(200, false);
@@ -1780,12 +1799,12 @@ fn pair_run(f: &mut Timed, tag: &str, clock: &mut Wall, wait: bool) -> Value {
 
 #[test]
 fn a_double_tap_on_a_screen_that_changes_at_200_ms_is_not_retried() {
-    for (wait, added) in [(false, 300), (true, 450)] {
+    for (wait, added) in [(false, 100 + 300), (true, 100 + 450)] {
         let mut clock = Wall::default();
         let mut f = Timed::new(&clock, Some(200));
         let rec = pair_run(&mut f, &format!("pair_200_{wait}"), &mut clock, wait);
         assert_eq!(rec["status"], "passed", "{rec}");
-        assert_eq!(f.tap_at, [0, 0], "wait {wait}: the pair once");
+        assert_eq!(f.tap_at, [0, 100], "wait {wait}: the pair once, 100 ms apart");
         assert_eq!(clock.now.get(), added, "wait {wait}");
         // The look, the read before the pair, the second tap's look, the judging read (and the wait's second).
         let want: &[&str] = if wait {
@@ -1801,16 +1820,16 @@ fn a_double_tap_on_a_screen_that_changes_at_200_ms_is_not_retried() {
 /// pair is sent again, both taps, 100 ms after that read with nothing between them.
 #[test]
 fn a_double_tap_on_a_screen_that_changes_at_400_ms_is_retried_as_a_pair() {
-    for (wait, added) in [(false, 400), (true, 400 + 200 + 150)] {
+    for (wait, added) in [(false, 600), (true, 600 + 200 + 150)] {
         let mut clock = Wall::default();
         let mut f = Timed::new(&clock, Some(400));
         let rec = pair_run(&mut f, &format!("pair_400_{wait}"), &mut clock, wait);
         assert_eq!(rec["status"], "passed", "{rec}");
-        assert_eq!(f.tap_at, [0, 0, 400, 400], "wait {wait}");
+        assert_eq!(f.tap_at, [0, 100, 500, 600], "wait {wait}: the pair again 100 ms after the read at 300, its taps 100 ms apart");
         assert_eq!(clock.now.get(), added, "wait {wait}");
         let m = f.methods();
         let again = m.iter().rposition(|x| *x == "tap").expect("tap");
-        assert_eq!((m[again - 1], m[again]), ("tap", "tap"), "nothing between the pair's two taps: {m:?}");
+        assert_eq!((m[again - 1], m[again]), ("tap", "tap"), "no read between the sent-again pair's two taps: {m:?}");
         // Neither tap of either pair asked for `tap`'s own retry, or waited by itself.
         assert!(
             f.calls
@@ -1829,7 +1848,7 @@ fn a_double_tap_on_a_screen_that_never_changes_is_retried_once() {
         let rec = pair_run(&mut f, &format!("pair_never_{wait}"), &mut clock, wait);
         assert_eq!(rec["status"], "passed", "{rec}");
         assert_eq!(f.tap_at.len(), 4, "the pair twice and no more");
-        assert_eq!(clock.now.get(), if wait { 750 } else { 400 });
+        assert_eq!(clock.now.get(), if wait { 950 } else { 600 });
     }
 }
 
@@ -1842,7 +1861,7 @@ fn a_double_tap_whose_judging_read_runs_out_is_not_retried_and_does_not_fail() {
         let rec = pair_run(&mut f, &format!("pair_cut_{wait}"), &mut clock, wait);
         assert_eq!(rec["status"], "passed", "{rec}");
         assert_eq!(f.tap_at.len(), 2, "wait {wait}: it is unclear whether the screen changed");
-        assert_eq!(clock.now.get(), 300 + 1500, "the read costs the 1500 ms it was given");
+        assert_eq!(clock.now.get(), 100 + 300 + 1500, "the read costs the 1500 ms it was given");
         // The look, the read before the pair and the second look have the reader's limit; the judging read 1500 ms.
         assert_eq!(f.limits.last(), Some(&1500), "{:?}", f.limits);
         assert_eq!(f.limits.iter().filter(|l| **l == 1500).count(), 1, "one bounded read, and none after it: {:?}", f.limits);
@@ -1903,7 +1922,7 @@ fn a_double_tap_with_a_failed_tap_is_not_retried() {
         let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
         assert_eq!(rec["status"], "failed", "{rec}");
         assert_eq!(f.0.tap_at.len(), nth, "nothing is sent after the tap that failed");
-        assert_eq!(clock.now.get(), 0, "no judging, no wait");
+        assert_eq!(clock.now.get(), if nth == 1 { 0 } else { 100 }, "no judging, no wait (the gap before the second tap only)");
     }
 }
 
@@ -1929,4 +1948,60 @@ fn retry_if_no_change_alone_asks_a_single_tap_for_the_retry_on_android_only() {
     let rec = holding(&mut f, "retry_ios", by_selector);
     assert!(f.sent("tap")[0].get("retry_if_no_change").is_none());
     assert_eq!(rec["status"], "passed", "{rec}");
+}
+
+/// #4655: the two taps of a double tap are more than 40 ms apart, or `GestureDetector` sees two single taps.
+#[test]
+fn the_two_taps_of_the_steps_first_pair_are_100_ms_apart_with_no_retry_asked() {
+    let mut clock = Wall::default();
+    let mut f = Timed::new(&clock, Some(10));
+    let d = dir("pair_gap_first");
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n";
+    let req = parse_request(&json!({"plan": yaml, "run": "pair_gap_first", "wait_settled": false})).expect("request");
+    let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(f.tap_at, [0, 100]);
+}
+
+/// The gap is counted from the first tap's end, less what has passed since (the second tap's own lookup):
+/// a lookup that took the whole gap leaves no wait, and a slow first call doesn't add to it.
+#[test]
+fn what_has_passed_since_the_first_tap_counts_toward_the_gap() {
+    let yaml = "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n";
+    for (tap_cost, look_cost, second) in [(0, 150, 150), (0, 30, 100), (150, 0, 250), (40, 40, 140)] {
+        let tag = format!("pair_gap_{tap_cost}_{look_cost}");
+        let mut clock = Wall::default();
+        let mut f = Timed::new(&clock, Some(10));
+        (f.tap_cost, f.look_cost) = (tap_cost, look_cost);
+        let d = dir(&tag);
+        let req = parse_request(&json!({"plan": yaml, "run": tag, "wait_settled": false})).expect("request");
+        execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
+        assert_eq!(f.tap_at, [0, second], "first call {tap_cost} ms, lookup {look_cost} ms");
+    }
+}
+
+#[test]
+fn a_cancel_between_the_two_taps_sends_no_second_tap() {
+    for retry in [false, true] {
+        let tag = format!("pair_gap_cancel_{retry}");
+        // During the first pair's gap (a sleep reaching 50 ms).
+        let mut clock = Wall { cancel: Some((tag.clone(), 50)), ..Wall::default() };
+        let mut f = Timed::new(&clock, None);
+        let d = dir(&tag);
+        let yaml = format!(
+            "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n{}",
+            if retry { "    retryIfNoChange: true\n" } else { "" }
+        );
+        let req = parse_request(&json!({"plan": yaml, "run": tag})).expect("request");
+        let rec = execute_on(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req, &mut clock).expect("run");
+        assert_eq!(rec["status"], "canceled", "{rec}");
+        assert_eq!(f.tap_at.len(), 1, "retry {retry}: the second tap is not sent");
+    }
+    // During the gap of the pair sent again: its first tap went, its second didn't.
+    let tag = "pair_gap_cancel_again";
+    let mut clock = Wall { cancel: Some((tag.into(), 550)), ..Wall::default() };
+    let mut f = Timed::new(&clock, None);
+    let rec = pair_run(&mut f, tag, &mut clock, false);
+    assert_eq!(rec["status"], "canceled", "{rec}");
+    assert_eq!(f.tap_at, [0, 100, 500], "{rec}");
 }

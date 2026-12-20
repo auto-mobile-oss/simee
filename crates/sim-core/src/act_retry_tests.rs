@@ -263,3 +263,13 @@ fn time_added_to_a_tap_by_case() {
     assert_eq!(added(None, None), 400);
     assert_eq!(added(None, embedded()), 400 + 200 + 150);
 }
+
+#[test]
+fn the_double_tap_gap_is_counted_from_the_first_taps_end_and_is_never_negative() {
+    // More than the 40 ms `GestureDetector` needs, well inside its 300 ms window.
+    assert!((40..300).contains(&DOUBLE_TAP_GAP_MS));
+    assert_eq!(double_tap_wait_ms(0), DOUBLE_TAP_GAP_MS);
+    assert_eq!(double_tap_wait_ms(30), DOUBLE_TAP_GAP_MS - 30);
+    assert_eq!(double_tap_wait_ms(DOUBLE_TAP_GAP_MS), 0);
+    assert_eq!(double_tap_wait_ms(5000), 0);
+}

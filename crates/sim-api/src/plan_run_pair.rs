@@ -5,12 +5,13 @@
 //! `sim_core::act_retry` over the run's reads, clock and cancel:
 //!
 //! - Before the pair: one read, the fingerprint the pair is judged against.
-//! - Between the two taps: what was there before (the second element read, nothing else). The
-//!   wait after the pair (`wait_settled`) is not asked of the second tap, which would settle before
+//! - Between the two taps: the second element read as always, and a pause so that the second tap
+//!   comes [`act_retry::DOUBLE_TAP_GAP_MS`] after the first one ended (#4655: Android's
+//!   `GestureDetector` takes a second down under 40 ms after the first up for another single tap),
+//!   less what has passed already, on the run's clock and cancel. The wait after the pair (`wait_settled`) is not asked of the second tap, which would settle before
 //!   the pair is judged, but run after the last pair sent.
 //! - After the second tap: the judging read 300 ms later, within 1.5 s, and an unchanged tree has
-//!   both taps sent again at the points they went to, with nothing between them but the call's own
-//!   dispatch. A failed first tap, a failed second tap, a failed or cut read, and a cancel are
+//!   both taps sent again at the points they went to, the same gap between them and nothing else. A failed first tap, a failed second tap, a failed or cut read, and a cancel are
 //!   never retried.
 
 use sim_core::act_retry::{self, TapIo};
@@ -57,6 +58,39 @@ impl Port<'_> {
         let settle = self.around.get("wait_settled").and_then(|v| Options::parse(Some(v), false).ok().flatten());
         self.pair = Some(Pair { first: call.clone(), before, settle });
         Ok(())
+    }
+
+    /// Whether the call is a tap of an Android tap sequence (a double tap), and which of its two.
+    fn in_pair(&mut self, method: &str) -> (bool, bool) {
+        let android = self.dispatch.platform() == Some(PlanPlatform::Android);
+        let before = self.neighbors.0.as_deref() == Some("tap");
+        let after = self.neighbors.1.as_deref() == Some("tap");
+        (android && method == "tap" && after && !before, android && method == "tap" && before)
+    }
+
+    /// Before the second tap of a double tap: waits out what is left of the gap since the first ended
+    /// (#4655), and gives way to a cancel (the second tap is then not sent).
+    pub(super) fn pair_gap(&mut self, method: &str) -> Result<(), PortError> {
+        if !self.in_pair(method).1 {
+            return Ok(());
+        }
+        let Some(end) = self.first_tap_end.take() else { return Ok(()) };
+        let wait = act_retry::double_tap_wait_ms(self.clock.now_ms().saturating_sub(end));
+        if wait > 0 {
+            self.clock.sleep_ms(wait);
+        }
+        if self.watch.poll() {
+            self.stopped_wait = true;
+            return Err(PortError::Interrupted(format!("canceled before {method}: it was not sent{}", self.sent.earlier())));
+        }
+        Ok(())
+    }
+
+    /// After the first tap of a double tap answered: when it ended.
+    pub(super) fn pair_first_sent(&mut self, method: &str, sent: bool) {
+        if sent && self.in_pair(method).0 {
+            self.first_tap_end = Some(self.clock.now_ms());
+        }
     }
 
     /// Whether `method` is the second tap of a pair whose first asked for the retry.
@@ -126,8 +160,13 @@ impl TapIo for PairIo<'_, '_> {
     }
 
     fn resend(&mut self) -> Result<(), String> {
-        // Both taps, one after the other with nothing between: the pair stays inside the double-tap window.
+        // Both taps, the gap of a first pair between them (and not more: it is counted from the first tap's
+        // end), so the pair is a double tap to the detector and stays inside its window.
         self.port.send_bounded("tap", Value::Object(self.first.clone()), None)?;
+        self.port.clock.sleep_ms(act_retry::DOUBLE_TAP_GAP_MS);
+        if self.port.watch.poll() {
+            return Err("canceled between the two taps of the pair: the first was sent, the second was not".into());
+        }
         self.answer = Some(self.port.send_bounded("tap", Value::Object(self.second.clone()), None)?);
         Ok(())
     }

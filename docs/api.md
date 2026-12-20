@@ -3231,7 +3231,7 @@ routed call, so the wait isn't ported yet (#4465).
   `{timeout_ms: 0}`. The tick extension follows the budget (half of it, at most 500 ms) and can't be named, so a
   step waits 3.5 s at the very most, plus the read in flight. A swipe or a node action is followed by no wait.
   A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
-  nothing is waited for between its taps; the wait comes after the second (after the pair's retry, when there
+  nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
   is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
   reads on a screen that is already still.
 - `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap, then
