@@ -1,6 +1,7 @@
 // What mek (tinkworks/mek) checks on a pull request to simee, beside ci.yml (tinkworks/mek#158).
 // simee hands mek one ci.yml job at a time (tinkworks/mek#161), and `ci-ok` stays the required check:
-// it takes `mek / lockRules` for the lock-rules job (scripts/ci/mek-check.sh). The plan and repoRules
+// it takes `mek / lockRules` for the lock-rules job and `mek / ondevice-android` for the `ondevice-android` job
+// (scripts/ci/mek-check.sh, scripts/ci/job-scope.sh). The plan and repoRules
 // are still shadows, compared with ci.yml's.
 //
 // mek runs this on the files as they would be after the merge. The plan, repo-rules and lock-rules
@@ -8,7 +9,9 @@
 // of mek's, with no network: a shadow of the `checks` job's three format steps, compared with them
 // while both run, that nothing waits for yet (tinkworks/mek#161). Each job's check goes up as soon as
 // it has its answer (tinkworks/mek#258), so lockRules' check, which ci-ok reads, never waits for a machine.
-// `bazel` is a shadow of `ondevice-android` on a mek machine, which nothing waits for either. The rest of
+// `bazel` is `ondevice-android` on a mek machine, with `report: "ondevice-android"` (tinkworks/mek#455): mek posts
+// `mek / ondevice-android` the moment it ends, and the ci.yml job takes that check (scripts/ci/job-scope.sh), running
+// itself only when mek posts none in time. The rest of
 // ci.yml's pull request jobs (checks, linux-lint, linux, linux-tls-off, wasm, mac-cross-lint) are shadows here
 // too, so the `MEK_JOBS` switch can hand any of them to mek; what mek can't run yet is listed in
 // docs/development.md "mek".
@@ -182,13 +185,14 @@ await Promise.all([
   formats[0],
   formats[1],
   ...jobs,
-  // A shadow of `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
+  // `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
   // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
   // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
   // repository cache in its bucket by the module files' hash; the build then runs offline, reading
   // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a
   // clean machine's 8 GB disk) and waits for one when both are busy.
   bazel({
+    report: "ondevice-android", // the name scripts/ci/job-scope.sh maps the job to: `mek / ondevice-android`
     when: ondevice,
     command: "test",
     configs: ["android", "ci"],
