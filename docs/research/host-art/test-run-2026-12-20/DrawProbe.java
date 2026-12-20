@@ -119,8 +119,8 @@ public class DrawProbe {
     j.append(",\"fit_16_7ms\":").append(count(total, 16.7e6)).append(",\"fit_8_3ms\":").append(count(total, 8.3e6))
         .append("}");
     System.out.println("RESULT " + j);
-    try (FileOutputStream fo = new FileOutputStream(new File(out, mode + "-result.json"))) {
-      fo.write(j.toString().getBytes());
+    try (FileOutputStream resultFile = new FileOutputStream(new File(out, mode + "-result.json"))) {
+      resultFile.write(j.toString().getBytes());
     }
   }
 
