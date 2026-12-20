@@ -424,7 +424,7 @@ jobs:
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
       - name: Scratch report
-        if: always() && startsWith(runner.name, 'simee-fly')
+        if: always() && startsWith(runner.name, 'simee-fly') && steps.scope.outputs.run == 'true'
         run: |
           echo "SCRATCH runner=$RUNNER_NAME job=linux-lint seconds=$(( $(date +%s) - SCRATCH_START )) pr=${{ github.event.pull_request.number }}"
           du -sm /work/_work/simee/*/target /work/_work/simee/simee/target 2>/dev/null || true
@@ -692,7 +692,7 @@ jobs:
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
       - name: Scratch report
-        if: always() && startsWith(runner.name, 'simee-fly')
+        if: always() && startsWith(runner.name, 'simee-fly') && steps.scope.outputs.run == 'true'
         run: |
           echo "SCRATCH runner=$RUNNER_NAME job=linux-tls-off seconds=$(( $(date +%s) - SCRATCH_START )) pr=${{ github.event.pull_request.number }}"
           du -sm /work/_work/simee/*/target /work/_work/simee/simee/target 2>/dev/null || true
