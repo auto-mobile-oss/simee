@@ -539,7 +539,20 @@ jobs:
       # every test.
       - name: Every workspace test (pull request)
         if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        run: cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
+        run: |
+          nproc; lscpu | grep -i 'model name'; df -h /work | tail -1; du -sm target | cat
+          date +%T
+          CARGO_LOG=cargo::core::compiler::fingerprint=info cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8 --no-run 2> "$RUNNER_TEMP/fp.log"
+          date +%T
+          grep -E 'dirty|stale|Fresh' "$RUNNER_TEMP/fp.log" | grep -v 'Fresh' | cut -c1-260 | head -150 || true
+          echo "diag-only: not running the tests twice"
+      - name: EXP threads
+        if: github.event_name == 'pull_request'
+        run: |
+          for t in 8 16 24; do
+            echo "== threads $t"
+            cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads $t 2>&1 | grep -E 'Summary|FAIL|Starting' | head -8
+          done
       - run: cargo nextest run --locked -p simee-encode -p simee-camera -p simee-netshape -p simee-mcp -p simee-api -p simee --features simee/openh264,simee/hevc,simee/vp9,simee/av1 --cargo-profile ci --hide-progress-bar --test-threads 8
         if: steps.scope.outputs.run == 'true' && !(github.event_name == 'pull_request' || github.event_name == 'merge_group')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
