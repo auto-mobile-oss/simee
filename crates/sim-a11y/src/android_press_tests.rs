@@ -58,6 +58,33 @@ fn a_node_wholly_under_the_keyboard_is_covered_by_it() {
     assert!(why.contains("keyboard window 15") && why.contains("nothing was sent"), "{why}");
 }
 
+/// #4503: a node the keyboard covers below and a dialog covers above is refused naming the window
+/// over its center, and the reason doesn't claim that window covers all of it.
+#[test]
+fn a_node_covered_by_a_dialog_and_the_keyboard_says_which_window_not_how_much() {
+    let mut v = read(2);
+    // The permission dialog's window, cut to 0..680 (the keyboard starts at 674), drawn over the app and the keyboard.
+    let mut dialog = read(1)["windows"][0].clone();
+    dialog["bounds"] = json!({"x": 0, "y": 0, "width": 720, "height": 680});
+    fn set(n: &mut Value, b: Value) {
+        n["bounds"] = b.clone();
+        for c in n["children"].as_array_mut().into_iter().flatten() {
+            if c["bounds"]["width"] == 684 {
+                set(c, b.clone());
+            }
+        }
+    }
+    set(&mut dialog["root"], json!({"x": 0, "y": 0, "width": 720, "height": 680}));
+    v["windows"].as_array_mut().expect("windows").insert(0, dialog);
+    place(&mut v, APP, CONTENT, (100, 600, 200, 200));
+    let err = press_point(&typed(&v), APP, CONTENT).expect_err("covered");
+    let Blocked::Covered(c) = &err else { panic!("{err:?}") };
+    assert_eq!((c.window, c.kind.as_str()), (KEYBOARD, "keyboard"), "the window over the node's center");
+    let why = err.reason();
+    assert!(why.contains("covered by the keyboard window 15") && why.contains("nothing was sent"), "{why}");
+    assert!(!why.contains("all of it"), "the dialog covers the rest: {why}");
+}
+
 #[test]
 fn a_dialog_over_a_button_moves_the_tap_off_the_dialog() {
     let mut v = read(2);

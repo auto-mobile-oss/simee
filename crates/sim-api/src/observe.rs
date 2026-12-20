@@ -1489,8 +1489,9 @@ struct Feed {
 struct FeedState {
     /// The whole frame as of `head`.
     frame: Frame,
-    /// Each kept diff with its position (base + 1, base + 2, ...) and size, oldest first.
-    diffs: VecDeque<(u64, usize, Value)>,
+    /// Each kept diff with its position (base + 1, base + 2, ...), size and whether it only moves
+    /// the caller to a newer read (a settled carry: no change to wake anyone for), oldest first.
+    diffs: VecDeque<(u64, usize, Value, bool)>,
     bytes: usize,
     capacity: usize,
     /// The position of the last change (a diff or a reset).
@@ -1530,6 +1531,10 @@ impl FeedState {
                         held[field] = v.clone();
                     }
                 }
+                // What led to each read is what led to the merged one: none is left out.
+                if let Some(more) = diff.get("causes").and_then(Value::as_array) {
+                    merge_causes(held, more);
+                }
             }
         }
         self.frame = frame;
@@ -1539,23 +1544,23 @@ impl FeedState {
     /// follows it, so every caller who reads past it holds the read the next diff leads from).
     fn settle(&mut self) {
         if let Some(diff) = self.carry.take() {
-            self.queue(diff);
+            self.queue(diff, true);
         }
     }
 
     fn push(&mut self, diff: Value, frame: Frame) {
         self.settle();
-        self.queue(diff);
+        self.queue(diff, false);
         self.frame = frame;
     }
 
-    fn queue(&mut self, diff: Value) {
+    fn queue(&mut self, diff: Value, carried: bool) {
         let size = json_len(&diff);
         self.head += 1;
         self.bytes += size;
-        self.diffs.push_back((self.head, size, diff));
+        self.diffs.push_back((self.head, size, diff, carried));
         while self.bytes > self.capacity {
-            let Some((seq, size, _)) = self.diffs.pop_front() else { break };
+            let Some((seq, size, ..)) = self.diffs.pop_front() else { break };
             self.bytes -= size;
             self.dropped = seq;
         }
@@ -1599,7 +1604,9 @@ impl FeedState {
         self.head != at
             && (!self.reaches(at)
                 || at < self.events_dropped
-                || self.diffs.back().is_some_and(|(seq, ..)| *seq > at)
+                // A settled carry moves a caller to a newer read, which is no change to wake one for:
+                // another caller's answer gave it its position (#4612).
+                || self.diffs.iter().rev().take_while(|(seq, ..)| *seq > at).any(|(.., carried)| !carried)
                 || self.events.iter().rev().take_while(|(seq, _)| *seq > at).any(|(_, e)| kinds.contains(&e.kind)))
     }
 }
@@ -1781,9 +1788,42 @@ impl Feed {
         if !state.reaches(at) {
             return answer(&state, whole(&state), true);
         }
-        let frames = state.diffs.iter().filter(|(seq, ..)| *seq > at).map(|(.., d)| d.clone()).collect();
+        let frames = state.diffs.iter().filter(|(seq, ..)| *seq > at).map(|(_, _, d, _)| d.clone()).collect();
         answer(&state, frames, false)
     }
+}
+
+/// `more`'s `causes` folded into `held`'s, as [`sim_a11y::watch::Causes::merge`] folds them: each cause
+/// once with its counts added, in the order first seen, and past [`sim_a11y::watch::Causes::MAX`]
+/// distinct ones the rest only counted in the `more` entry.
+fn merge_causes(held: &mut Value, more: &[Value]) {
+    const MORE: &str = "more";
+    let is_more = |c: &Value| c["source"] == MORE;
+    let count = |c: &Value| c["count"].as_u64().unwrap_or(0);
+    let mut causes: Vec<Value> = held.get("causes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut dropped: u64 = causes.iter().filter(|c| is_more(c)).map(count).sum();
+    causes.retain(|c| !is_more(c));
+    for c in more {
+        if is_more(c) {
+            dropped += count(c);
+            continue;
+        }
+        let same = |other: &Value| {
+            let (Some(a), Some(b)) = (c.as_object(), other.as_object()) else { return false };
+            a.len() == b.len() && a.iter().all(|(k, v)| k == "count" || b.get(k) == Some(v))
+        };
+        if let Some(found) = causes.iter_mut().find(|other| same(other)) {
+            found["count"] = (count(found) + count(c)).into();
+        } else if causes.len() < sim_a11y::watch::Causes::MAX {
+            causes.push(c.clone());
+        } else {
+            dropped += count(c);
+        }
+    }
+    if dropped > 0 {
+        causes.push(json!({"source": MORE, "count": dropped}));
+    }
+    held["causes"] = causes.into();
 }
 
 /// The bytes of `value` as JSON, counted without building them.
