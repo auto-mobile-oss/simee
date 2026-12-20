@@ -741,8 +741,61 @@ request in five could skip much of the 94 s, and the ones that could are mostly 
 A gate would also have to be right about feature unification (`-p` selections build dependencies
 with other features than `--workspace`). Not done; main still runs every test after the merge.
 
-**Not measured.** Link time of the 136 test binaries, split from compile time (the cargo
-`--timings` report), and thread counts between 16 and 32.
+**Not measured.** Thread counts between 16 and 32.
+
+### The build step: what the timings show (#3309, 2026-12-20)
+
+Measured on a Hive worker VM (Intel Xeon 2.2 GHz, **4 CPUs**, 3.8 GB, mold, rustc 1.99.1), not a Fly
+runner: the absolute seconds are about twice a Fly runner's, so read the ratios. The command is the
+`linux` job's (`cargo nextest run --locked --workspace --features simee/openh264,simee/hevc,simee/vp9,simee/av1
+--cargo-profile ci --no-run`) with `CARGO_INCREMENTAL=1`, warm, after a one-line change appended to
+`crates/sim-core/src/lib.rs` or `crates/sim-api/src/lib.rs`. The linker was wrapped to log each link's
+wall time.
+
+- **Linking is about a third of the CPU, and not on the wall clock's critical path.** In a warm
+  `sim-core` change the 96 links took 54 to 58 s (summed wall time of each link; mold is
+  multi-threaded, so it overlaps compile work), and the whole build used 121 s of CPU (`user` 90 s +
+  `sys` 32 s, with `--tests`, whose links took 43 s). Each link is 0.5 to 2.8 s (the largest, `simee`'s
+  `e2e` and `e2e_android`). Debuginfo is already off (`[profile.ci] debug = false`) and mold is already
+  the linker (`.github/actions/mold`), so there is no faster linker or split debuginfo to switch on.
+- **The critical path** (`--timings`, `sim-core` change, 63 s on 4 CPUs): `sim-core` lib (12 s) then
+  `sim-api` lib (8 s), then `simee-api`'s unit-test build (26 s, the longest unit after
+  `simee-core`'s own test build at 31 s), then the `simee` test binaries. On 4 CPUs the units queue
+  behind each other, so this path is not purely a dependency chain.
+- **Kept: `--tests`.** `cargo nextest run` without a target selection also builds every example
+  (28 of the workspace's 96 links; none is run by a test, and `linux-lint`'s `clippy --all-targets`
+  still compiles them). `--tests` builds the libraries, binaries and integration tests, the targets with
+  `test = true`. `cargo nextest list` gives the same 13,265 tests with and without it (diff of both
+  sorted lists empty).
+
+  | change | before (all targets) | after (`--tests`) | links before / after |
+  |---|---|---|---|
+  | `sim-core`, warm, 3 to 4 runs | 64, 67, 66 s (median 66) | 59, 60, 64, 59 s (median 59.5) | 96 / 68 |
+  | `sim-api`, warm, 2 to 3 runs | 37, 33 s | 31, 31, 28 s | 25 / 23 |
+
+  About 6 s, 9%, on 4 CPUs.
+- **Dropped: one test binary for `apps/simee`'s ten non-device test files** (`tests/cli/main.rs` with a
+  `mod` each; `e2e`, `e2e_android` and `parity_backend` stay apart because `.config/nextest.toml`'s
+  `device` group names them). The test list stays at 13,265 (names gain a module prefix; the one
+  override that named `cli_android` needed its filter changed). With `--tests`, `sim-core` change:
+  57, 60, 56, 58 s (median 57.5) against 59.5; `sim-api` change 33, 25, 33 against 31, 31, 28, so it
+  is inside the noise. Links went 68 to 59 and the dropped examples already took the cheap ones. Not
+  worth the renamed test ids and the conflicts with other lanes editing these crates. (`sim-prototype`'s
+  28 files are #4595's.)
+- **Dropped: `[profile.ci] codegen-units`** 16 and 64 against the default 256 under incremental
+  compilation: `sim-core` change 67 to 69 s and 65 to 69 s against 64 to 67 s; `sim-api` change 33 to
+  37 s and 27 to 38 s against 33 to 37 s. No gain.
+- **Why crates a pull request didn't touch rebuild.** No build script embeds a commit id or a version
+  (`build.rs` files reference only `ANDROID_HOME`, `OPENH264_NO_ASM` and linker flags), and the Fly
+  checkout (`clean: false`, then `git clean -ffdx -e /target`) only rewrites the files that differ
+  between the previous job's merge commit and this one, so a crate rebuilds only if its own sources
+  or a dependency's changed on either side. That is the "either side" rebuild the section above
+  describes, not stale mtimes. A refresh from main would build a tree the next job then changes again;
+  not measured, because it needs a runner's volume.
+- **Where the rest is.** The Fly warm runs above were 148 to 172 s, of which about 60 s is tests and
+  the rest of the step. The target of 150 s is not reached by
+  build changes alone; the numbers say the build is already near what incremental compilation and mold
+  give, and the larger lever left is the tests ("Run only the tests a change reaches", above).
 
 ## Namespace places: which lint jobs overflow to hosted runners (#3309, 2026-12-20)
 
