@@ -216,6 +216,8 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
       mesadma) measure mesadma "$mesa" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
+      # mesa+NAME=VALUE[+NAME=VALUE]: the pinned lavapipe with those variables, e.g. mesa+LP_NUM_THREADS=2.
+      mesa+*) measure "$arm" "$mesa" lavapipe "$(tr '+' ',' <<<"${arm#mesa+}")" ;;
       gpu) measure gpu "$new" host "EMU_TRIAL_VK_MANIFEST=$gpu_manifest" ;;
       # The SDK's own lavapipe, dma-bufs.
       sdkdma) measure sdkdma "$new" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
