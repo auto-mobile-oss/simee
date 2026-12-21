@@ -43,7 +43,10 @@ sudo apt-get install -yq --no-install-recommends build-essential pkg-config curl
 if [ "${PERF_PROFILE:-0}" = 1 ]; then
   sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" ||
     sudo apt-get install -yq --no-install-recommends linux-tools-common linux-tools-generic || true
-  PERF_BIN=$(ls /usr/lib/linux-tools-"$(uname -r)"/perf /usr/lib/linux-tools/*/perf 2>/dev/null | head -1)
+  PERF_BIN=
+  for p in /usr/lib/linux-tools-"$(uname -r)"/perf /usr/lib/linux-tools/*/perf; do
+    if [ -x "$p" ]; then PERF_BIN=$p; break; fi
+  done
   if [ -n "$PERF_BIN" ]; then
     export PERF_BIN
     sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
