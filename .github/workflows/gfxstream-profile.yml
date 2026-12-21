@@ -5,6 +5,7 @@ name: gfxstream profile
 on:
   push:
     branches: [bench/gfxstream-profile]
+    paths: [.github/workflows/gfxstream-profile.yml]
 
 concurrency:
   group: gfxstream-profile
