@@ -133,6 +133,10 @@ profile() {
   sudo "$PERF_BIN" report -i "$data" --no-children --sort dso --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-dso.txt"
   sudo "$PERF_BIN" report -i "$data" --no-children --sort dso,sym -g none --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -120 >"$t-sym.txt"
   sudo "$PERF_BIN" report -i "$data" --no-children --sort comm --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-comm.txt"
+  # Inclusive time per function (callees counted), to split the driver's rect, triangle and clear paths.
+  sudo "$PERF_BIN" report -i "$data" --children --sort sym -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -80 >"$t-incl.txt"
+  # Per thread and library, so the guest's vCPU threads, the rasterizer threads and gfxstream's apart.
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort comm,dso -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -60 >"$t-comm-dso.txt"
   sudo rm -f "$data"
 }
 measure() {
