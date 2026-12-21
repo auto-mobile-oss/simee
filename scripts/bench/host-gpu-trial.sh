@@ -40,6 +40,18 @@ sudo apt-get update -q
 sudo apt-get install -yq --no-install-recommends build-essential pkg-config curl git jq unzip ninja-build libglib2.0-dev \
   libpixman-1-dev libslirp-dev libfdt-dev flex bison python3-venv libx11-6 libxext6 libxcb1 libpulse0 libasound2t64 \
   libgl1 libnss3 libxkbfile1 libx11-xcb1 vulkan-tools mesa-vulkan-drivers gdb
+if [ "${PERF_PROFILE:-0}" = 1 ]; then
+  sudo apt-get install -yq --no-install-recommends linux-tools-common "linux-tools-$(uname -r)" ||
+    sudo apt-get install -yq --no-install-recommends linux-tools-common linux-tools-generic || true
+  PERF_BIN=$(ls /usr/lib/linux-tools-"$(uname -r)"/perf /usr/lib/linux-tools/*/perf 2>/dev/null | head -1)
+  if [ -n "$PERF_BIN" ]; then
+    export PERF_BIN
+    sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+    for so in ${PERF_SYMBOLS:-}; do sudo "$PERF_BIN" buildid-cache -a "$so" || true; done
+  else
+    echo "no perf for kernel $(uname -r): no profiles" >&2
+  fi
+fi
 if [ "$nvidia" = 1 ]; then
   sudo apt-get install -yq --no-install-recommends "linux-headers-$(uname -r)" nvidia-headless-580-server \
     nvidia-utils-580-server libnvidia-gl-580-server

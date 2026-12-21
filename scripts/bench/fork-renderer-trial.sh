@@ -110,6 +110,31 @@ scroll() {
     bench_sample "$ARM" "$name: frame time p$p, ms" "$(printf '%s\n' "$stats" | sed -n "s/^${p}th percentile: \([0-9]*\)ms.*/\1/p" | head -1)"
   done
 }
+# profile NAME HWUI: in round 1 only and after that round's measured scroll, the same scroll under
+# `perf record`, reported by library, by symbol and by thread. Needs PERF_BIN (host-gpu-trial.sh).
+profile() {
+  [ -n "${PERF_BIN:-}" ] && [ "$BENCH_ROUND" = 1 ] || return 0
+  local t="$evidence/$BENCH_ROUND-$ARM-$1-perf" data="$BENCH_WORK/perf.data" i rec
+  sh_ setprop debug.hwui.renderer "$2"
+  sh_ am force-stop $app
+  sh_ am start -W -n $app/.Settings >/dev/null
+  sleep 4
+  sudo "$PERF_BIN" record -F 999 -g -p "$BOOT_PID" -o "$data" >/dev/null 2>&1 &
+  rec=$!
+  sleep 1
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sh_ input swipe 360 1000 360 300 250
+    sleep 0.6
+    sh_ input swipe 360 300 360 1000 250
+    sleep 0.6
+  done
+  sudo kill -INT "$rec"
+  wait "$rec" || true
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-dso.txt"
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso,sym -g none --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -120 >"$t-sym.txt"
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort comm --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-comm.txt"
+  sudo rm -f "$data"
+}
 measure() {
   ARM=$1
   local lib64=$2 gpu=$3 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
@@ -138,6 +163,8 @@ measure() {
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
   scroll gl skiagl
   scroll vulkan skiavk
+  profile gl skiagl
+  profile vulkan skiavk
   # A Vulkan app killed while it starts, the shape of #3878's crash.
   for i in 1 2 3 4 5 6; do
     sh_ am start -n $app/.Settings >/dev/null
