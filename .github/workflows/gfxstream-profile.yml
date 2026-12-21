@@ -2,6 +2,7 @@ name: gfxstream profile
 
 # One-off: where emu's CPU goes per frame, on SwiftShader and on the pinned lavapipe (release
 # lavapipe-26.2.8-2), with perf on a booted Android. One round per runner; profiles in round 1.
+# Reports: by library, symbol, thread, thread and library, and inclusive per function.
 on:
   push:
     branches: [bench/gfxstream-profile]
