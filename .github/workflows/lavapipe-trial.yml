@@ -15,7 +15,7 @@ permissions:
 
 env:
   FORK_REF: simee-lavapipe-x11
-  ASSET: lavapipe-trial-linux-x86_64
+  ASSET: lavapipe-26.2.8-dev-linux-x86_64
 
 jobs:
   build:
@@ -36,7 +36,7 @@ jobs:
             libxcb-sync-dev libxcb-xfixes0-dev libxshmfence-dev
           if [ -e /dev/udmabuf ]; then sudo chmod 666 /dev/udmabuf; fi
       # No cache for LLVM: this repository's is full, and an entry would evict another job's.
-      - run: PATH=/usr/bin:$PATH simee/lavapipe/build.sh --work "$RUNNER_TEMP/lavapipe" --version trial all
+      - run: PATH=/usr/bin:$PATH simee/lavapipe/build.sh --work "$RUNNER_TEMP/lavapipe" --version 26.2.8-dev all
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lavapipe
