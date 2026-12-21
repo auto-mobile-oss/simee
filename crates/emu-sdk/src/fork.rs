@@ -688,14 +688,14 @@ mod tests {
     #[test]
     fn the_compiled_in_lavapipe_pin_names_the_linux_hosts() {
         let p = lavapipe_pin().expect("lavapipe-pin.txt is well formed");
-        assert_eq!((p.release.as_str(), p.mesa.as_str(), p.llvm.as_str()), ("lavapipe-26.2.8-1", "26.2.8", "22.1.8"));
+        assert_eq!((p.release.as_str(), p.mesa.as_str(), p.llvm.as_str()), ("lavapipe-26.2.8-2", "26.2.8", "22.1.8"));
         let x = p.asset_for(LINUX_X64).expect("x86_64");
-        assert_eq!((x.size, x.sha256.as_str()), (21_010_593, "63831a4222a426b5d2a6dcb8cc03e5e155f090dea53d060bb0685227046cb2df"));
+        assert_eq!((x.size, x.sha256.as_str()), (21_047_310, "87483314c64697376638b43f3c63ae4bedeb332ac10b6dba5a37af64042db695"));
         let a = p.asset_for(LINUX_ARM64).expect("arm64");
-        assert_eq!((a.size, a.sha256.as_str()), (19_681_343, "c716263100ffe1e533df85761ad50c6e2cbd980ef98d06990ed195a20579eae8"));
+        assert_eq!((a.size, a.sha256.as_str()), (19_715_916, "2630c68f19affe34c3ebe128f57c198a51382cb922bfffd20716630353181d5c"));
         assert_eq!(p.asset_for(MAC), None, "macOS has MoltenVK");
         assert_eq!(p.asset_for(Host { os: "windows", arch: "x64" }), None);
-        assert_eq!(download_of(&p.release, a, "https://x/").url, format!("https://x/lavapipe-26.2.8-1/{}", a.file));
+        assert_eq!(download_of(&p.release, a, "https://x/").url, format!("https://x/lavapipe-26.2.8-2/{}", a.file));
         let sha = "cd".repeat(32);
         for (what, t) in [
             ("no mesa", format!("release=l-1\nllvm=1\nasset=linux-arm64 a.tar.gz 1 {sha}\n")),

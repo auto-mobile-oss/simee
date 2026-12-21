@@ -840,8 +840,10 @@ macOS, read from the release's DLLs; they are untested on a Windows host (no Win
 
 Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
 so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
-statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer), released from
-the same fork under its own tag, `lavapipe-26.2.8-1`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
+which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
+`libxshmfence`), released from
+the same fork under its own tag, `lavapipe-26.2.8-2`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
