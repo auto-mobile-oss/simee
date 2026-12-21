@@ -36,7 +36,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/lavapipe"
           gh release download "$TAG" --repo auto-mobile-oss/gfxstream --dir "$RUNNER_TEMP/lavapipe" --pattern "$ASSET.tar.gz" --pattern SHA256SUMS
-          (cd "$RUNNER_TEMP/lavapipe" && grep linux-x86_64 SHA256SUMS | sha256sum -c)
+          (cd "$RUNNER_TEMP/lavapipe" && grep linux-x86_64 SHA256SUMS | sha256sum -c --ignore-missing)
       - env:
           GPU_ARMS: mesa mesa+LP_NUM_THREADS=1 mesa+LP_NUM_THREADS=2
         run: |
