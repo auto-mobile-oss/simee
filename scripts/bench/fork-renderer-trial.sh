@@ -15,12 +15,14 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
-old="" new="" mesa="" gpu_manifest="" settle=60 port=5700
+old="" new="" mesa="" mesa_old="" gpu_manifest="" settle=60 port=5700
 while [ $# -gt 0 ]; do
   case $1 in
     --old) old=$2; shift 2 ;;
     --new) new=$2; shift 2 ;;
     --mesa) mesa=$2; shift 2 ;;
+    # mesaold: --old's gfxstream on this LIB64's lavapipe (LIB64 is --old with the pinned lavapipe).
+    --mesa-old) mesa_old=$2; shift 2 ;;
     # Three arms on --new: new (SwiftShader), gpu (this manifest's driver), gpudma (the same, dma-bufs).
     --gpu) gpu_manifest=$2; shift 2 ;;
     --settle) settle=$2; shift 2 ;;
@@ -219,6 +221,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       new) measure new "$new" swiftshader ;;
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
+      mesaold) measure mesaold "$mesa_old" lavapipe ;;
       mesadma) measure mesadma "$mesa" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
       # lptN: the pinned lavapipe with N rasterizer threads (LP_NUM_THREADS; its default is one per CPU).
       lpt[0-9]*) measure "$arm" "$mesa" lavapipe "LP_NUM_THREADS=${arm#lpt}" ;;

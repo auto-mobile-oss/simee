@@ -107,7 +107,16 @@ emu=target/release/emu
 step "gfxstream simee-2026.12.13"
 google=$(find "$ANDROID_HOME/simee/renderer" -maxdepth 2 -type d -name lib64 | sort | tail -1)
 tag=simee-2026.12.13 name=gfxstream-backend-simee-2026.12.13-linux-x86_64
-if [ ! -d "$work/new/lib64" ]; then
+# RENDERER_OLD_TGZ and RENDERER_NEW_TGZ: two renderer builds to compare, in place of that release.
+if [ -n "${RENDERER_NEW_TGZ:-}" ]; then
+  for arm in old new; do
+    tgz=RENDERER_${arm^^}_TGZ
+    mkdir -p "$work/unpacked-$arm"
+    tar -xzf "${!tgz}" -C "$work/unpacked-$arm"
+    scripts/bench/renderer-compare.sh overlay "$google" "$(find "$work/unpacked-$arm" -mindepth 1 -maxdepth 1 -type d | head -1)" "$work/$arm"
+    sha256sum "$work/$arm/lib64/libgfxstream_backend.so"
+  done
+elif [ ! -d "$work/new/lib64" ]; then
   curl -sSfLo "$work/$name.tar.gz" "https://github.com/auto-mobile-oss/gfxstream/releases/download/$tag/$name.tar.gz"
   echo "2841355602be67c958a458e8b358747007de83f4e8cde87ec25e861d2b4c733d  $work/$name.tar.gz" | sha256sum -c
   mkdir -p "$work/unpacked"
@@ -123,6 +132,14 @@ if [ -n "$lavapipe" ]; then
     cp --remove-destination "$lavapipe/lib64/vulkan/$f" "$work/pinned/lib64/vulkan/$f"
   done
   mesa=(--mesa "$work/pinned/lib64")
+  if [ -d "$work/old/lib64" ]; then
+    mkdir -p "$work/pinned-old"
+    cp -a "$work/old/lib64" "$work/pinned-old/lib64"
+    for f in libvulkan_lvp.so lvp_icd.json; do
+      cp --remove-destination "$lavapipe/lib64/vulkan/$f" "$work/pinned-old/lib64/vulkan/$f"
+    done
+    mesa+=(--mesa-old "$work/pinned-old/lib64")
+  fi
   cat "$lavapipe/BUILD-INFO.json" "$work/pinned/lib64/vulkan/lvp_icd.json"
   sha256sum "$work"/{new,pinned}/lib64/vulkan/libvulkan_lvp.so
 fi
@@ -144,7 +161,7 @@ echo 0x31 >/proc/self/coredump_filter # no shared memory: the guest's RAM
 mkdir -p "$work/cores"
 sudo sysctl -qw "kernel.core_pattern=$work/cores/%e.%p"
 rc=0
-BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/new/lib64" --new "$work/new/lib64" --gpu "$manifest" ${mesa[@]+"${mesa[@]}"} \
+BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/$([ -d "$work/old/lib64" ] && echo old || echo new)/lib64" --new "$work/new/lib64" --gpu "$manifest" ${mesa[@]+"${mesa[@]}"} \
   --rounds "$rounds" --no-quiet-gate --out bench/results || rc=$?
 n=0
 for c in "$work"/cores/*; do
