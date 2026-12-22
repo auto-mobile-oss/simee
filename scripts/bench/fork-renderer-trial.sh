@@ -141,6 +141,27 @@ profile() {
   sudo "$PERF_BIN" report -i "$data" --no-children --sort comm,dso -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -60 >"$t-comm-dso.txt"
   sudo rm -f "$data"
 }
+# FORCE_STOP_SWEEP="0.2 0.4 ...": for each delay, 10 times: start Settings, wait, force-stop it. Counts
+# permissioncontroller's crashes per delay; odd and even rounds go through the delays in opposite order.
+force_stop_sweep() {
+  local d i order crashes other log="$evidence/$BENCH_ROUND-$ARM-sweep"
+  order=$FORCE_STOP_SWEEP
+  [ $((BENCH_ROUND % 2)) = 1 ] || order=$(tr ' ' '\n' <<<"$order" | sed '1!G;h;$!d' | tr '\n' ' ')
+  sh_ setprop debug.hwui.renderer skiavk
+  for d in $order; do
+    sh_ logcat -b crash -c
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      sh_ am start -n $app/.Settings >/dev/null
+      sleep "$d"
+      sh_ am force-stop $app
+    done
+    sleep 3
+    sh_ logcat -d -b crash >"$log-$d.txt"
+    crashes=$(grep -c "cannot be moved to .STARTED. in component com.android.permissioncontroller" "$log-$d.txt")
+    other=$(grep -cE 'FATAL EXCEPTION|Fatal signal' "$log-$d.txt")
+    echo "$BENCH_ROUND $ARM delay $d: permissioncontroller crashes $crashes, all crashes $other" | tee -a "$evidence/sweep.txt"
+  done
+}
 measure() {
   ARM=$1
   local lib64=$2 gpu=$3 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
@@ -167,6 +188,14 @@ measure() {
   shot launcher
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-host.png" >/dev/null 2>&1 || problem "simee screenshot failed"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
+  if [ -n "${FORCE_STOP_SWEEP:-}" ]; then
+    force_stop_sweep
+    kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died in the sweep"
+    [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "the guest stopped answering"
+    android_stop "$BOOT_PID" "$port"
+    avd_delete "$avd"
+    return 0
+  fi
   scroll gl skiagl
   scroll vulkan skiavk
   profile gl skiagl
