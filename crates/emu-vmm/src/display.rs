@@ -818,19 +818,15 @@ impl FrameStore {
         (s.width, s.height, s.frames, s.posted)
     }
 
-    /// The presented pixels of a `width` x `height` frame, as RGBA.
+    /// The presented pixels of a `width` x `height` frame, as opaque RGBA (see [`make_opaque`]).
     fn presented_rgba(&self, width: u32, height: u32, out: &mut Vec<u8>) -> bool {
         let s = lock(&self.inner);
         let (s, _) = self.posted.wait_timeout_while(s, FILL_WAIT, |s| s.filling).unwrap_or_else(|e| e.into_inner());
         if (s.width, s.height) != (width, height) || s.pixels.is_empty() {
             return false;
         }
-        let format = PixelFormat::from_virtio_gpu(s.format).unwrap_or(PixelFormat::Rgba);
-        let read = to_rgba_into(&s.pixels, width as usize, height as usize, s.stride as usize, format, out);
-        if read {
-            make_opaque(out);
-        }
-        read
+        let format = PixelFormat::from_virtio_gpu(s.format).unwrap_or(PixelFormat::Rgba).opaque();
+        to_rgba_into(&s.pixels, width as usize, height as usize, s.stride as usize, format, out)
     }
 
     fn update(&self, width: u32, height: u32, stride: u32, format: u32, posted: bool, fill: impl FnOnce(&mut Vec<u8>) -> bool) {
@@ -2015,7 +2011,7 @@ mod tests {
         assert_eq!((red(&store), store.frames()), (3, n + 2), "and frames count again");
     }
 
-    /// A `w` x `h` frame whose pixels hold their own index (little-endian, all four bytes).
+    /// A `w` x `h` frame whose pixels hold their own index (little-endian, in the three color bytes).
     fn indexed(w: u32, h: u32) -> Vec<u8> {
         (0..w * h).flat_map(|i| (i | 0xff00_0000).to_le_bytes()).collect()
     }

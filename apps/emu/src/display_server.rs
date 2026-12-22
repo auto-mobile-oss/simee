@@ -954,6 +954,10 @@ mod tests {
         while out.len() < n {
             out.extend_from_slice(&period[..period.len().min(n - out.len())]);
         }
+        // Readers get opaque frames.
+        for p in out.as_chunks_mut::<4>().0 {
+            p[3] = 0xff;
+        }
         out
     }
 
