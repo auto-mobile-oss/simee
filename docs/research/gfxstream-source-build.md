@@ -221,7 +221,8 @@ In the order the issue's scope needs them. Each is a follow-up, not part of this
    newer on `GuestAngle`) don't. The Bazel build produces ANGLE; building it is the bulk of #2102.
 5. **Provisioning**: `emu-sdk` installs `out/lib64` into `<sdk>/simee/renderer/<rev>/lib64` with a
    pinned size and SHA-256 from the CI artifact and names the renderer it installed; `BOOTS`
-   in `apps/emu/src/provision.rs` enables `hv_kvm` once a guest boots to the launcher.
+   in `apps/emu/src/provision.rs` includes `hv_kvm` since the KVM machine attaches the renderer
+   (#2239); a guest booting to the launcher there is still unverified.
 6. **Notices**: collect third-party notices for what is compiled in and ship a `NOTICE`.
 7. **Patches** (#2102's list: thread QoS at creation, a blocking ring wait): a new revision or a
    patch series applied after the fetch, with its hash in `pins.env`.

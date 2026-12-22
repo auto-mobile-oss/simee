@@ -208,13 +208,18 @@ Host requirements:
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
   virtualization).
-- **No host GPU rendering yet**, so Android doesn't finish booting. Google ships no arm64 Linux
-  gfxstream renderer ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)). Without one, the
-  guest gets through init, apexd and zygote, but its hwcomposer exits for want of the host
-  connection, and SurfaceFlinger and zygote restart in a loop
-  ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)). `emu` refuses the boot with that reason;
-  `emu -avd NAME -no-renderer` boots anyway, which checks the kernel, the board and early
-  userspace.
+- **A renderer and its host libraries.** Google ships no arm64 Linux gfxstream renderer, so the
+  fork's is the one that loads ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)): `emu -provision`
+  and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
+  below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
+  SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
+  The overlay has no Vulkan loader, so the host needs `libvulkan1`, and lavapipe needs the X11
+  and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
+  `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
+  ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
+- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`.
+  Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
+  with that reason.
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -240,8 +245,12 @@ machine with EL2 (QEMU TCG, `virt,virtualization=on,gic-version=3`). That proves
 correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/kvm` (their kernel
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
-workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
-numbers against stock on the same host ([benchmarks](benchmarks-pending.md)).
+workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware, with
+the renderer attached or without, and numbers against stock on the same host
+([benchmarks](benchmarks-pending.md)). The renderer is connected to the KVM machine as it is on
+macOS, but no guest has drawn through it there. Hosts with 16 or 64 KiB pages are untested too:
+KVM maps a blob only when its address, offset and length are whole host pages, and `emu` fails
+the guest's map request otherwise.
 
 ## ARM-only native libraries on x86_64 guests (#3046)
 
@@ -775,9 +784,10 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
-hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
-anyway (267 MB on disk from a 350 MB archive, 37.3.10).
+works on Linux too: on x86_64 `-provision` installs Google's renderer (software mode renders with
+it; 267 MB on disk from a 350 MB archive, 37.3.10), and on arm64, which Google has none for, the
+fork's with its lavapipe. Hosts that render no guests skip it; `-provision-renderer` installs it
+anyway.
 
 **The renderer** comes out of the SDK's `emulator` package, fetched on demand: the archive
 (420.6 MB for 37.3.10) is verified like any other, but only `emulator/lib64/**` minus

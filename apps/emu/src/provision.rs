@@ -8,11 +8,10 @@ use emu_sdk::{Host, Sdk, renderer};
 
 use crate::args::Opts;
 
-/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, and x86_64
-/// Linux in software mode. KVM on arm64 Linux boots without one so far.
-const BOOTS: bool = cfg!(any(hv_hvf, soft));
-/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs): KVM on arm64 Linux
-/// boots arm64 guests though it needs no renderer ([`BOOTS`]).
+/// Whether this host boots guests with the renderer (and so needs it): Apple silicon, arm64 Linux
+/// with KVM, and x86_64 Linux in software mode.
+const BOOTS: bool = cfg!(boots);
+/// The ABI this host boots, `None` where it boots none (Windows, Intel Macs).
 const HOST_ABI: Option<&str> = if cfg!(soft) {
     Some("x86_64")
 } else if cfg!(any(hv_hvf, hv_kvm)) {
@@ -200,9 +199,7 @@ pub fn provision(env: &Env, api: &str, opts: &Opts) -> Result<()> {
         if BOOTS {
             renderer(&sdk, opts, opts.provision_renderer)?;
         } else {
-            println!(
-                "skipping the renderer: emu renders guests only on Apple silicon and x86_64 Linux (-provision-renderer installs it anyway)"
-            );
+            println!("skipping the renderer: emu renders guests only on Apple silicon and Linux (-provision-renderer installs it anyway)");
         }
     }
 
