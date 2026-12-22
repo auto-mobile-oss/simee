@@ -808,7 +808,7 @@ mod tests {
         assert!(GuestRam::map_shared_spans(0, 4 * page, fd.as_fd(), &[(3 * page, 2 * page, 0)]).is_err(), "past the end");
     }
 
-    /// Larger than any test host's RAM and swap, which a plain mapping is refused for on Linux.
+    /// Larger than this host's RAM and swap, which a plain mapping is refused for on Linux.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_sparse_area_may_be_larger_than_the_hosts_memory() {
@@ -816,8 +816,13 @@ mod tests {
             eprintln!("skipped: this host refuses overcommit");
             return;
         }
-        let len = 4u64 << 40;
-        let ram = GuestRam::sparse(0, len).expect("4 TiB");
+        let info = std::fs::read_to_string("/proc/meminfo").expect("meminfo");
+        let kib = |key: &str| -> u64 {
+            let line = info.lines().find(|l| l.starts_with(key)).expect("a total");
+            line.split_whitespace().nth(1).expect("a value").parse().expect("KiB")
+        };
+        let len = ((kib("MemTotal:") + kib("SwapTotal:")) * 1024 + (1 << 30)).next_multiple_of(0x8000);
+        let ram = GuestRam::sparse(0, len).expect("more than RAM and swap");
         ram.write(len - 4, b"last").expect("write");
         let mut b = [0u8; 4];
         ram.read(len - 4, &mut b).expect("read");
