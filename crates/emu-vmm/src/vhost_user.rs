@@ -19,7 +19,7 @@
 //!   stopped ring mid-stream would need the device's own ring state).
 //! - Kick and call eventfds (no polling mode), protocol features negotiated.
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -65,6 +65,7 @@ pub mod req {
 
 /// Backend requests, on the channel `SET_BACKEND_REQ_FD` hands over.
 pub mod backend_req {
+    pub const SHARED_OBJECT_REMOVE: u32 = 7;
     pub const SHMEM_MAP: u32 = 9;
     pub const SHMEM_UNMAP: u32 = 10;
 }
@@ -77,6 +78,7 @@ pub mod proto {
     pub const CONFIG: u64 = 1 << 9;
     pub const RESET_DEVICE: u64 = 1 << 13;
     pub const CONFIGURE_MEM_SLOTS: u64 = 1 << 15;
+    pub const SHARED_OBJECT: u64 = 1 << 18;
     pub const SHMEM: u64 = 1 << 22;
 }
 
@@ -89,7 +91,8 @@ const SUPPORTED_PROTOCOL: u64 = proto::MQ | proto::REPLY_ACK | proto::CONFIG | p
 /// Memory slots offered with `CONFIGURE_MEM_SLOTS`.
 const MAX_MEM_SLOTS: u64 = 256;
 /// Also offered to a device with shared memory regions (the GPU's host-visible blobs).
-const SHMEM_PROTOCOL: u64 = proto::BACKEND_REQ | proto::SHMEM;
+/// `SHARED_OBJECT` is for [`BackendChannel::request_applied`]; no object is ever shared.
+const SHMEM_PROTOCOL: u64 = proto::BACKEND_REQ | proto::SHMEM | proto::SHARED_OBJECT;
 /// `VIRTIO_MAX_SHMEM_REGIONS`: the slots of a `GET_SHMEM_CONFIG` reply.
 const SHMEM_REGIONS: usize = 256;
 
@@ -657,35 +660,67 @@ impl BackendChannel {
 
     /// Sends `request` with `payload` and `fd`, and waits for the frontend's answer when it gives
     /// one (`REPLY_ACK`).
-    pub fn request(&self, request: u32, payload: &[u8], fd: Option<std::os::fd::BorrowedFd<'_>>) -> Result<()> {
-        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    pub fn request(&self, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
+        self.exchange(request, payload, fd, false)
+    }
+
+    /// [`BackendChannel::request`] that returns once the frontend is done with the request, not
+    /// only once it answered. QEMU answers `SHMEM_MAP` before it gives KVM the memory, and a guest
+    /// that writes to the blob in between crashes with SIGILL (#4705). QEMU takes one request at a
+    /// time, so a second one that changes nothing (removing an object nobody shared) is answered
+    /// only after the first is finished. Both are sent before either answer is read, which saves
+    /// a round trip.
+    pub fn request_applied(&self, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
+        self.exchange(request, payload, fd, true)
+    }
+
+    fn exchange(&self, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>, applied: bool) -> Result<()> {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (sock, ack) = guard.as_mut().ok_or_else(|| protocol("no backend channel (the frontend didn't send SET_BACKEND_REQ_FD)"))?;
-        let mut msg = Vec::with_capacity(HEADER + payload.len());
-        msg.extend_from_slice(&request.to_le_bytes());
-        msg.extend_from_slice(&(VERSION | if *ack { FLAG_NEED_REPLY } else { 0 }).to_le_bytes());
-        msg.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        msg.extend_from_slice(payload);
-        let fds: Vec<std::os::fd::BorrowedFd<'_>> = fd.into_iter().collect();
-        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut control = SendAncillaryBuffer::new(&mut space);
-        if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&fds)) {
-            return Err(protocol("backend request: no room for the fd"));
+        send_request(sock, *ack, request, payload, fd)?;
+        if !*ack {
+            return Ok(());
         }
-        let sent = sendmsg(&*sock, &[std::io::IoSlice::new(&msg)], &mut control, SendFlags::empty()).map_err(std::io::Error::from)?;
-        if sent < msg.len() {
-            sock.write_all(&msg[sent..])?;
+        if applied {
+            send_request(sock, true, backend_req::SHARED_OBJECT_REMOVE, &[0; 16], None)?;
         }
-        if *ack {
-            let mut reply = [0u8; HEADER + 8];
-            sock.read_exact(&mut reply)?;
-            let status = u64::from_le_bytes(reply[HEADER..].try_into().unwrap_or_default());
-            if status != 0 {
-                return Err(protocol(format!("backend request {request}: the frontend answered {status}")));
-            }
+        let status = read_status(sock)?;
+        if applied {
+            // Refused, since there is no such object: only when it comes matters.
+            read_status(sock)?;
+        }
+        if status != 0 {
+            return Err(protocol(format!("backend request {request}: the frontend answered {status}")));
         }
         Ok(())
     }
+}
+
+fn send_request(sock: &mut UnixStream, ack: bool, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    let mut msg = Vec::with_capacity(HEADER + payload.len());
+    msg.extend_from_slice(&request.to_le_bytes());
+    msg.extend_from_slice(&(VERSION | if ack { FLAG_NEED_REPLY } else { 0 }).to_le_bytes());
+    msg.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    msg.extend_from_slice(payload);
+    let fds: Vec<BorrowedFd<'_>> = fd.into_iter().collect();
+    let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return Err(protocol("backend request: no room for the fd"));
+    }
+    let sent = sendmsg(&*sock, &[std::io::IoSlice::new(&msg)], &mut control, SendFlags::empty()).map_err(std::io::Error::from)?;
+    if sent < msg.len() {
+        sock.write_all(&msg[sent..])?;
+    }
+    Ok(())
+}
+
+/// The status in the frontend's next answer on the backend channel.
+fn read_status(sock: &mut UnixStream) -> Result<u64> {
+    let mut reply = [0u8; HEADER + 8];
+    sock.read_exact(&mut reply)?;
+    Ok(u64::from_le_bytes(reply[HEADER..].try_into().unwrap_or_default()))
 }
 
 /// Exports a blob's memory as an fd (the renderer's `export_blob`).
@@ -757,7 +792,8 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => e.insert((self.export)(id)?),
         };
-        self.chan.request(backend_req::SHMEM_MAP, &self.mmap_msg(offset, len as u64, true), Some(fd.as_fd())).map_err(|e| e.to_string())
+        let msg = self.mmap_msg(offset, len as u64, true);
+        self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd.as_fd())).map_err(|e| e.to_string())
     }
 
     fn unmap(&self, offset: u64, len: usize) {
@@ -1074,23 +1110,57 @@ mod tests {
         let mut probe = [0u8; 1];
         assert!((&fe).read(&mut probe).is_err(), "nothing sent while stopping");
         fe.set_nonblocking(false).expect("blocking");
-        // The frontend acks each request, as QEMU does with REPLY_ACK.
+        fe.set_read_timeout(Some(std::time::Duration::from_secs(10))).expect("timeout");
         let frontend = std::thread::spawn(move || {
             let mut fe = fe;
-            let mut seen = Vec::new();
-            for _ in 0..2 {
-                let m = read_msg(&mut fe).expect("read").expect("message");
-                seen.push((m.request, u64::from_le_bytes(m.payload[16..24].try_into().unwrap_or_default()), m.fds.len()));
-                let mut ack = m.request.to_le_bytes().to_vec();
-                ack.extend_from_slice(&(VERSION | FLAG_REPLY).to_le_bytes());
-                ack.extend_from_slice(&8u32.to_le_bytes());
-                ack.extend_from_slice(&0u64.to_le_bytes());
-                fe.write_all(&ack).expect("ack");
-            }
-            seen
+            (0..3).map(|_| answer(&mut fe, 0)).collect::<Vec<_>>()
         });
         window.map(7, None, 0x2_0000, 0x4000).expect("map");
-        assert_eq!(frontend.join().expect("join"), [(backend_req::SHMEM_UNMAP, 0x1_0000, 0), (backend_req::SHMEM_MAP, 0x2_0000, 1)]);
+        assert_eq!(
+            frontend.join().expect("join"),
+            [(backend_req::SHMEM_UNMAP, 0x1_0000, 0), (backend_req::SHMEM_MAP, 0x2_0000, 1), (backend_req::SHARED_OBJECT_REMOVE, 0, 0)]
+        );
+    }
+
+    /// The guest hears that a blob is mapped only once the frontend has finished mapping it: QEMU
+    /// answers `SHMEM_MAP` first and gives KVM the memory after (#4705).
+    #[test]
+    fn a_map_returns_only_once_the_frontend_has_applied_it() {
+        use crate::virtio::gpu::ShmWindow;
+        let (mut fe, be) = UnixStream::pair().expect("pair");
+        let chan = BackendChannel::default();
+        chan.attach(be, true);
+        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let window = ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let guest = std::thread::spawn(move || {
+            for offset in [0x2_0000, 0x3_0000] {
+                tx.send(window.map(7, None, offset, 0x4000)).expect("send");
+            }
+        });
+        assert_eq!(answer(&mut fe, 0), (backend_req::SHMEM_MAP, 0x2_0000, 1));
+        // Answered, not applied yet.
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(50)).is_err(), "returned before the mapping was applied");
+        assert_eq!(answer(&mut fe, 1), (backend_req::SHARED_OBJECT_REMOVE, 0, 0));
+        assert_eq!(rx.recv().expect("first map"), Ok(()), "the second request's refusal is expected");
+        // A refused map is an error, and leaves no answer behind for the next request.
+        assert_eq!(answer(&mut fe, 1), (backend_req::SHMEM_MAP, 0x3_0000, 1));
+        assert_eq!(answer(&mut fe, 1).0, backend_req::SHARED_OBJECT_REMOVE);
+        assert!(rx.recv().expect("second map").is_err());
+        guest.join().expect("join");
+    }
+
+    /// Reads one backend request and answers `status`, as QEMU does with `REPLY_ACK`: its number,
+    /// the shared memory offset it names (0 without one) and how many fds came with it.
+    fn answer(fe: &mut UnixStream, status: u64) -> (u32, u64, usize) {
+        let m = read_msg(fe).expect("read").expect("message");
+        let mut ack = m.request.to_le_bytes().to_vec();
+        ack.extend_from_slice(&(VERSION | FLAG_REPLY).to_le_bytes());
+        ack.extend_from_slice(&8u32.to_le_bytes());
+        ack.extend_from_slice(&status.to_le_bytes());
+        fe.write_all(&ack).expect("ack");
+        let offset = m.payload.get(16..24).map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap_or_default()));
+        (m.request, offset, m.fds.len())
     }
 
     /// Memory slots: regions added and removed one at a time, other fds' left alone, and RAM
