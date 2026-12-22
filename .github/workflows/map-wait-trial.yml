@@ -1,14 +1,14 @@
-name: hang soak
+name: map wait trial
 
-# One-off, not for merging: many boots and force-stop loops on the old and new pinned releases, with
-# thread stacks when a guest does not boot or stops answering.
+# One-off for #4705, not for merging: Settings started and force-stopped, with emu as it is and
+# waiting for QEMU's mapping, on stock QEMU and on one that takes 2 ms longer to map.
 on:
   push:
-    branches: [bench/hang-soak]
-    paths: [.github/workflows/hang-soak.yml]
+    branches: [bench/4705-map-wait]
+    paths: [.github/workflows/map-wait-trial.yml]
 
 concurrency:
-  group: hang-soak
+  group: map-wait-trial
   cancel-in-progress: true
 
 permissions:
@@ -22,15 +22,15 @@ env:
 
 jobs:
   boot:
-    name: ${{ matrix.mode }} ${{ matrix.replica }}
+    name: ${{ matrix.qemu }} ${{ matrix.emu }} ${{ matrix.replica }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        mode: [race]
-        replica: [1, 2, 3, 4, 5, 6, 7, 8]
-        arms: [mesaold mesa]
+        qemu: [slow, stock]
+        emu: [before, after]
+        replica: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,8 +47,10 @@ jobs:
           for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
           for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
       - env:
-          GPU_ARMS: ${{ matrix.arms }}
-          APP_MODE: ${{ matrix.mode }}
+          GPU_ARMS: mesa
+          APP_MODE: race
+          QEMU_SLOW_MAP: ${{ matrix.qemu == 'slow' && 1 || 0 }}
+          WAIT_FIX: ${{ matrix.emu == 'after' && 1 || 0 }}
           REPLICA: ${{ matrix.replica }}
           RACE_SCALE: "0.25"
         run: |
@@ -57,10 +59,10 @@ jobs:
           export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
           GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
             --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
-            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 12
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 3
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.mode }}-${{ matrix.replica }}
+          name: ${{ matrix.qemu }}-${{ matrix.emu }}-${{ matrix.replica }}
           path: bench/results/
           if-no-files-found: ignore

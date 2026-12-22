@@ -85,6 +85,15 @@ if [ ! -x "$EMU_QEMU" ]; then
   tar xf "$work/qemu.tar.xz" -C "$work"
   (
     cd "$work/qemu-$version"
+    if [ "${QEMU_SLOW_MAP:-0}" = 1 ]; then # widen the gap between SHMEM_MAP's answer and the mapping
+      python3 -I - <<'PY'
+p = "hw/virtio/vhost-user.c"
+s = open(p).read()
+a = "    memory_region_transaction_commit();\n    return 0;\n\nsend_reply:"
+assert s.count(a) == 1
+open(p, "w").write(s.replace(a, "    g_usleep(2000);\n" + a))
+PY
+    fi
     ./configure --prefix="$work/qemu" --target-list=x86_64-softmmu --disable-docs --disable-werror --enable-slirp \
       --enable-fdt=system --disable-gtk --disable-sdl --disable-opengl --disable-spice --disable-vnc --disable-xen \
       --disable-debug-info
@@ -99,6 +108,8 @@ if ! command -v cargo >/dev/null; then
   # shellcheck disable=SC1091
   . "$HOME/.cargo/env"
 fi
+if [ "${WAIT_FIX:-0}" = 1 ]; then git apply scripts/bench/wait-for-mapping.patch; fi
+git diff --stat
 cargo build --locked --release -p simee-emu -p simee
 cargo build --locked --release -p simee-emu-gfxstream --example renderer_caps
 emu=target/release/emu
