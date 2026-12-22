@@ -1122,6 +1122,10 @@ impl Worker {
     fn map_blob(&mut self, id: u32, offset: u64, body: &mut Vec<u8>) -> u32 {
         let r = &self.cfg.renderer;
         let Some(res) = self.resources.get_mut(&id) else { return cmd::ERR_INVALID_RESOURCE_ID };
+        // Only one mapping is recorded, so a second would outlive the renderer's memory at UNREF.
+        if res.mapped.is_some() {
+            return cmd::ERR_UNSPEC;
+        }
         let host = if self.cfg.window.needs_host_mapping() {
             match r.map(id) {
                 Ok(m) => Some(m),

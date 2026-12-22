@@ -177,8 +177,8 @@ pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<
     if host_gl_missing {
         return Some(format!(
             "this image draws with the host's GL, which the arm64 Linux renderer doesn't have (#2239), and Android stops \
-             short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, API 35 or newer \
-             (emu -provision 36); {BOOT_ANYWAY}"
+             short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as phone images are from \
+             API 35 (emu -provision 36); {BOOT_ANYWAY}"
         ));
     }
     if has_renderer {

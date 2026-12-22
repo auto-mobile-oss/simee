@@ -704,7 +704,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
         if cfg.gpu.is_some() {
             let (dev, regs) = if cfg.hda.is_some() { (GOLDFISH_AS_DEV_STOCK, GOLDFISH_AS_REGS_STOCK) } else { (1, GOLDFISH_AS_REGS) };
-            let area = Arc::new(GuestRam::new(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
+            let area = Arc::new(GuestRam::sparse(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
             vm.map_ram(&area)?;
             functions.push(Placed {
                 dev,

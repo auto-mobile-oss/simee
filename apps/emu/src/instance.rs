@@ -1031,7 +1031,7 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
 
 /// Whether the guest draws with the host's GL where the renderer has none: on arm64 Linux with KVM
 /// it comes without ANGLE, so it serves only guests on ANGLE ([`guest_on_angle`]).
-fn host_gl_missing(avd: &Avd) -> bool {
+pub fn host_gl_missing(avd: &Avd) -> bool {
     cfg!(hv_kvm) && !guest_on_angle(avd)
 }
 
