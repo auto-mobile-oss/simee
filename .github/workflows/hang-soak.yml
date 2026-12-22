@@ -1,14 +1,14 @@
-name: app trial
+name: hang soak
 
-# One-off, not for merging: other apps and Settings pages on the gfxstream fork's old and new releases.
-# race: start/force-stop at many delays, with ActivityManager's events; apps: open and scroll each app.
+# One-off, not for merging: many boots and force-stop loops on the old and new pinned releases, with
+# thread stacks when a guest does not boot or stops answering.
 on:
   push:
-    branches: [bench/app-trial]
-    paths: [.github/workflows/app-trial.yml]
+    branches: [bench/hang-soak]
+    paths: [.github/workflows/hang-soak.yml]
 
 concurrency:
-  group: app-trial
+  group: hang-soak
   cancel-in-progress: true
 
 permissions:
@@ -30,13 +30,7 @@ jobs:
       matrix:
         mode: [race]
         replica: [1, 2, 3, 4, 5, 6, 7, 8]
-        arms: [google old new mesaold mesamid mesa]
-        include:
-          - { mode: apps, replica: 1, arms: old new mesaold mesa }
-          - { mode: apps, replica: 2, arms: old new mesaold mesa }
-          - { mode: apps, replica: 3, arms: old new mesaold mesa }
-          - { mode: apps, replica: 4, arms: old new mesaold mesa }
-          - { mode: apps, replica: 5, arms: old new mesaold mesa }
+        arms: [mesaold mesa]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,14 +50,14 @@ jobs:
           GPU_ARMS: ${{ matrix.arms }}
           APP_MODE: ${{ matrix.mode }}
           REPLICA: ${{ matrix.replica }}
-          RACE_SCALE: "1"
+          RACE_SCALE: "0.25"
         run: |
           rel=$RUNNER_TEMP/rel
           export RENDERER_OLD_TGZ=$rel/$RENDERER_OLD/gfxstream-backend-$RENDERER_OLD-linux-x86_64.tar.gz
           export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
           GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
             --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
-            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 2
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 12
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -163,12 +163,37 @@ force_stop_sweep() {
     echo "$BENCH_ROUND $ARM delay $d: permissioncontroller crashes $crashes, all crashes $other" | tee -a "$evidence/sweep.txt"
   done
 }
+# hang_dump WHY: emu's and QEMU's threads, twice, with adb's view, before the boot is torn down.
+hang_dump() {
+  local t="$evidence/$BENCH_ROUND-$ARM-hang" pid i
+  {
+    date -u +%T
+    echo "$1"
+    "$BENCH_ADB" devices
+    timeout 10 "$BENCH_ADB" -s "$serial" shell 'uptime; getprop sys.boot_completed; getprop init.svc.bootanim' </dev/null 2>&1
+    uptime
+    free -m
+  } >"$t.txt"
+  for i in 1 2; do
+    for pid in "$BOOT_PID" $(pgrep -P "$BOOT_PID"); do
+      {
+        echo "== $(date -u +%T) pid $pid $(tr '\0' ' ' <"/proc/$pid/cmdline" | cut -c1-120)"
+        ps -L -o tid,stat,pcpu,time,wchan:24,comm -p "$pid"
+        sudo timeout 90 gdb -p "$pid" -batch -ex 'set pagination off' -ex 'thread apply all bt 24' 2>&1
+      } >>"$t-$i.stacks.txt"
+    done
+    sleep 10
+  done
+  timeout 20 "$BENCH_ADB" -s "$serial" logcat -d -b all </dev/null 2>&1 | tail -4000 | gzip >"$t-logcat.txt.gz"
+  gzip -f "$t"-*.stacks.txt
+}
 measure() {
   ARM=$1
   local lib64=$2 gpu=$3 avd="bench-fork-$$-$BENCH_ROUND-$1" log="$evidence/$BENCH_ROUND-$1-emu.log" loaded want got i rc=running crashes
   avd_create "$avd" "$IMAGE_DIR" -cores 4 -memory 2048 -lcd 720x1280@320
   if ! android_boot "emu:EMU_QEMU=$EMU_QEMU,SIMEE_RENDERER=$lib64${4:+,$4}" "$avd" "$port" "$log" -accel on -gpu "$gpu"; then
     problem "no boot"
+    hang_dump "no boot"
     bench_sample "$ARM" "cold boot, s" failed
     android_stop "$BOOT_PID" "$port"
     avd_delete "$avd"
@@ -192,7 +217,9 @@ measure() {
   if [ -n "${FORCE_STOP_SWEEP:-}${APP_MODE:-}" ]; then
     if [ -n "${APP_MODE:-}" ]; then "${APP_MODE}_mode"; else force_stop_sweep; fi
     kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died in the sweep"
-    [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "the guest stopped answering"
+    [ "$(sh_ getprop sys.boot_completed)" = 1 ] || { problem "the guest stopped answering"; hang_dump "after the sweep"; }
+    # The guest's libhwui, once, to read the instruction at Settings' SIGILL.
+    [ -e "$evidence/libhwui.so.gz" ] || { "$BENCH_ADB" -s "$serial" exec-out cat /system/lib64/libhwui.so </dev/null | gzip >"$evidence/libhwui.so.gz"; }
     android_stop "$BOOT_PID" "$port"
     avd_delete "$avd"
     return 0
