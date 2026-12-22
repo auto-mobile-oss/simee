@@ -39,7 +39,7 @@ jobs:
         run: |
           get() { # TAG ASSET
             mkdir -p "$RUNNER_TEMP/rel/$1"
-            gh release download "$1" --repo auto-mobile-oss/gfxstream --dir "$RUNNER_TEMP/rel/$1" --pattern "$2.tar.gz" --pattern SHA256SUMS
+            gh release download "$1" --repo auto-mobile-oss/gfxstream --dir "$RUNNER_TEMP/rel/$1" --pattern "$2.tar.gz" --pattern SHA256SUMS --clobber
             (cd "$RUNNER_TEMP/rel/$1" && grep " $2.tar.gz\$" SHA256SUMS | sha256sum -c && tar -xzf "$2.tar.gz")
           }
           for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
