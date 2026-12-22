@@ -28,8 +28,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [race, apps]
-        replica: [1]
+        mode: [race]
+        replica: [1, 2, 3, 4, 5, 6, 7, 8]
+        arms: [google old new mesaold mesamid mesa]
+        include:
+          - { mode: apps, replica: 1, arms: old new mesaold mesa }
+          - { mode: apps, replica: 2, arms: old new mesaold mesa }
+          - { mode: apps, replica: 3, arms: old new mesaold mesa }
+          - { mode: apps, replica: 4, arms: old new mesaold mesa }
+          - { mode: apps, replica: 5, arms: old new mesaold mesa }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,17 +53,17 @@ jobs:
           for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
           for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
       - env:
-          GPU_ARMS: mesa
+          GPU_ARMS: ${{ matrix.arms }}
           APP_MODE: ${{ matrix.mode }}
           REPLICA: ${{ matrix.replica }}
-          RACE_SCALE: "0.1"
+          RACE_SCALE: "1"
         run: |
           rel=$RUNNER_TEMP/rel
           export RENDERER_OLD_TGZ=$rel/$RENDERER_OLD/gfxstream-backend-$RENDERER_OLD-linux-x86_64.tar.gz
           export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
           GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
             --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
-            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 1
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 2
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

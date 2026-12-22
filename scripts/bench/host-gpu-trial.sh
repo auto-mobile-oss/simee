@@ -172,7 +172,7 @@ echo 0x31 >/proc/self/coredump_filter # no shared memory: the guest's RAM
 mkdir -p "$work/cores"
 sudo sysctl -qw "kernel.core_pattern=$work/cores/%e.%p"
 rc=0
-BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/$([ -d "$work/old/lib64" ] && echo old || echo new)/lib64" --new "$work/new/lib64" --gpu "$manifest" ${mesa[@]+"${mesa[@]}"} \
+GOOGLE_LIB64="$google" BOOT_TIMEOUT=240 scripts/bench/fork-renderer-trial.sh --old "$work/$([ -d "$work/old/lib64" ] && echo old || echo new)/lib64" --new "$work/new/lib64" --gpu "$manifest" ${mesa[@]+"${mesa[@]}"} \
   --rounds "$rounds" --no-quiet-gate --out bench/results || rc=$?
 n=0
 for c in "$work"/cores/*; do

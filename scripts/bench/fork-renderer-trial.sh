@@ -247,6 +247,8 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
   fi
   for arm in "${order[@]}"; do
     case $arm in
+      # Google's prebuilt renderer, none of the fork's code.
+      google) measure google "$GOOGLE_LIB64" swiftshader ;;
       old) measure old "$old" swiftshader ;;
       new) measure new "$new" swiftshader ;;
       lvp) measure lvp "$new" lavapipe ;;
