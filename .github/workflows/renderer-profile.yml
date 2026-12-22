@@ -1,14 +1,14 @@
-name: app trial
+name: renderer profile
 
-# One-off, not for merging: other apps and Settings pages on the gfxstream fork's old and new releases.
-# race: start/force-stop at many delays, with ActivityManager's events; apps: open and scroll each app.
+# One-off, not for merging: CPU profiles of the pinned renderer on lavapipe and on SwiftShader, to
+# choose the next performance work.
 on:
   push:
-    branches: [bench/app-trial]
-    paths: [.github/workflows/app-trial.yml]
+    branches: [bench/profile-1221]
+    paths: [.github/workflows/renderer-profile.yml]
 
 concurrency:
-  group: app-trial
+  group: renderer-profile
   cancel-in-progress: true
 
 permissions:
@@ -22,21 +22,13 @@ env:
 
 jobs:
   boot:
-    name: ${{ matrix.mode }} ${{ matrix.replica }}
+    name: boot ${{ matrix.replica }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        mode: [race]
-        replica: [1, 2, 3, 4, 5, 6, 7, 8]
-        arms: [google old new mesaold mesamid mesa]
-        include:
-          - { mode: apps, replica: 1, arms: old new mesaold mesa }
-          - { mode: apps, replica: 2, arms: old new mesaold mesa }
-          - { mode: apps, replica: 3, arms: old new mesaold mesa }
-          - { mode: apps, replica: 4, arms: old new mesaold mesa }
-          - { mode: apps, replica: 5, arms: old new mesaold mesa }
+        replica: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,21 +44,22 @@ jobs:
           }
           for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
           for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
+          get "$LAVAPIPE_NEW" "$LAVAPIPE_NEW-linux-x86_64-symbols"
       - env:
-          GPU_ARMS: ${{ matrix.arms }}
-          APP_MODE: ${{ matrix.mode }}
-          REPLICA: ${{ matrix.replica }}
-          RACE_SCALE: "1"
+          GPU_ARMS: mesa new
+          PERF_PROFILE: "1"
         run: |
           rel=$RUNNER_TEMP/rel
+          PERF_SYMBOLS=$(find "$rel/$LAVAPIPE_NEW" -name "*lvp*" -type f -path "*symbols*" | tr "\n" " ")
+          export PERF_SYMBOLS
           export RENDERER_OLD_TGZ=$rel/$RENDERER_OLD/gfxstream-backend-$RENDERER_OLD-linux-x86_64.tar.gz
           export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
           GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
             --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
-            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 2
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 1
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.mode }}-${{ matrix.replica }}
+          name: boots-${{ matrix.replica }}
           path: bench/results/
           if-no-files-found: ignore
