@@ -334,11 +334,11 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = opts.adb_port.unwrap_or(console_port + 1);
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
-        // has no host graphics, and Android doesn't finish booting without them (#2270).
-        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
-        if cfg!(hv_kvm) {
-            eprintln!("emu: {NO_RENDERER_KVM}");
+        // A guest whose GLES the host's renderer can't serve boots without it (`-no-renderer`; it
+        // is refused otherwise).
+        let gpu_lib64 = if cfg!(boots) && !host_gl_missing(avd) { renderer(avd) } else { None };
+        if cfg!(boots) && host_gl_missing(avd) {
+            eprintln!("emu: {NO_HOST_GL}");
         } else if cfg!(boots) && gpu_lib64.is_none() {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
@@ -407,6 +407,25 @@ impl Instance {
             }
             // gfxstream gets the driver chosen here whatever ANDROID_EMU_VK_ICD said; a user's
             // value is reported honored or overridden.
+            for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
+                eprintln!("{n}");
+            }
+        }
+        // KVM: software Vulkan from the renderer's own `lib64`. The fork's overlay brings lavapipe
+        // alone; its loader, X11 and xcb are the host's (docs/android.md "Linux hosts with KVM").
+        #[cfg(hv_kvm)]
+        if let Some(lib64) = &gpu_lib64
+            && let Some(emulator_dir) = lib64.parent()
+        {
+            use emu_gfxstream::Icd;
+            let choice = emu_avd::gpu::resolve_kvm(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Icd::SwiftShader.ships_in(lib64));
+            if choice.guest_fallback {
+                eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
+            }
+            if let Some(n) = choice.notice {
+                eprintln!("{n}");
+            }
+            let icd = if choice.backend == emu_avd::gpu::Backend::SwiftShader { Icd::SwiftShader } else { Icd::Lavapipe };
             for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
                 eprintln!("{n}");
             }
@@ -985,10 +1004,10 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-/// Why a KVM boot has no graphics, and what that means for the guest.
+/// Why a boot has no graphics although a renderer may be installed ([`host_gl_missing`]).
 #[cfg(boots)]
-const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics (-no-renderer), so Android \
-     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
+const NO_HOST_GL: &str = "this image draws with the host's GL, which the arm64 Linux renderer doesn't have (#2239); booting without \
+     graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
 #[cfg(boots)]
@@ -1004,11 +1023,16 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if opts.no_renderer {
         return Ok(());
     }
-    let has = cfg!(any(hv_hvf, soft)) && renderer(avd).is_some();
-    match emu_avd::gpu::renderer_gap(has, cfg!(hv_kvm), avd.sdk_root.as_deref()) {
+    match emu_avd::gpu::renderer_gap(renderer(avd).is_some(), host_gl_missing(avd), avd.sdk_root.as_deref()) {
         Some(why) => bail!(why),
         None => Ok(()),
     }
+}
+
+/// Whether the guest draws with the host's GL where the renderer has none: on arm64 Linux with KVM
+/// it comes without ANGLE, so it serves only guests on ANGLE ([`guest_on_angle`]).
+fn host_gl_missing(avd: &Avd) -> bool {
+    cfg!(hv_kvm) && !guest_on_angle(avd)
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
@@ -1913,7 +1937,6 @@ fn checked_host_icd(
 /// The guest draws with ANGLE on its Vulkan (an image that boots on bootconfig, its GLES ANGLE),
 /// so the renderer can run without GL (`emu_vmm::GpuSpec::vulkan_only`). Images without
 /// bootconfig have no ANGLE: their GLES is the encoder, on the host's GL.
-#[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn guest_on_angle(avd: &Avd) -> bool {
     guest_egl(avd) == "angle" && takes_bootconfig(avd)
 }
@@ -2455,6 +2478,21 @@ mod tests {
             // Without GL nothing draws with the host's GLES, so its init cost picks the backend.
             assert_eq!(host_angle(api, true, true), Some("swiftshader"), "{api:?}");
             assert_eq!(host_angle(api, false, true), Some("swiftshader"), "{api:?}");
+        }
+    }
+
+    /// The arm64 Linux renderer comes without host GL: its KVM boots take guests on ANGLE only.
+    /// Every other host boots the guests on the GLES encoder too.
+    #[test]
+    fn only_kvm_lacks_the_host_gl_an_encoder_guest_needs() {
+        let s = sdk("kvm-host-gl");
+        add_image(&s, "t", 33, "AndroidbootProps2 = on\n");
+        add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
+        add_image(&s, "w", 36, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
+        for (name, encoder) in [("t", true), ("u", true), ("w", false)] {
+            let avd = s.env.load(name).expect("load");
+            assert_eq!(guest_on_angle(&avd), !encoder, "{name}");
+            assert_eq!(host_gl_missing(&avd), cfg!(hv_kvm) && encoder, "{name}");
         }
     }
 

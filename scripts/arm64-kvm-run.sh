@@ -3,7 +3,7 @@
 # boots, and how Android boots on it. Meant to run once per host kind (a Lima VM on an M3+ Mac,
 # Graviton, Axion, Ampere), not as a recurring job.
 #
-#   scripts/arm64-kvm-run.sh [--apis "36 33 30"] [--rounds N] [--no-quiet-gate] [--skip-deps]
+#   scripts/arm64-kvm-run.sh [--apis "36 35"] [--rounds N] [--no-quiet-gate] [--skip-deps]
 #                            [--skip-smoke] [--kind NAME] [--out DIR]
 #
 # On a fresh Ubuntu 24.04 arm64 host, from a checkout of simee:
@@ -13,11 +13,11 @@
 #   2. deps          apt packages for the build and the distro `adb` (Google ships no arm64 Linux
 #                    platform-tools: #2236, #2237, #2238), and rustup with the pinned toolchain.
 #   3. smoke         scripts/kvm-smoke.sh --native: a Linux guest on the stock board under KVM.
-#   4. per API       `emu -provision API -no-renderer` (no arm64 Linux renderer yet: #2239), then
+#   4. per API       `emu -provision API` (with the fork's renderer and lavapipe: #2239), then
 #                    scripts/bench/android-boot.sh --arms emu: cold and warm boots to
 #                    sys.boot_completed, peak RSS and the guest microbenchmarks, --rounds rounds.
-#                    A KVM boot is refused without `emu -no-renderer` (#2239), so the boot step
-#                    fails fast until a renderer exists for arm64 Linux; the smoke step is unaffected.
+#                    A full Android boot under KVM is unverified, so this step may fail. Images
+#                    whose GLES isn't ANGLE (API 33 and older) are refused at once.
 # Everything lands in <out>/arm64-kvm-<kind>-<time>/ (out: bench/results), with summary.md.
 #
 # The SDK is $ANDROID_HOME (default ~/Android/Sdk). Until #2236 lands, `emu -provision` installs
@@ -30,7 +30,7 @@ set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 
 argv=("$@")
-apis="36 33 30"
+apis="36 35"
 rounds=3
 gate=()
 skip_deps=0
@@ -96,6 +96,8 @@ if [ $skip_deps = 0 ]; then
   sudo apt-get update -q >/dev/null
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
     build-essential pkg-config clang curl unzip python3 perl dpkg-dev git adb file libssl-dev \
+    libvulkan1 libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 \
+    libxcb-sync1 libxcb-xfixes0 libxshmfence1 \
     2>&1 | cat >>"$dir/deps.log" || fail "apt-get install (deps.log)"
   if ! command -v cargo >/dev/null && [ ! -x "$HOME/.cargo/bin/cargo" ]; then
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none >>"$dir/deps.log" 2>&1 || fail rustup
@@ -162,7 +164,7 @@ fix_adb() {
 
 for api in $apis; do
   step "API $api: provision"
-  "$emu" -provision "$api" -no-renderer >"$dir/provision-$api.log" 2>&1 || {
+  "$emu" -provision "$api" >"$dir/provision-$api.log" 2>&1 || {
     fail "provision $api (provision-$api.log)"
     continue
   }

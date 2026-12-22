@@ -105,13 +105,37 @@ pub const LINUX_SOFTWARE_NOTICE: &str = "emu: on Linux hosts this mode runs Swif
 pub const LINUX_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running SwiftShader \
      (-gpu-driver names a Vulkan driver)";
 
+/// The mode Linux's tables go by: the flag, else the AVD's `hw.gpu.mode` where it names one (`off`,
+/// `none` and unknown names keep the default).
+fn linux_mode<'a>(flag: Option<&'a str>, config_mode: Option<&'a str>) -> Option<&'a str> {
+    flag.or_else(|| config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()))
+}
+
+/// Notice on arm64 Linux for `host`: there is no host GPU backend there yet.
+pub const KVM_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on arm64 Linux yet; running lavapipe (software Vulkan)";
+
+/// Notice on arm64 Linux when SwiftShader is asked for and the renderer comes without it.
+pub const KVM_NO_SWIFTSHADER_NOTICE: &str = "emu: this renderer has no SwiftShader (arm64 Linux gets lavapipe alone); running lavapipe";
+
+/// The driver for a KVM boot on arm64 Linux: lavapipe, the only one simee installs there, for the
+/// default and every mode, except SwiftShader where it is asked for by name and the renderer has it
+/// (`swiftshader_ships`). [`resolve`]'s Linux table is x86_64 software mode's, which defaults to
+/// SwiftShader.
+pub fn resolve_kvm(flag: Option<&str>, config_mode: Option<&str>, swiftshader_ships: bool) -> GpuChoice {
+    let asked = linux_mode(flag, config_mode).and_then(choose);
+    let lavapipe = |notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback: asked.is_some_and(|c| c.guest_fallback), notice };
+    match asked.map(|c| c.backend) {
+        Some(Backend::SwiftShader) if swiftshader_ships => GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None },
+        Some(Backend::SwiftShader) => lavapipe(Some(KVM_NO_SWIFTSHADER_NOTICE)),
+        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => lavapipe(Some(KVM_HOST_NOTICE)),
+        _ => lavapipe(None),
+    }
+}
+
 /// Linux's table: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
 /// every other software mode do too, with a notice.
 fn linux(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
-    let mode = match flag {
-        Some(f) => Some(f),
-        None => config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()),
-    };
+    let mode = linux_mode(flag, config_mode);
     let swift = |notice| GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice };
     match mode {
         Some("lavapipe") => GpuChoice { backend: Backend::Lavapipe, guest_fallback: false, notice: None },
@@ -144,15 +168,17 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
 }
 
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
-/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when it
-/// can. `kvm`: the KVM backend, which boots without the renderer so far (#2239). `sdk_root` is
+/// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
+/// nothing here stops it. `host_gl_missing`: the guest draws with the host's GL (its GLES isn't
+/// ANGLE) and the host's renderer has none, as on arm64 Linux with KVM (#2239). `sdk_root` is
 /// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
-pub fn renderer_gap(has_renderer: bool, kvm: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
-    if kvm {
+pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
+    if host_gl_missing {
         return Some(format!(
-            "the KVM backend has no host GPU renderer yet (#2239), and Android stops short of sys.boot_completed \
-             without one (#2270); {BOOT_ANYWAY}"
+            "this image draws with the host's GL, which the arm64 Linux renderer doesn't have (#2239), and Android stops \
+             short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, API 35 or newer \
+             (emu -provision 36); {BOOT_ANYWAY}"
         ));
     }
     if has_renderer {
@@ -190,11 +216,37 @@ mod tests {
     }
 
     #[test]
-    fn a_boot_with_the_renderer_goes_ahead_and_kvm_is_refused_either_way() {
+    fn a_boot_with_the_renderer_goes_ahead_unless_the_guest_needs_host_gl_the_host_lacks() {
         assert_eq!(renderer_gap(true, false, None), None);
         for has in [true, false] {
-            let why = renderer_gap(has, true, None).expect("kvm refused");
-            assert!(why.contains("#2239") && why.contains("-no-renderer"), "{why}");
+            let why = renderer_gap(has, true, None).expect("refused");
+            assert!(why.contains("#2239") && why.contains("API 35") && why.contains("-no-renderer"), "{why}");
+            assert!(!why.contains('\n'), "{why}");
+        }
+    }
+
+    #[test]
+    fn kvm_runs_lavapipe_and_swiftshader_only_when_asked_and_present() {
+        let lavapipe = |guest_fallback, notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback, notice };
+        for ships in [true, false] {
+            for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto")), (None, Some("off")), (None, Some("mesa"))] {
+                assert_eq!(resolve_kvm(f, c, ships), lavapipe(false, None), "{f:?} {c:?}");
+            }
+            for m in ["lavapipe", "swangle", "angle_indirect"] {
+                assert_eq!(resolve_kvm(Some(m), None, ships), lavapipe(false, None), "{m}");
+            }
+            for m in ["software", "guest", "off", "none"] {
+                assert_eq!(resolve_kvm(Some(m), None, ships), lavapipe(true, None), "{m}: stock's in-guest notice");
+            }
+            assert_eq!(resolve_kvm(Some("host"), None, ships), lavapipe(false, Some(KVM_HOST_NOTICE)));
+            assert_eq!(resolve_kvm(None, Some("host"), ships), lavapipe(false, Some(KVM_HOST_NOTICE)));
+            assert_eq!(resolve_kvm(Some("lavapipe"), Some("swiftshader"), ships), lavapipe(false, None), "the flag wins");
+        }
+        for m in ["swiftshader", "swiftshader_indirect"] {
+            let swift = GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None };
+            assert_eq!(resolve_kvm(Some(m), None, true), swift, "{m}");
+            assert_eq!(resolve_kvm(None, Some(m), true), swift, "{m}");
+            assert_eq!(resolve_kvm(Some(m), None, false), lavapipe(false, Some(KVM_NO_SWIFTSHADER_NOTICE)), "{m}");
         }
     }
 

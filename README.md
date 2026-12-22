@@ -204,7 +204,8 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   runs on Apple silicon (Intel: [#242](https://github.com/auto-mobile-oss/simee/issues/242)), and on x86_64 Linux in software
   mode (x86_64 images; slow frames, see above). arm64 Linux with KVM boots the board (a Linux
   guest, under KVM inside an emulated machine in CI), but no Android image has been booted on
-  arm64 KVM hardware yet, and KVM boots have no host graphics yet
+  arm64 KVM hardware yet. KVM boots attach the renderer on software Vulkan (lavapipe), also
+  unverified with a guest
   ([#54](https://github.com/auto-mobile-oss/simee/issues/54)).
 - No Android snapshots, so every boot is a full boot.
 - `emu` doesn't implement some of the SDK emulator's flags: `-snapshot`, `-dns-server`, `-http-proxy`,
