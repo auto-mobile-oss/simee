@@ -1,0 +1,92 @@
+name: opaque layers trial
+
+# One-off, not for merging: gfxstream's simee branch (old) against work/opaque-layers (new, layers
+# that HWC marks opaque are composed without blending), both built here from source, each on
+# SwiftShader and on the pinned lavapipe. Arms: old, new (SwiftShader), mesaold, mesa (lavapipe).
+on:
+  push:
+    branches: [bench/opaque-layers]
+    paths: [.github/workflows/opaque-layers-trial.yml]
+
+concurrency:
+  group: opaque-layers-trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: lavapipe-26.2.8-3
+  ASSET: lavapipe-26.2.8-3-linux-x86_64
+
+jobs:
+  build:
+    name: build ${{ matrix.arm }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: old
+            ref: 6c5f996c42fa10bbb6734b206d2107e56948a02e
+          - arm: new
+            ref: f479df802d71ea8529b8e71dce3734a493b06fad
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: auto-mobile-oss/gfxstream
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends \
+            clang-15 lld-15 llvm-15 libstdc++-11-dev ninja-build pkg-config python3 curl \
+            libdrm-dev libxcb1-dev libx11-dev
+      - run: simee/build.sh --work "$RUNNER_TEMP/gfx" --version "0.0.0-trial-${{ matrix.arm }}" all
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: renderer-${{ matrix.arm }}
+          path: ${{ runner.temp }}/gfx/dist/*linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  boot:
+    name: boot ${{ matrix.replica }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: renderer-*
+          path: ${{ runner.temp }}/renderers
+      - name: The fork's lavapipe release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/lavapipe"
+          gh release download "$TAG" --repo auto-mobile-oss/gfxstream --dir "$RUNNER_TEMP/lavapipe" --pattern "$ASSET.tar.gz" --pattern SHA256SUMS
+          (cd "$RUNNER_TEMP/lavapipe" && sha256sum -c --ignore-missing SHA256SUMS)
+          tar -xzf "$RUNNER_TEMP/lavapipe/$ASSET.tar.gz" -C "$RUNNER_TEMP/lavapipe"
+      - env:
+          GPU_ARMS: old new mesaold mesa
+        run: |
+          RENDERER_OLD_TGZ=$(find "$RUNNER_TEMP/renderers/renderer-old" -name '*.tar.gz' | head -1)
+          RENDERER_NEW_TGZ=$(find "$RUNNER_TEMP/renderers/renderer-new" -name '*.tar.gz' | head -1)
+          export RENDERER_OLD_TGZ RENDERER_NEW_TGZ
+          GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
+            --lavapipe "$RUNNER_TEMP/lavapipe/$ASSET" --rounds 4
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boots-${{ matrix.replica }}
+          path: bench/results/
+          if-no-files-found: ignore
