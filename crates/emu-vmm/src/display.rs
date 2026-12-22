@@ -887,8 +887,10 @@ impl FrameStore {
 /// alpha of a layer the guest calls opaque, and an app can leave anything there: a screenshot would
 /// come out see-through.
 fn make_opaque(rgba: &mut [u8]) {
+    // Whole pixels: half the time of storing the alpha bytes alone, which isn't vectorized as well.
+    const ALPHA: u32 = u32::from_ne_bytes([0, 0, 0, 0xff]);
     for p in rgba.as_chunks_mut::<4>().0 {
-        p[3] = 0xff;
+        *p = (u32::from_ne_bytes(*p) | ALPHA).to_ne_bytes();
     }
 }
 
