@@ -117,30 +117,63 @@ scroll() {
 # `perf record`, reported by library, by symbol and by thread. Needs PERF_BIN (host-gpu-trial.sh).
 profile() {
   [ -n "${PERF_BIN:-}" ] && [ "$BENCH_ROUND" = 1 ] || return 0
-  local t="$evidence/$BENCH_ROUND-$ARM-$1-perf" data="$BENCH_WORK/perf.data" i rec
+  local what=${3:-settings} t data="$BENCH_WORK/perf.data" rec
+  t="$evidence/$BENCH_ROUND-$ARM-$1-$what-perf"
   sh_ setprop debug.hwui.renderer "$2"
-  sh_ am force-stop $app
-  sh_ am start -W -n $app/.Settings >/dev/null
-  sleep 4
+  if [ "$what" = launcher ]; then
+    sh_ am force-stop com.android.launcher3
+    sh_ input keyevent HOME
+  else
+    sh_ am force-stop $app
+    sh_ am start -W -n $app/.Settings >/dev/null
+  fi
+  sleep 5
   sudo "$PERF_BIN" record -F 999 -g -p "$BOOT_PID" -o "$data" >/dev/null 2>&1 &
   rec=$!
   sleep 1
-  for i in 1 2 3 4 5 6 7 8 9 10; do
+  swipes 10
+  sudo kill -INT "$rec"
+  wait "$rec" || true
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso -g none --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-dso.txt"
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso,sym -g none --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -4000 | gzip >"$t-sym.txt.gz"
+  sudo "$PERF_BIN" report -i "$data" --no-children --sort comm,dso -g none --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -60 >"$t-comm-dso.txt"
+  sudo "$PERF_BIN" report -i "$data" --children --sort sym -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -80 >"$t-incl.txt"
+  jit_callers "$t"
+  sudo rm -f "$data"
+}
+swipes() {
+  local i
+  for i in $(seq 1 "$1"); do
     sh_ input swipe 360 1000 360 300 250
     sleep 0.6
     sh_ input swipe 360 300 360 1000 250
     sleep 0.6
   done
-  sudo kill -INT "$rec"
-  wait "$rec" || true
-  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-dso.txt"
-  sudo "$PERF_BIN" report -i "$data" --no-children --sort dso,sym -g none --percent-limit 0.3 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -120 >"$t-sym.txt"
-  sudo "$PERF_BIN" report -i "$data" --no-children --sort comm --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -30 >"$t-comm.txt"
-  # Inclusive time per function (callees counted), to split the driver's rect, triangle and clear paths.
-  sudo "$PERF_BIN" report -i "$data" --children --sort sym -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -80 >"$t-incl.txt"
-  # Per thread and library, so the guest's vCPU threads, the rasterizer threads and gfxstream's apart.
-  sudo "$PERF_BIN" report -i "$data" --no-children --sort comm,dso -g none --percent-limit 0.5 --stdio 2>/dev/null | grep -v '^#' | sed '/^$/d' | head -60 >"$t-comm-dso.txt"
-  sudo rm -f "$data"
+}
+# jit_callers PREFIX: the generated code around the hottest JIT addresses, one per 4 KiB page, and the
+# stack that reaches it while the same scroll runs again.
+jit_callers() {
+  local t=$1 a base sym lib sw
+  lib=$(awk '/libvulkan_lvp/ { print $6; exit }' "/proc/$BOOT_PID/maps")
+  [ -n "$lib" ] || return 0
+  base=0x$(awk -v l="$lib" '$6 == l { split($1, r, "-"); print r[1]; exit }' "/proc/$BOOT_PID/maps")
+  sym=$(tr ' ' '\n' <<<"${PERF_SYMBOLS:-}" | grep lvp | head -1)
+  swipes 45 &
+  sw=$!
+  zcat "$t-sym.txt.gz" | awk '/\[JIT\]/ { a = $NF; p = substr(a, 1, length(a) - 3); if (!(p in s)) f[p] = a; s[p] += $1 } END { for (p in s) printf "%.2f %s\n", s[p], f[p] }' |
+    sort -rn | head -8 | tee "$t-jit-pages.txt" | while read -r _ a; do
+    {
+      echo "== $a"
+      sudo timeout 25 gdb -p "$BOOT_PID" -batch -ex 'set pagination off' -ex 'set non-stop off' \
+        ${sym:+-ex "add-symbol-file $sym -o $base"} -ex "dump binary memory $BENCH_WORK/jit.bin ($a&~0xfff)-4096 ($a&~0xfff)+12288" \
+        -ex "tbreak *$a" -ex continue -ex 'bt 12' -ex 'info registers' 2>&1 | grep -vE '^\[New|^\[Thread|warning' | tail -70
+      sudo base64 -w0 "$BENCH_WORK/jit.bin"
+      echo
+      sudo rm -f "$BENCH_WORK/jit.bin"
+    } </dev/null | gzip >>"$t-jit.txt.gz"
+  done
+  kill "$sw" 2>/dev/null
+  wait "$sw" 2>/dev/null || true
 }
 # FORCE_STOP_SWEEP="0.2 0.4 ...": for each delay, 10 times: start Settings, wait, force-stop it. Counts
 # permissioncontroller's crashes per delay; odd and even rounds go through the delays in opposite order.
@@ -199,8 +232,8 @@ measure() {
   fi
   scroll gl skiagl
   scroll vulkan skiavk
-  profile gl skiagl
   profile vulkan skiavk
+  profile vulkan skiavk launcher
   # A Vulkan app killed while it starts, the shape of #3878's crash.
   for i in 1 2 3 4 5 6; do
     sh_ am start -n $app/.Settings >/dev/null

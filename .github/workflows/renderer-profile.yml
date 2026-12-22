@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4]
+        replica: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +46,7 @@ jobs:
           for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
           get "$LAVAPIPE_NEW" "$LAVAPIPE_NEW-linux-x86_64-symbols"
       - env:
-          GPU_ARMS: mesa new
+          GPU_ARMS: mesa
           PERF_PROFILE: "1"
         run: |
           rel=$RUNNER_TEMP/rel
