@@ -16,12 +16,14 @@
 # fails is recorded and the next one still runs: where it stops is the result.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-nvidia=0 manifest="" lavapipe="" rounds=1
+nvidia=0 manifest="" lavapipe="" lavapipe_old="" rounds=1
 while [ $# -gt 0 ]; do
   case $1 in
     --nvidia) nvidia=1; shift ;;
     --manifest) manifest=$2; shift 2 ;;
     --lavapipe) lavapipe=$2 manifest=$2/lib64/vulkan/lvp_icd.json; shift 2 ;;
+    # With RENDERER_OLD_TGZ: mesaold gets this lavapipe, and the arm mesamid is the new renderer on it.
+    --lavapipe-old) lavapipe_old=$2; shift 2 ;;
     --rounds) rounds=$2; shift 2 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
@@ -136,12 +138,21 @@ if [ -n "$lavapipe" ]; then
     mkdir -p "$work/pinned-old"
     cp -a "$work/old/lib64" "$work/pinned-old/lib64"
     for f in libvulkan_lvp.so lvp_icd.json; do
-      cp --remove-destination "$lavapipe/lib64/vulkan/$f" "$work/pinned-old/lib64/vulkan/$f"
+      cp --remove-destination "${lavapipe_old:-$lavapipe}/lib64/vulkan/$f" "$work/pinned-old/lib64/vulkan/$f"
     done
+    if [ -n "$lavapipe_old" ]; then
+      mkdir -p "$work/pinned-mid"
+      cp -a "$work/new/lib64" "$work/pinned-mid/lib64"
+      for f in libvulkan_lvp.so lvp_icd.json; do
+        cp --remove-destination "$lavapipe_old/lib64/vulkan/$f" "$work/pinned-mid/lib64/vulkan/$f"
+      done
+      export MESA_MID=$work/pinned-mid/lib64
+    fi
     mesa+=(--mesa-old "$work/pinned-old/lib64")
   fi
   cat "$lavapipe/BUILD-INFO.json" "$work/pinned/lib64/vulkan/lvp_icd.json"
-  sha256sum "$work"/{new,pinned}/lib64/vulkan/libvulkan_lvp.so
+  sha256sum "$work"/{new,pinned*}/lib64/vulkan/libvulkan_lvp.so | tee "$out/lavapipe.sha256"
+  sha256sum "$work"/pinned*/lib64/libgfxstream_backend.so | tee "$out/renderer.sha256"
 fi
 
 step "the renderer alone on $manifest"

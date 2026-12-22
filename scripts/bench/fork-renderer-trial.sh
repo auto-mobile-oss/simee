@@ -222,6 +222,7 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
       lvp) measure lvp "$new" lavapipe ;;
       mesa) measure mesa "$mesa" lavapipe ;;
       mesaold) measure mesaold "$mesa_old" lavapipe ;;
+      mesamid) measure mesamid "$MESA_MID" lavapipe ;;
       mesadma) measure mesadma "$mesa" lavapipe "EMU_RENDERER_FEATURES=VulkanExternalMemoryMode:DmaBuf" ;;
       # lptN: the pinned lavapipe with N rasterizer threads (LP_NUM_THREADS; its default is one per CPU).
       lpt[0-9]*) measure "$arm" "$mesa" lavapipe "LP_NUM_THREADS=${arm#lpt}" ;;

@@ -1,0 +1,63 @@
+name: fork release trial
+
+# One-off, not for merging: the gfxstream fork's releases simee pins today (simee-2026.12.14 and
+# lavapipe-26.2.8-2) against simee-2026.12.21 and lavapipe-26.2.8-3, in a booted Android on KVM.
+# Arms: old, new (the renderers on SwiftShader); mesaold (both old), mesamid (new renderer, old
+# lavapipe) and mesa (both new).
+on:
+  push:
+    branches: [bench/fork-releases-2026.12.21]
+    paths: [.github/workflows/fork-release-trial.yml]
+
+concurrency:
+  group: fork-release-trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  RENDERER_OLD: simee-2026.12.14
+  RENDERER_NEW: simee-2026.12.21
+  LAVAPIPE_OLD: lavapipe-26.2.8-2
+  LAVAPIPE_NEW: lavapipe-26.2.8-3
+
+jobs:
+  boot:
+    name: boot ${{ matrix.replica }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        replica: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The four releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          get() { # TAG ASSET
+            mkdir -p "$RUNNER_TEMP/rel/$1"
+            gh release download "$1" --repo auto-mobile-oss/gfxstream --dir "$RUNNER_TEMP/rel/$1" --pattern "$2.tar.gz" --pattern SHA256SUMS
+            (cd "$RUNNER_TEMP/rel/$1" && grep " $2.tar.gz\$" SHA256SUMS | sha256sum -c && tar -xzf "$2.tar.gz")
+          }
+          for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
+          for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
+      - env:
+          GPU_ARMS: old new mesaold mesamid mesa
+        run: |
+          rel=$RUNNER_TEMP/rel
+          export RENDERER_OLD_TGZ=$rel/$RENDERER_OLD/gfxstream-backend-$RENDERER_OLD-linux-x86_64.tar.gz
+          export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
+          GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
+            --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 5
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boots-${{ matrix.replica }}
+          path: bench/results/
+          if-no-files-found: ignore
