@@ -6,7 +6,8 @@
 //! `VkEmulation::getColorBufferMetalMemoryHandle`). A texture made over that heap at offset 0
 //! with the image's own description reads the image's bytes (`MetalGpu::source`); one compute
 //! pass copies it into a pooled BGRA IOSurface (red and blue swapped on the way, since CoreVideo
-//! has no IOSurface-backed RGBA buffers), and the CPU waits for it to finish.
+//! has no IOSurface-backed RGBA buffers; alpha set to one, since a display shows no transparency
+//! and the renderer keeps what an app left there), and the CPU waits for it to finish.
 //!
 //! **Ordering.** The copy runs on a Metal queue of its own, so nothing on the GPU orders it after
 //! the compositor. What orders it is the CPU: under host composition `FrameBuffer::compose` waits
@@ -164,7 +165,7 @@ impl<G: Gpu> Presenter<G> {
 }
 
 /// Whether BGRA rows `stride` bytes apart hold the tightly packed RGBA frame `rgba` with red and
-/// blue swapped: how a surface is checked against the readback.
+/// blue swapped, opaque whatever `rgba`'s alpha: how a surface is checked against the readback.
 pub fn bgra_matches_rgba(bgra: &[u8], stride: usize, rgba: &[u8], width: u32, height: u32) -> bool {
     let row = width as usize * 4;
     if rgba.len() != row * height as usize || (height > 0 && bgra.len() < stride * (height as usize - 1) + row) {
@@ -176,7 +177,7 @@ pub fn bgra_matches_rgba(bgra: &[u8], stride: usize, rgba: &[u8], width: u32, he
             .0
             .iter()
             .zip(want.as_chunks::<4>().0)
-            .all(|(g, w)| g[0] == w[2] && g[1] == w[1] && g[2] == w[0] && g[3] == w[3])
+            .all(|(g, w)| g[0] == w[2] && g[1] == w[1] && g[2] == w[0] && g[3] == 0xff)
     })
 }
 
@@ -304,7 +305,7 @@ mod imp {
     const COMMAND_BUFFER_COMPLETED: u64 = 4;
     const LOCK_READ_ONLY: u32 = 1;
 
-    const KERNEL: &str = "#include <metal_stdlib>\nusing namespace metal;\nkernel void to_bgra(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], uint2 gid [[thread_position_in_grid]]) { if (gid.x < dst.get_width() && gid.y < dst.get_height()) dst.write(src.read(gid), gid); }\n";
+    const KERNEL: &str = "#include <metal_stdlib>\nusing namespace metal;\nkernel void to_bgra(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], uint2 gid [[thread_position_in_grid]]) { if (gid.x < dst.get_width() && gid.y < dst.get_height()) dst.write(float4(src.read(gid).rgb, 1.0), gid); }\n";
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -1045,10 +1046,11 @@ mod tests {
     #[test]
     fn surfaces_are_checked_against_the_readback_with_red_and_blue_swapped() {
         let rgba = [1, 2, 3, 4, 5, 6, 7, 8];
-        let bgra = [3, 2, 1, 4, 7, 6, 5, 8, 0, 0, 0, 0];
+        let bgra = [3, 2, 1, 0xff, 7, 6, 5, 0xff, 0, 0, 0, 0];
         assert!(bgra_matches_rgba(&bgra, 12, &rgba, 2, 1));
-        assert!(!bgra_matches_rgba(&rgba, 8, &rgba, 2, 1), "unswapped");
-        let two_rows = [3, 2, 1, 4, 9, 9, 7, 6, 5, 8, 9, 9];
+        assert!(!bgra_matches_rgba(&[1, 2, 3, 0xff, 5, 6, 7, 0xff], 8, &rgba, 2, 1), "unswapped");
+        assert!(!bgra_matches_rgba(&[3, 2, 1, 4, 7, 6, 5, 8], 8, &rgba, 2, 1), "the frame's own alpha");
+        let two_rows = [3, 2, 1, 0xff, 9, 9, 7, 6, 5, 0xff, 9, 9];
         assert!(bgra_matches_rgba(&two_rows, 6, &rgba, 1, 2), "rows a stride apart");
         assert!(!bgra_matches_rgba(&bgra[..4], 12, &rgba, 2, 1), "short");
     }
@@ -1138,7 +1140,7 @@ mod tests {
 
         /// Set in the child that runs the copy test with the gate off ([`probe_with_the_gate_off`]).
         const PROBE: &str = "SIMEE_METAL_PROBE";
-        const COPY_TEST: &str = "metal::tests::on_metal::a_color_buffer_heap_is_copied_into_a_bgra_surface_byte_for_byte";
+        const COPY_TEST: &str = "metal::tests::on_metal::a_color_buffer_heap_is_copied_into_an_opaque_bgra_surface";
 
         /// How long the probe may run before it stops itself, and how long the test waits for it:
         /// both inside the 30 s the default nextest profile gives a test, and the child's bound on
@@ -1238,7 +1240,7 @@ mod tests {
         }
 
         #[test]
-        fn a_color_buffer_heap_is_copied_into_a_bgra_surface_byte_for_byte() {
+        fn a_color_buffer_heap_is_copied_into_an_opaque_bgra_surface() {
             if probing() {
                 // A copy that never completes must not outlive the test that started the probe.
                 std::thread::spawn(|| {
@@ -1295,7 +1297,7 @@ mod tests {
             assert_eq!(
                 s.with_bgra(|px, stride| bgra_matches_rgba(px, stride, &rgba, w, h)),
                 Some(true),
-                "the image's bytes, red and blue swapped"
+                "the image's colors, red and blue swapped, opaque"
             );
             deallocate_port(s.mach_port().expect("a port for it"));
             // The source holds the heap: the presenter's copy outlives the test's reference.
