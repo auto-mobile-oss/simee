@@ -15,6 +15,7 @@
 set -uo pipefail
 export SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1
 . "$(dirname "$0")/lib.sh"
+. "$(dirname "$0")/app-trial.sh"
 old="" new="" mesa="" mesa_old="" gpu_manifest="" settle=60 port=5700
 while [ $# -gt 0 ]; do
   case $1 in
@@ -188,8 +189,8 @@ measure() {
   shot launcher
   with_timeout "$BENCH_SIMEE" screenshot "$avd" "$evidence/$BENCH_ROUND-$ARM-host.png" >/dev/null 2>&1 || problem "simee screenshot failed"
   bench_sample "$ARM" "memory: RSS of the process tree, MB" "$(rss_mb "$BOOT_PID")"
-  if [ -n "${FORCE_STOP_SWEEP:-}" ]; then
-    force_stop_sweep
+  if [ -n "${FORCE_STOP_SWEEP:-}${APP_MODE:-}" ]; then
+    if [ -n "${APP_MODE:-}" ]; then "${APP_MODE}_mode"; else force_stop_sweep; fi
     kill -0 "$BOOT_PID" 2>/dev/null || problem "emu died in the sweep"
     [ "$(sh_ getprop sys.boot_completed)" = 1 ] || problem "the guest stopped answering"
     android_stop "$BOOT_PID" "$port"

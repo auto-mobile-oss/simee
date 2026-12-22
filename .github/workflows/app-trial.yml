@@ -1,17 +1,14 @@
-name: force-stop sweep
+name: app trial
 
-# One-off, not for merging: does Android's permissioncontroller crash when Settings is force-stopped
-# soon after its start, and at which delays, on each renderer and driver? The gfxstream fork's releases simee pins today (simee-2026.12.14 and
-# lavapipe-26.2.8-2) against simee-2026.12.21 and lavapipe-26.2.8-3, in a booted Android on KVM.
-# Arms: old, new (the renderers on SwiftShader); mesaold (both old), mesamid (new renderer, old
-# lavapipe) and mesa (both new).
+# One-off, not for merging: other apps and Settings pages on the gfxstream fork's old and new releases.
+# race: start/force-stop at many delays, with ActivityManager's events; apps: open and scroll each app.
 on:
   push:
-    branches: [bench/force-stop-sweep]
-    paths: [.github/workflows/force-stop-sweep.yml]
+    branches: [bench/app-trial]
+    paths: [.github/workflows/app-trial.yml]
 
 concurrency:
-  group: force-stop-sweep
+  group: app-trial
   cancel-in-progress: true
 
 permissions:
@@ -25,13 +22,14 @@ env:
 
 jobs:
   boot:
-    name: boot ${{ matrix.replica }}
+    name: ${{ matrix.mode }} ${{ matrix.replica }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        replica: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        mode: [race, apps]
+        replica: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,18 +46,20 @@ jobs:
           for t in "$RENDERER_OLD" "$RENDERER_NEW"; do get "$t" "gfxstream-backend-$t-linux-x86_64"; done
           for t in "$LAVAPIPE_OLD" "$LAVAPIPE_NEW"; do get "$t" "$t-linux-x86_64"; done
       - env:
-          GPU_ARMS: old new mesaold mesamid mesa
-          FORCE_STOP_SWEEP: "0.2 0.3 0.4 0.5 0.6 0.7 0.8 1.0 1.2"
+          GPU_ARMS: mesa
+          APP_MODE: ${{ matrix.mode }}
+          REPLICA: ${{ matrix.replica }}
+          RACE_SCALE: "0.4"
         run: |
           rel=$RUNNER_TEMP/rel
           export RENDERER_OLD_TGZ=$rel/$RENDERER_OLD/gfxstream-backend-$RENDERER_OLD-linux-x86_64.tar.gz
           export RENDERER_NEW_TGZ=$rel/$RENDERER_NEW/gfxstream-backend-$RENDERER_NEW-linux-x86_64.tar.gz
           GPU_TRIAL_WORK="$RUNNER_TEMP/gpu-trial" scripts/bench/host-gpu-trial.sh \
             --lavapipe "$rel/$LAVAPIPE_NEW/$LAVAPIPE_NEW-linux-x86_64" \
-            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 2
+            --lavapipe-old "$rel/$LAVAPIPE_OLD/$LAVAPIPE_OLD-linux-x86_64" --rounds 1
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: boots-${{ matrix.replica }}
+          name: ${{ matrix.mode }}-${{ matrix.replica }}
           path: bench/results/
           if-no-files-found: ignore
