@@ -29,13 +29,18 @@ events() { # FILE: this boot's service, process, resume, force-stop and crash ev
 who_binds() {
   local t="$evidence/$BENCH_ROUND-$ARM-who"
   guest am force-stop com.android.settings
+  # Frozen cached processes would time the dump out before it reaches Settings.
+  guest settings put global cached_apps_freezer disabled
+  guest am kill-all
+  sleep 2
   guest am trace-ipc start >"$t.txt"
   guest am start -W -n com.android.settings/.Settings >/dev/null
   sleep 3
   guest dumpsys activity services com.android.permissioncontroller >>"$t.txt"
   guest am trace-ipc stop --dump-file /data/local/tmp/ipc.txt >>"$t.txt"
-  sleep 2
+  sleep 5
   guest cat /data/local/tmp/ipc.txt | gzip >"$t-ipc.txt.gz"
+  guest settings put global cached_apps_freezer enabled
   guest am force-stop com.android.settings
 }
 
@@ -98,6 +103,34 @@ SH
   bench_sample "$ARM" "all crashes" "$(zcat "$t-events.txt.gz" | grep -c 'am_crash')"
 }
 
+# Something to draw: contacts, photos and a long page, then each app opened once, past its first run.
+app_content() {
+  local comp i
+  cat >"$BENCH_WORK/content.sh" <<'SH'
+for i in $(seq 1 40); do
+  content insert --uri content://com.android.contacts/raw_contacts --bind account_type:n: --bind account_name:n:
+  content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:$i --bind mimetype:s:vnd.android.cursor.item/name --bind "data1:s:Person $i Example"
+done
+mkdir -p /sdcard/Pictures
+for i in $(seq 1 12); do cp /data/local/tmp/photo.png /sdcard/Pictures/photo$i.png; done
+content call --uri content://media --method scan_volume --arg external_primary
+SH
+  with_timeout "$BENCH_ADB" -s "$serial" push "$BENCH_WORK/content.sh" /data/local/tmp/content.sh >/dev/null 2>&1
+  with_timeout "$BENCH_ADB" -s "$serial" push "$evidence/$BENCH_ROUND-$ARM-launcher.png" /data/local/tmp/photo.png >/dev/null 2>&1
+  BENCH_CALL_TIMEOUT=240 guest sh /data/local/tmp/content.sh >"$evidence/$BENCH_ROUND-$ARM-content.txt" 2>&1
+  while read -r comp <&4; do
+    guest am start -W -n "$comp" >/dev/null
+    sleep 5
+    case $comp in
+      com.android.camera2/*) guest input tap 360 1205 ;;
+      com.android.messaging/*) guest input tap 580 838 ;;
+    esac
+    sleep 1
+    guest input keyevent HOME
+  done 4<"$BENCH_WORK/all.txt"
+  sleep 5
+}
+
 # app_scroll NAME PACKAGE COMPONENT HWUI
 app_scroll() {
   local name=$1 pkg=$2 comp=$3 hwui=$4 i stats frames total rt p t="$evidence/$BENCH_ROUND-$ARM-$1-$4"
@@ -109,11 +142,13 @@ app_scroll() {
     guest input keyevent HOME
   else
     guest am force-stop "$pkg"
-    guest am start -W -n "$comp" >/dev/null
+    if [ "$name" = webview_shell ]; then guest am start -W -n "$comp"  -d "'$page'" >/dev/null; else guest am start -W -n "$comp" >/dev/null; fi
   fi
   sleep 4
+  [ "$name" = messaging ] && guest input tap 580 838 && sleep 1
   with_timeout "$BENCH_ADB" -s "$serial" exec-out screencap -p >"$t.png" 2>/dev/null
   guest dumpsys gfxinfo "$pkg" reset >/dev/null
+  guest dumpsys SurfaceFlinger --timestats -clear -enable >/dev/null
   threads "$BENCH_WORK/a.json"
   for i in 1 2 3 4 5 6; do
     guest input swipe 360 1000 360 300 250
@@ -122,7 +157,9 @@ app_scroll() {
     sleep 0.6
   done
   threads "$BENCH_WORK/b.json"
+  guest dumpsys SurfaceFlinger --timestats -dump | head -40 >"$t-sf.txt"
   stats=$(guest dumpsys gfxinfo "$pkg")
+  bench_sample "$ARM" "$name $hwui: screen frames" "$(sed -n 's/^totalFrames = //p' "$t-sf.txt" | head -1)"
   read -r total rt < <(cpu_between "$BENCH_WORK/a.json" "$BENCH_WORK/b.json" "$BENCH_WORK/t.json")
   frames=$(printf '%s\n' "$stats" | sed -n 's/^Total frames rendered: //p' | awk '{ n += $1 } END { print n + 0 }')
   bench_sample "$ARM" "$name $hwui: emu CPU, s" "${total:-failed}"
@@ -138,11 +175,15 @@ app_scroll() {
 }
 
 apps_mode() {
-  local t="$evidence/$BENCH_ROUND-$ARM" comp pkg hwui
+  local t="$evidence/$BENCH_ROUND-$ARM" comp pkg hwui page
+  page="data:text/html;base64,$(python3 -I -c 'import base64
+b = "".join(f"<h2 style=background:hsl({i*37%360},70%,80%)>Row {i}</h2><p>Some text to scroll past, line {i}." for i in range(200))
+print(base64.b64encode(("<body>" + b).encode()).decode())' | tr -d '\n')"
   app_list
   guest logcat -G 16M
   guest settings put global window_animation_scale 1
   { echo com.android.launcher3/home; echo com.android.settings/.Settings; cat "$BENCH_WORK/apps.txt"; } >"$BENCH_WORK/all.txt"
+  app_content
   while read -r comp <&3; do
     pkg=${comp%%/*}
     for hwui in skiagl skiavk; do
