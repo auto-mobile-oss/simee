@@ -5,7 +5,7 @@
 CP_DIR comes from cp.gradle (cp.txt, tests.txt, deps.txt). OUT gets boot.jar (what ART's libcore
 lacks), shadow.jar (the Robolectric classes replaced), tests.jar, libs.jar, res/ (every resource)
 and robolectric-deps.properties naming the SDK jars, whose classes are dexed into FW_CACHE."""
-import concurrent.futures, glob, os, re, shutil, struct, subprocess, sys, time, zipfile
+import glob, hashlib, os, re, shutil, struct, subprocess, sys, time, zipfile, zlib
 
 cpdir, out, d8, android, fw = [os.path.abspath(a) for a in sys.argv[1:6]]
 here = os.path.dirname(os.path.abspath(__file__))
@@ -113,6 +113,26 @@ def run_d8(src, dst, *more, api="35"):
     return subprocess.run(cmd, capture_output=True, text=True)
 
 
+def sdk_hide(b):
+    """D8 takes SDK_INT to be at least --min-api and drops the checks; under another name of the same length and place in the order it can't."""
+    return b.replace(b"\x01\x00\x07SDK_INT", b"\x01\x00\x07SDK_INS").replace(b"\x01\x00\x0cSDK_INT_FULL", b"\x01\x00\x0cSDK_INS_FULL")
+
+
+def sdk_show(jar):
+    """SDK_INT's name back in every dex of jar, with the checksums made right."""
+    z = zipfile.ZipFile(jar)
+    with zipfile.ZipFile(jar + ".part", "w") as o:
+        for n in z.namelist():
+            b = z.read(n)
+            if n.endswith(".dex"):
+                assert b"\x07SDK_INT\0" not in b
+                b = bytearray(b.replace(b"\x07SDK_INS\0", b"\x07SDK_INT\0").replace(b"\x0cSDK_INS_FULL\0", b"\x0cSDK_INT_FULL\0"))
+                b[12:32] = hashlib.sha1(b[32:]).digest()
+                b[8:12] = struct.pack("<I", zlib.adler32(b[12:]))
+            store(o, n, bytes(b))
+    os.rename(jar + ".part", jar)
+
+
 def store(o, name, data):
     """A stored entry aligned to 4 bytes, so ART maps the dex instead of unpacking it."""
     zi = zipfile.ZipInfo(name)
@@ -167,9 +187,11 @@ def dex(classes, name, *more, **kw):
         src = os.path.join(out, name + ".in.jar")
         with zipfile.ZipFile(src, "w") as o:
             for n, b in classes.items():
-                o.writestr(n, b)
+                o.writestr(n, b if name in ("boot.jar", "stubs.jar") else sdk_hide(b))
         r = run_d8(src, os.path.join(out, name), *more, **kw)
         if r.returncode == 0:
+            if name not in ("boot.jar", "stubs.jar"):
+                sdk_show(os.path.join(out, name))
             if name != "tests.jar":
                 os.remove(src)
             return dropped
@@ -286,6 +308,8 @@ for p in tests + jars:
 rdir = os.path.join(out, "res")
 shutil.rmtree(rdir, ignore_errors=True)
 for n, b in [(n, f()) for n, f in res.items()] + [(n, b"\n".join(v) + b"\n") for n, v in services.items()]:
+    if n.endswith("librobolectric-nativeruntime.so"):
+        b = b.replace(b"\0java/io/FileDescriptor\0", b"\0java/io/FileDescriptox\0")
     q = os.path.join(rdir, n)
     os.makedirs(os.path.dirname(q), exist_ok=True)
     try:

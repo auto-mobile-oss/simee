@@ -44,12 +44,19 @@ prep() { # prep MODULE
   grep -E " s$| s, |left out" "$O/prep-$1.log" | tee -a "$O/facts.txt"
 }
 count() { grep -h '"event":"finished"' "$@" 2>/dev/null | grep -o '"status":"[a-z_]*"' | cut -d'"' -f4 | sort | uniq -c | tr -s ' \n' ' '; }
-module() { # module NAME [select-file]
-  local d=$T/$1 r=$O/art-$1.jsonl t0=$SECONDS
+module() { # module NAME: every class; one whose test aborts the runtime is left behind and the rest go on
+  local d=$T/$1 r=$O/art-$1.jsonl t0=$SECONDS n=0 rc
   rm -f "$r"
-  (cd "$repo/ondevice/android/$1" && hart 1500 "$d" -Drobolectric.sqliteMode="$SQLITE" -- SimeeRunner --results "$r" --select-file "${2:-$d/classes.txt}") >"$O/art-$1.out" 2>&1
-  say "$1 on ART: exit $? in $((SECONDS - t0)) s:$(count "$r")"
-  tail -c 3000 "$O/art-$1.out"
+  cp "$d/classes.txt" "$T/todo.txt"
+  while [[ -s $T/todo.txt && $n -lt 12 ]]; do
+    n=$((n + 1))
+    rm -f "$T/part.jsonl"
+    (cd "$repo/ondevice/android/$1" && hart 900 "$d" -Drobolectric.sqliteMode="$SQLITE" -- SimeeRunner --results "$T/part.jsonl" --select-file "$T/todo.txt") >"$O/art-$1.$n.out" 2>&1
+    rc=$?
+    cat "$T/part.jsonl" >>"$r"
+    python3 -I "$here/todo.py" "$T/part.jsonl" "$T/todo.txt" "$r" | tee -a "$O/facts.txt"
+  done
+  say "$1 on ART: $n runs, last exit $rc, $((SECONDS - t0)) s:$(count "$r")"
 }
 gradle_run() { # gradle_run NAME: the same classes under Gradle
   local t0=$SECONDS
@@ -86,9 +93,26 @@ for v in NATIVE LEGACY; do
 done
 grep -q '"status":"ok"' "$O/smoke-$v.jsonl" || exit 0
 SQLITE=$v
-module "$m"
-gradle_run "$m"
-shift
-for m in "$@"; do
-  prep "$m" && module "$m" && gradle_run "$m"
+for m in $m "${@:2}"; do
+  [[ $m == "$1" ]] || prep "$m" || continue
+  module "$m"
+  gradle_run "$m"
+done
+# The same classes three times each way, in turn: host ART, Gradle with a warm daemon, and the JVM alone.
+m=$1 d=$T/$1 G=$repo/ondevice/android
+export -f hart
+export repo T here bcp loc art HEAP
+for i in 1 2 3; do
+  cd "$G/$m" || exit 1
+  python3 -I "$here/first.py" "$m ART $i" "$O/facts.txt" "$T/t.jsonl" '"finished"' -- bash -c "hart 900 $d -Drobolectric.sqliteMode=$SQLITE -- SimeeRunner --results $T/t.jsonl --select-file $d/classes.txt"
+  python3 -I "$here/first.py" "$m ART, one class, $i" "$O/facts.txt" "$T/t.jsonl" '"finished"' -- bash -c "hart 900 $d -- SimeeRunner --results $T/t.jsonl --select SmokeTest"
+  CP=$d/c-probe:$(paste -sd: "$d/cp/cp.txt")
+  python3 -I "$here/first.py" "$m JVM $i" "$O/facts.txt" - '
+.' -- java -cp "$CP" -Drobolectric-deps.properties="$d/cp/deps.txt" org.junit.runner.JUnitCore $(cat "$d/classes.txt")
+  python3 -I "$here/first.py" "$m JVM, one class, $i" "$O/facts.txt" - '
+.' -- java -cp "$CP" -Drobolectric-deps.properties="$d/cp/deps.txt" org.junit.runner.JUnitCore SmokeTest
+  unset CP
+  cd "$G" || exit 1
+  python3 -I "$here/first.py" "$m Gradle $i" "$O/facts.txt" - 'nothing' -- ./gradlew -q --console=plain ":$m:testDebugUnitTest" --rerun
+  python3 -I "$here/gradle-first.py" "$G/$m/build/test-results/testDebugUnitTest" | tee -a "$O/facts.txt"
 done
