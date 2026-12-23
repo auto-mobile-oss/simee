@@ -1,6 +1,6 @@
 //! `simee host-test` (#4486): the `host_test` method (docs/api.md, docs/host-test.md). A module's
-//! JUnit tests with no emulator (`--project`, `--module`): on host ART, or by the project's Gradle
-//! unit test task; `--tests` gives host ART dex files made before. The report is a line per test that didn't pass, then
+//! JUnit tests with no emulator (`--project`, `--module`): on host ART, or by the project's Bazel
+//! target or Gradle unit test task; `--tests` gives host ART dex files made before. The report is a line per test that didn't pass, then
 //! instrumentation's summary line; the command exits non-zero unless every test ran and passed, so
 //! a CI step is the command itself. `--json` prints the method's answer instead.
 
@@ -24,7 +24,7 @@ pub struct HostTestArgs {
     /// How long each test process may run (default 900).
     #[arg(long)]
     pub timeout_s: Option<u64>,
-    /// Processes that share the test classes (default: the host's physical cores; 1 for one class).
+    /// Processes that share the test classes (default: the host's physical cores, 1 for one class; with Bazel, the target's own shards).
     #[arg(long)]
     pub jobs: Option<u64>,
     /// Put the API 35 system image's android.* on the boot classpath, for tests that touch the framework
@@ -37,19 +37,19 @@ pub struct HostTestArgs {
     /// Fetch the pinned host ART runtime (about 92 MB kept of a 979 MB download) if it isn't installed.
     #[arg(long)]
     pub install: bool,
-    /// A Gradle project's directory: its tests are dexed for host ART, or run by Gradle.
+    /// The project's directory: its tests are dexed for host ART, or run by its Bazel or Gradle build.
     #[arg(long)]
     pub project: Option<String>,
-    /// The Gradle module, `:protocol` or `:playground:demos`.
+    /// The module, `:protocol` or `:playground:demos`.
     #[arg(long)]
     pub module: Option<String>,
-    /// The Gradle unit test task (default `testDebugUnitTest` for an Android module, else `test`).
+    /// The Gradle unit test task, which Gradle then runs (default `testDebugUnitTest` for an Android module, else `test`).
     #[arg(long)]
     pub task: Option<String>,
     /// The directory the tests run in (default: the module's).
     #[arg(long)]
     pub cwd: Option<String>,
-    /// auto, native (host ART) or stock (Gradle).
+    /// auto, native (host ART) or stock (Bazel for a module with a Bazel package, else Gradle).
     #[arg(long)]
     pub backend: Option<String>,
     /// Print the method's JSON answer.
@@ -107,6 +107,12 @@ fn text(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), str::to_owned)
 }
 
+/// `native`, or `stock` with the build tool that ran the tests.
+fn path_ran(r: &Value) -> String {
+    let tool = ["bazel", "gradle"].into_iter().find(|t| r[t].is_object()).map(|t| format!(" ({t})"));
+    text(&r["backend_used"]) + &tool.unwrap_or_default()
+}
+
 /// A line per test that didn't pass (with the first lines of its stack), what ended the run if it
 /// didn't end well, then the summary line and which backend ran.
 pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
@@ -136,7 +142,7 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         out,
         "{} [{}: {} ms, {} ok, {} failures, {} errors, {} ignored]",
         text(&r["summary"]),
-        text(&r["backend_used"]),
+        path_ran(r),
         text(&r["duration_ms"]),
         text(&r["ok"]),
         text(&r["failures"]),
@@ -240,9 +246,12 @@ mod tests {
 
     #[test]
     fn a_passing_run_succeeds_and_json_prints_the_answer() {
-        let r = json!({"passed": true, "summary": "OK (1 test)", "backend_used": "stock", "duration_ms": 9, "ok": 1, "failures": 0, "errors": 0, "ignored": 0, "ending": {"kind": "completed"}, "results": []});
+        let r = json!({"passed": true, "summary": "OK (1 test)", "backend_used": "stock", "bazel": {"target": "//m:tests"}, "duration_ms": 9, "ok": 1, "failures": 0, "errors": 0, "ignored": 0, "ending": {"kind": "completed"}, "results": []});
         let mut out = Vec::new();
         run(HostTestArgs { json: true, ..args() }, &mut |_, _| Ok(r.clone()), &mut out).expect("passes");
         assert_eq!(serde_json::from_slice::<Value>(&out).expect("json")["summary"], "OK (1 test)");
+        let mut out = Vec::new();
+        run(args(), &mut |_, _| Ok(r.clone()), &mut out).expect("passes");
+        assert!(String::from_utf8(out).expect("utf8").starts_with("OK (1 test) [stock (bazel): 9 ms"));
     }
 }

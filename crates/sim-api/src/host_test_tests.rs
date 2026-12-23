@@ -18,6 +18,7 @@ fn host(root: &Path) -> Host {
         layoutlib: Pinned { url: "file:///none", size: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000" },
         work_root: root.join("work"),
         python: None,
+        bazel: None,
         // The host these fakes stand in for; `another_host_answers_unsupported...` names another.
         gate: Some(("linux".into(), "x86_64".into())),
     }
@@ -496,7 +497,7 @@ fn auto_leaves_what_host_art_cannot_run_to_stock() {
     executable(&project.join("gradlew"), "#!/bin/sh\necho broken\nexit 2\n");
     let v = call(&h, json!({"project": project, "module": "m"})).expect("host ART's answer");
     assert_eq!(v["backend_used"], "native");
-    assert!(v["notes"].to_string().contains("Gradle couldn't run them instead"), "{v}");
+    assert!(v["notes"].to_string().contains("build tool couldn't run them instead"), "{v}");
 }
 
 const PASSING: &str = r#"<testsuite name="fx.OkTest"><testcase name="t" classname="fx.OkTest" time="0.001"/></testsuite>"#;
@@ -618,4 +619,107 @@ fn two_stock_runs_of_a_module_take_turns_and_each_reads_its_own_reports() {
             });
         }
     });
+}
+
+/// A Bazel workspace whose module `m` uses Robolectric, with a `bazel` that writes events and
+/// two shards' files: records for the first, and for the second what `second` writes.
+fn bazel_project(h: &mut Host, root: &Path, second: &str, exit: i32) -> PathBuf {
+    let project = root.join("ws");
+    let sources = project.join("m/src/test/kotlin");
+    std::fs::create_dir_all(&sources).expect("module");
+    for (file, text) in [
+        ("MODULE.bazel", ""),
+        (".bazelrc", "common:android --x\n"),
+        ("m/BUILD.bazel", ""),
+        ("m/src/test/kotlin/ATest.kt", "package fx\n\nimport org.robolectric.RobolectricTestRunner\n\nclass ATest {\n}\n"),
+        ("m/src/test/kotlin/PlainTest.kt", "package fx\n\nclass PlainTest {\n}\n"),
+    ] {
+        std::fs::write(project.join(file), text).expect("file");
+    }
+    let bazel = root.join("bazel");
+    let r = root.display();
+    executable(
+        &bazel,
+        &format!(
+            r#"#!/bin/sh
+echo "$PWD $@" >> {r}/bazel-args
+[ "$1" = query ] && {{ [ -f {r}/no-target ] && echo "ERROR: no such target" && exit 7; exit 0; }}
+for a; do case $a in --build_event_json_file=*) E=${{a#*=}};; esac; done
+result() {{ echo "{{\"id\":{{\"testResult\":{{\"run\":1,\"shard\":$1}}}},\"testResult\":{{\"status\":\"$2\",\"testAttemptDurationMillis\":\"$3\",\"testActionOutput\":[{{\"name\":\"test.log\",\"uri\":\"file://{r}/log$1\"}},{{\"name\":\"$4\",\"uri\":\"file://{r}/out$1\"}}],\"executionInfo\":{{\"exitCode\":$5}}}}}}" >> $E; }}
+echo '{{"event":"started","class":"fx.ATest","test":"t"}}
+{{"event":"finished","class":"fx.ATest","test":"t","status":"ok","ms":1}}
+{{"event":"done"}}' > {r}/out1
+echo "tests ran" | tee {r}/log1 > {r}/log2
+result 1 PASSED 40 test.outputs/simee-results.jsonl 0
+{second}
+exit {exit}
+"#
+        ),
+    );
+    h.bazel = Some(bazel);
+    project
+}
+
+#[test]
+fn a_robolectric_module_with_a_bazel_package_runs_its_tests_target_and_no_gradle() {
+    let d = dir("bazel");
+    installed_runtime(&d, FOUR);
+    let mut h = host(&d);
+    // The second shard's JVM died in a test.
+    let second = "echo '{\"event\":\"started\",\"class\":\"fx.BTest\",\"test\":\"quits\"}' > \"${0%/*}/out2\"\nresult 2 FAILED 90 test.outputs/simee-results.jsonl 134";
+    let project = bazel_project(&mut h, &d, second, 3);
+    let v = call(&h, json!({"project": project, "module": ":m", "jobs": 2, "timeout_s": 30})).expect("runs");
+    assert_eq!((v["backend_used"].as_str(), v["status"].as_str(), v["shards"].as_u64()), (Some("stock"), Some("crash"), Some(2)), "{v}");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("use Robolectric, such as fx.ATest")), "{v}");
+    assert_eq!((v["ending"]["signal"].as_u64(), v["ending"]["during"]["test"].as_str()), (Some(6), Some("quits")));
+    assert_eq!((v["ok"].as_u64(), v["errors"].as_u64()), (Some(1), Some(1)));
+    assert_eq!((v["bazel"]["target"].as_str(), v["bazel"]["test_ms"].as_u64()), (Some("//m:tests"), Some(90)));
+    assert!(v["output"].as_str().is_some_and(|o| o.contains("--- shard 2 ---\ntests ran")), "{}", v["output"]);
+    let ran = std::fs::read_to_string(d.join("bazel-args")).expect("args");
+    let lines: Vec<&str> = ran.lines().collect();
+    assert!(lines[0].contains("/ws query --config=android") && lines[0].ends_with("//m:tests"), "{ran}");
+    assert!(lines[1].contains("/ws test --config=android") && lines[1].contains("--test_timeout=30"), "{ran}");
+    assert!(lines[1].contains("--test_sharding_strategy=forced=2"), "{ran}");
+}
+
+#[test]
+fn a_target_with_another_runner_answers_from_bazels_xml() {
+    let d = dir("bazel-xml");
+    let mut h = host(&d);
+    let second = format!("cat > \"${{0%/*}}/out2\" <<'EOF'\n{REPORT}\nEOF\nresult 2 FAILED 9 test.xml 1");
+    let project = bazel_project(&mut h, &d, &second, 3);
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "stock"})).expect("runs");
+    assert_eq!((v["status"].as_str(), v["ok"].as_u64(), v["failures"].as_u64()), (Some("failed"), Some(2), Some(1)), "{v}");
+}
+
+#[test]
+fn a_build_that_fails_is_an_error_and_gradle_runs_only_what_bazel_has_no_tests_for() {
+    let d = dir("bazel-fails");
+    let mut h = host(&d);
+    let project = bazel_project(&mut h, &d, "echo 'ERROR: it does not compile'", 1);
+    let p = json!({"project": project, "module": "m", "backend": "stock"});
+    let e = call(&h, p.clone()).expect_err("no build");
+    assert!(e.contains("couldn't build or run //m:tests") && e.contains("does not compile"), "{e}");
+    // No `tests` target, or no Bazel, or a Gradle task named: the module's Gradle build, as before.
+    let gradle = gradle_project(&d, "exit 1");
+    std::fs::copy(gradle.join("gradlew"), project.join("gradlew")).expect("gradlew");
+    let asked = |p: &Value| call(&h, p.clone()).expect("gradle runs");
+    let mut with_task = p.clone();
+    with_task["task"] = json!("test");
+    assert!(asked(&with_task)["gradle"].is_object());
+    std::fs::write(d.join("no-target"), "").expect("file");
+    let v = asked(&p);
+    assert!(v["gradle"].is_object() && v["notes"][0].as_str().is_some_and(|n| n.contains("no //m:tests")), "{v}");
+}
+
+#[test]
+fn a_class_with_no_robolectric_in_it_is_left_to_host_art() {
+    let d = dir("bazel-plain");
+    let mut h = host(&d);
+    let project = bazel_project(&mut h, &d, "", 0);
+    let req = |p: Value| Request::parse(&p).expect("parses");
+    let robolectric = |r: &Request| Ctx { host: &h, req: r, stock_can: true }.leave_robolectric_to_bazel();
+    assert!(robolectric(&req(json!({"project": project, "module": "m"}))).is_err());
+    assert!(robolectric(&req(json!({"project": project, "module": "m", "filter": "fx.ATest#t"}))).is_err());
+    assert!(robolectric(&req(json!({"project": project, "module": "m", "filter": "fx.PlainTest"}))).is_ok());
 }

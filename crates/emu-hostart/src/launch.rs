@@ -97,6 +97,31 @@ pub enum Leftovers {
     Kill,
     /// Left alone: Gradle keeps a daemon for the next build.
     Keep,
+    /// Left alone, and the command is asked to end before it is killed: the tests are children of a
+    /// server (Bazel's), which ends them when its client says so and not when the client dies.
+    KeepServer,
+}
+
+/// How long a [`Leftovers::KeepServer`] command gets to end its server's work: Bazel gives a test 15 s.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// Asks the child to end with SIGTERM and says whether it did, and was reaped. Windows has no such request.
+fn stop(child: &mut Child) -> bool {
+    #[cfg(unix)]
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
+        && rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok()
+    {
+        let until = Instant::now() + STOP_GRACE;
+        while Instant::now() < until {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+    let _ = child;
+    false
 }
 
 /// The child's exit status once it ended. With [`Leftovers::Kill`] its group is killed before the
@@ -178,7 +203,7 @@ pub struct Supervised {
 /// its PID, and waits until it ends, `timeout` passes or `canceled` says so; the last two kill the
 /// child and what it started, nothing else; `leftovers` says what happens to those when the child
 /// ends by itself. Output is read as it comes and only the last
-/// `output_limit` bytes are kept. The runner and a stock tool (Gradle) both go through this.
+/// `output_limit` bytes are kept. The runner and the stock tools (Bazel, Gradle) all go through this.
 pub fn supervise(
     command: &mut Command,
     leftovers: Leftovers,
@@ -215,8 +240,10 @@ pub fn supervise(
             timed_out = true;
         }
         if was_canceled || timed_out {
-            kill(&mut child);
-            let _ = child.wait();
+            if leftovers != Leftovers::KeepServer || !stop(&mut child) {
+                kill(&mut child);
+                let _ = child.wait();
+            }
             break None;
         }
         std::thread::sleep(POLL);
@@ -437,6 +464,17 @@ echo hello from a test
         assert_eq!(seen.ending, Ending::Completed);
         assert!(alive(&pid(&dir)));
         let _ = Command::new("kill").arg(pid(&dir).trim()).status();
+    }
+
+    #[test]
+    fn a_build_servers_client_is_asked_to_end_so_the_server_ends_the_tests() {
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-server");
+        let mut c = Command::new("sh");
+        // The shell waits for its child, not the signal, so the trap runs once `sleep` ends.
+        c.args(["-c", "trap 'echo told > told; exit 8' TERM\ntouch ready\nwhile :; do sleep 0.1; done"]).current_dir(&*dir);
+        let ready = dir.join("ready");
+        let seen = supervise(&mut c, Leftovers::KeepServer, Duration::from_secs(20), 1024, &|_| {}, &|| ready.exists()).expect("runs");
+        assert!(seen.canceled && dir.join("told").is_file(), "{seen:?}");
     }
 
     #[test]

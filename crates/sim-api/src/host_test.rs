@@ -9,12 +9,15 @@
 //!   the pinned runtime over them as a child with a recorded PID, a timeout and bounded output. `framework: true` puts an API 35 system image's `android.*` on the boot
 //!   classpath, with layoutlib's natives. The runtime is fetched through `emu-sdk` on the first
 //!   call that says `install: true`, checked against its pin, and kept; Linux x86_64 only.
-//! - **stock**: the project's own Gradle unit test task (`project`, `module`, optionally `task`),
-//!   its JUnit XML reports read into the same records.
+//! - **stock**: the project's own build tool (`project`, `module`). A module with a Bazel package runs
+//!   its `:tests` target (#4692) on a plain JVM, Robolectric included, and answers from the records its
+//!   runner writes (`sim_core::bazel_test`). Any other, or a call that names a Gradle `task`, runs its
+//!   Gradle unit test task, whose JUnit XML reports are read into the same records.
 //!
 //! `auto` runs native when the host and runtime allow it, and stock otherwise when `project` and
 //! `module` are given; the answer's `backend_used` says which ran and `fallback_reason` why not the
-//! first choice. Making the dex is part of native's check, so a module that doesn't build for it, or
+//! first choice. A Bazel module whose test sources use Robolectric goes to stock before anything is
+//! built; for the others making the dex is part of native's check, so a module that doesn't build for it, or
 //! whose tests need Robolectric (#4692) or hold a class D8 refuses, goes to stock whole; so does one
 //! that reaches `android.os.Build`, found only by running it. A run whose tests fail answers with
 //! `passed: false` (and the `failure` the envelope carries); only a run that couldn't start is an
@@ -30,7 +33,7 @@ use serde_json::{Value, json};
 use sim_core::host_art;
 use sim_core::host_test::{self, Ending, Run, Status, Test};
 use sim_core::platform::Platform;
-use sim_core::{gradle_test, junit_xml};
+use sim_core::{bazel_test, gradle_test, junit_xml};
 
 use crate::params::{opt_bool, opt_u64, str_param};
 
@@ -170,6 +173,8 @@ struct Host {
     work_root: PathBuf,
     /// `python3`; found on the PATH unless a test names one.
     python: Option<PathBuf>,
+    /// `bazel`; the same.
+    bazel: Option<PathBuf>,
     /// `os` and `arch` as host ART's gate sees them; real unless a test says otherwise.
     gate: Option<(String, String)>,
 }
@@ -182,6 +187,7 @@ impl Host {
             layoutlib: provision::LAYOUTLIB,
             work_root: std::env::temp_dir(),
             python: None,
+            bazel: None,
             gate: None,
         }
     }
@@ -220,7 +226,7 @@ pub(crate) fn call(_s: &mut crate::methods::Session, method: &str, p: &Value) ->
 fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
     let req = Request::parse(p)?;
     if req.tests.is_empty() && req.project.is_none() {
-        return Err("host_test needs `project` and `module` (a Gradle project: either path) or `tests` (dex, jar or APK files holding the tests: the native path)".into());
+        return Err("host_test needs `project` and `module` (a Bazel or Gradle project: either path) or `tests` (dex, jar or APK files holding the tests: the native path)".into());
     }
     let auto = matches!(str_param(p, "backend"), None | Some("auto"));
     let mut ctx = Ctx { host, req: &req, stock_can: auto && req.project.is_some() && req.module.is_some() };
@@ -240,7 +246,7 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
     let Some(why) = no_build_class(&first).filter(|_| auto && req.project.is_some() && req.module.is_some()) else {
         return Ok(first);
     };
-    crate::progress::call_progress(&format!("running the tests again with Gradle: {why}"));
+    crate::progress::call_progress(&format!("running the tests again with the project's build tool: {why}"));
     let mut stock = p.clone();
     stock["backend"] = json!("stock");
     match go(&stock) {
@@ -251,7 +257,7 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
         Err(e) if crate::progress::call_canceled() => Err(e),
         Err(e) => {
             let mut notes = first["notes"].as_array().cloned().unwrap_or_default();
-            notes.push(json!(format!("{why}; Gradle couldn't run them instead: {e}")));
+            notes.push(json!(format!("{why}; the project's build tool couldn't run them instead: {e}")));
             first["notes"] = json!(notes);
             Ok(first)
         }
@@ -276,7 +282,7 @@ fn no_build_class(v: &Value) -> Option<String> {
 struct Ctx<'a> {
     host: &'a Host,
     req: &'a Request,
-    /// `auto` with a Gradle module named, so stock can run what host ART can't.
+    /// `auto` with a module named, so stock can run what host ART can't.
     stock_can: bool,
 }
 
@@ -309,7 +315,7 @@ impl Drop for WorkDir {
     }
 }
 
-/// The Gradle module a call names, checked against the project.
+/// The module a call names, checked against the project.
 struct Module {
     project: PathBuf,
     path: String,
@@ -319,10 +325,48 @@ struct Module {
     android: bool,
 }
 
-/// What the stock check found.
-struct StockFound {
-    module: Module,
-    gradle: PathBuf,
+/// What the stock check found: the build tool that runs the module's tests.
+enum StockFound {
+    Bazel { bazel: PathBuf, target: BazelTarget },
+    Gradle { module: Module, gradle: PathBuf, note: Option<String> },
+}
+
+/// A module's `:tests` target in the Bazel workspace it is in.
+struct BazelTarget {
+    workspace: PathBuf,
+    label: String,
+    config: Option<&'static str>,
+}
+
+impl BazelTarget {
+    /// The one a module with a Bazel package would have; only Bazel knows whether it does.
+    fn of(dir: &Path) -> Option<BazelTarget> {
+        let any = |dir: &Path, names: &[&str]| names.iter().any(|f| dir.join(f).is_file());
+        let workspace = dir.ancestors().find(|d| any(d, &bazel_test::WORKSPACE_FILES)).filter(|_| any(dir, &bazel_test::PACKAGE_FILES))?;
+        let rc = std::fs::read_to_string(workspace.join(".bazelrc")).unwrap_or_default();
+        Some(BazelTarget { workspace: workspace.to_owned(), label: bazel_test::label(workspace, dir)?, config: bazel_test::config(&rc) })
+    }
+}
+
+/// The Kotlin and Java sources under a module's test directories (`src/test`, `src/testDebug`, ...).
+fn test_sources(module: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().collect::<Vec<_>>();
+    let mut dirs: Vec<PathBuf> = entries(&module.join("src"))
+        .into_iter()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("test"))
+        .map(|e| e.path())
+        .collect();
+    while let Some(dir) = dirs.pop() {
+        for e in entries(&dir) {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(e.path());
+            } else if e.path().extension().is_some_and(|x| x == "kt" || x == "java") {
+                found.extend(std::fs::read_to_string(e.path()).ok());
+            }
+        }
+    }
+    found
 }
 
 /// The first `system.img` of an installed API `api` x86_64 image, `default` before the others.
@@ -362,6 +406,9 @@ impl Ctx<'_> {
     fn native_check(&mut self) -> Result<NativeFound, String> {
         self.host.support()?;
         let req = self.req;
+        if req.tests.is_empty() && self.stock_can {
+            self.leave_robolectric_to_bazel()?;
+        }
         // The dex is given, or made from the module below, once everything cheaper has been checked.
         let make = if req.tests.is_empty() {
             let python = self.host.python.clone().map_or_else(emu_hostart::prepare::find_python, Ok).map_err(|e| e.to_string())?;
@@ -435,7 +482,19 @@ impl Ctx<'_> {
         Ok(found)
     }
 
-    /// Test classes D8 refused run under Gradle, so a call that may use it does, whole; `native` runs
+    /// Making the dex takes Gradle and minutes, so a module Bazel can test is asked first, by its
+    /// sources, whether the tests this call would run need Robolectric (#4692).
+    fn leave_robolectric_to_bazel(&self) -> Result<(), String> {
+        let dir = self.module("native")?.dir;
+        if self.req.task.is_some() || BazelTarget::of(&dir).is_none() {
+            return Ok(());
+        }
+        let names = bazel_test::robolectric_classes(&test_sources(&dir), self.req.filter.as_deref());
+        let Some(one) = names.first() else { return Ok(()) };
+        Err(format!("{} test class(es) use Robolectric, such as {one}, which host ART doesn't support yet (issue 4692)", names.len()))
+    }
+
+    /// Test classes D8 refused run under the project's build tool, so a call that may use it does, whole; `native` runs
     /// the others and reports each of these as an error.
     fn leave_refused_to_stock(&self, tests: &[PathBuf]) -> Result<(), String> {
         let filter = self.req.filter.as_deref();
@@ -543,18 +602,108 @@ impl Ctx<'_> {
 
     fn stock_check(&mut self) -> Result<StockFound, String> {
         let module = self.module("stock")?;
+        let mut note = None;
+        // A `task` is Gradle's.
+        if let Some(target) = BazelTarget::of(&module.dir).filter(|_| self.req.task.is_none()) {
+            match self.host.bazel.clone().or_else(|| ["bazel", "bazelisk"].iter().find_map(|b| sim_core::exe::find(b))) {
+                None => note = Some(format!("{} is Bazel's too, but neither bazel nor bazelisk is on the PATH", module.path)),
+                Some(bazel) if self.has_target(&bazel, &target)? => return Ok(StockFound::Bazel { bazel, target }),
+                Some(_) => note = Some(format!("the project's Bazel build has no {}", target.label)),
+            }
+        }
         let wrapper = module.project.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
         let gradle = if wrapper.is_file() {
             wrapper
         } else {
-            sim_core::exe::find("gradle").ok_or_else(|| format!("no gradlew in {} and no gradle on the PATH", module.project.display()))?
+            sim_core::exe::find("gradle").ok_or_else(|| {
+                let bazel = note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default();
+                format!("no gradlew in {} and no gradle on the PATH{bazel}", module.project.display())
+            })?
         };
-        Ok(StockFound { module, gradle })
+        Ok(StockFound::Gradle { module, gradle, note })
+    }
+
+    /// Whether the package has a `tests` target. A package that can't be read is an error: Gradle
+    /// running instead would hide it.
+    fn has_target(&self, bazel: &Path, target: &BazelTarget) -> Result<bool, String> {
+        let mut args = vec!["query"];
+        args.extend(target.config);
+        args.extend(["--noshow_progress", "--color=no", &target.label]);
+        crate::progress::call_progress(&format!("asking Bazel for {}", target.label));
+        let seen = run_bazel(bazel, target, &args, self.req.timeout)?;
+        let output = tail_text(&seen.output);
+        match seen.ending {
+            Ending::Completed => Ok(true),
+            Ending::Exited { .. } if output.contains("no such target") => Ok(false),
+            _ => Err(format!("Bazel can't read {}: {}", target.label, last_lines(&output, 12))),
+        }
     }
 
     fn stock_act(&mut self, found: StockFound) -> Result<Value, String> {
+        match found {
+            StockFound::Bazel { bazel, target } => self.run_with_bazel(&bazel, &target),
+            StockFound::Gradle { module, gradle, note } => self.run_with_gradle(module, &gradle, note),
+        }
+    }
+
+    fn run_with_bazel(&self, bazel: &Path, target: &BazelTarget) -> Result<Value, String> {
         let req = self.req;
-        let Module { project, path, dir, task, .. } = found.module;
+        let work = WorkDir::new(&self.host.work_root)?;
+        let events = work.0.join("events.json");
+        // Bazel runs one command of a workspace at a time, but another call's run would replace this
+        // one's files between its end and the reading of them.
+        let name = sim_core::desktop_fetch::sha256_hex(target.workspace.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        let _lock = emu_hostart::lock::take(
+            &self.host.work_root.join(format!("simee-host-test-bazel-{}.lock", &name[..16])),
+            req.timeout,
+            &|| crate::progress::call_progress("waiting for another host_test run in this Bazel workspace"),
+            &crate::progress::call_canceled,
+        )
+        .map_err(|e| e.to_string())?;
+        let timeout_s = req.timeout.as_secs();
+        let args = bazel_test::args(&target.label, target.config, req.filter.as_deref(), timeout_s, req.jobs, &events);
+        crate::progress::call_progress(&format!("building and running {} with Bazel", target.label));
+        // `timeout_s` is each test process's, which Bazel keeps; the build gets as long again.
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        let seen = run_bazel(bazel, target, &args_ref, req.timeout * 2 + Duration::from_secs(60))?;
+        let shards = bazel_test::shards(&std::fs::read_to_string(&events).unwrap_or_default());
+        let printed = tail_text(&seen.output);
+        // 0 and 3: every test passed, and some didn't. Anything else is no answer about the tests.
+        let ran = matches!(seen.ending, Ending::Completed | Ending::Exited { code: 3 });
+        if !ran && !matches!(seen.ending, Ending::TimedOut { .. }) || ran && shards.is_empty() {
+            return Err(format!("Bazel couldn't build or run {}: {}", target.label, last_lines(&printed, 20)));
+        }
+        let (mut runs, mut output, mut truncated) = (Vec::new(), Vec::new(), false);
+        for (i, shard) in shards.iter().enumerate() {
+            runs.push(shard_run(shard, timeout_s));
+            if shards.len() > 1 {
+                output.extend(format!("--- shard {} ---\n", i + 1).bytes());
+            }
+            let log = shard.files.get("test.log").and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
+            truncated |= log.len() > OUTPUT_KEPT;
+            output.extend(&log[log.len().saturating_sub(OUTPUT_KEPT)..]);
+        }
+        if !ran {
+            let why = format!("Bazel was stopped after {} s: {}", seen.elapsed.as_secs(), last_lines(&printed, 12));
+            runs.push(Run::new(Vec::new(), seen.ending, None, vec![why]));
+        }
+        let mut v = host_test::merge(runs).to_json();
+        v["bazel"] = json!({
+            "command": format!("{} {}", bazel.display(), args.join(" ")),
+            "target": target.label,
+            "test_ms": shards.iter().map(|s| s.duration_ms).max(),
+        });
+        v["shards"] = json!(shards.len());
+        v["duration_ms"] = json!(seen.elapsed.as_millis() as u64);
+        v["output"] = json!(tail_text(&output));
+        v["output_truncated"] = json!(truncated || output.len() > OUTPUT_SHOWN);
+        v["timeout_s"] = json!(timeout_s);
+        Ok(v)
+    }
+
+    fn run_with_gradle(&self, module: Module, gradle: &Path, note: Option<String>) -> Result<Value, String> {
+        let req = self.req;
+        let Module { project, path, dir, task, .. } = module;
         let args = gradle_test::args(&path, &task, req.filter.as_deref())?;
         let results = dir.join(gradle_test::results_dir(&task));
         // One run of a module at a time, from here until its reports are read: another would remove them,
@@ -575,7 +724,7 @@ impl Ctx<'_> {
             }
             _ => {}
         }
-        let mut command = std::process::Command::new(&found.gradle);
+        let mut command = std::process::Command::new(gradle);
         command.args(&args).current_dir(&project);
         crate::progress::call_progress(&format!("running Gradle's {path}:{task}"));
         let seen =
@@ -601,7 +750,7 @@ impl Ctx<'_> {
         if tests.is_empty() && !no_match && !matches!(seen.ending, Ending::Completed | Ending::TimedOut { .. }) {
             return Err(format!(
                 "Gradle ({}) wrote no test reports under {} (exit {}): {}",
-                found.gradle.display(),
+                gradle.display(),
                 results.display(),
                 match &seen.ending {
                     Ending::Exited { code } => code.to_string(),
@@ -613,7 +762,7 @@ impl Ctx<'_> {
         // Gradle exits 1 when a test fails, and then the reports are the answer. With no failed test
         // in them, or with its test process dead, it failed for another reason and tests are missing.
         let died = output.contains("finished with non-zero exit value") && output.contains("Gradle Test Executor");
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = note.map(|n| format!("Gradle ran the tests: {n}")).into_iter().collect();
         let ending = match seen.ending {
             Ending::Completed => Ending::Completed,
             Ending::Exited { .. } if no_match && tests.is_empty() => Ending::Completed,
@@ -627,7 +776,7 @@ impl Ctx<'_> {
         let run = Run::new(tests, ending, None, notes);
         let mut v = run.to_json();
         v["gradle"] = json!({
-            "command": format!("{} {}", found.gradle.display(), args.join(" ")),
+            "command": format!("{} {}", gradle.display(), args.join(" ")),
             "task": format!("{path}:{task}"),
             "reports": files.len(),
         });
@@ -637,6 +786,32 @@ impl Ctx<'_> {
         v["timeout_s"] = json!(req.timeout.as_secs());
         Ok(v)
     }
+}
+
+/// One Bazel command in the target's workspace. A canceled one is an error.
+fn run_bazel(bazel: &Path, target: &BazelTarget, args: &[&str], timeout: Duration) -> Result<launch::Supervised, String> {
+    let mut command = std::process::Command::new(bazel);
+    command.args(args).current_dir(&target.workspace);
+    let seen =
+        launch::supervise(&mut command, launch::Leftovers::KeepServer, timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
+            .map_err(|e| e.to_string())?;
+    if seen.canceled { Err("canceled: host_test was canceled and its processes were ended".into()) } else { Ok(seen) }
+}
+
+/// One shard's results: its runner's records, or the JUnit XML of a target with another runner.
+fn shard_run(shard: &bazel_test::Shard, timeout_s: u64) -> Run {
+    let read = |name: &str| shard.files.get(name).and_then(|f| std::fs::read(f).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+    if let Some(records) = read(&format!("test.outputs/{}", bazel_test::RESULTS)) {
+        let events = host_test::parse(&records);
+        let ending = shard.ending(events.done, timeout_s);
+        return host_test::build(events, ending);
+    }
+    let (tests, notes) = match read("test.xml").ok_or_else(|| "there is none".to_owned()).and_then(|xml| junit_xml::parse(&xml)) {
+        Ok(tests) => (tests, Vec::new()),
+        Err(e) => (Vec::new(), vec![format!("Bazel's test.xml can't be read: {e}")]),
+    };
+    let ending = shard.ending(tests.iter().any(|t| t.status.is_bad()), timeout_s);
+    Run::new(tests, ending, None, notes)
 }
 
 /// The module's directory in a project, when both are named.
