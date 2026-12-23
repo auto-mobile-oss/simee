@@ -1,8 +1,8 @@
 // A small module for `simee host-test`'s end-to-end test (apps/simee/tests/e2e_host_test.rs): JUnit 4
 // and Jupiter tests that pass, fail, error and are ignored, run by Gradle (the stock backend) and,
 // dexed by scripts/host-art/test-dex.py, on host ART (the native one). The classes named *Case run on
-// host ART only (a test that exits the process, one that hangs, one that touches android.*): Gradle
-// skips them, and its test JVM couldn't run them.
+// host ART only (a test that exits the process, one that hangs, one that touches android.*, one D8
+// refuses): Gradle skips them, and its test JVM couldn't run most of them.
 plugins { id 'java' }
 
 repositories { mavenCentral() }
@@ -20,6 +20,12 @@ dependencies {
 
 tasks.withType(JavaCompile).configureEach {
   options.release = 17
+}
+
+// javac takes no name a dex can't hold, so the class file is changed after it (UndexableCase.java).
+compileTestJava.doLast {
+  def f = destinationDirectory.file('fixture/UndexableCase.class').get().asFile
+  f.bytes = new String(f.bytes, 'ISO-8859-1').replace('odd_name', 'odd,name').getBytes('ISO-8859-1')
 }
 
 test {

@@ -1,7 +1,8 @@
 //! `simee host-test` end to end (#4486): the fixture Gradle project `tests/fixtures/host-test`
-//! (JUnit 4 and Jupiter tests that pass, fail, error and are ignored, and classes that exit the
-//! process, hang, crash it and touch `android.*`) through both backends: Gradle's unit test task
-//! (stock) and, dexed by `scripts/host-art/test-dex.py`, host ART (native). Skipped unless
+//! (JUnit 3, JUnit 4 and Jupiter tests that pass, fail, error and are ignored, and classes that exit
+//! the process, hang, crash it, touch `android.*` and that D8 refuses) through both backends:
+//! Gradle's unit test task (stock) and, dexed by `scripts/host-art/test-dex.py` or by the method
+//! itself, host ART (native). Skipped unless
 //! `SIMEE_E2E_HOST_TEST=1`. Needs Linux x86_64, a JDK, `gradle` on the PATH (or the fixture's own
 //! `gradlew`), an Android SDK in `ANDROID_HOME` with build-tools and `platforms;android-35`, and the
 //! network the first time (the pinned runtime, `--install`, into that SDK's `simee/host-art`). The
@@ -80,6 +81,11 @@ fn stock(extra: &[&str]) -> (Value, Output) {
     host_test(&args)
 }
 
+/// `counts` of the classes named `*Test`: CalcTest (ok, failure, error, ignored), GreeterTest (two ok, failure,
+/// ignored), LegacyTest (ok), OuterTest and its nested classes (two ok, two ignored) and ShapesTest and its (five
+/// ok, one ignored).
+const FIXTURE_TESTS: [u64; 5] = [19, 11, 2, 1, 5];
+
 fn counts(v: &Value) -> [u64; 5] {
     ["tests", "ok", "failures", "errors", "ignored"].map(|k| v[k].as_u64().unwrap_or(u64::MAX))
 }
@@ -100,8 +106,7 @@ fn both_backends_agree_on_the_fixture() {
     let (n, n_out) = native(&filter);
     let (s, s_out) = stock(&filter);
     assert_eq!((n["backend_used"].as_str(), s["backend_used"].as_str()), (Some("native"), Some("stock")));
-    // CalcTest: adds ok, wrong failure, boom error, later ignored. GreeterTest: two ok, mismatch failure, skipped ignored.
-    assert_eq!(counts(&n), [8, 3, 2, 1, 2], "native: {n}");
+    assert_eq!(counts(&n), FIXTURE_TESTS, "native: {n}");
     assert_eq!(counts(&s), counts(&n), "stock: {s}");
     assert!(!n_out.status.success() && !s_out.status.success(), "a run with failures exits non-zero");
     let (n, s) = (sorted(n), sorted(s));
@@ -125,7 +130,7 @@ fn a_filter_and_a_shard_count_run_the_same_tests() {
     let (one, _) = native(&["--filter", "fixture.CalcTest#adds"]);
     assert_eq!((counts(&one), one["passed"].as_bool()), ([1, 1, 0, 0, 0], Some(true)), "{one}");
     let (two, out) = native(&["--filter", "fixture.*Test", "--jobs", "2"]);
-    assert_eq!((counts(&two), two["shards"].as_u64()), ([8, 3, 2, 1, 2], Some(2)), "{two}");
+    assert_eq!((counts(&two), two["shards"].as_u64()), (FIXTURE_TESTS, Some(2)), "{two}");
     assert!(!out.status.success());
     let (none, out) = native(&["--filter", "fixture.NoSuchTest"]);
     assert_eq!(none["status"], "no_tests", "{none}");
@@ -157,6 +162,39 @@ fn a_test_that_exits_hangs_or_crashes_is_reported_as_that() {
         assert_eq!((crash["status"].as_str(), crash["passed"].as_bool()), (Some("crash"), Some(false)), "{test}: {crash}");
         assert_eq!(crash["ending"]["signal"], signal, "{test}: {crash}");
         assert_eq!(crash["ending"]["during"]["test"], test, "{test}: {crash}");
+    }
+}
+
+#[test]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
+fn a_project_and_a_module_run_on_host_art_with_no_dex_given() {
+    if !enabled() {
+        return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
+    }
+    let project = fixture();
+    let (v, _) = host_test(&["--install", "--project", project.to_str().expect("utf8"), "--module", ":calc", "--filter", "fixture.*Test"]);
+    assert_eq!((v["backend_used"].as_str(), counts(&v)), (Some("native"), FIXTURE_TESTS), "{v}");
+    assert!(v["prepare_ms"].is_u64(), "{v}");
+}
+
+#[test]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
+fn no_class_is_missing_when_d8_refuses_one_or_the_process_dies_before_it() {
+    if !enabled() {
+        return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
+    }
+    let (refused, out) = native(&["--filter", "fixture.UndexableCase"]);
+    assert_eq!((counts(&refused), refused["status"].as_str()), ([1, 0, 0, 1, 0], Some("failed")), "{refused}");
+    assert_eq!(refused["results"][0]["class"], "fixture.UndexableCase");
+    assert!(refused["results"][0]["stack"].as_str().is_some_and(|s| s.contains("D8 refused it") && s.contains("odd,name")), "{refused}");
+    assert!(!out.status.success());
+
+    // The first class kills the process: each of the others is an error, whether it was in the dex or not.
+    let (dead, _) = native(&["--filter", "fixture.*Case", "--timeout-s", "20"]);
+    assert_ne!(dead["status"], "passed", "{dead}");
+    for class in ["CrashCase", "ExitCase", "FrameworkCase", "HangCase", "UndexableCase"] {
+        let of = |r: &&Value| r["class"] == format!("fixture.{class}") && r["status"] == "error";
+        assert!(dead["results"].as_array().expect("results").iter().any(|r| of(&r)), "{class} isn't reported: {dead}");
     }
 }
 
