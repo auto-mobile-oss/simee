@@ -3249,8 +3249,8 @@ routed call, so the wait isn't ported yet (#4465).
   nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
   is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
   reads on a screen that is already still.
-- `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap, then
-  judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
+- `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap (a plan's
+  `tapOn` uses the one its element was found in instead, #4649), then judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
   (the tree's fingerprint, text included), and when it didn't taps once more after 100 ms. A screen that
   changes later than that read is "unchanged", with `wait_settled` too. Answers `retry {judged:
   changed|unchanged|unavailable, retried, error?}`; a tree that can't be read, a read that runs out, a changed

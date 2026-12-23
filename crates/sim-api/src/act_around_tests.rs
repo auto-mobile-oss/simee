@@ -91,7 +91,8 @@ fn frame_of(st: &State, epoch: &str) -> Value {
     if st.drift {
         kids.push(node(&format!("drift{}", st.reads), "x", vec![]));
     }
-    json!({"wire": 1, "frame": "observe", "platform": "android", "epoch": epoch, "seq": st.reads, "device_uptime_ms": 1, "source": "uiautomation",
+    let source = if epoch == STOCK { "uiautomator" } else { "uiautomation" };
+    json!({"wire": 1, "frame": "observe", "platform": "android", "epoch": epoch, "seq": st.reads, "device_uptime_ms": 1, "source": source,
            "read_ms": 1, "displays": [], "windows": [{"id": 1, "kind": "app", "app": "com.example", "title": null,
            "bounds": {"x": 0, "y": 0, "width": 720, "height": 1280}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false,
            "hash": "h", "root": node("root", "", kids)}]})
@@ -926,4 +927,151 @@ fn no_wait_asked_for_a_cut_read_ends_the_call_at_1_5_s() {
     assert_eq!(clock_now(&st), 300 + 1500);
     assert!(r.get("settle").is_none());
     assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("wasn't judged")), "{r}");
+}
+
+// ---- judged against the frame the target was found in (#4649) ------------------------------------------
+
+use super::Found;
+
+/// A case: its name, the call's `backend`, how the frame was found, and whether the reader can start.
+type Case = (&'static str, Option<&'static str>, fn(&Shared) -> Found, bool);
+
+/// The frame the screen shows now on `epoch`'s path, as `plan_run`'s lookup holds it.
+fn found_on(state: &Shared, epoch: &str) -> Found {
+    Found::of(&frame_of(&state.lock().expect("state"), epoch)).expect("comparable")
+}
+
+fn found_by_stock(state: &Shared) -> Found {
+    found_on(state, STOCK)
+}
+
+/// A tap with the retry and `found`, `backend` as given.
+fn tapped_against(found: Option<Found>, backend: Option<&str>, state: &Shared, effect: impl Fn(&mut State) + 'static) -> Value {
+    let mut p = json!({"x": 1, "retry_if_no_change": true});
+    if let Some(b) = backend {
+        p["backend"] = json!(b);
+    }
+    let mut s = session(state);
+    super::with_found(found, || run_on(&mut FakeClock(state.clone()), &mut s, "pixel", "tap", &p, &gesture(state, effect))).expect("tap")
+}
+
+/// For each path a target can be found by, an unchanged screen is `unchanged` and tapped once more, with no
+/// read before the tap: the frame found stands for it.
+#[test]
+fn an_unchanged_screen_is_unchanged_against_the_frame_found_by_each_path() {
+    let cases: [Case; 4] = [
+        ("native, auto", None, |st| found_on(st, READER), false),
+        ("native, backend native", Some("native"), |st| found_on(st, READER), false),
+        ("stock, backend stock", Some("stock"), |st| found_by_stock(st), false),
+        // `auto` on a device whose reader can't start: the lookup went by stock, so does the judging read.
+        ("stock, auto, no reader", None, |st| found_by_stock(st), true),
+    ];
+    for (name, backend, found, no_reader) in cases {
+        let st = state();
+        st.lock().expect("state").no_reader = no_reader;
+        let r = tapped_against(Some(found(&st)), backend, &st, nothing);
+        assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}), "{name}");
+        assert_eq!(sent_at(&st), [0, 400], "{name}");
+        let first = log(&st).into_iter().next();
+        assert_eq!(first.as_deref(), Some("send 1"), "{name}: nothing is read before the tap");
+    }
+}
+
+/// A list that repopulates between the lookup and the tap: the frame found is not the screen the tap landed
+/// on, so it is `changed` and not tapped again (the read before the tap would have held the new rows).
+#[test]
+fn a_list_that_repopulates_between_lookup_and_tap_is_not_retried_for_each_path() {
+    let cases: [Case; 3] = [
+        ("native", None, |st| found_on(st, READER), false),
+        ("stock", Some("stock"), |st| found_by_stock(st), false),
+        ("stock via auto", None, |st| found_by_stock(st), true),
+    ];
+    for (name, backend, found, no_reader) in cases {
+        let st = state();
+        st.lock().expect("state").no_reader = no_reader;
+        let found = found(&st);
+        // The rows came in after the lookup, before the tap.
+        st.lock().expect("state").rows.push("more".into());
+        let r = tapped_against(Some(found), backend, &st, nothing);
+        assert_eq!(r["retry"], json!({"judged": "changed", "retried": false}), "{name}");
+        assert_eq!(gestures(&st), ["send 1"], "{name}");
+    }
+    // Without a frame found (a tap at a point), the read before the tap holds the new rows: the old answer.
+    let st = state();
+    st.lock().expect("state").rows.push("more".into());
+    let r = tapped_against(None, None, &st, nothing);
+    assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}));
+    assert_eq!(&log(&st)[..2], ["observe", "send 1"]);
+}
+
+/// A frame the judging read can't be compared with is not used: today's read before the tap stays.
+#[test]
+fn a_frame_found_by_the_other_path_is_not_used_and_the_read_before_the_tap_stays() {
+    for (name, found, backend) in [
+        ("stock found, native asked", found_by_stock as fn(&Shared) -> Found, "native"),
+        ("reader found, stock asked", |st| found_on(st, READER), "stock"),
+    ] {
+        let st = state();
+        let found = found(&st);
+        let r = tapped_against(Some(found), Some(backend), &st, nothing);
+        assert_eq!(r["retry"], json!({"judged": "unchanged", "retried": true}), "{name}");
+        assert!(matches!(log(&st).first().map(String::as_str), Some("observe" | "dump")), "{name}: {:?}", log(&st));
+    }
+}
+
+/// `auto` found by stock (the reader couldn't start) but the reader answers at the judging read: the paths
+/// differ, and the answer says so (`unavailable`) rather than reading as a change that turns the retry off.
+#[test]
+fn a_judging_read_by_another_path_than_the_frame_is_unavailable_not_a_silent_change() {
+    let st = state();
+    let found = found_by_stock(&st);
+    let r = tapped_against(Some(found), None, &st, nothing);
+    assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("unavailable"), &json!(false)));
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("another path")), "{r}");
+    // Only the judgment needs the same path: a wait asked for reads on by the reader and settles.
+    let st = state();
+    let found = found_by_stock(&st);
+    let p = json!({"x": 1, "retry_if_no_change": true, "wait_settled": true});
+    let mut s = session(&st);
+    let r = super::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)));
+    assert_eq!(r.expect("tap")["settle"]["settled"], true);
+}
+
+/// An alert the policy answered before the tap changed the screen, not the tap: the screen is read
+/// again, so a tap that then did nothing is still tapped once more.
+#[test]
+fn an_alert_answered_before_the_tap_is_not_the_taps_change() {
+    let st = state();
+    st.lock().expect("state").alert_up = true;
+    let found = found_on(&st, READER);
+    let p = json!({"x": 1, "retry_if_no_change": true, "system_alerts": "allow"});
+    let mut s = session(&st);
+    let r = super::with_found(Some(found), || run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)));
+    assert_eq!(r.expect("tap")["retry"], json!({"judged": "unchanged", "retried": true}), "{:?}", log(&st));
+}
+
+/// A viewed or supplemented frame is another tree than the reader's: no target, the read before stays.
+#[test]
+fn a_viewed_or_supplemented_frame_is_no_target() {
+    let st = state();
+    let frame = frame_of(&st.lock().expect("state"), READER);
+    assert!(Found::of(&frame).is_some());
+    for key in ["view", "supplement"] {
+        let mut marked = frame.clone();
+        marked[key] = json!({"name": "automobile"});
+        assert_eq!(Found::of(&marked), None, "{key}");
+    }
+}
+
+/// The handed frame is for one tap: the next call reads before the tap again.
+#[test]
+fn a_frame_found_is_used_by_the_tap_it_was_given_to_and_no_other() {
+    let st = state();
+    let found = found_on(&st, READER);
+    tapped_against(Some(found), None, &st, nothing);
+    let st = state();
+    let mut s = session(&st);
+    let p = json!({"x": 1, "retry_if_no_change": true});
+    run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)).expect("tap");
+    assert_eq!(&log(&st)[..2], ["observe", "send 1"]);
 }
