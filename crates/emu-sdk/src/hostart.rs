@@ -187,14 +187,17 @@ impl Sdk {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::process::Command;
 
     use super::*;
 
+    #[cfg(unix)]
     const RELEASE: &str = "art-test";
 
     /// A runtime tarball with every file of the runtime (and some a run doesn't load), served
     /// from a `file://` URL. Returns its pin, the SDK and the work directory.
+    #[cfg(unix)]
     fn served(tag: &str, corrupt: bool) -> (Pinned, Sdk, sim_core::scratch::Scratch) {
         let work = sim_core::scratch::Scratch::new(&format!("emu-sdk-hostart-{tag}"));
         let top = work.join("tree").join(RELEASE);
