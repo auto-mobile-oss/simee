@@ -121,8 +121,47 @@ pub const ALLOCATOR_YV12_XR34: VendorFix = VendorFix {
     what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#1542)",
 };
 
+/// The x86_64 build of API 35's allocator. The format is in `[rsp+0x28]` and the handle's fourcc
+/// goes to `[rsp+0x64]`: `cmp ecx, 0x23; mov ecx, 'YU12'; cmovne ecx, eax` (`eax` is 0), then the
+/// store. The fix puts a jump where the `cmovne` and the store were, to the zero padding after
+/// `.plt` (the executable segment ends at 0x6d40), which does both and makes it `YV12` for YV12.
+/// `ecx` and the flags are dead after the store: the next instructions write both before reading.
+const X86_JUMP_AT: u64 = 0x48de;
+const X86_CAVE_AT: u64 = 0x6d40;
+const X86_JUMP_BEFORE: [u8; 7] = [
+    0x0f, 0x45, 0xc8, // cmovne ecx, eax
+    0x89, 0x4c, 0x24, 0x64, // mov [rsp+0x64], ecx
+];
+const X86_JUMP_AFTER: [u8; 7] = [
+    0xe9, 0x5d, 0x24, 0x00, 0x00, // jmp 0x6d40
+    0x66, 0x90, // nop
+];
+const X86_CAVE_BEFORE: [u8; 27] = [0; 27];
+const X86_CAVE_AFTER: [u8; 27] = [
+    0x0f, 0x45, 0xc8, // cmovne ecx, eax                    YU12 or 0, as before
+    0x81, 0x7c, 0x24, 0x28, b'Y', b'V', b'1', b'2', // cmp dword [rsp+0x28], 'YV12'    the requested format
+    0x75, 0x05, // jne +5
+    0xb9, b'Y', b'V', b'1', b'2', // mov ecx, 'YV12'
+    0x89, 0x4c, 0x24, 0x64, // mov [rsp+0x64], ecx       the fourcc the handle gets
+    0xe9, 0x8a, 0xdb, 0xff, 0xff, // jmp 0x48e5             the instruction after the original store
+];
+
+/// API 35 `default` and `google_apis` x86_64 (the same file in both; `default` is build
+/// AE3A.240806.019, 12368160): YV12 buffers get the `YV12` fourcc, for
+/// software mode's guests (#4723).
+pub const ALLOCATOR_YV12_API35_X86: VendorFix = VendorFix {
+    api: 35,
+    path: "/bin/hw/android.hardware.graphics.allocator@3.0-service.ranchu",
+    sha256: "e6e435816de2704c03d3fe8bb4a079157850eb56a52eafe8fe57676eb895ca7d",
+    edits: &[
+        Edit { at: X86_JUMP_AT, before: &X86_JUMP_BEFORE, after: &X86_JUMP_AFTER },
+        Edit { at: X86_CAVE_AT, before: &X86_CAVE_BEFORE, after: &X86_CAVE_AFTER },
+    ],
+    what: "gralloc: YV12 buffers carry their DRM fourcc, so ANGLE can import decoded video (#4723)",
+};
+
 /// Every fix emu knows.
-pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34];
+pub const FIXES: &[VendorFix] = &[ALLOCATOR_YV12_API35, ALLOCATOR_YV12_XR34, ALLOCATOR_YV12_API35_X86];
 
 /// The fixes for images of API level `api`: whether a boot reads the vendor partition at all.
 pub fn for_api(api: Option<u32>) -> impl Iterator<Item = &'static VendorFix> {
@@ -225,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn the_x86_fix_jumps_to_the_padding_and_back_after_the_store() {
+        // The target of an `e9 rel32` at `i` in `code`, which is at `base`.
+        let jmp = |base: u64, code: &[u8], i: usize| {
+            assert_eq!(code[i], 0xe9);
+            let rel = i32::from_le_bytes(code[i + 1..i + 5].try_into().expect("4 bytes"));
+            (base + i as u64 + 5).wrapping_add_signed(i64::from(rel))
+        };
+        assert_eq!(jmp(X86_JUMP_AT, &X86_JUMP_AFTER, 0), X86_CAVE_AT);
+        assert_eq!(jmp(X86_CAVE_AT, &X86_CAVE_AFTER, 22), X86_JUMP_AT + X86_JUMP_BEFORE.len() as u64);
+        // The cave makes the two instructions the jump replaced, the store last.
+        assert_eq!(X86_CAVE_AFTER[..3], X86_JUMP_BEFORE[..3]);
+        assert_eq!(X86_CAVE_AFTER[18..22], X86_JUMP_BEFORE[3..]);
+        // The jne skips just the mov.
+        assert_eq!((X86_CAVE_AFTER[11], X86_CAVE_AFTER[12]), (0x75, 5));
+        assert_eq!((X86_CAVE_AFTER[13], &X86_CAVE_AFTER[14..18]), (0xb9, b"YV12".as_slice()));
+        // It stays in the 4K page the executable segment ends in.
+        assert_eq!(X86_CAVE_AT / 4096, (X86_CAVE_AT + X86_CAVE_AFTER.len() as u64 - 1) / 4096);
+    }
+
+    #[test]
     fn a_fix_applies_only_to_its_build_and_its_api_level() {
         let contents: Vec<u8> = (0..64u8).collect();
         const BEFORE: [u8; 2] = [8, 9];
@@ -246,7 +305,7 @@ mod tests {
         let past = VendorFix { edits: &[Edit { at: 63, before: &BEFORE, after: &AFTER }], ..fix };
         assert_eq!(edits(&past, &contents), None);
         // Only API 34 and 35 images are read for the allocator fixes.
-        assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35]);
+        assert_eq!(for_api(Some(35)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_API35, &ALLOCATOR_YV12_API35_X86]);
         assert_eq!(for_api(Some(34)).collect::<Vec<_>>(), vec![&ALLOCATOR_YV12_XR34]);
         assert_eq!(for_api(Some(36)).count(), 0);
         assert_eq!(for_api(Some(33)).count(), 0);

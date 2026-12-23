@@ -524,12 +524,7 @@ impl Instance {
                 bail!("missing disk image {}", d.path.display());
             }
         }
-        if let Some(Err(why)) = &plan.system_ca {
-            eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
-        }
-        if let Some(Err(why)) = &plan.vendor_fix {
-            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
-        }
+        plan.warn_unpatched();
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -711,6 +706,7 @@ impl Instance {
             let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
             plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref()).map_err(anyhow::Error::msg)?;
         }
+        plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
@@ -737,7 +733,7 @@ impl Instance {
             width: w,
             height: h,
             display: display.clone(),
-            image_features: software_renderer_features(&self.avd),
+            image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -1444,6 +1440,19 @@ impl BootPlan {
     }
 }
 
+impl BootPlan {
+    /// Says on stderr which of the system disk's patches this boot goes without, and why.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn warn_unpatched(&self) {
+        if let Some(Err(why)) = &self.system_ca {
+            eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
+        }
+        if let Some(Err(why)) = &self.vendor_fix {
+            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
+        }
+    }
+}
+
 impl std::fmt::Display for BootPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (w, h, dpi) = self.screen;
@@ -1469,6 +1478,9 @@ impl std::fmt::Display for BootPlan {
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
         match &self.vendor_fix {
+            Some(Ok(p)) if !p.is_empty() && cfg!(soft) && !system_is_ephemeral(self) => {
+                writeln!(f, "vendor    fix not applied: software mode fixes only an image whose writes are discarded")?
+            }
             Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
             Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
             _ => {}
@@ -1675,8 +1687,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
-/// Software mode hands QEMU the image itself, so it can't take a patch yet. `image` is the system
-/// image this boot reads.
+/// Software mode takes none yet (`emu_avd::system_ca::for_image`). `image` is the system image this
+/// boot reads.
 fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
@@ -2236,18 +2248,30 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
-/// [`image_renderer_features`] for software mode's x86 board. Images before API 36 go without the YUV
-/// cache there: their allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so
-/// SurfaceFlinger aborts and the display restarts, where without the cache only the decoder crashes.
-/// The other boards fix that allocator in memory (`sim_core::vendor_fix`), which QEMU, reading the
-/// image itself, doesn't see (#4723).
+/// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
+/// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
+/// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
+/// and the display restarts, where without the cache only the decoder crashes (#4723).
 #[cfg_attr(not(soft), allow(dead_code))]
-fn software_renderer_features(avd: &Avd) -> Vec<&'static str> {
+fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     let mut features = image_renderer_features(avd);
-    if avd.api_level().is_some_and(|api| api < 36) {
+    if !fixed && avd.api_level().is_some_and(|api| api < 36) {
         features.retain(|&f| f != "YuvCache");
     }
     features
+}
+
+/// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_vendor_fixed(plan: &BootPlan) -> bool {
+    let what = sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86.what;
+    system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.contains(&what))
+}
+
+/// Whether the guest's writes to the system disk are discarded: the only kind software mode's QEMU
+/// takes a patch over.
+fn system_is_ephemeral(plan: &BootPlan) -> bool {
+    plan.disks.iter().any(|d| d.serial == "system" && d.mode == DiskMode::Ephemeral)
 }
 
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
@@ -2347,7 +2371,11 @@ mod tests {
 
     /// Adds an image of `api` (with `features` as its `advancedFeatures.ini`) and an AVD on it.
     fn add_image(s: &Sdk, name: &str, api: u32, features: &str) {
-        let rel = format!("system-images/android-{api}/default/arm64-v8a");
+        add_image_for(s, name, api, "arm64-v8a", features);
+    }
+
+    fn add_image_for(s: &Sdk, name: &str, api: u32, abi: &str, features: &str) {
+        let rel = format!("system-images/android-{api}/default/{abi}");
         let d = s.root.join("sdk").join(&rel);
         std::fs::create_dir_all(&d).expect("image dir");
         for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
@@ -2372,13 +2400,29 @@ mod tests {
     }
 
     #[test]
-    fn software_mode_keeps_the_yuv_cache_off_before_api_36() {
+    fn software_mode_keeps_the_yuv_cache_off_before_api_36_unless_the_allocator_is_fixed() {
         let s = sdk("yuvsoft");
         add_image(&s, "new", 36, "YUVCache = on\n");
         add_image(&s, "old", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
-        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"));
+        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"), false);
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
+        assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+
+        // An x86_64 image is looked at too; this one has no vendor partition to fix.
+        add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
+        let mut p = plan(&s, "x86-35");
+        assert!(p.x86);
+        assert!(matches!(&p.vendor_fix, Some(Ok(none)) if none.is_empty()));
+        assert!(!software_vendor_fixed(&p));
+        let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
+        p.vendor_fix = fixed("another fix");
+        assert!(!software_vendor_fixed(&p), "only the allocator's fix counts");
+        p.vendor_fix = fixed(sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86.what);
+        assert!(software_vendor_fixed(&p));
+        let system = p.disks.iter_mut().find(|d| d.serial == "system").expect("system");
+        system.mode = DiskMode::Persistent;
+        assert!(!software_vendor_fixed(&p), "-writable-system's own copy takes no overlay");
     }
 
     #[test]
