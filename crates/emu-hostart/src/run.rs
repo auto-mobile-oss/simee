@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sim_core::host_art::{self, Framework};
@@ -89,7 +90,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             args.push(t.display().to_string());
         }
     };
-    let process = |dir: PathBuf, args: &[String]| -> Result<Outcome> {
+    let process = |dir: PathBuf, args: &[String], canceled: &(dyn Fn() -> bool + Sync)| -> Result<Outcome> {
         launch::run(&Request {
             runtime: job.runtime,
             work: &dir,
@@ -100,7 +101,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             timeout: job.timeout,
             output_limit: job.output_limit,
             on_start: job.on_start,
-            canceled: job.canceled,
+            canceled,
         })
     };
 
@@ -114,12 +115,15 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
         if let Some(f) = job.filter {
             args.extend(["--filter".into(), f.to_owned()]);
         }
-        outcomes.push(process(job.work.join("shard-1"), &args)?);
+        outcomes.push(process(job.work.join("shard-1"), &args, job.canceled)?);
     } else {
         // List, narrow, split.
         let mut args = vec!["--list".to_owned()];
         scan(&mut args);
-        let listing = process(job.work.join("list"), &args)?;
+        if let Some(f) = job.filter {
+            args.extend(["--filter".into(), f.to_owned()]);
+        }
+        let listing = process(job.work.join("list"), &args, job.canceled)?;
         pids.push(listing.pid);
         let mut events = host_test::parse(&listing.results);
         if !events.done || listing.canceled {
@@ -144,23 +148,32 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             note = Some("no class of the test files matches the filter".to_owned());
         }
         let results: Mutex<Vec<(usize, Result<Outcome>)>> = Mutex::new(Vec::new());
+        // `canceled` is asked on this thread alone: a caller may know the call by its thread.
+        let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
+            let mut running = Vec::new();
             for (i, names) in shards.iter().enumerate() {
-                let results = &results;
-                let process = &process;
-                scope.spawn(move || {
+                let (results, process, stop, scan) = (&results, &process, &stop, &scan);
+                running.push(scope.spawn(move || {
                     let dir = job.work.join(format!("shard-{}", i + 1));
                     let outcome = std::fs::create_dir_all(&dir).map_err(Error::io(&dir)).and_then(|()| {
                         let list = dir.join("classes.txt");
                         std::fs::write(&list, names.join("\n") + "\n").map_err(Error::io(&list))?;
                         let mut args = vec!["--select-file".to_owned(), list.display().to_string()];
+                        scan(&mut args);
                         if let Some(f) = job.filter {
                             args.extend(["--filter".into(), f.to_owned()]);
                         }
-                        process(dir, &args)
+                        process(dir, &args, &|| stop.load(Ordering::Relaxed))
                     });
                     results.lock().unwrap_or_else(|p| p.into_inner()).push((i, outcome));
-                });
+                }));
+            }
+            while running.iter().any(|r| !r.is_finished()) {
+                if (job.canceled)() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
         });
         let mut got = results.into_inner().unwrap_or_else(|p| p.into_inner());

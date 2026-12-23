@@ -110,8 +110,15 @@ public final class SimeeRunner {
     }
     if (results == null) throw new IllegalArgumentException("--results is required");
     out = new FileOutputStream(results, true);
+    String classPart = null;
+    String methodPart = null;
+    if (filter != null) {
+      int hash = filter.indexOf('#');
+      classPart = hash < 0 ? filter : filter.substring(0, hash);
+      methodPart = hash < 0 ? null : filter.substring(hash + 1);
+    }
     if (list) {
-      for (String n : candidates(scan, null)) event("class", n);
+      for (String n : candidates(scan, classPart)) event("class", n);
       write("{\"event\":\"done\",\"engines\":[]}");
       out.close();
       Runtime.getRuntime().halt(0);
@@ -133,14 +140,6 @@ public final class SimeeRunner {
       }
     }
 
-    String classPart = null;
-    String methodPart = null;
-    if (filter != null) {
-      int hash = filter.indexOf('#');
-      classPart = hash < 0 ? filter : filter.substring(0, hash);
-      methodPart = hash < 0 ? null : filter.substring(hash + 1);
-    }
-
     // The classes to run, and the method glob that was named for a class (or null: all of it).
     List<String> selected = new ArrayList<>();
     final Map<String, String> methods = new HashMap<>();
@@ -157,6 +156,9 @@ public final class SimeeRunner {
 
     boolean vintage = present("org.junit.vintage.engine.VintageTestEngine");
     boolean launcher = present("org.junit.platform.launcher.core.LauncherFactory");
+    boolean engine = launcher && present("org.junit.jupiter.engine.JupiterTestEngine");
+    Set<String> all = new LinkedHashSet<>();
+    for (String path : scan) all.addAll(classNames(path));
     List<Class<?>> platform = new ArrayList<>();
     Map<Class<?>, Runner> junit4 = new LinkedHashMap<>();
     for (String name : selected) {
@@ -169,12 +171,20 @@ public final class SimeeRunner {
         String why = robolectric(c);
         if (why != null) {
           classError(name, why);
-        } else if (!vintage && isJUnit4(c)) {
+          continue;
+        }
+        boolean four = !vintage && isJUnit4(c);
+        boolean jupiter = isJupiter(c, all);
+        if (jupiter) unreadableNested(c);
+        if (four) {
           Runner r = junit4Runner(c, methods.containsKey(name) ? methods.get(name) : methodGlob);
           if (r != null) junit4.put(c, r);
-        } else if (launcher) {
+        }
+        // A class can hold both kinds: each engine runs its own.
+        if (launcher && (jupiter || !four)) {
           platform.add(c);
-        } else if (isJupiter(c)) {
+        }
+        if (jupiter && !engine) {
           classError(name, "a JUnit Jupiter class needs junit-platform-launcher and junit-jupiter-engine on the test classpath");
         }
       } catch (Throwable t) {
@@ -183,14 +193,18 @@ public final class SimeeRunner {
     }
 
     PlatformRun platformRun = platform.isEmpty() ? null : discover(platform, methods, methodGlob);
-    for (Class<?> c : junit4.keySet()) event("class", c.getName());
-    if (platformRun != null) platformRun.announce();
+    Set<String> onPlatform = platformRun == null ? new LinkedHashSet<>() : platformRun.classes();
+    Set<String> holding = new LinkedHashSet<>();
+    for (Class<?> c : junit4.keySet()) holding.add(c.getName());
+    holding.addAll(onPlatform);
+    for (String c : holding) event("class", c);
     write("{\"event\":\"announced\"}");
     List<String> engines = new ArrayList<>();
     for (Map.Entry<Class<?>, Runner> c : junit4.entrySet()) {
       String name = c.getKey().getName();
       runJUnit4(c.getValue(), methods.containsKey(name) ? methods.get(name) : methodGlob);
-      event("class_done", name);
+      // The platform's engines say it when its other tests are to come.
+      if (!onPlatform.contains(name)) event("class_done", name);
     }
     if (!junit4.isEmpty()) engines.add("junit4");
     if (platformRun != null) {
@@ -324,13 +338,16 @@ public final class SimeeRunner {
       return ((ClassSource) id.getSource().get()).getClassName();
     }
 
-    void announce() {
+    /** The classes the engines found tests in. */
+    Set<String> classes() {
+      Set<String> found = new LinkedHashSet<>();
       for (TestIdentifier engine : plan.getRoots()) {
         for (TestIdentifier id : plan.getChildren(engine)) {
           String c = topClass(id);
-          if (c != null) event("class", c);
+          if (c != null) found.add(c);
         }
       }
+      return found;
     }
 
     void execute() {
@@ -537,16 +554,73 @@ public final class SimeeRunner {
     return false;
   }
 
-  /** Whether a method of the class carries one of Jupiter's annotations. */
-  private static boolean isJupiter(Class<?> c) {
+  /**
+   * Whether Jupiter runs tests of this class: a method carries one of its annotations, or a @Nested
+   * class does. `all` names the classes of the test files, for one whose nested classes can't be read.
+   */
+  private static boolean isJupiter(Class<?> c, Set<String> all) {
     for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
-      for (Method m : k.getDeclaredMethods()) {
-        for (java.lang.annotation.Annotation a : m.getAnnotations()) {
-          if (a.annotationType().getName().startsWith("org.junit.jupiter.")) return true;
-        }
+      if (hasJupiterMethod(k)) return true;
+      for (Class<?> i : k.getInterfaces()) if (hasJupiterMethod(i)) return true;
+      try {
+        for (Class<?> n : k.getDeclaredClasses()) if (isNested(n) && isJupiter(n, all)) return true;
+      } catch (LinkageError e) {
+        for (String n : all) if (n.startsWith(k.getName() + "$") && holdsNested(n)) return true;
       }
     }
     return false;
+  }
+
+  private static boolean hasJupiterMethod(Class<?> c) {
+    for (Method m : c.getDeclaredMethods()) {
+      for (java.lang.annotation.Annotation a : m.getAnnotations()) {
+        if (isJupiterAnnotation(a.annotationType(), new java.util.HashSet<>())) return true;
+      }
+    }
+    return false;
+  }
+
+  /** One of Jupiter's annotations, or one a project composed of them. */
+  private static boolean isJupiterAnnotation(Class<?> a, Set<Class<?>> seen) {
+    if (a.getName().startsWith("org.junit.jupiter.")) return true;
+    if (a.getName().startsWith("java.") || !seen.add(a)) return false;
+    for (java.lang.annotation.Annotation m : a.getAnnotations()) if (isJupiterAnnotation(m.annotationType(), seen)) return true;
+    return false;
+  }
+
+  /** Whether a class is one of Jupiter's @Nested classes. */
+  private static boolean isNested(Class<?> c) {
+    if (java.lang.reflect.Modifier.isStatic(c.getModifiers())) return false;
+    for (java.lang.annotation.Annotation a : c.getAnnotations()) {
+      if (a.annotationType().getName().equals("org.junit.jupiter.api.Nested")) return true;
+    }
+    return false;
+  }
+
+  /** Whether the class named is @Nested, or can't be read to tell. */
+  private static boolean holdsNested(String name) {
+    try {
+      return isNested(Class.forName(name, false, SimeeRunner.class.getClassLoader()));
+    } catch (Throwable t) {
+      return !name.matches(".*\\$[0-9].*");
+    }
+  }
+
+  /**
+   * Reports each class of a Jupiter class whose nested classes can't be listed, since one of them isn't
+   * there or doesn't load: Jupiter logs that and runs none of them, the intact ones included.
+   */
+  private static void unreadableNested(Class<?> c) {
+    for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
+      Class<?>[] nested;
+      try {
+        nested = k.getDeclaredClasses();
+      } catch (LinkageError e) {
+        classError(c.getName(), "none of the nested classes of " + k.getName() + " ran, since one of them can't be read: " + stack(e));
+        continue;
+      }
+      for (Class<?> n : nested) if (isNested(n)) unreadableNested(n);
+    }
   }
 
   /** Why a class that runs under Robolectric can't run here, or null. */
@@ -567,18 +641,28 @@ public final class SimeeRunner {
     for (String path : paths) {
       for (String n : classNames(path)) {
         if (n.equals("SimeeRunner") || n.startsWith("SimeeRunner$")) continue;
-        if ((classGlob == null || glob(classGlob, n)) && mayHoldTests(n)) names.add(n);
+        if ((classGlob == null || glob(classGlob, n)) && mayHoldTests(n, outerSelected(classGlob, n))) names.add(n);
       }
     }
     return names;
   }
 
+  /** Whether the glob also picks a class this one is nested in. */
+  private static boolean outerSelected(String classGlob, String name) {
+    if (classGlob == null) return true;
+    for (int i = name.indexOf('$'); i >= 0; i = name.indexOf('$', i + 1)) {
+      if (glob(classGlob, name.substring(0, i))) return true;
+    }
+    return false;
+  }
+
   /**
-   * Leaves out what no build tool runs: abstract, synthetic, anonymous and local classes, inner
-   * classes (Jupiter runs a @Nested one through its outer class) and those an Enclosed runner
-   * runs. A class that doesn't load stays, to be reported.
+   * Leaves out what no build tool runs: abstract, synthetic, anonymous and local classes, and inner
+   * classes that aren't @Nested. A @Nested class and one an Enclosed runner runs go with their outer
+   * class, so they are named only when that one isn't selected. A class that doesn't load stays, to
+   * be reported.
    */
-  private static boolean mayHoldTests(String name) {
+  private static boolean mayHoldTests(String name, boolean outerSelected) {
     boolean numbered = name.matches(".*\\$[0-9].*");
     try {
       Class<?> c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
@@ -587,7 +671,8 @@ public final class SimeeRunner {
       if (c.isAnonymousClass() || c.isLocalClass()) return false;
       Class<?> outer = c.getEnclosingClass();
       if (outer == null) return !numbered;
-      if (!java.lang.reflect.Modifier.isStatic(c.getModifiers())) return false;
+      if (!java.lang.reflect.Modifier.isStatic(c.getModifiers())) return !outerSelected && isNested(c);
+      if (!outerSelected) return true;
       if (!present("org.junit.runner.RunWith")) return true;
       org.junit.runner.RunWith w = outer.getAnnotation(org.junit.runner.RunWith.class);
       return w == null || !w.value().getName().equals("org.junit.experimental.runners.Enclosed");

@@ -26,6 +26,7 @@ class is left out so the rest of the module runs, and is named with D8's reason 
 error of the run, never missing from it.
 """
 import argparse
+import contextlib
 import glob
 import hashlib
 import json
@@ -35,12 +36,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 # The entry of tests.jar that lists what D8 refused (`sim_core::host_test::REJECTED_ENTRY`).
 REJECTED = "META-INF/simee/rejected.json"
 # How many library dex sets a cache directory keeps.
 CACHE_KEPT = 8
+# How old a part of one is when no run can still be making it.
+PART_KEPT_S = 24 * 3600
 
 INIT = """\
 allprojects { p ->
@@ -114,11 +118,11 @@ def is_framework_stub(path):
     return {"android/app/Activity.class", "android/os/Build.class", "android/view/View.class"} <= names
 
 
-def dex(d8_jar, android_jar, api, out, sources, classpath=()):
+def dex(d8_jar, android_jar, api, out, sources, work_in, classpath=()):
     """Dexes the classes of `sources` into the jar `out`, the first of two classes of one name as a
     class loader takes it. Classes D8 refuses are left out, a pass at a time; returns them as
-    [(class, D8's reason)]."""
-    work = tempfile.mkdtemp()
+    [(class, D8's reason)]. Its own files go in a directory under `work_in`."""
+    work = tempfile.mkdtemp(dir=work_in)
     rejected = {}
     try:
         while True:
@@ -154,10 +158,24 @@ def dex(d8_jar, android_jar, api, out, sources, classpath=()):
     return sorted((n[: -len(".class")].replace("/", "."), why) for n, why in rejected.items())
 
 
-def library_dex(cache, d8_jar, android_jar, api, out, libs):
+def sweep(cache):
+    """Removes the library dex beyond the newest few, and parts a killed run left: a day old, longer
+    than any run may take, so another run's part in the making stays."""
+    def age(path):
+        try:
+            return time.time() - os.path.getmtime(path)
+        except OSError:
+            return 0  # another run removed it
+    old = sorted(glob.glob(os.path.join(cache, "libraries-*.jar")), key=age)[CACHE_KEPT:]
+    for path in old + [p for p in glob.glob(os.path.join(cache, ".part-*.jar")) if age(p) > PART_KEPT_S]:
+        with contextlib.suppress(OSError):
+            os.remove(path)
+
+
+def library_dex(cache, d8_jar, android_jar, api, out, libs, work_in):
     """`dex` of the libraries, kept under `cache` by the content of every jar."""
     if not cache or not libs:
-        return dex(d8_jar, android_jar, api, out, libs)
+        return dex(d8_jar, android_jar, api, out, libs, work_in)
     h = hashlib.sha256(f"2 {api} {os.path.getsize(d8_jar)} {d8_jar} {android_jar}".encode())
     for p in libs:
         with open(p, "rb") as f:
@@ -167,17 +185,16 @@ def library_dex(cache, d8_jar, android_jar, api, out, libs):
     if not os.path.isfile(kept):
         part = os.path.join(cache, f".part-{os.getpid()}.jar")
         try:
-            rejected = dex(d8_jar, android_jar, api, part, libs)
+            rejected = dex(d8_jar, android_jar, api, part, libs, work_in)
             with zipfile.ZipFile(part, "a") as z:
                 z.writestr(REJECTED, json.dumps(rejected))
             os.replace(part, kept)
         finally:
             if os.path.exists(part):
                 os.remove(part)
-        for old in sorted(glob.glob(os.path.join(cache, "libraries-*.jar")), key=os.path.getmtime, reverse=True)[CACHE_KEPT:]:
-            os.remove(old)
     os.utime(kept)
     shutil.copy(kept, out)
+    sweep(cache)
     with zipfile.ZipFile(out) as z:
         return [tuple(r) for r in json.loads(z.read(REJECTED))]
 
@@ -238,9 +255,10 @@ def main():
         task = "testDebugUnitTest" if re.search(android, build_file) else "test"
     gradle = os.path.join(project, "gradlew")
     gradle = gradle if os.access(gradle, os.X_OK) else (shutil.which("gradle") or die("no gradlew in the project and no gradle on PATH"))
-    work = tempfile.mkdtemp()
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
+    # Under `out`, which the caller removes: a killed run can't clean up after itself.
+    work = tempfile.mkdtemp(dir=out)
     try:
         init = os.path.join(work, "cp.init.gradle")
         with open(init, "w", encoding="utf-8") as h:
@@ -265,9 +283,9 @@ def main():
         # --classpath takes class directories as they are, and jars.
         needs = [p for p in rest if os.path.isdir(p) or zipfile.is_zipfile(p)]
         tests_dex, own_dex, libs_dex = (os.path.join(work, n) for n in ("tests.jar", "own.jar", "libs.jar"))
-        bad_tests = dex(d8_jar, android_jar, a.api, tests_dex, tests, classpath=needs)
-        bad_rest = dex(d8_jar, android_jar, a.api, own_dex, own, classpath=[p for p in needs if p in libs])
-        bad_rest += library_dex(a.cache, d8_jar, android_jar, a.api, libs_dex, libs)
+        bad_tests = dex(d8_jar, android_jar, a.api, tests_dex, tests, work, classpath=needs)
+        bad_rest = dex(d8_jar, android_jar, a.api, own_dex, own, work, classpath=[p for p in needs if p in libs])
+        bad_rest += library_dex(a.cache, d8_jar, android_jar, a.api, libs_dex, libs, work)
         for c, why in bad_tests + bad_rest:
             print(f"test-dex: left out {c}: D8 refuses it: {why}", file=sys.stderr)
         with zipfile.ZipFile(tests_dex) as z:

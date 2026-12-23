@@ -13,12 +13,12 @@
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use sim_core::dex_critical;
 use sim_core::host_art::{self, ApiProfile, Framework};
 
-use crate::{Error, Result};
+use crate::{Error, Result, lock};
 
 /// The file that marks an extraction as finished, holding what it was made for.
 const DONE: &str = ".complete";
@@ -124,31 +124,47 @@ pub fn cache_dir(cache: &Path, image: &Path, api: u32) -> Result<PathBuf> {
 
 /// Everything a framework profile needs, ready: the image's boot jars (patched), layoutlib's
 /// library, ICU data, keyboard layout and fonts. The extraction is kept under `cache` and reused
-/// while it is complete for this profile.
-pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfile) -> Result<Framework> {
+/// while it is complete for this profile; one call makes it and the others wait, or stop when
+/// `canceled` says so.
+pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool) -> Result<Framework> {
     let dir = cache_dir(cache, image, profile.api)?;
-    if std::fs::read_to_string(dir.join(DONE)).is_ok_and(|s| s == stamp(profile))
-        && let Ok(f) = assemble(&dir, layoutlib, profile)
-    {
-        return Ok(f);
+    kept(&dir, profile, canceled, |tmp| extract(image, tmp).and_then(|()| patch_jars(tmp, profile)))?;
+    assemble(&dir, layoutlib, profile)
+}
+
+/// How long a call waits for another to finish an extraction, which takes seconds.
+const EXTRACT_WAIT: Duration = Duration::from_secs(600);
+
+/// Whether `dir` holds a whole extraction for `profile`. Only the cache's own files count: something
+/// missing from layoutlib is no reason to remove what another call's process has open.
+fn complete(dir: &Path, profile: &ApiProfile) -> bool {
+    std::fs::read_to_string(dir.join(DONE)).is_ok_and(|s| s == stamp(profile))
+        && dir.join("system/build.prop").is_file()
+        && image_jars(dir).is_ok_and(|j| !j.is_empty())
+}
+
+/// Leaves a complete extraction at `dir`, made by `make` in a directory beside it unless it is there.
+fn kept(dir: &Path, profile: &ApiProfile, canceled: &dyn Fn() -> bool, make: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    if complete(dir, profile) {
+        return Ok(());
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    // One directory per call: two calls of one server may both be first.
-    static CALL: AtomicU64 = AtomicU64::new(0);
-    let tmp = cache.join(format!(".extract-{}-{}", std::process::id(), CALL.fetch_add(1, Ordering::Relaxed)));
+    let beside = |what: &str| dir.with_file_name(format!(".{what}-{}", dir.file_name().unwrap_or_default().to_string_lossy()));
+    let _lock = lock::take(&beside("lock"), EXTRACT_WAIT, &|| {}, canceled)?;
+    // The call that had the lock may have made it.
+    if complete(dir, profile) {
+        return Ok(());
+    }
+    // One name, since the lock makes one user: what a killed call left goes here too.
+    let tmp = beside("extract");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
-    let made = extract(image, &tmp).and_then(|()| patch_jars(&tmp, profile)).and_then(|()| {
+    let made = make(&tmp).and_then(|()| {
         std::fs::write(tmp.join(DONE), stamp(profile)).map_err(Error::io(&tmp))?;
-        match std::fs::rename(&tmp, &dir) {
-            // Another call finished first: its extraction is the same one.
-            Err(_) if dir.join(DONE).is_file() => Ok(()),
-            r => r.map_err(Error::io(&dir)),
-        }
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::rename(&tmp, dir).map_err(Error::io(dir))
     });
     let _ = std::fs::remove_dir_all(&tmp);
-    made?;
-    assemble(&dir, layoutlib, profile)
+    made
 }
 
 /// Copies the image's boot classpath out of it into `out`: `system/framework`, `system/build.prop`,
@@ -319,6 +335,39 @@ mod tests {
         assert_eq!(image_id("", 35), "35-unknown-0");
         assert_eq!(image_id("ro.build.id=../../x y\n", 35), "35-.._.._x_y-0", "never a path");
         assert_eq!(prop("a=1\nab=2\n", "a").as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn two_calls_make_one_extraction_and_neither_removes_the_others() {
+        let cache = sim_core::scratch::Scratch::new("emu-hostart-kept");
+        let (dir, profile) = (cache.join("35-X-1"), host_art::api_profile(35).expect("35"));
+        let made = std::sync::atomic::AtomicU32::new(0);
+        let make = |tmp: &Path| {
+            made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::create_dir_all(tmp.join("system/framework")).expect("dir");
+            for (f, text) in [
+                ("system/framework/framework.jar", "x"),
+                ("system/build.prop", "a=1"),
+                ("bootclasspath.txt", "/system/framework/framework.jar\n"),
+            ] {
+                std::fs::write(tmp.join(f), text).expect("file");
+            }
+            Ok(())
+        };
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    kept(&dir, profile, &|| false, make).expect("kept");
+                    assert!(complete(&dir, profile));
+                });
+            }
+        });
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // One that lost a jar is made again.
+        std::fs::remove_file(dir.join("system/framework/framework.jar")).expect("remove");
+        kept(&dir, profile, &|| false, make).expect("kept");
+        assert!(complete(&dir, profile) && made.load(std::sync::atomic::Ordering::SeqCst) == 2);
     }
 
     #[test]

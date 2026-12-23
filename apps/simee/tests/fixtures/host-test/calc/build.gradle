@@ -19,13 +19,17 @@ dependencies {
 }
 
 tasks.withType(JavaCompile).configureEach {
-  options.release = 17
+  // Not 11 or newer: those name a class's nest mates, and D8 then refuses a whole nest for one of
+  // them. Kotlin names none.
+  options.release = 8
 }
 
-// javac takes no name a dex can't hold, so the class file is changed after it (UndexableCase.java).
+// javac takes no name a dex can't hold, so the class file is changed after it (UndexableCase.java, NestCase.java).
 compileTestJava.doLast {
-  def f = destinationDirectory.file('fixture/UndexableCase.class').get().asFile
-  f.bytes = new String(f.bytes, 'ISO-8859-1').replace('odd_name', 'odd,name').getBytes('ISO-8859-1')
+  ['UndexableCase', 'NestCase$Bad'].each {
+    def f = destinationDirectory.file("fixture/${it}.class").get().asFile
+    f.bytes = new String(f.bytes, 'ISO-8859-1').replace('odd_name', 'odd,name').getBytes('ISO-8859-1')
+  }
 }
 
 test {

@@ -75,8 +75,10 @@ The test that was running becomes an `error` result saying how the process ended
 **A class that didn't run is never missing.** Each of these is an `error` result that names the class,
 with `<class>` as its `test`: a class the process died before or in the middle of, a class ART can't
 load, a class D8 refused, a Jupiter class with no launcher to run it, and in stock a report Gradle left
-unreadable. A stock run where Gradle fails and no failed test explains it (its test process died, say)
-has `status` `exit`, not `passed`, and reports of an earlier run are deleted before Gradle starts.
+unreadable. A refused class nested in another counts when `filter` names the outer one; Jupiter then runs none
+of that class's `@Nested` classes, the intact ones included, and the outer class has an error that says so. A stock run where Gradle fails and no failed test explains it (its test process died, say)
+has `status` `exit`, not `passed`, and reports of an earlier run are deleted before Gradle starts. Two calls for one module take turns, by a
+lock file in the project's `.gradle/simee`; a Gradle run started by hand doesn't take it.
 
 ## The native backend
 
@@ -115,7 +117,8 @@ for tests that read `../../test/fixtures`.
 
 **The process.** Each run starts `dalvikvm64` as a child in a process group of its own, reports its
 PID, waits up to `timeout_s` (900 by default, at most 4 hours) and kills that child and what it
-started, nothing else. Its output is read as it comes and only the last 64 KiB are kept (the answer's
+started, nothing else. What a test started and left running is killed when its process ends, however it ends,
+unless it moved to a process group of its own. Its output is read as it comes and only the last 64 KiB are kept (the answer's
 `output` carries the last 16 KiB). `jobs: N` splits the test classes over up to N processes, never more
 than there are classes: one short process lists the classes, then each shard runs side by side with its
 own deadline. The default is the host's physical cores, and 1 when `filter` names one class. The shards
@@ -179,4 +182,5 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
-- macOS and Windows hosts answer `unsupported`.
+- macOS and Windows hosts answer `unsupported` for `native`. In stock on Windows, a timeout or a cancel ends
+  `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.

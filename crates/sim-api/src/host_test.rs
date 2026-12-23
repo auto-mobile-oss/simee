@@ -438,9 +438,9 @@ impl Ctx<'_> {
     /// Test classes D8 refused run under Gradle, so a call that may use it does, whole; `native` runs
     /// the others and reports each of these as an error.
     fn leave_refused_to_stock(&self, tests: &[PathBuf]) -> Result<(), String> {
-        let class = self.req.filter.as_deref().map(|f| host_test::split_filter(f).0);
+        let filter = self.req.filter.as_deref();
         let mut refused = emu_hostart::inputs::rejected(tests).map_err(|e| e.to_string())?;
-        refused.retain(|r| r.test && class.is_none_or(|c| host_test::glob(c, &r.class)));
+        refused.retain(|r| r.test && host_test::selects_class(filter, &r.class));
         let Some(one) = refused.first() else { return Ok(()) };
         Err(format!(
             "D8 refused {} test class(es), such as {}: {}. `backend: native` runs the rest on host ART",
@@ -491,7 +491,10 @@ impl Ctx<'_> {
                 crate::progress::call_progress("reading the framework out of the system image");
                 let cache = self.host.sdk_root.join("simee/host-art/framework");
                 std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-                Some(emu_hostart::framework::prepare(image, &layoutlib, &cache, profile).map_err(|e| e.to_string())?)
+                Some(
+                    emu_hostart::framework::prepare(image, &layoutlib, &cache, profile, &crate::progress::call_canceled)
+                        .map_err(|e| e.to_string())?,
+                )
             }
             None => None,
         };
@@ -554,6 +557,16 @@ impl Ctx<'_> {
         let Module { project, path, dir, task, .. } = found.module;
         let args = gradle_test::args(&path, &task, req.filter.as_deref())?;
         let results = dir.join(gradle_test::results_dir(&task));
+        // One run of a module at a time, from here until its reports are read: another would remove them,
+        // or read this one's. The lock is in the project's cache directory, which `clean` leaves alone.
+        let name: String = path.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let _lock = emu_hostart::lock::take(
+            &project.join(".gradle/simee").join(format!("host-test{name}.lock")),
+            req.timeout,
+            &|| crate::progress::call_progress(&format!("waiting for another host_test run of {path} in Gradle")),
+            &crate::progress::call_canceled,
+        )
+        .map_err(|e| e.to_string())?;
         // Reports of an earlier run are not this run's, so none may be left: a class removed since,
         // or a build that fails before its tests, would still show them.
         match std::fs::remove_dir_all(&results) {
@@ -565,8 +578,9 @@ impl Ctx<'_> {
         let mut command = std::process::Command::new(&found.gradle);
         command.args(&args).current_dir(&project);
         crate::progress::call_progress(&format!("running Gradle's {path}:{task}"));
-        let seen = launch::supervise(&mut command, req.timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
-            .map_err(|e| e.to_string())?;
+        let seen =
+            launch::supervise(&mut command, launch::Leftovers::Keep, req.timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
+                .map_err(|e| e.to_string())?;
         if seen.canceled {
             return Err("canceled: host_test was canceled and its processes were killed".into());
         }

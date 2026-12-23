@@ -256,6 +256,13 @@ pub fn split_filter(filter: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Whether a filter's class part picks `class`, by its own name or through a class it is nested in:
+/// an engine runs a nested class with its outer one, whose name is the one a caller gives.
+pub fn selects_class(filter: Option<&str>, class: &str) -> bool {
+    let Some(pattern) = filter.map(|f| split_filter(f).0) else { return true };
+    glob(pattern, class) || class.match_indices('$').any(|(i, _)| glob(pattern, &class[..i]))
+}
+
 /// Whether a filter can mean something: not empty, and no part empty.
 pub fn check_filter(filter: &str) -> Result<(), String> {
     let (class, method) = split_filter(filter);
@@ -401,14 +408,13 @@ pub struct Rejected {
 /// such a class fails on its own).
 pub fn with_rejected(run: Run, rejected: &[Rejected], filter: Option<&str>) -> Run {
     let Run { mut tests, ending, during, mut notes } = run;
-    let selected = |class: &str| filter.is_none_or(|f| glob(split_filter(f).0, class));
     let (own, needed): (Vec<&Rejected>, Vec<&Rejected>) = rejected.iter().partition(|r| r.test);
     // A class nested in a refused one can't be read without it; the refused class's record says why.
-    let refused: BTreeSet<&str> = own.iter().map(|r| r.class.as_str()).filter(|c| selected(c)).collect();
+    let refused: BTreeSet<&str> = own.iter().map(|r| r.class.as_str()).filter(|c| selects_class(filter, c)).collect();
     tests.retain(|t| t.test != WHOLE_CLASS || !t.class.match_indices('$').any(|(i, _)| refused.contains(&t.class[..i])));
-    for r in own.iter().filter(|r| selected(&r.class)) {
+    for r in own.iter().filter(|r| refused.contains(r.class.as_str())) {
         // A refused class's own nested classes and lambdas go with it.
-        if own.iter().any(|o| r.class.strip_prefix(&o.class).is_some_and(|rest| rest.starts_with('$'))) {
+        if r.class.match_indices('$').any(|(i, _)| refused.contains(&r.class[..i])) {
             continue;
         }
         let why = format!("this class can't run on ART: D8 refused it: {}", r.reason);

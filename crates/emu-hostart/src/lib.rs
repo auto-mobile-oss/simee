@@ -23,6 +23,7 @@
 pub mod framework;
 pub mod inputs;
 pub mod launch;
+pub mod lock;
 pub mod prepare;
 pub mod run;
 pub mod runner;
