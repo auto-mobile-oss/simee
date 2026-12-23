@@ -30,19 +30,20 @@
 //!   to a switch, checkbox, radio or slider (the text drawn right before an unlabeled one,
 //!   `sim_a11y::ios_owner`, #4452) goes to that control. Any other label is tapped where it is.
 //! - `container` confines the search to what is under the node it selects.
+//! - `sibling` acts beside the node it selects, in the same row (`sibling.rs`, #4456).
 //!
 //! - **The old lookup** ([`Matching::legacy`]): the first node in reading order whose text, id or
 //!   description equals the query's, case-sensitively and as written, boxes off screen and all, with
 //!   no ranking and no promotion. Every key of the selector must hold, so `text` combines with
 //!   `contentDescription` and with `textAny` there ([`Query::from_json_for`]); a default lookup takes
-//!   one of the three. It has no `container`, `index` or `selectionStrategy: unique`, and
+//!   one of the three. It has no `container`, `sibling`, `index` or `selectionStrategy: unique`, and
 //!   [`Query::legacy`] refuses a query that asks for one, or for `contains` or `regex`.
 //! - **A covered node** (#4527): a tap that finds nothing visible but names a node a window hides is
 //!   an [`Error::Covered`] naming that window (`covered.rs`), not [`Error::NotFound`].
 //!
 //! Left for later, with a hook: where inside a node's box a tap lands is [`Resolved::tap_point`]
 //! (#4460, done for Android); scrolling to an element not yet on screen builds on [`resolve_all`] and this module's
-//! `NotFound` (#4461); `sibling` and `selectionStrategy: random` are refused by name.
+//! `NotFound` (#4461); `selectionStrategy: random` is refused by name.
 //!
 //! Pure, no I/O. Regular expressions are Rust's (`regex`), not JavaScript's: no look-around or
 //! back-references; an expression that doesn't compile is an [`Error::Invalid`].
@@ -57,7 +58,7 @@ use sim_a11y::android_press::{Blocked, Cover};
 use sim_a11y::wire::{Node, ObserveFrame};
 use sim_a11y::{Bounds, Role, ios_owner};
 
-use super::{Flat, class, covered, description, element_id, flatten, native_str, non_empty, password};
+use super::{Flat, class, covered, description, element_id, flatten, native_str, non_empty, password, sibling};
 
 /// How a text or id query compares with a node's field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +138,9 @@ pub struct Query {
     pub strategy: Strategy,
     /// The search stays under the node this selects.
     pub container: Option<Box<Query>>,
+    /// The node found is in the same row as the one this selects, and not in it (`sibling.rs`). A
+    /// query with no other key of its own selects what is clickable there.
+    pub sibling: Option<Box<Query>>,
 }
 
 /// Why a query gave no node.
@@ -226,6 +230,7 @@ const KEYS: &[&str] = &[
     "index",
     "selectionStrategy",
     "container",
+    "sibling",
 ];
 
 impl Query {
@@ -246,6 +251,7 @@ impl Query {
     fn read(map: &Map<String, Value>, exact: bool) -> Result<Query, String> {
         let mut q = Query::default();
         let mut exact_text = false;
+        let mut beside_match = false;
         let string = |k: &str, v: &Value| -> Result<String, String> {
             match v {
                 Value::String(s) => Ok(s.clone()),
@@ -294,7 +300,11 @@ impl Query {
                     let m = v.as_object().ok_or("`container` is a selector")?;
                     q.container = Some(Box::new(Query::read(m, exact)?));
                 }
-                "sibling" => return Err("`sibling` is not supported yet".into()),
+                "sibling" => match v {
+                    Value::Bool(on) => beside_match = *on,
+                    Value::Object(m) => q.sibling = Some(Box::new(Query::read(m, exact)?)),
+                    _ => return Err("`sibling` is true, or the selector of the element beside the one meant".into()),
+                },
                 other => return Err(format!("`{other}` is not a selector key (the keys are {})", KEYS.join(", "))),
             }
         }
@@ -303,13 +313,7 @@ impl Query {
         if exact_text && q.text_any.is_empty() && q.matching.mode.is_none() {
             q.matching.mode = Some(Mode::Exact);
         }
-        if q.element_id.is_none()
-            && q.test_tag.is_none()
-            && q.class_name.is_none()
-            && q.text.is_none()
-            && q.text_any.is_empty()
-            && q.content_description.is_none()
-        {
+        if !q.names_a_node() && q.sibling.is_none() {
             return Err(
                 "a selector names an element: `text`, `textAny`, `elementId`, `contentDescription`, `testTag` or `className`".into()
             );
@@ -327,14 +331,49 @@ impl Query {
                 "a selector takes one of `text`, `textAny` and `contentDescription`, not several (`exact: true` combines them)".into()
             );
         }
-        Ok(q)
+        if beside_match { q.beside(exact_text) } else { Ok(q) }
     }
 
-    /// The query, and the queries of its containers, with `matching` as their way of comparing.
+    /// Whether the query has a key of its own that a node must satisfy.
+    pub(super) fn names_a_node(&self) -> bool {
+        self.element_id.is_some()
+            || self.test_tag.is_some()
+            || self.class_name.is_some()
+            || self.text.is_some()
+            || !self.text_any.is_empty()
+            || self.content_description.is_some()
+    }
+
+    /// AutoMobile's `tapOn {selector, sibling: true}`: this query's text or id names the anchor, and
+    /// the query selects what is clickable beside it. `container`, `index` and the strategy stay with
+    /// the outer query, as `selectSiblingText` and `selectSiblingElementId` pass them; the anchor's
+    /// text matches by contains, with no exact tier first (their `fuzzyMatch`).
+    fn beside(self, exact_text: bool) -> Result<Query, String> {
+        if exact_text {
+            return Err(
+                "`exactText` cannot be combined with `sibling: true` (`sibling: {text, exactText: true}` names the anchor exactly)".into(),
+            );
+        }
+        if self.strategy == Strategy::Unique {
+            return Err("`selectionStrategy: unique` cannot be combined with `sibling: true`".into());
+        }
+        if self.sibling.is_some() || self.test_tag.is_some() || self.class_name.is_some() || self.content_description.is_some() {
+            return Err("`sibling: true` goes with `text`, `textAny` or `elementId` (`sibling: {...}` takes any selector)".into());
+        }
+        let Query { index, strategy, container, mut matching, .. } = self;
+        if matching.mode.is_none() && (self.text.is_some() || !self.text_any.is_empty()) {
+            matching.mode = Some(Mode::Contains);
+        }
+        let anchor = Query { element_id: self.element_id, text: self.text, text_any: self.text_any, matching, ..Query::default() };
+        Ok(Query { index, strategy, container, sibling: Some(Box::new(anchor)), ..Query::default() })
+    }
+
+    /// The query, and the queries of its containers and siblings, with `matching` as their way of comparing.
     #[must_use]
     pub fn with_matching(mut self, matching: Matching) -> Query {
         self.matching = matching;
         self.container = self.container.map(|c| Box::new(c.with_matching(matching)));
+        self.sibling = self.sibling.map(|s| Box::new(s.with_matching(matching)));
         self
     }
 
@@ -350,6 +389,9 @@ impl Query {
         if self.container.is_some() {
             return refuse("`container`");
         }
+        if self.sibling.is_some() {
+            return refuse("`sibling`");
+        }
         if self.index.is_some() {
             return refuse("`index`");
         }
@@ -359,7 +401,7 @@ impl Query {
         Ok(self.with_matching(Matching::legacy()))
     }
 
-    fn text_clause(&self) -> Option<(&[String], bool)> {
+    pub(super) fn text_clause(&self) -> Option<(&[String], bool)> {
         if let Some(t) = &self.text {
             Some((std::slice::from_ref(t), false))
         } else if !self.text_any.is_empty() {
@@ -566,7 +608,7 @@ fn editable(node: &Node) -> bool {
 /// Whether a tap on the node does something: Android's `clickable` or `checkable`, a `click`
 /// action, and on iOS, where nodes carry no such flags, a control's role
 /// ([`sim_a11y::ios_owner::pressable`]).
-fn clickable(node: &Node, ios: bool) -> bool {
+pub(super) fn clickable(node: &Node, ios: bool) -> bool {
     let flag = |name: &str| node.native.get("flags").and_then(Value::as_array).is_some_and(|f| f.iter().any(|v| v == name));
     flag("clickable") || flag("checkable") || node.actions.iter().any(|a| a == "click") || (ios && ios_owner::pressable(node))
 }
@@ -575,19 +617,28 @@ fn clickable(node: &Node, ios: bool) -> bool {
 
 /// A match: the node acted on and the node that matched.
 #[derive(Clone, Copy)]
-struct Hit {
-    target: usize,
-    source: usize,
+pub(super) struct Hit {
+    pub(super) target: usize,
+    pub(super) source: usize,
 }
 
 /// The flat indexes a query selects before ranking, in reading order, with the tier that matched.
 /// `scope` limits the search to the nodes under flat index `scope` (`None`: the whole frame).
 pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usize>) -> Result<(Vec<usize>, Mode), Error> {
-    let under: Vec<usize> = match scope {
-        Some(s) => (s + 1..flat[s].end).collect(),
-        None => (0..flat.len()).collect(),
+    matched_in(flat, visible(flat, scope), q, ios, true)
+}
+
+/// The nodes a person can see under `scope` (`None`: in the whole frame), in reading order.
+pub(super) fn visible(flat: &[Flat<'_>], scope: Option<usize>) -> Vec<usize> {
+    let under = match scope {
+        Some(s) => s + 1..flat[s].end,
+        None => 0..flat.len(),
     };
-    let mut pool: Vec<usize> = under.into_iter().filter(|&i| flat[i].on_screen).collect();
+    under.filter(|&i| flat[i].on_screen).collect()
+}
+
+/// [`matched`] over the nodes of `pool` alone; `hints: false` never tries an input's hint.
+pub(super) fn matched_in(flat: &[Flat<'_>], mut pool: Vec<usize>, q: &Query, ios: bool, hints: bool) -> Result<(Vec<usize>, Mode), Error> {
     let mut mode = Mode::Exact;
     if let Some(id) = &q.element_id {
         (pool, mode) = by_id(flat, &pool, id, q.matching)?;
@@ -601,7 +652,7 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
     if let Some((queries, description_only)) = q.text_clause() {
         let fields = move |n: &Node| text_fields(n, ios, description_only).into_iter().map(str::to_owned).collect::<Vec<_>>();
         // An input field named only by its placeholder.
-        let hints = move |n: &Node| {
+        let hint = move |n: &Node| {
             Some(n).filter(|n| editable(n)).and_then(|n| non_empty(n.hint.as_deref())).map(str::to_owned).into_iter().collect::<Vec<_>>()
         };
         // Each text is a lookup of its own, in order: the first that finds anything decides.
@@ -609,8 +660,8 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
         for query in queries {
             let one = std::slice::from_ref(query);
             (found, mode) = tier(flat, &pool, one, &fields, q.matching)?;
-            if found.is_empty() && !description_only {
-                (found, mode) = tier(flat, &pool, one, &hints, q.matching)?;
+            if found.is_empty() && !description_only && hints {
+                (found, mode) = tier(flat, &pool, one, &hint, q.matching)?;
             }
             if !found.is_empty() {
                 break;
@@ -624,7 +675,7 @@ pub(super) fn matched(flat: &[Flat<'_>], q: &Query, ios: bool, scope: Option<usi
 /// The nearest node from `at` up (itself first) that is clickable and drawn, not above `scope`;
 /// on iOS, failing that, the switch, checkbox, radio or slider that `at` is the label of
 /// (AutoMobile's preceding-sibling label, `ios_owner`, #4452) when it is drawn under `scope` too.
-fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Option<usize>) -> Option<usize> {
+pub(super) fn clickable_owner(flat: &[Flat<'_>], at: usize, ios: bool, scope: Option<usize>) -> Option<usize> {
     let mut up = Some(at);
     while let Some(i) = up {
         if flat[i].on_screen && clickable(flat[i].node, ios) {
@@ -678,6 +729,9 @@ fn describe(flat: &[Flat<'_>], i: usize) -> String {
 
 /// The ranked hits of a query inside `scope`.
 fn hits(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent, scope: Option<usize>) -> Result<(Vec<Hit>, Mode), Error> {
+    if let Some(anchor) = &q.sibling {
+        return sibling::hits(flat, q, anchor, ios, intent, scope);
+    }
     let (found, mode) = matched(flat, q, ios, scope)?;
     let mut seen = HashSet::new();
     let mut all: Vec<Hit> = Vec::new();
@@ -693,19 +747,20 @@ fn hits(flat: &[Flat<'_>], q: &Query, ios: bool, intent: Intent, scope: Option<u
     Ok((order.into_iter().map(|t| by_target[&t]).collect(), mode))
 }
 
-/// The flat index the containers of `q` select, outermost scope first resolved.
-fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, parent_unique: bool) -> Result<Option<usize>, Error> {
-    let Some(c) = &q.container else { return Ok(None) };
+/// The flat index the containers of `q` select, outermost scope first resolved; `base` with none.
+/// The outermost is looked for under `base`.
+pub(super) fn scope_of(flat: &[Flat<'_>], q: &Query, ios: bool, base: Option<usize>, parent_unique: bool) -> Result<Option<usize>, Error> {
+    let Some(c) = &q.container else { return Ok(base) };
     let mut c = (**c).clone();
     if parent_unique {
         c.strategy = Strategy::Unique;
     }
-    let outer = scope_of(flat, &c, ios, parent_unique)?;
+    let outer = scope_of(flat, &c, ios, base, parent_unique)?;
     let (ranked, _) = hits(flat, &c, ios, Intent::Inspect, outer)?;
     Ok(Some(pick(flat, &c, &ranked, ios)?.source))
 }
 
-fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
+pub(super) fn pick<'h>(flat: &[Flat<'_>], q: &Query, ranked: &'h [Hit], ios: bool) -> Result<&'h Hit, Error> {
     if let Some(n) = q.index {
         return ranked.get(n).ok_or(Error::NotFound);
     }
@@ -813,7 +868,7 @@ pub fn resolve_all<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Re
     }
     let flat = flatten(frame);
     let ios = frame.platform == "ios";
-    let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;
+    let scope = scope_of(&flat, q, ios, None, q.strategy == Strategy::Unique)?;
     let (ranked, mode) = hits(&flat, q, ios, intent, scope)?;
     Ok(ranked.into_iter().filter_map(|h| resolved(&flat, frame, h, mode)).collect())
 }
@@ -841,7 +896,7 @@ pub fn resolve<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result
 fn resolve_visible<'a>(frame: &'a ObserveFrame, q: &Query, intent: Intent) -> Result<Resolved<'a>, Error> {
     let flat = flatten(frame);
     let ios = frame.platform == "ios";
-    let scope = scope_of(&flat, q, ios, q.strategy == Strategy::Unique)?;
+    let scope = scope_of(&flat, q, ios, None, q.strategy == Strategy::Unique)?;
     let (ranked, mode) = hits(&flat, q, ios, intent, scope)?;
     let hit = *pick(&flat, q, &ranked, ios)?;
     resolved(&flat, frame, hit, mode).ok_or(Error::NotFound)
