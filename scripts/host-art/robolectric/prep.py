@@ -326,7 +326,7 @@ for p in tests + jars:
 rdir = os.path.join(out, "res")
 shutil.rmtree(rdir, ignore_errors=True)
 for n, b in [(n, f()) for n, f in res.items()] + [(n, b"\n".join(v) + b"\n") for n, v in services.items()]:
-    if n.endswith("librobolectric-nativeruntime.so"):
+    if n.endswith(".so"):  # Robolectric's library and Conscrypt's
         b = b.replace(*FD)
     q = os.path.join(rdir, n)
     os.makedirs(os.path.dirname(q), exist_ok=True)

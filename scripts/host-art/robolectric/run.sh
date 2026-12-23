@@ -110,16 +110,15 @@ for v in NATIVE LEGACY; do
 done
 grep -q '"status":"ok"' "$O/smoke-$v.jsonl" || exit 0
 SQLITE=$v
-if [[ $m == auto-mobile-sdk ]]; then
-  (cd "$repo/ondevice/android/$m" && hart 300 "$T/$m" -- Run dev.jasonpearson.automobile.sdk.FrameMetricsCollectorTest dev.jasonpearson.automobile.sdk.AutoMobileSDKFirstActivityTapTrackingTest) >"$O/diag.out" 2>&1
-fi
+(cd "$repo/ondevice/android/$m" && hart 120 "$T/$m" -Drobolectric.conscryptMode=ON -- SimeeRunner --results "$O/conscrypt.jsonl" --select SmokeTest) >"$O/conscrypt.out" 2>&1
+say "smoke, Conscrypt on: exit $?:$(count "$O/conscrypt.jsonl")"
 for m in $m "${@:2}"; do
   [[ $m == "$1" ]] || prep "$m" || continue
   module "$m"
   gradle_run "$m"
 done
 # The same classes three times each way, in turn: host ART, Gradle with a warm daemon, and the JVM alone.
-[[ $1 != control-proxy ]] || exit 0
+[[ $1 == auto-mobile-sdk ]] || exit 0
 m=$1 d=$T/$1 G=$repo/ondevice/android
 export -f hart
 export repo T here bcp loc art HEAP
@@ -137,12 +136,13 @@ for i in 1 2 3; do
 done
 # The same again with every dex compiled ahead of time.
 [[ $m == auto-mobile-sdk ]] || exit 0
-oat "$d" speed "$d/libs.jar" "$d/tests.jar" "$d/shadow.jar" $(cut -d= -f2 "$d/deps.properties")
 cd "$G/$m" || exit 1
-for i in 1 2 3; do
-  python3 -I "$here/first.py" "$m ART compiled $i" "$O/facts.txt" "$T/aot.jsonl" '"finished"' -- bash -c "hart 900 $d -Dsimee.oat=true -Drobolectric.sqliteMode=$SQLITE -- SimeeRunner --results $T/aot.jsonl --select-file $d/classes.txt"
-  say "  $(count "$T/aot.jsonl")"
-  python3 -I "$here/first.py" "$m ART compiled, one class, $i" "$O/facts.txt" "$T/t.jsonl" '"finished"' -- bash -c "hart 900 $d -Dsimee.oat=true -- SimeeRunner --results $T/t.jsonl --select SmokeTest"
+for f in verify speed; do
+  oat "$d" "$f" "$d/libs.jar" "$d/tests.jar" "$d/shadow.jar" $(cut -d= -f2 "$d/deps.properties")
+  for i in 1 2 3; do
+    python3 -I "$here/first.py" "$m ART $f $i" "$O/facts.txt" "$T/aot.jsonl" '"finished"' -- bash -c "hart 60 $d -Dsimee.oat=true -Drobolectric.sqliteMode=$SQLITE -- SimeeRunner --results $T/aot.jsonl --select-file $d/classes.txt >$O/aot-$f-$i.out 2>&1"
+    say "  $(count "$T/aot.jsonl")"
+    cp "$T/aot.jsonl" "$O/aot-$f-$i.jsonl"
+    python3 -I "$here/first.py" "$m ART $f, one class, $i" "$O/facts.txt" "$T/t.jsonl" '"finished"' -- bash -c "hart 60 $d -Dsimee.oat=true -- SimeeRunner --results $T/t.jsonl --select SmokeTest"
+  done
 done
-cp "$T/aot.jsonl" "$O/aot-$m.jsonl"
-TAGS='*:w' hart 300 "$d" -Dsimee.oat=true -verbose:oat -- SimeeRunner --results "$T/t.jsonl" --select SmokeTest >"$O/oat-smoke.out" 2>&1
