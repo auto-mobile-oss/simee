@@ -692,7 +692,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("drag_and_drop", "{hold_ms: number, duration_ms: number, release_hold_ms: number, distance: number}"),
     ("touch", "null"),
     ("button", r#"null|{backend_used: string, fallback_reason?: string}"#),
-    ("type", "null"),
+    (
+        "type",
+        r#"null|{hardware_keyboard?: string, clipboard_restored?: boolean, settle_ms?: number, note?: string, not_restored?: [string], reason?: string,
+            warning?: string, backend_used?: string, fallback_reason?: string}"#,
+    ),
     // Android's android_keycode (#2437): the keys pressed in order and the path that ran.
     (
         "key",
@@ -1466,7 +1470,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("xr", "[string]"),
     ("touchpad", "null"),
-    ("select", "null"),
+    ("select", r#"null|{hardware_keyboard?: string, warning?: string, backend_used?: string, fallback_reason?: string}"#),
     ("stylus", "null"),
     ("rotary", "null|{delta: number}"),
     ("vehicle", "null|[@reading]|@reading"),

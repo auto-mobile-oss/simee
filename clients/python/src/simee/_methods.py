@@ -843,7 +843,7 @@ class Methods:
         return self.call("button", {k: v for k, v in params.items() if v is not None})
 
     def type(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, clear: Optional[bool] = None, clipboard_settle_ms: Optional[int] = None, mode: Optional[Literal["keys", "paste", "auto"]] = None, platform: Optional[Literal["ios", "android"]] = None, repair: Optional[bool] = None, restore_clipboard: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only Platforms: Android, iOS."""
+        """Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call (iOS ignores Cmd+V without it) and the answer says so in `hardware_keyboard` Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "clear": clear, "clipboard_settle_ms": clipboard_settle_ms, "mode": mode, "platform": platform, "repair": repair, "restore_clipboard": restore_clipboard, "set": set}
         params.update(extra)
         return self.call("type", {k: v for k, v in params.items() if v is not None})
@@ -1899,7 +1899,7 @@ class Methods:
         return self.call("xr", {k: v for k, v in params.items() if v is not None})
 
     def select(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, count: Optional[int] = None, extent: Optional[Literal["all", "left", "right", "up", "down", "word_left", "word_right", "line_start", "line_end"]] = None, platform: Optional[Literal["ios", "android"]] = None, repair: Optional[bool] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Select text in the focused field with key presses, `count` steps (default 1, at most 1000). Android: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys (before API 34, with no Ctrl, Alt forms). iOS (#2435): Cmd+A for all, Shift with the arrow keys, Option+Shift for words, Cmd+Shift+Left or Right for the line's start or end; backend: stock answers unsupported (simctl sends no keys). `type` with `clear` empties the field first Platforms: Android, iOS."""
+        """Select text in the focused field with key presses, `count` steps (default 1, at most 1000). Android: Ctrl+A for all, else Shift (and Ctrl for words) with the arrow, Home or End keys (before API 34, with no Ctrl, Alt forms). iOS (#2435): Cmd+A for all, Shift with the arrow keys, Option+Shift for words, Cmd+Shift+Left or Right for the line's start or end; with the hardware keyboard connected for the call when it is off, as `type` does; backend: stock answers unsupported (simctl sends no keys). `type` with `clear` empties the field first Platforms: Android, iOS."""
         params: Dict[str, Any] = {"device": device, "backend": backend, "count": count, "extent": extent, "platform": platform, "repair": repair, "set": set}
         params.update(extra)
         return self.call("select", {k: v for k, v in params.items() if v is not None})

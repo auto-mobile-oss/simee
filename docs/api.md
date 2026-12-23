@@ -442,7 +442,7 @@ other text (accents, other scripts, emoji).
   is sent), `paste` pastes all of it (ASCII too, in one paste), `auto` (the default) presses text the US layout types
   whole, and pastes text with any other character whole, pressing only its control keys (Return, Tab, Escape,
   Backspace): Gboard commits a typed key asynchronously, so a key just before a paste could land after it (#1410).
-  iOS is always `auto`, by word; it refuses `mode` other than `auto` and `clear`.
+  iOS is always `auto`, by word; it refuses a `mode` other than `auto`.
 - `text` is at most 5,000 characters per call (`sim_core::paste::MAX_TYPE_CHARS`, `maxLength` in the schema); a longer
   one is an error naming the cap, before anything is sent. Android's keys cost a console round trip and 5 ms each, so
   a call can run for tens of seconds, and over MCP `type` is a task (#1420). Send longer text in several calls.
@@ -474,6 +474,11 @@ other text (accents, other scripts, emoji).
 - On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next
   key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste. Raising it slows every
   paste; lowering it risks the paste landing after later keys.
+- iOS ignores Cmd+V and Cmd+A while the hardware keyboard is disconnected (`hardware_keyboard {on: false}`), so a
+  `type` that pastes or has `clear` reads whether it is connected (the Darwin state `GSEventHardwareKeyboardAttached`),
+  connects it when it isn't, disconnects it after the last key and answers `hardware_keyboard` saying so (#4737). That
+  adds about 0.6 s, and the software keyboard goes away and comes back. A keyboard that doesn't connect fails the call
+  before a key is sent; one that doesn't disconnect is a `warning`. `select` and `act`'s text edits do the same.
 - The clipboard then holds the pasted text, unless `restore_clipboard` is true. That puts the previous contents back
   `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, ...}`.
 - Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does
