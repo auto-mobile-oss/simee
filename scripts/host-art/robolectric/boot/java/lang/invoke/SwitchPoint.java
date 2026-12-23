@@ -6,7 +6,7 @@ public class SwitchPoint {
 
   static {
     try {
-      VALID = MethodHandles.lookup().findVirtual(SwitchPoint.class, "valid", MethodType.methodType(boolean.class));
+      VALID = MethodHandles.Lookup.IMPL_LOOKUP.findVirtual(SwitchPoint.class, "valid", MethodType.methodType(boolean.class));
     } catch (ReflectiveOperationException e) {
       throw new AssertionError(e);
     }

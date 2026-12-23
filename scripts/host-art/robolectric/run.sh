@@ -30,7 +30,7 @@ hart() { # hart LIMIT DIR JVMFLAGS... -- MAIN ARGS...
   ANDROID_DATA=$T/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art ANDROID_I18N_ROOT=$art/com.android.i18n \
     ANDROID_TZDATA_ROOT=$art/com.android.tzdata ANDROID_LOG_TAGS=${TAGS:-*:e} LD_LIBRARY_PATH=$art/lib64 \
     timeout -s QUIT -k 20 "$limit" "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate -Ximage:"$art/apex/art_boot_images/javalib/boot.art" \
-    -Xbootclasspath:"$bcp$d/boot.jar" -Xbootclasspath-locations:"$loc$d/boot.jar" -XjdwpProvider:none -Xmx"${HEAP:-512m}" \
+    -Xbootclasspath:"$bcp$d/boot.jar" -Xbootclasspath-locations:"$loc$d/boot.jar" -XjdwpProvider:none -Xss4m -Xmx"${HEAP:-512m}" \
     -Djava.io.tmpdir=/tmp -Duser.home="$HOME" -Drobolectric-deps.properties="$d/deps.properties" "${fl[@]}" \
     -cp "${CP:-$repo/crates/emu-hostart/runner/SimeeRunner.dex:$d/shadow.jar:$d/tests.jar:$d/libs.jar:$d/stubs.jar:$d/res}" "$@"
 }
