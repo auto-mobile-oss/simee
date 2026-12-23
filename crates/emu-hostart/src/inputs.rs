@@ -87,7 +87,7 @@ pub fn robolectric(tests: &[PathBuf]) -> Result<Vec<String>> {
     Ok(dex_classes::robolectric(&all))
 }
 
-/// The classes D8 refused when the test files were made: the lists `test-dex.py` leaves in them.
+/// The classes D8 refused when the test files were made: the lists `test-dex.py` and Bazel's `HostArtDexer.kt` leave in them.
 pub fn rejected(tests: &[PathBuf]) -> Result<Vec<Rejected>> {
     let mut all = Vec::new();
     for path in tests {

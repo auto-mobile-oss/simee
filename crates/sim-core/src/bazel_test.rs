@@ -1,7 +1,7 @@
 //! `host_test`'s path through a project's Bazel build (#4692): the `bazel test` command line of a
 //! module's `:tests` target, the build events that say what each shard did and where its files are,
 //! and which of a module's tests need Robolectric. Pure: `sim-api` runs the command and reads the
-//! files.
+//! files. For host ART it is the `bazel build` of the module's `:tests_dex` target and the jars it made (#4732).
 //!
 //! A module's tests run on the JVM and with the classpath, SDK jars and working directory its Bazel
 //! target gives them. A target whose runner leaves [`RESULTS`] in its undeclared outputs

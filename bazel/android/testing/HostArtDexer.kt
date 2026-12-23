@@ -38,7 +38,16 @@ object HostArtDexer {
 
   @JvmStatic
   fun main(args: Array<String>) {
-    val lines = File(args.single().removePrefix("@")).readLines()
+    try {
+      make(File(args.single().removePrefix("@")).readLines())
+    } catch (e: IllegalStateException) {
+      System.err.println("HostArtDexer: ${e.message}")
+      exitProcess(1)
+    }
+  }
+
+  /** Makes the jar [lines] ask for, as [main] reads them. */
+  fun make(lines: List<String>) {
     val (kind, api, androidJar, out) = lines
     val classes = LinkedHashMap<String, ByteArray>()
     val resources = LinkedHashMap<String, ByteArray>()
@@ -57,11 +66,11 @@ object HostArtDexer {
         }
       }
     }
-    val rejected = TreeMap<String, String>()
+    val rejected = TreeMap<String, String>(compareBy(::className))
     val dex = dex(classes, rejected, api.toInt(), File(androidJar))
     if (kind == "tests" && dex.isEmpty()) {
       val refused = rejected.entries.joinToString("\n") { (entry, why) -> "${className(entry)}: $why" }
-      fail("no test class could be dexed: " + if (rejected.isEmpty()) "the module has none" else "D8 refused\n$refused")
+      error("no test class could be dexed: " + if (rejected.isEmpty()) "the module has none" else "D8 refused\n$refused")
     }
     ZipOutputStream(File(out).outputStream().buffered()).use { zip ->
       dex.values.forEachIndexed { i, data -> zip.store(if (i == 0) "classes.dex" else "classes${i + 1}.dex", data) }
@@ -109,7 +118,7 @@ object HostArtDexer {
         if (errors.isEmpty()) throw e
       }
       val refused = errors.mapNotNull { e -> (e.origin as? ClassOrigin)?.let { it.entry to e.diagnosticMessage } }
-      if (refused.isEmpty()) fail("D8 failed: " + errors.joinToString("\n") { "${it.origin}: ${it.diagnosticMessage}" })
+      if (refused.isEmpty()) error("D8 failed: " + errors.joinToString("\n") { "${it.origin}: ${it.diagnosticMessage}" })
       for ((entry, why) in refused) {
         classes.remove(entry)
         rejected.putIfAbsent(entry, reason(why))
@@ -155,10 +164,5 @@ object HostArtDexer {
     putNextEntry(entry)
     write(data)
     closeEntry()
-  }
-
-  private fun fail(why: String): Nothing {
-    System.err.println("HostArtDexer: $why")
-    exitProcess(1)
   }
 }

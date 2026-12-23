@@ -28,8 +28,8 @@ and an MCP tool in the `host` toolset, a task there), Android only, and names no
 | | native | stock |
 |---|---|---|
 | Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | `bazel test` of the module's `:tests` target, or the project's Gradle unit test task |
-| Input | `project` and `module`, which it dexes itself, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`; `task?` (Gradle's) |
-| Needs | Linux x86_64 and the pinned runtime; to make the dex, also python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
+| Input | `project` and `module`, whose tests it builds as dex, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`; `task?` (Gradle's) |
+| Needs | Linux x86_64 and the pinned runtime; to make the dex, `bazel` or `bazelisk`, or for a module with no Bazel target python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
 | Result | the runner's JSON lines | the same from Bazel's runner, or JUnit XML reports |
 
 `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
@@ -125,14 +125,27 @@ is to be measured ([benchmarks-pending.md](benchmarks-pending.md)).
 
 **Inputs.** ART loads dex, so `tests` and `classpath` are `.dex` files or jars and APKs holding
 `classes.dex`. A zip of Java class files is refused with the D8 command, since ART would find
-nothing in it. With `project` and `module` and no `tests`, the method makes the two files itself:
+nothing in it. With `project` and `module` and no `tests`, the method makes them itself, `assert` on as in the
+JVM's test runs, with `framework` on when the module applies an Android plugin (`framework: false` turns it
+off). `prepare_ms` says how long it took and `prepared_with` who did it, `bazel` or `gradle`.
+
+**With Bazel** (#4732), for a module whose package has a `tests` target: `bazel build` of the `tests_dex`
+target beside it, and no Gradle, python3, JDK or SDK build tools. It is three jars, in classpath order: `tests.jar`,
+`project.jar` (the workspace's own code) and `libraries.jar`, made from the runtime classpath `tests` runs
+on, without the mockable `android.jar`, by `bazel/android/testing/HostArtDexer.kt` over the D8 that dexes the
+APKs. Each is an action of its own, so Bazel caches it, a remote cache shares it and an edit of a test dexes
+the test classes alone. The jars are read from that build's events and copied before they are used, so a
+file an earlier build left is never run. A build that fails is an error with what Bazel said; `auto`
+then asks `bazel test`, which fails the same way, and never Gradle. A project with a `tests` target
+and no `tests_dex` runs in stock.
+
+**With Gradle**, for a module with no such target, a call that names a `task`, and a host with no `bazel` (`notes` says so):
 Gradle builds the test classes and prints the classpath its test task uses, D8 dexes the test classes
 into `tests.jar` and everything else into `classpath.jar` (with the jars' resources and
 `META-INF/services` files merged beside the dex, which JUnit's engines are found through). Gradle's
-mockable `android.jar` is left out, `assert` is on as in Gradle's test JVM, and `framework` is on when
-the module applies an Android plugin (`framework: false` turns it off). The dex of the libraries is
+mockable `android.jar` is left out. The dex of the libraries is
 kept by content under `<sdk>/simee/host-art/dex`, so the next call dexes only the project's own
-classes; `prepare_ms` says how long it took. `scripts/host-art/test-dex.py` is the same step by hand:
+classes. `scripts/host-art/test-dex.py` is the same step by hand:
 
 ```bash
 python3 -I scripts/host-art/test-dex.py --project ondevice/android --module :playground:demos --out /tmp/demos
@@ -223,6 +236,6 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
-- Native still builds the module's classes with Gradle before it dexes them.
+- Native dexes a module with no Bazel `tests` target from Gradle's build.
 - macOS and Windows hosts answer `unsupported` for `native`. In stock with Gradle on Windows, a timeout or a cancel ends
   `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.

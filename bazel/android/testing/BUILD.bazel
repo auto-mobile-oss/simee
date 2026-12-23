@@ -105,4 +105,22 @@ java_binary(
     runtime_deps = [":host_art_dexer_lib"],
 )
 
+kt_jvm_library(
+    name = "host_art_dexer_test_lib",
+    testonly = True,
+    srcs = ["HostArtDexerTest.kt"],
+    tags = ["manual"],
+    deps = [":host_art_dexer_lib"],
+)
+
+java_test(
+    name = "host_art_dexer_test",
+    size = "small",
+    data = ["@rules_android//tools/android:android_jar"],
+    jvm_flags = ["-Dsimee.android.jar=$(rootpath @rules_android//tools/android:android_jar)"],
+    main_class = "dev.simee.bazel.testing.HostArtDexerTest",
+    use_testrunner = False,
+    runtime_deps = [":host_art_dexer_test_lib"],
+)
+
 exports_files(["in_module_dir.sh"])
