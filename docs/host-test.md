@@ -101,6 +101,8 @@ D8 refuses a class with a name a dex can't hold: a Kotlin test called `` `invali
 duplicate requires are rejected` `` has a comma. The rest of the module runs, and each refused test
 class is an error of the run with D8's reason (`protocol` of `ondevice/android` had 20 of 121 classes
 like that when it was measured). The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
+That is `backend: native`; `auto` runs a module with such a test class in stock, whole, unless `filter` leaves
+the class out.
 
 **What runs.** JUnit 3 and 4 (through `JUnitCore`) and any JUnit Platform engine on the classpath
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
@@ -164,7 +166,8 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
   and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
   Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
-  finds nothing and keeps the empty value, which `Build` indexes. Use `backend: stock` for such a module.
+  finds nothing and keeps the empty value, which `Build` indexes. `auto` runs such a module again in stock
+  and says so in `fallback_reason`; `backend: native` reports the errors.
 - The other 636 files, 4,804 tests: 574 files with 4,279 tests import nothing from `android.*` and
   run on the `jvm` profile; 57 files with 503 tests use `android.*` (mostly `InputType` constants,
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead

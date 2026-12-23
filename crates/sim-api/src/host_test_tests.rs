@@ -467,6 +467,41 @@ fn a_class_d8_refused_fails_the_run_by_name() {
     assert!(bad["stack"].as_str().is_some_and(|s| s.contains("D8 refused it: Method name 'a,b'")), "{bad}");
 }
 
+/// Host ART's own limits are no failure of the module's: `auto` runs it with Gradle and says why.
+#[test]
+fn auto_leaves_what_host_art_cannot_run_to_stock() {
+    let d = dir("limits");
+    installed_runtime(&d, FOUR);
+    let project = gradle_project(&d, "exit 1");
+    let mut h = host(&d);
+    preparing(&mut h, &d, &tests_jar(&d, &empty_dex(), r#"[{"class": "x.OddTest", "reason": "a,b", "test": true}]"#));
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("falls back");
+    assert_eq!(v["backend_used"], "stock");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("x.OddTest: a,b")), "{v}");
+    let v = call(&h, json!({"project": project, "module": "m", "filter": "fx.*"})).expect("runs without it");
+    assert_eq!(v["backend_used"], "native");
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("runs the rest");
+    assert_eq!(v["results"].as_array().and_then(|a| a.last()).map(|t| t["class"].clone()), Some(json!("x.OddTest")), "{v}");
+
+    preparing(&mut h, &d, &tests_jar(&d, &empty_dex(), "[]"));
+    let build = FOUR.replace(
+        "java.lang.IllegalStateException\\n\\t",
+        "java.lang.ExceptionInInitializerError\\n\\tat android.os.Build$VERSION.<clinit>(Build.java:338)\\n\\t",
+    );
+    assert_ne!(build, FOUR);
+    installed_runtime(&d, &build);
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("falls back");
+    assert_eq!((v["backend_used"].as_str(), v["tests"].as_u64()), (Some("stock"), Some(4)), "{v}");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("android.os.Build") && r.contains("fx.CalcTest#boom")), "{v}");
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect("native as asked");
+    assert_eq!(v["backend_used"], "native");
+    // Gradle can't run either: host ART's answer stands, with both reasons.
+    executable(&project.join("gradlew"), "#!/bin/sh\necho broken\nexit 2\n");
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("host ART's answer");
+    assert_eq!(v["backend_used"], "native");
+    assert!(v["notes"].to_string().contains("Gradle couldn't run them instead"), "{v}");
+}
+
 const PASSING: &str = r#"<testsuite name="fx.OkTest"><testcase name="t" classname="fx.OkTest" time="0.001"/></testsuite>"#;
 
 /// A project whose `gradlew` runs `script`; `$X` is where the reports go.
