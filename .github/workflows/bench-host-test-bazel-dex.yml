@@ -1,0 +1,57 @@
+name: Host test, Bazel dex (throwaway)
+# Host ART over the dex Bazel makes and the dex Gradle's classes make (#4732). Lives on bench/host-test-bazel-dex only.
+on:
+  push:
+    branches: [bench/host-test-bazel-dex]
+concurrency:
+  group: bench-host-test-bazel-dex
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [edges]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: host-test
+      - name: Host
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"; echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          uname -a; nproc; df -h / | tail -1; command -v bazel bazelisk
+          [ -d "$ANDROID_HOME/platforms/android-35" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
+      - run: cargo build --locked -p simee -p simee-emu
+      - run: target/debug/emu -provision 35 -tag default -abi x86_64
+      - name: Both ways
+        run: python3 -I bench/both.py "$PWD" ${{ matrix.part }}
+      - name: The Bazel dexer's own test, and the runner's
+        if: ${{ !cancelled() && matrix.part == 'edges' }}
+        run: bazel test --config=android //bazel/android/testing:host_art_dexer_test //bazel/android/testing:runner_test
+      - name: The permanent end-to-end test
+        if: ${{ !cancelled() && matrix.part == 'edges' }}
+        env:
+          SIMEE_E2E_HOST_TEST: "1"
+        run: cargo test --locked -p simee --test e2e_host_test -- --ignored --test-threads=1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-test-bazel-dex-${{ matrix.part }}
+          path: out/
+          if-no-files-found: ignore
