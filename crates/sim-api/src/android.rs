@@ -712,29 +712,45 @@ fn abis_value(running: bool, parked: bool, read: impl FnOnce() -> Result<(bool, 
     }
 }
 
+/// What `fold` asks for.
+enum FoldAsk {
+    Folded(bool),
+    Angle(f32),
+    Posture(StockPosture),
+}
+
+/// `fold`'s request: `folded`, else `angle` (in the hinge's range), else a `posture` by name.
+fn fold_request(p: &Value) -> Result<FoldAsk, String> {
+    const POSTURES: &str = "closed, half-opened, opened, flipped, tent";
+    match (opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture")) {
+        (Some(folded), ..) => Ok(FoldAsk::Folded(folded)),
+        (None, Some(a), _) => sim_android::check_hinge_angle(a as f32).map(|()| FoldAsk::Angle(a as f32)),
+        (None, None, Some(name)) => {
+            StockPosture::parse(name).map(FoldAsk::Posture).ok_or_else(|| format!("unknown posture `{name}` ({POSTURES})"))
+        }
+        (None, None, None) => Err(format!("give `folded` (true|false), `angle` (0-180; 0-360 on a dual-screen) or `posture` ({POSTURES})")),
+    }
+}
+
 /// `fold`: `folded` (the console's `fold` or `unfold`), a hinge `angle`, or a `posture` (stock's
 /// names or ids: closed, half-opened, opened, flipped, tent); a `null` one is absent. Answers
 /// with the hinge as simee's emulator then has it (angle, posture, whether folded, the display
 /// size the guest lays out for), or, from one that doesn't say (the stock emulator), what was
 /// asked.
 fn fold(d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    const POSTURES: &str = "closed, half-opened, opened, flipped, tent";
-    let asked = match (opt_bool(p, "folded")?, p.get("angle").and_then(Value::as_f64), str_param(p, "posture")) {
-        (Some(folded), ..) => {
+    let asked = match fold_request(p)? {
+        FoldAsk::Folded(folded) => {
             d.fold_display(folded)?;
             json!({"folded": folded})
         }
-        (None, Some(a), _) => {
-            d.fold(a as f32)?;
-            json!({"angle": a as f32, "posture": Posture::from_angle(a as f32)})
+        FoldAsk::Angle(a) => {
+            d.fold(a)?;
+            json!({"angle": a, "posture": Posture::from_angle(a)})
         }
-        (None, None, Some(name)) => {
-            let posture = StockPosture::parse(name).ok_or_else(|| format!("unknown posture `{name}` ({POSTURES})"))?;
+        FoldAsk::Posture(posture) => {
             d.posture(posture)?;
+            let name = str_param(p, "posture").unwrap_or_default();
             json!({"angle": Posture::parse(name).map(Posture::angle), "posture": posture.name()})
-        }
-        (None, None, None) => {
-            return Err(format!("give `folded` (true|false), `angle` (0-180; 0-360 on a dual-screen) or `posture` ({POSTURES})"));
         }
     };
     Ok(match d.fold_state()? {
@@ -1390,6 +1406,18 @@ fn duo_screen_refusal(screen: sim_core::duo::Screen) -> String {
     format!("display={} is an iPhone Duo's screen; an Android foldable shows the screen `fold` sets", screen.as_str())
 }
 
+/// `button`'s request as its path reads it: stock's command is built from the button and may
+/// refuse what native presses, so only `backend: stock` reads it.
+fn button_early(p: &Value) -> Result<(), String> {
+    if str_param(p, "backend") == Some("stock") { button_stock_command(p).map(drop) } else { button(p, BUTTON_HOLD).map(drop) }
+}
+
+/// A method with no native path (`wear`, `window_mode`) reads its parameters in its stock path,
+/// which a call for `backend: native` never reaches: that one is answered after the unpark.
+fn unless_native(p: &Value, check: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if str_param(p, "backend") == Some("native") { Ok(()) } else { check() }
+}
+
 /// A method's refusals by parameters alone: the functions its handler reads, run on their own.
 pub(crate) type Early = fn(&Value) -> Result<(), String>;
 
@@ -1434,6 +1462,28 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("intent", |p| sim_core::intent::Intent::parse(p).map(drop)),
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
+    ("button", button_early),
+    ("clone", |p| crate::refuse_early::clone_name(p).map(drop)),
+    ("fold", |p| fold_request(p).map(drop)),
+    // With a head unit the DHU's console reads `property` and `value` only; the area is read after.
+    ("vehicle", |p| crate::params::vehicle_value(p).map(drop)),
+    ("wear", |p| unless_native(p, || crate::wear::request(p).map(drop))),
+    ("window_mode", |p| unless_native(p, || crate::tasks::request(p).map(drop))),
+    ("failures_watch", crate::android_crash::failures_watch_request),
+    ("logs_watch", |p| crate::android_logs::watch_request(p).map(drop)),
+    ("port_reverse", |p| crate::android_net::reverse_request(p).map(drop)),
+    ("cert_install", |p| crate::certs::android_request("cert_install", p).map(drop)),
+    ("cert_remove", |p| crate::certs::android_request("cert_remove", p).map(drop)),
+    ("db_list", |p| crate::db::android_early("db_list", p)),
+    ("db_tables", |p| crate::db::android_early("db_tables", p)),
+    ("db_query", |p| crate::db::android_early("db_query", p)),
+    ("db_exec", |p| crate::db::android_early("db_exec", p)),
+    ("ls", |p| crate::android_files::early("ls", p)),
+    ("read", |p| crate::android_files::early("read", p)),
+    ("write", |p| crate::android_files::early("write", p)),
+    ("rm", |p| crate::android_files::early("rm", p)),
+    ("du", |p| crate::android_files::early("du", p)),
+    ("clear_container", |p| crate::android_files::early("clear_container", p)),
 ];
 
 /// What an Android call is refused for by its parameters alone, read before a parked device is
@@ -1532,7 +1582,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
             if d.running.is_some() {
                 return Err(format!("{} must be shut down to clone it", d.info.name));
             }
-            let info = android.clone_avd(&d.info.udid, need_str(p, "name")?)?;
+            let info = android.clone_avd(&d.info.udid, crate::refuse_early::clone_name(p)?)?;
             serde_json::to_value(info).map_err(|e| e.to_string())
         }
         "rename" => {
