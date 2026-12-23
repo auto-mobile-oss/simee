@@ -381,7 +381,7 @@ pub fn build(events: Events, ending: Ending) -> Run {
         lost.push(error(class, test, ended.why("while this test ran")));
     }
     if events.unfinished.is_empty() && ending != Ending::Completed {
-        notes.push(ending.why("between tests"));
+        notes.push(ending.why(if events.done { "after its last test" } else { "between tests" }));
     }
     tests.extend(lost);
     if events.unreadable > 0 {

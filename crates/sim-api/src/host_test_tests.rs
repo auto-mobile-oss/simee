@@ -645,7 +645,7 @@ fn bazel_project(h: &mut Host, root: &Path, second: &str, exit: i32) -> PathBuf 
 echo "$PWD $@" >> {r}/bazel-args
 [ "$1" = query ] && {{ [ -f {r}/no-target ] && echo "ERROR: no such target" && exit 7; exit 0; }}
 for a; do case $a in --build_event_json_file=*) E=${{a#*=}};; esac; done
-result() {{ echo "{{\"id\":{{\"testResult\":{{\"run\":1,\"shard\":$1}}}},\"testResult\":{{\"status\":\"$2\",\"testAttemptDurationMillis\":\"$3\",\"testActionOutput\":[{{\"name\":\"test.log\",\"uri\":\"file://{r}/log$1\"}},{{\"name\":\"$4\",\"uri\":\"file://{r}/out$1\"}}],\"executionInfo\":{{\"exitCode\":$5}}}}}}" >> $E; }}
+result() {{ echo "{{\"id\":{{\"testResult\":{{\"label\":\"${{6:-//m:tests}}\",\"run\":1,\"shard\":$1}}}},\"testResult\":{{\"status\":\"$2\",\"testAttemptDurationMillis\":\"$3\",\"testActionOutput\":[{{\"name\":\"test.log\",\"uri\":\"file://{r}/log$1\"}},{{\"name\":\"$4\",\"uri\":\"file://{r}/out$1\"}}],\"executionInfo\":{{\"exitCode\":$5}}}}}}" >> $E; }}
 echo '{{"event":"started","class":"fx.ATest","test":"t"}}
 {{"event":"finished","class":"fx.ATest","test":"t","status":"ok","ms":1}}
 {{"event":"done"}}' > {r}/out1
@@ -677,7 +677,7 @@ fn a_robolectric_module_with_a_bazel_package_runs_its_tests_target_and_no_gradle
     assert!(v["output"].as_str().is_some_and(|o| o.contains("--- shard 2 ---\ntests ran")), "{}", v["output"]);
     let ran = std::fs::read_to_string(d.join("bazel-args")).expect("args");
     let lines: Vec<&str> = ran.lines().collect();
-    assert!(lines[0].contains("/ws query --config=android") && lines[0].ends_with("//m:tests"), "{ran}");
+    assert!(lines[0].contains("/ws query --config=android") && lines[0].ends_with("--output=xml tests(//m:tests)"), "{ran}");
     assert!(lines[1].contains("/ws test --config=android") && lines[1].contains("--test_timeout=30"), "{ran}");
     assert!(lines[1].contains("--test_sharding_strategy=forced=2"), "{ran}");
 }
@@ -690,6 +690,45 @@ fn a_target_with_another_runner_answers_from_bazels_xml() {
     let project = bazel_project(&mut h, &d, &second, 3);
     let v = call(&h, json!({"project": project, "module": "m", "backend": "stock"})).expect("runs");
     assert_eq!((v["status"].as_str(), v["ok"].as_u64(), v["failures"].as_u64()), (Some("failed"), Some(2), Some(1)), "{v}");
+}
+
+#[test]
+fn a_target_that_failed_is_never_a_pass() {
+    let done = "echo '{\"event\":\"done\"}' >> \"${0%/*}/out2\"";
+    let ok = "echo '{\"event\":\"finished\",\"class\":\"fx.BTest\",\"test\":\"b\",\"status\":\"ok\",\"ms\":1}' > \"${0%/*}/out2\"";
+    let records = "test.outputs/simee-results.jsonl";
+    for (name, second, tests, code) in [
+        // Its records reached their end with no bad test: it failed for a reason they don't give.
+        ("done", format!("{ok}\n{done}\nresult 2 FAILED 9 {records} 1"), 2, 1),
+        // The other target of a suite, whose shard has the same number.
+        ("suite", format!("{ok}\n{done}\ncp \"${{0%/*}}/out2\" \"${{0%/*}}/out1\"\nresult 1 FAILED 9 {records} 1 //m:other"), 2, 1),
+        ("nothing", "result 2 FAILED 9 nothing 1".to_owned(), 1, 1),
+        // Bazel's exit code says one failed, and no event does.
+        ("no-event", String::new(), 1, 3),
+    ] {
+        let d = dir(&format!("bazel-{name}"));
+        let mut h = host(&d);
+        let project = bazel_project(&mut h, &d, &second, 3);
+        let v = call(&h, json!({"project": project, "module": "m", "backend": "stock"})).expect("runs");
+        assert_eq!((v["passed"].as_bool(), v["status"].as_str()), (Some(false), Some("exit")), "{name}: {v}");
+        assert_eq!((v["tests"].as_u64(), v["ending"]["exit_code"].as_i64()), (Some(tests), Some(code)), "{name}: {v}");
+    }
+}
+
+#[test]
+fn a_label_has_no_relative_part_whatever_the_project_was_called_by() {
+    let d = dir("bazel-dots");
+    let mut h = host(&d);
+    let project = bazel_project(&mut h, &d, "", 0);
+    // The workspace is above the project, so the `..` is in the label's part of the path.
+    std::fs::create_dir_all(project.join("sub/m")).expect("module");
+    std::fs::write(project.join("sub/m/BUILD.bazel"), "").expect("file");
+    for (at, label) in [("m/..", "//m:tests"), ("sub/m/..", "//sub/m:tests"), ("sub/m/../../sub", "//sub/m:tests")] {
+        let v = call(&h, json!({"project": project.join(at), "module": ":m", "backend": "stock"})).expect("runs");
+        assert_eq!((v["bazel"]["target"].as_str(), v["passed"].as_bool()), (Some(label), Some(true)), "{at}: {v}");
+    }
+    let real = real_path(&project.join("m/..")).expect("there");
+    assert!(real.is_absolute() && !real.to_string_lossy().contains("?") && real.ends_with("ws"), "{}", real.display());
 }
 
 #[test]

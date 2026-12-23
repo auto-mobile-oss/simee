@@ -51,6 +51,8 @@ const DEFAULT_TIMEOUT_S: u64 = 900;
 const MAX_JOBS: u64 = 16;
 /// The bytes of a process's output kept while it runs, and the part of them the answer carries.
 const OUTPUT_KEPT: usize = 64 << 10;
+/// What is read of a Bazel query: a suite of many targets is some KB for each.
+const QUERY_KEPT: usize = 8 << 20;
 const OUTPUT_SHOWN: usize = 16 << 10;
 
 /// What the call asked for, checked.
@@ -327,8 +329,17 @@ struct Module {
 
 /// What the stock check found: the build tool that runs the module's tests.
 enum StockFound {
-    Bazel { bazel: PathBuf, target: BazelTarget },
-    Gradle { module: Module, gradle: PathBuf, note: Option<String> },
+    /// `runs`: how many test processes it may start.
+    Bazel {
+        bazel: PathBuf,
+        target: BazelTarget,
+        runs: usize,
+    },
+    Gradle {
+        module: Module,
+        gradle: PathBuf,
+        note: Option<String>,
+    },
 }
 
 /// A module's `:tests` target in the Bazel workspace it is in.
@@ -341,11 +352,21 @@ struct BazelTarget {
 impl BazelTarget {
     /// The one a module with a Bazel package would have; only Bazel knows whether it does.
     fn of(dir: &Path) -> Option<BazelTarget> {
+        // Without the `..` and links a label can't have, and with the workspace above a relative directory.
+        let dir = &real_path(dir)?;
         let any = |dir: &Path, names: &[&str]| names.iter().any(|f| dir.join(f).is_file());
         let workspace = dir.ancestors().find(|d| any(d, &bazel_test::WORKSPACE_FILES)).filter(|_| any(dir, &bazel_test::PACKAGE_FILES))?;
         let rc = std::fs::read_to_string(workspace.join(".bazelrc")).unwrap_or_default();
         Some(BazelTarget { workspace: workspace.to_owned(), label: bazel_test::label(workspace, dir)?, config: bazel_test::config(&rc) })
     }
+}
+
+/// `path` with nothing relative or linked in it, in the form programs take: on Windows `canonicalize`
+/// answers `\\?\C:\x`, which `cmd.exe` can't have as its working directory.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = std::fs::canonicalize(path).ok()?;
+    let drive = real.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| cfg!(windows) && !p.starts_with("UNC\\"));
+    Some(drive.map(PathBuf::from).unwrap_or(real))
 }
 
 /// The Kotlin and Java sources under a module's test directories (`src/test`, `src/testDebug`, ...).
@@ -607,8 +628,10 @@ impl Ctx<'_> {
         if let Some(target) = BazelTarget::of(&module.dir).filter(|_| self.req.task.is_none()) {
             match self.host.bazel.clone().or_else(|| ["bazel", "bazelisk"].iter().find_map(|b| sim_core::exe::find(b))) {
                 None => note = Some(format!("{} is Bazel's too, but neither bazel nor bazelisk is on the PATH", module.path)),
-                Some(bazel) if self.has_target(&bazel, &target)? => return Ok(StockFound::Bazel { bazel, target }),
-                Some(_) => note = Some(format!("the project's Bazel build has no {}", target.label)),
+                Some(bazel) => match self.test_runs(&bazel, &target)? {
+                    Some(runs) => return Ok(StockFound::Bazel { bazel, target, runs }),
+                    None => note = Some(format!("the project's Bazel build has no {}", target.label)),
+                },
             }
         }
         let wrapper = module.project.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
@@ -623,30 +646,31 @@ impl Ctx<'_> {
         Ok(StockFound::Gradle { module, gradle, note })
     }
 
-    /// Whether the package has a `tests` target. A package that can't be read is an error: Gradle
+    /// How many test processes the package's `tests` target may start; `None` with no such target. A package that can't be read is an error: Gradle
     /// running instead would hide it.
-    fn has_target(&self, bazel: &Path, target: &BazelTarget) -> Result<bool, String> {
+    fn test_runs(&self, bazel: &Path, target: &BazelTarget) -> Result<Option<usize>, String> {
         let mut args = vec!["query"];
         args.extend(target.config);
-        args.extend(["--noshow_progress", "--color=no", &target.label]);
+        let query = bazel_test::query(&target.label);
+        args.extend(["--noshow_progress", "--color=no", &query[0], &query[1]]);
         crate::progress::call_progress(&format!("asking Bazel for {}", target.label));
-        let seen = run_bazel(bazel, target, &args, self.req.timeout)?;
+        let seen = run_bazel(bazel, target, &args, self.req.timeout, QUERY_KEPT)?;
         let output = tail_text(&seen.output);
         match seen.ending {
-            Ending::Completed => Ok(true),
-            Ending::Exited { .. } if output.contains("no such target") => Ok(false),
+            Ending::Completed => Ok(Some(bazel_test::test_runs(&String::from_utf8_lossy(&seen.output), self.req.jobs))),
+            Ending::Exited { .. } if output.contains("no such target") => Ok(None),
             _ => Err(format!("Bazel can't read {}: {}", target.label, last_lines(&output, 12))),
         }
     }
 
     fn stock_act(&mut self, found: StockFound) -> Result<Value, String> {
         match found {
-            StockFound::Bazel { bazel, target } => self.run_with_bazel(&bazel, &target),
+            StockFound::Bazel { bazel, target, runs } => self.run_with_bazel(&bazel, &target, runs),
             StockFound::Gradle { module, gradle, note } => self.run_with_gradle(module, &gradle, note),
         }
     }
 
-    fn run_with_bazel(&self, bazel: &Path, target: &BazelTarget) -> Result<Value, String> {
+    fn run_with_bazel(&self, bazel: &Path, target: &BazelTarget, runs: usize) -> Result<Value, String> {
         let req = self.req;
         let work = WorkDir::new(&self.host.work_root)?;
         let events = work.0.join("events.json");
@@ -663,21 +687,22 @@ impl Ctx<'_> {
         let timeout_s = req.timeout.as_secs();
         let args = bazel_test::args(&target.label, target.config, req.filter.as_deref(), timeout_s, req.jobs, &events);
         crate::progress::call_progress(&format!("building and running {} with Bazel", target.label));
-        // `timeout_s` is each test process's, which Bazel keeps; the build gets as long again.
         let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
-        let seen = run_bazel(bazel, target, &args_ref, req.timeout * 2 + Duration::from_secs(60))?;
+        let seen = run_bazel(bazel, target, &args_ref, bazel_test::deadline(req.timeout, runs), OUTPUT_KEPT)?;
         let shards = bazel_test::shards(&std::fs::read_to_string(&events).unwrap_or_default());
         let printed = tail_text(&seen.output);
         // 0 and 3: every test passed, and some didn't. Anything else is no answer about the tests.
-        let ran = matches!(seen.ending, Ending::Completed | Ending::Exited { code: 3 });
+        let seen_failed = seen.ending == Ending::Exited { code: 3 };
+        let ran = seen_failed || seen.ending == Ending::Completed;
         if !ran && !matches!(seen.ending, Ending::TimedOut { .. }) || ran && shards.is_empty() {
             return Err(format!("Bazel couldn't build or run {}: {}", target.label, last_lines(&printed, 20)));
         }
-        let (mut runs, mut output, mut truncated) = (Vec::new(), Vec::new(), false);
+        let (mut results, mut output, mut truncated) = (Vec::new(), Vec::new(), false);
         for (i, shard) in shards.iter().enumerate() {
-            runs.push(shard_run(shard, timeout_s));
+            results.push(shard_run(shard, timeout_s));
             if shards.len() > 1 {
-                output.extend(format!("--- shard {} ---\n", i + 1).bytes());
+                let of = if shard.label == target.label { String::new() } else { format!(" ({})", shard.label) };
+                output.extend(format!("--- shard {}{of} ---\n", i + 1).bytes());
             }
             let log = shard.files.get("test.log").and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
             truncated |= log.len() > OUTPUT_KEPT;
@@ -685,9 +710,14 @@ impl Ctx<'_> {
         }
         if !ran {
             let why = format!("Bazel was stopped after {} s: {}", seen.elapsed.as_secs(), last_lines(&printed, 12));
-            runs.push(Run::new(Vec::new(), seen.ending, None, vec![why]));
+            results.push(Run::new(Vec::new(), seen.ending, None, vec![why]));
         }
-        let mut v = host_test::merge(runs).to_json();
+        let mut run = host_test::merge(results);
+        if seen_failed && run.ending == Ending::Completed && !run.tests.iter().any(|t| t.status.is_bad()) {
+            run.notes.push(format!("Bazel says a test failed, and no result says which: {}", last_lines(&printed, 12)));
+            run.ending = Ending::Exited { code: 3 };
+        }
+        let mut v = run.to_json();
         v["bazel"] = json!({
             "command": format!("{} {}", bazel.display(), args.join(" ")),
             "target": target.label,
@@ -789,12 +819,11 @@ impl Ctx<'_> {
 }
 
 /// One Bazel command in the target's workspace. A canceled one is an error.
-fn run_bazel(bazel: &Path, target: &BazelTarget, args: &[&str], timeout: Duration) -> Result<launch::Supervised, String> {
+fn run_bazel(bazel: &Path, target: &BazelTarget, args: &[&str], timeout: Duration, kept: usize) -> Result<launch::Supervised, String> {
     let mut command = std::process::Command::new(bazel);
     command.args(args).current_dir(&target.workspace);
-    let seen =
-        launch::supervise(&mut command, launch::Leftovers::KeepServer, timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
-            .map_err(|e| e.to_string())?;
+    let seen = launch::supervise(&mut command, launch::Leftovers::KeepServer, timeout, kept, &|_| {}, &crate::progress::call_canceled)
+        .map_err(|e| e.to_string())?;
     if seen.canceled { Err("canceled: host_test was canceled, and Bazel ends its test within seconds".into()) } else { Ok(seen) }
 }
 
@@ -803,7 +832,7 @@ fn shard_run(shard: &bazel_test::Shard, timeout_s: u64) -> Run {
     let read = |name: &str| shard.files.get(name).and_then(|f| std::fs::read(f).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
     if let Some(records) = read(&format!("test.outputs/{}", bazel_test::RESULTS)) {
         let events = host_test::parse(&records);
-        let ending = shard.ending(events.done, timeout_s);
+        let ending = shard.ending(events.done && events.tests.iter().any(|t| t.status.is_bad()), timeout_s);
         return host_test::build(events, ending);
     }
     let (tests, notes) = match read("test.xml").ok_or_else(|| "there is none".to_owned()).and_then(|xml| junit_xml::parse(&xml)) {

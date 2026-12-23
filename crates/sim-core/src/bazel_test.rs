@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -73,9 +74,34 @@ pub fn args(label: &str, config: Option<&str>, filter: Option<&str>, timeout_s: 
     a
 }
 
+/// The query for the tests `label` stands for, a `test_suite`'s included, as XML [`test_runs`] reads.
+pub fn query(label: &str) -> [String; 2] {
+    ["--output=xml".to_owned(), format!("tests({label})")]
+}
+
+/// How many test processes a run may start: each target's shards (`jobs` forces that many), three
+/// times over for one its BUILD file calls flaky, which Bazel tries again.
+pub fn test_runs(query_xml: &str, jobs: Option<usize>) -> usize {
+    let count = |rule: &str| {
+        let value = |name: &str| rule.split_once(&format!("name=\"{name}\" value=\""))?.1.split('"').next();
+        let shards = value("shard_count").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).max(1);
+        jobs.unwrap_or(shards).max(1) * if value("flaky") == Some("true") { 3 } else { 1 }
+    };
+    query_xml.split("<rule ").skip(1).map(count).sum::<usize>().max(1)
+}
+
+/// When a run is given up on though Bazel hasn't: `timeout` for the build, then `timeout` for each of
+/// `runs` test processes, since Bazel may run them one after another, with the 15 s it gives one to end.
+pub fn deadline(timeout: Duration, runs: usize) -> Duration {
+    let each = timeout.saturating_add(Duration::from_secs(15));
+    timeout.saturating_add(each.saturating_mul(u32::try_from(runs).unwrap_or(u32::MAX))).saturating_add(Duration::from_secs(60))
+}
+
 /// What one shard's test process did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shard {
+    /// The target it is of: a `:tests` that is a `test_suite` has several.
+    pub label: String,
     /// Bazel's word for it: `PASSED`, `FAILED`, `TIMEOUT`.
     pub status: String,
     pub exit_code: i32,
@@ -85,12 +111,13 @@ pub struct Shard {
 }
 
 impl Shard {
-    /// How the process ended. `reported` says its results reached their end, and then a failure is
-    /// its tests'. A shell's `128 + n` is a process that died of signal `n`.
-    pub fn ending(&self, reported: bool, timeout_s: u64) -> Ending {
+    /// How the process ended. `tests_failed` says its results reached their end with a bad test in
+    /// them, and only then is a failure its tests': else the process failed for a reason they don't
+    /// give. A shell's `128 + n` is a process that died of signal `n`.
+    pub fn ending(&self, tests_failed: bool, timeout_s: u64) -> Ending {
         match self.status.as_str() {
             "TIMEOUT" => Ending::TimedOut { secs: timeout_s },
-            _ if reported || self.status == "PASSED" => Ending::Completed,
+            _ if tests_failed || self.status == "PASSED" => Ending::Completed,
             _ if (129..=192).contains(&self.exit_code) => Ending::Crashed { signal: self.exit_code - 128 },
             _ => Ending::Exited { code: self.exit_code },
         }
@@ -106,14 +133,16 @@ pub fn shards(events: &str) -> Vec<Shard> {
         let Some(status) = r["status"].as_str() else { continue };
         let files = r["testActionOutput"].as_array().into_iter().flatten();
         let files = files.filter_map(|f| Some((f["name"].as_str()?.to_owned(), file_path(f["uri"].as_str()?, cfg!(windows))?)));
+        let label = id["label"].as_str().unwrap_or_default().to_owned();
         let shard = Shard {
+            label: label.clone(),
             status: status.to_owned(),
             exit_code: r["executionInfo"]["exitCode"].as_i64().and_then(|c| i32::try_from(c).ok()).unwrap_or(0),
             // Protobuf's JSON writes a 64-bit number as a string.
             duration_ms: r["testAttemptDurationMillis"].as_str().and_then(|ms| ms.parse().ok()).unwrap_or(0),
             files: files.collect(),
         };
-        out.insert((id["run"].as_u64(), id["shard"].as_u64()), shard);
+        out.insert((label, id["run"].as_u64(), id["shard"].as_u64()), shard);
     }
     out.into_values().collect()
 }
@@ -235,8 +264,36 @@ mod tests {
     }
 
     #[test]
+    fn a_suites_targets_keep_their_shards_apart() {
+        let event = |label: &str, status: &str| {
+            format!(r#"{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"{status}"}}}}"#)
+        };
+        let s = shards(&[event("//m:a", "FAILED"), event("//m:b", "PASSED")].join("\n"));
+        assert_eq!(s.iter().map(|s| (s.label.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("//m:a", "FAILED"), ("//m:b", "PASSED")]);
+    }
+
+    #[test]
+    fn the_deadline_leaves_time_for_every_shard_that_may_queue() {
+        // As `bazel query --output=xml` writes them, cut: a plain target, a sharded one, a flaky one.
+        let xml = r#"<query version="2"><rule class="sh_test" name="//m:a"><string name="size" value="medium"/></rule>
+<rule class="sh_test" name="//m:b"><int name="shard_count" value="4"/></rule>
+<rule class="sh_test" name="//m:c"><boolean name="flaky" value="true"/><int name="shard_count" value="2"/></rule></query>"#;
+        assert_eq!((test_runs(xml, None), test_runs(xml, Some(8)), test_runs(xml, Some(1))), (11, 40, 5));
+        assert_eq!((test_runs("", None), test_runs("", Some(3))), (1, 1));
+        let minute = Duration::from_secs(60);
+        assert_eq!(deadline(minute, 1).as_secs(), 60 + 75 + 60);
+        assert_eq!(deadline(minute, 8).as_secs(), 60 + 8 * 75 + 60);
+    }
+
+    #[test]
     fn a_shard_ends_as_its_status_and_exit_code_say() {
-        let shard = |status: &str, exit_code| Shard { status: status.into(), exit_code, duration_ms: 0, files: BTreeMap::new() };
+        let shard = |status: &str, exit_code| Shard {
+            label: String::new(),
+            status: status.into(),
+            exit_code,
+            duration_ms: 0,
+            files: BTreeMap::new(),
+        };
         assert_eq!(shard("PASSED", 0).ending(true, 9), Ending::Completed);
         assert_eq!(shard("FAILED", 1).ending(true, 9), Ending::Completed, "its tests failed");
         assert_eq!(shard("FAILED", 1).ending(false, 9), Ending::Exited { code: 1 });

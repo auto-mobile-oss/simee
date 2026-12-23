@@ -102,8 +102,15 @@ Bazel build that fails is an error, never a reason to try Gradle.
   to `simee-results.jsonl` in the test's undeclared outputs as well as Bazel's `test.xml`, so
   a `System.exit`, a hang and a class that never ran are reported as above. A target with another runner
   answers from its `test.xml`, which can't say those.
-- **`filter`** becomes `--test_filter`, a regular expression over `package.Class#method`.
-- **`timeout_s`** is each test process's (`--test_timeout`); the build before it gets as long again.
+- **`filter`** becomes `--test_filter`, a regular expression over `package.Class#method`. One that
+  matches nothing is `no_tests` here; by hand the target stays green and its log says `NO TESTS RAN`.
+- **A failure is never a pass.** A target that failed counts as its tests' failure only when a test in its
+  results is bad; else the run is `exit` with its exit code. A module with no test class, or whose
+  classes hold no test when nothing was filtered out, fails its target. A `tests` that is a
+  `test_suite` answers with every target's results.
+- **`timeout_s`** is each test process's (`--test_timeout`). The whole run is given up on after `timeout_s`
+  for the build, `timeout_s` + 15 s for each test process that may have to wait its turn (every shard of
+  every target, three times for one marked `flaky`), and 60 s more.
 - **`jobs: N`** forces N shards. Without it the target's own count holds (one JVM unless its BUILD
   file says `shards`); each JVM takes up to 1 GB of heap.
 - A cancel, or a Ctrl-C of `simee host-test`, asks Bazel's client to stop, and the test and its processes

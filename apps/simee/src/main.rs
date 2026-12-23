@@ -3103,7 +3103,7 @@ impl Transport {
     fn call_here(&mut self, method: &str, params: Value) -> Result<Value> {
         let params = with_owner(with_set(params, self.set.as_deref()), self.owner.as_deref());
         if self.verbose {
-            eprintln!("simee: `{method}` runs in this process (a take of this command)");
+            eprintln!("simee: `{method}` runs in this process: a Ctrl-C of this command must end what it starts");
         }
         let session = self.local.get_or_insert_with(Box::default);
         let result = sim_api::call_method(session, method, &params);
