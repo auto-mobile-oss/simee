@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
-
 use serde_json::json;
 use sim_core::backend::parity_diff;
 
@@ -27,8 +25,7 @@ fn host(root: &Path) -> Host {
 
 fn executable(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
-    std::fs::write(path, body).expect("script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    sim_core::script::write_script(path, body.strip_prefix("#!/bin/sh\n").expect("a shell script"));
 }
 
 /// The tree of the runtime's files under `dir`, with `script` as its `dalvikvm64`.

@@ -1,4 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
@@ -11,8 +10,7 @@ fn runtime_with(delta: &str) -> (Runtime, sim_core::scratch::Scratch) {
     let dir = sim_core::scratch::Scratch::new("emu-hostart-run");
     fake_runtime(&dir);
     let body = format!(
-        r#"#!/bin/sh
-while [ $# -gt 0 ]; do
+        r#"while [ $# -gt 0 ]; do
   case "$1" in
     --results) R=$2; shift ;;
     --list) LIST=1 ;;
@@ -41,8 +39,7 @@ echo ran $NAMES
 "#
     );
     let bin = dir.join("bin/dalvikvm64");
-    std::fs::write(&bin, body).expect("script");
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    sim_core::script::write_script(&bin, &body);
     (Runtime::at(&*dir).expect("runtime"), dir)
 }
 

@@ -298,7 +298,6 @@ fn read_results(path: &Path) -> Result<String> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use sim_core::host_test::{self, Status};
@@ -311,10 +310,9 @@ mod tests {
     fn runtime_running(script: &str) -> (Runtime, sim_core::scratch::Scratch) {
         let dir = sim_core::scratch::Scratch::new("emu-hostart-launch");
         fake_runtime(&dir);
-        let body = format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --results ] && R=$2; shift; done\n{script}\n");
+        let body = format!("while [ $# -gt 0 ]; do [ \"$1\" = --results ] && R=$2; shift; done\n{script}\n");
         let bin = dir.join("bin/dalvikvm64");
-        std::fs::write(&bin, body).expect("script");
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_core::script::write_script(&bin, &body);
         (Runtime::at(&*dir).expect("runtime"), dir)
     }
 
