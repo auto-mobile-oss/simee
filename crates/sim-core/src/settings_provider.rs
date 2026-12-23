@@ -349,6 +349,32 @@ pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
     }
 }
 
+/// Whether an agent request may be sent again after its connection dropped with no whole reply
+/// (#4276): the agent may have run it, so only a request whose second run leaves the device as
+/// one run would is repeated. Those are the reads (a provider `get` or `list`, `ping`, `clock`,
+/// `users`, a service dump, `appops get`, `ime list` and `ime current`), a provider `put` or
+/// `delete` (the row ends with the value either way), and the service commands that set a state
+/// rather than add to one: `appops set`, `cmd notification allow_dnd`, `disallow_dnd`,
+/// `allow_listener` and `disallow_listener`, and `cmd package grant` and `revoke`. Anything else
+/// (an intent, a notification post, a content insert or call, a log read that clears, `quit`) is
+/// never repeated.
+pub fn agent_repeatable(request: &serde_json::Value) -> bool {
+    let field = |k: &str| request.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+    let verb = request.get("args").and_then(|a| a.get(0)).and_then(serde_json::Value::as_str).unwrap_or("");
+    match field("op") {
+        "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" => true,
+        "ime" => matches!(field("action"), "list" | "current"),
+        "svc" => match (field("call"), field("service")) {
+            ("dump", _) => true,
+            ("shell", "appops") => matches!(verb, "get" | "set"),
+            ("shell", "notification") => matches!(verb, "allow_dnd" | "disallow_dnd" | "allow_listener" | "disallow_listener"),
+            ("shell", "package") => matches!(verb, "grant" | "revoke"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn clip(s: &str) -> String {
     let mut out: String = s.chars().take(120).collect();
     if out.len() < s.len() {
@@ -567,5 +593,50 @@ mod tests {
         assert_eq!(rows["e"].as_deref(), Some(""));
         assert!(agent_rows(&json!({"ok": true, "rows": ["noequals"]})).is_err());
         assert!(agent_rows(&json!({"ok": true})).is_err());
+    }
+
+    /// Only reads and requests that set a state are repeated after a dropped connection (#4276);
+    /// a post, an intent or a content insert would run twice.
+    #[test]
+    fn only_requests_safe_to_run_twice_are_repeatable() {
+        use crate::app_ops::Command;
+        let line = |op: &str| -> serde_json::Value {
+            serde_json::from_str(&agent_request(op, Namespace::Global, None, Some("k"), Some("v"), "x")).expect("json")
+        };
+        for op in ["get", "list", "put", "delete"] {
+            assert!(agent_repeatable(&line(op)), "{op}");
+        }
+        let repeatable = [
+            Command::OpsGet { package: "p".into(), op: None },
+            Command::OpsSet { package: "p".into(), op: "o".into(), mode: "allow".into() },
+            Command::Setting { key: "k".into() },
+            Command::Listener { component: "p/.S".into(), allow: true },
+            Command::Listener { component: "p/.S".into(), allow: false },
+            Command::Dnd { package: "p".into(), allow: true },
+            Command::Dnd { package: "p".into(), allow: false },
+            Command::Permission { package: "p".into(), grant: true },
+            Command::Permission { package: "p".into(), grant: false },
+            Command::DumpPackage { package: "p".into() },
+            Command::DumpNotification,
+            Command::Sdk,
+        ];
+        for c in &repeatable {
+            assert!(agent_repeatable(&c.agent_request()), "{c:?}");
+        }
+        let post = Command::Post { tag: "t".into(), title: None, text: "x".into() };
+        assert!(!agent_repeatable(&post.agent_request()), "a second post is a second notification");
+        for once in [
+            serde_json::json!({"op": "intent", "action": "start"}),
+            serde_json::json!({"op": "content", "action": "insert"}),
+            serde_json::json!({"op": "logs", "clear": true}),
+            serde_json::json!({"op": "quit"}),
+            serde_json::json!({"op": "ime", "action": "set", "id": "a/.B"}),
+            serde_json::json!({"op": "svc", "call": "shell", "service": "notification", "args": ["set_dnd", "on"]}),
+            serde_json::json!({"op": "svc", "call": "shell", "service": "appops", "args": ["reset"]}),
+            serde_json::json!({}),
+        ] {
+            assert!(!agent_repeatable(&once), "{once}");
+        }
+        assert!(agent_repeatable(&serde_json::json!({"op": "ime", "action": "list", "user": -2})));
     }
 }

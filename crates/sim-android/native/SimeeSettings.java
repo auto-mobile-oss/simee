@@ -1577,8 +1577,22 @@ public final class SimeeSettings {
             }
         }
 
+        /** How long a service the framework always has may take to come (back) up. */
+        static final long SERVICE_WAIT_MS = 5_000;
+
+        /**
+         * `service`'s binder. Right after a framework restart the new system server hasn't published
+         * every service yet (#4276), and nothing has run, so one that is missing is waited for;
+         * appwidget isn't, since some form factors have none.
+         */
         static IBinder binder(String service) throws Exception {
-            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, service);
+            Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+            IBinder b = (IBinder) get.invoke(null, service);
+            long deadline = android.os.SystemClock.uptimeMillis() + SERVICE_WAIT_MS;
+            while (b == null && !service.equals("appwidget") && android.os.SystemClock.uptimeMillis() < deadline) {
+                Thread.sleep(50);
+                b = (IBinder) get.invoke(null, service);
+            }
             if (b == null) {
                 throw new IllegalStateException("no system service `" + service + "`");
             }
