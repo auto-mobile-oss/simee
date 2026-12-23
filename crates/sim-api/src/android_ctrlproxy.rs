@@ -50,12 +50,16 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
         p,
         &mut (),
         |_| None,
-        (|_: &mut ()| d.adb_native(), |_: &mut (), adb| run(&adb, &req)),
-        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| run(&adb, &req)),
+        (
+            |_: &mut ()| d.adb_native(),
+            // The status probe's forward runs the `adb` binary, which simee's own client has none of.
+            |_: &mut (), adb| run(&adb, d.adb_stock(android).as_ref().unwrap_or(&adb), &req),
+        ),
+        (|_: &mut ()| d.adb_stock(android), |_: &mut (), adb| run(&adb, &adb, &req)),
     )
 }
 
-fn run(adb: &sim_android::apps::Adb, req: &Request) -> Result<Value, String> {
+fn run(adb: &sim_android::apps::Adb, tunnel: &sim_android::apps::Adb, req: &Request) -> Result<Value, String> {
     match req.action {
         Action::Install => {
             let apk = req.apk.as_deref().ok_or("`apk` is missing")?;
@@ -66,7 +70,7 @@ fn run(adb: &sim_android::apps::Adb, req: &Request) -> Result<Value, String> {
             let e = setup::enable(adb)?;
             Ok(json!({"action": "enable", "enabled": true, "changed": e.changed, "services_before": e.before, "services": e.after}))
         }
-        Action::Status => Ok(status_json(&setup::status(adb, req.port, setup::PROBE)?, req.version.as_deref())),
+        Action::Status => Ok(status_json(&setup::status(adb, tunnel, req.port, setup::PROBE)?, req.version.as_deref())),
         Action::Remove => {
             let r = setup::remove(adb)?;
             Ok(json!({"action": "remove", "disabled": r.disabled, "uninstalled": r.uninstalled, "services": r.services}))
@@ -194,6 +198,10 @@ mod tests {
                 "shell dumpsys package dev.jasonpearson.automobile.ctrlproxy".to_owned(),
                 "shell settings get secure enabled_accessibility_services".to_owned(),
                 format!("shell settings put secure enabled_accessibility_services {TALKBACK}:{SERVICE}"),
+                // Read back until it has stayed.
+                GET_SERVICES.to_owned(),
+                GET_SERVICES.to_owned(),
+                GET_SERVICES.to_owned(),
                 "shell settings get secure accessibility_enabled".to_owned(),
                 "shell dumpsys package dev.jasonpearson.automobile.ctrlproxy".to_owned(),
                 "shell settings get secure enabled_accessibility_services".to_owned(),
@@ -229,13 +237,28 @@ mod tests {
                 PKG_DUMP.to_owned(),
                 GET_SERVICES.to_owned(),
                 format!("shell settings put secure enabled_accessibility_services {SERVICE}"),
+                GET_SERVICES.to_owned(),
+                GET_SERVICES.to_owned(),
+                GET_SERVICES.to_owned(),
                 "shell settings get secure accessibility_enabled".to_owned(),
                 "shell settings put secure accessibility_enabled 1".to_owned(),
             ]
         );
         let r = f.run(json!({"action": "enable"})).expect("again");
         assert_eq!((r["changed"].clone(), r["services"].clone()), (json!(false), json!([SERVICE])), "{r}");
-        assert!(f.adb.calls()[6..].iter().all(|c| !c.contains(" put ")), "{:?}", f.adb.calls());
+        assert!(f.adb.calls()[9..].iter().all(|c| !c.contains(" put ")), "{:?}", f.adb.calls());
+    }
+
+    /// #2456: just after an install, API 36 wrote back the list it had read before the package came.
+    #[test]
+    fn a_service_the_system_drops_again_is_written_again() {
+        let mut f = fixture("enable-dropped", true);
+        let apk = f.apk();
+        f.run(json!({"action": "install", "apk": apk})).expect("install");
+        std::fs::write(f.tools().join("drops"), "").expect("flag");
+        let r = f.run(json!({"action": "enable"})).expect("enable");
+        assert_eq!((r["changed"].clone(), r["services"].clone()), (json!(true), json!([SERVICE])), "{r}");
+        assert_eq!(std::fs::read_to_string(f.tools().join("services")).expect("services").trim(), SERVICE);
     }
 
     #[test]
@@ -392,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn native_runs_install_enable_status_and_remove_over_the_adbd_alone() {
+    fn native_runs_all_but_the_probes_forward_over_the_adbd_alone() {
         let mut f = fixture("native", false);
         let adbd = guest_adbd(&f);
         let apk = f.apk();
@@ -411,12 +434,14 @@ mod tests {
                 );
             }
         }
-        // The adb binary never ran: the log holds only the fake adbd's guest lines (`calls` drops
-        // the two words the real log's `-s <serial>` takes, so the install reads as `streamed.apk`),
-        // with no `forward tcp:` and no install of the host's APK path.
+        // The adb binary ran for the status probe's forward and nothing else: the rest of the log is
+        // the fake adbd's guest lines (`calls` drops the two words the real log's `-s <serial>` takes,
+        // so the install reads as `streamed.apk`), with no install of the host's APK path.
         let calls = f.adb.calls();
         assert_eq!(calls.first().map(String::as_str), Some("streamed.apk"), "{calls:?}");
-        assert!(calls.iter().all(|c| !c.contains("tcp:") && !c.contains(&apk)), "{calls:?}");
+        let tunnel: Vec<&str> = calls.iter().map(String::as_str).filter(|c| c.contains("tcp:")).collect();
+        assert_eq!(tunnel, ["forward tcp:1 tcp:8765", "forward --remove tcp:1"], "{calls:?}");
+        assert!(calls.iter().all(|c| !c.contains(&apk)), "{calls:?}");
         let shells = adbd.shells.lock().expect("shells").clone();
         assert!(shells.contains(&"settings get secure enabled_accessibility_services".to_owned()), "{shells:?}");
         assert!(shells.iter().any(|c| c.starts_with("cmd package install -r -S ")), "the install ran through the adbd: {shells:?}");

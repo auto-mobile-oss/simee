@@ -57,6 +57,10 @@ fn bound_means_the_bound_services_block_names_the_service() {
     assert!(!parse_bound(&fixture("accessibility-api36-enabled-unbound.txt")));
     assert!(!parse_bound(&fixture("accessibility-api30-disabled.txt")));
     assert!(!parse_bound(""));
+    // The same image also names a bound service by its label alone (#2456).
+    let by_label = "     Bound services:{Service[label=AutoMobile CtrlProxy, feedbackType[FEEDBACK_GENERIC], capabilities=161]}\n";
+    assert!(parse_bound(by_label));
+    assert!(!parse_bound(&by_label.replace("AutoMobile CtrlProxy", "Not AutoMobile CtrlProxy")));
 }
 
 #[test]
