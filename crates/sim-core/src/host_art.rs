@@ -472,6 +472,8 @@ mod tests {
         }
     }
 
+    // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
+    #[cfg(unix)]
     #[test]
     fn the_jvm_profile_boots_on_the_runtimes_own_libcore_with_the_recorded_locations() {
         let l = launch(&Input {
@@ -495,6 +497,8 @@ mod tests {
         assert_eq!(after, ["-cp", "/x/runner.dex:/x/tests.jar", "SimeeRunner", "--results", "/r.jsonl"]);
     }
 
+    // The runtime is Linux's, so are its paths: joined on Windows they have a backslash.
+    #[cfg(unix)]
     #[test]
     fn the_environment_names_the_runtimes_directories() {
         let l =
