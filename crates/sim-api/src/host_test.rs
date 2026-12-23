@@ -56,7 +56,8 @@ struct Request {
     classpath: Vec<PathBuf>,
     filter: Option<String>,
     timeout: Duration,
-    jobs: usize,
+    /// `None`: [`Request::jobs`] picks.
+    jobs: Option<usize>,
     /// `None`: on for an Android module whose dex this makes, else off.
     framework: Option<bool>,
     api: u32,
@@ -99,11 +100,12 @@ impl Request {
                 .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
         };
         let jobs = match p.get("jobs").filter(|v| !v.is_null()) {
-            None => 1,
-            Some(v) => v
-                .as_u64()
-                .filter(|n| (1..=MAX_JOBS).contains(n))
-                .ok_or_else(|| format!("`jobs` is a whole number from 1 to {MAX_JOBS}, not {v}"))?,
+            None => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| (1..=MAX_JOBS).contains(n))
+                    .ok_or_else(|| format!("`jobs` is a whole number from 1 to {MAX_JOBS}, not {v}"))? as usize,
+            ),
         };
         let api = match opt_u64(p, "api") {
             None => host_art::FRAMEWORK_API,
@@ -129,7 +131,7 @@ impl Request {
             classpath: paths(p, "classpath")?,
             filter,
             timeout: Duration::from_secs(timeout_s),
-            jobs: jobs as usize,
+            jobs,
             framework: opt_bool(p, "framework")?,
             api,
             system_image: optional_path(p, "system_image")?,
@@ -142,11 +144,20 @@ impl Request {
     }
 }
 
-/// The numbers a call's defaults decide, as (the deadline in seconds, the processes, the API level):
+impl Request {
+    /// The processes to use: the number asked for, one for a filter that names one class (nothing to
+    /// split, and no listing process to pay for), else the host's physical cores.
+    fn jobs(&self) -> usize {
+        let one_class = self.filter.as_deref().is_some_and(|f| !host_test::split_filter(f).0.contains('*'));
+        self.jobs.unwrap_or_else(|| if one_class { 1 } else { run::default_jobs().min(MAX_JOBS as usize) })
+    }
+}
+
+/// The numbers a call's defaults decide, as (the deadline in seconds, the API level):
 /// what `schema.rs` checks the advertised defaults against.
 #[cfg(test)]
-pub(crate) fn options(p: &Value) -> Result<(u64, usize, u32), String> {
-    Request::parse(p).map(|r| (r.timeout.as_secs(), r.jobs, r.api))
+pub(crate) fn options(p: &Value) -> Result<(u64, u32), String> {
+    Request::parse(p).map(|r| (r.timeout.as_secs(), r.api))
 }
 
 /// Where things are on this host; a test points them at fakes.
@@ -426,6 +437,7 @@ impl Ctx<'_> {
         };
         let rejected = emu_hostart::inputs::rejected(&found.tests).map_err(|e| e.to_string())?;
         let cwd = req.cwd.clone().or_else(|| module_dir(req.project.as_deref(), req.module.as_deref()));
+        let jobs = req.jobs();
         let pids = std::sync::Mutex::new(Vec::new());
         crate::progress::call_progress("running the tests on host ART");
         let report = run::run(&Job {
@@ -435,7 +447,7 @@ impl Ctx<'_> {
             classpath: &found.classpath,
             filter: req.filter.as_deref(),
             timeout: req.timeout,
-            jobs: req.jobs,
+            jobs,
             framework: framework.as_ref(),
             cwd: cwd.as_deref(),
             output_limit: OUTPUT_KEPT,
@@ -458,8 +470,8 @@ impl Ctx<'_> {
         });
         v["pids"] = json!(report.pids);
         v["shards"] = json!(report.shards);
-        v["jobs"] = json!(req.jobs);
-        v["wall_ms"] = json!(report.elapsed.as_millis() as u64);
+        v["jobs"] = json!(jobs);
+        v["duration_ms"] = json!(report.elapsed.as_millis() as u64);
         v["output"] = json!(tail_text(&report.output));
         v["output_truncated"] = json!(report.output_truncated || report.output.len() > OUTPUT_SHOWN);
         v["timeout_s"] = json!(req.timeout.as_secs());
@@ -545,7 +557,7 @@ impl Ctx<'_> {
             "task": format!("{path}:{task}"),
             "reports": files.len(),
         });
-        v["wall_ms"] = json!(seen.elapsed.as_millis() as u64);
+        v["duration_ms"] = json!(seen.elapsed.as_millis() as u64);
         v["output"] = json!(output);
         v["output_truncated"] = json!(seen.truncated || seen.output.len() > OUTPUT_SHOWN);
         v["timeout_s"] = json!(req.timeout.as_secs());

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use sim_core::host_art::Framework;
+use sim_core::host_art::{self, Framework};
 use sim_core::host_test::{self, Run};
 
 use crate::launch::{self, Outcome, Request};
@@ -56,6 +56,17 @@ pub struct Report {
     pub shards: usize,
     pub elapsed: Duration,
     pub canceled: bool,
+}
+
+/// How many processes to share a run's classes when the caller doesn't say: the host's physical
+/// cores (tests are CPU-bound, and a second thread of a core adds little), no more than this
+/// process may use. [`run`] starts no more than there are classes.
+pub fn default_jobs() -> usize {
+    let usable = std::thread::available_parallelism().map_or(1, usize::from);
+    let siblings: Vec<String> = std::fs::read_dir("/sys/devices/system/cpu")
+        .map(|d| d.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("topology/thread_siblings_list")).ok()).collect())
+        .unwrap_or_default();
+    host_art::physical_cores(&siblings).unwrap_or(usable.div_ceil(2)).min(usable).max(1)
 }
 
 /// Runs the job.

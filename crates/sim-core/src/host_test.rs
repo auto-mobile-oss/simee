@@ -446,7 +446,9 @@ impl Run {
         }
     }
 
-    /// The run as the method answers it: the counts, the tests in order, how the process ended.
+    /// The run as the method answers it: the counts, the tests in order, how the process ended. It
+    /// has no duration: each test's is cut to whole milliseconds, so thousands of short ones sum to
+    /// far less than they took. The caller, which timed the run, adds `duration_ms`.
     pub fn to_json(&self) -> Value {
         let tests: Vec<Value> = self.tests.iter().enumerate().map(|(i, t)| t.to_json(i + 1)).collect();
         let mut v = json!({
@@ -459,7 +461,6 @@ impl Run {
             "errors": self.count(Status::Error),
             "ignored": self.count(Status::Ignored),
             "assumption_failures": self.count(Status::AssumptionFailure),
-            "duration_ms": self.tests.iter().map(|t| t.duration_ms).sum::<u64>(),
             "ending": self.ending.to_json(self.during.as_ref()),
             "results": tests,
         });

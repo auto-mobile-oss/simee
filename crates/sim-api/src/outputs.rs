@@ -1321,7 +1321,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             errors: number, ignored: number, assumption_failures: number, duration_ms: number,
             ending: {kind: "completed"|"timeout"|"exit"|"crash", timeout_s?: number, exit_code?: number, signal?: number, during?: {class: string, test: string}},
             results: [{class: string, test: string, status: "ok"|"failure"|"error"|"ignored"|"assumption_failure", code: number, current: number,
-            duration_ms: number, stack?: string}], notes?: [string], wall_ms: number, prepare_ms?: number, output: string, output_truncated: boolean, timeout_s: number,
+            duration_ms: number, stack?: string}], notes?: [string], prepare_ms?: number, output: string, output_truncated: boolean, timeout_s: number,
             runtime?: {release: string, profile: "jvm"|"framework", api: number|null, path: string}, pids?: [number], shards?: number, jobs?: number,
             gradle?: {command: string, task: string, reports: number}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),

@@ -45,7 +45,7 @@ The shape of `am instrument`'s results:
 
 ```json
 {"status": "failed", "passed": false, "summary": "FAILURES!!! Tests run: 5, Failures: 3",
- "tests": 8, "ok": 3, "failures": 2, "errors": 1, "ignored": 2, "assumption_failures": 0,
+ "tests": 8, "ok": 3, "failures": 2, "errors": 1, "ignored": 2, "assumption_failures": 0, "duration_ms": 812,
  "ending": {"kind": "completed"},
  "results": [{"class": "fixture.CalcTest", "test": "wrong", "status": "failure", "code": -2,
               "current": 2, "duration_ms": 4, "stack": "java.lang.AssertionError: expected:<4> but was:<5>\n..."}],
@@ -54,7 +54,8 @@ The shape of `am instrument`'s results:
 
 Each result's `status` is named for an instrumentation status code (`ok` 0, `error` -1,
 `failure` -2, `ignored` -3, `assumption_failure` -4), and `summary` is the line `am instrument`
-ends with. A run whose tests fail is a normal answer (`passed: false`, and the envelope's
+ends with. The run's `duration_ms` is wall time; a test's own is cut to whole milliseconds, so the
+tests' don't add up to it (making the dex is `prepare_ms`, apart). A run whose tests fail is a normal answer (`passed: false`, and the envelope's
 `failure` says why); only a run that could not start is an error.
 
 **A test that ends the process is never a pass.** The runner appends a `started` line before each
@@ -110,8 +111,11 @@ for tests that read `../../test/fixtures`.
 **The process.** Each run starts `dalvikvm64` as a child in a process group of its own, reports its
 PID, waits up to `timeout_s` (900 by default, at most 4 hours) and kills that child and what it
 started, nothing else. Its output is read as it comes and only the last 64 KiB are kept (the answer's
-`output` carries the last 16 KiB). `jobs: N` splits the test classes over up to N processes: one
-short process lists the classes, then each shard runs side by side with its own deadline.
+`output` carries the last 16 KiB). `jobs: N` splits the test classes over up to N processes, never more
+than there are classes: one short process lists the classes, then each shard runs side by side with its
+own deadline. The default is the host's physical cores, and 1 when `filter` names one class. The shards
+share the module's directory, so tests that write the same file there, or take the same port, need
+`jobs: 1` (Gradle runs one process unless the build says otherwise).
 
 **The runtime.** R8's prebuilt host ART of Android 15 (`art-15.0.0-beta2`, a glibc x86-64
 `dalvikvm64` with libcore, ICU and its boot image), pinned in `emu-sdk`'s `hostart.rs` by URL, size
@@ -135,7 +139,7 @@ only (this host is ...)`; the whole gate is `emu_hostart::support()`, and macOS 
 build ([research/host-art.md](research/host-art.md) section 10). The crate and every other piece
 build on macOS and Windows.
 
-No speed is claimed here: what was measured so far is one smoke run, in
+No speed is claimed here: what was measured so far is smoke runs on two kinds of machine, in
 [research/host-art.md](research/host-art.md) section 11, and the comparison with Gradle waits in
 [benchmarks-pending.md](benchmarks-pending.md).
 

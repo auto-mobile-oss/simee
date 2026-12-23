@@ -428,19 +428,33 @@ test runtime classpath through D8 (R8 9.6.3, `--min-api 35`), run on R8's host A
 runner of the method's own. Gradle: a warm daemon, configuration cache on, compile up to date,
 `./gradlew <task> --rerun`, median of 3; host ART a fresh process each run, median of 3.
 
-| Module | Tests | Ran on host ART | Passed | Failed | Gradle | Host ART |
+| Module | Tests | Ran on host ART | Passed | Failed | Gradle, Xeon VM | Host ART, Xeon VM |
 |---|---|---|---|---|---|---|
 | `playground:demos` (Android library, JUnit 4, API 35 framework and layoutlib on the boot classpath) | 19 | 19 | 19 | 0 | 6 s | 1.6 s |
 | `protocol` (pure JVM, Jupiter, 121 classes) | 16,789 | 16,623 | 16,602 (+1 assumption failure) | 0 | 76 s (two forks) | 144 s (one process), 76 s (two) |
+
+The same `protocol` tests on another machine, GitHub's hosted 4-vCPU runner (2 physical cores),
+2026-12-23, also not quiet-gated ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51363586515)).
+The two machines' times are not comparable with each other:
+
+| `protocol` on the GitHub runner | Time |
+|---|---|
+| Host ART, one process | 22-23 s |
+| Host ART, two processes | 13-14 s |
+| Host ART, three processes | 14-15 s |
+| Host ART, four processes | 15 s |
+| Gradle, warm | 26-28 s |
+
+A process past the physical cores gained nothing there, so `host_test`'s `jobs` defaults to them.
 
 - **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
   class holding a method named for a backtick test with a comma in it. No test failed on the
   runtime itself.
 - **Faster where it is for.** A small test of the Android runtime starts and finishes in a
   process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
-  6 s, and cold costs minutes more. A CPU-bound module is not faster: one host ART process spends
-  101 s in `protocol`'s tests against 94 s of test time in Gradle's report, so equal parallelism
-  (two processes, 76 s) ties it. Host ART's value there is the runtime and the dex, not speed.
+  6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the
+  VM two processes tie Gradle's two forks (76 s each) and one is slower (144 s); on the GitHub
+  runner one process and two are both quicker than the warm task, whose time includes Gradle's own.
 - **Not for Robolectric's tests.** 333 of the 969 test files (2,879 of 7,683 tests) of
   `ondevice/android` run under Robolectric; what they call is listed in
   [host-test.md](../host-test.md#not-yet).

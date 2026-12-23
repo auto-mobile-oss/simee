@@ -121,7 +121,11 @@ fn gradle_project(root: &Path, script_tail: &str) -> PathBuf {
     project
 }
 
-fn call(host: &Host, p: Value) -> Result<Value, String> {
+/// One process unless the call says otherwise: the fake runtimes don't list classes.
+fn call(host: &Host, mut p: Value) -> Result<Value, String> {
+    if p.get("jobs").is_none() {
+        p["jobs"] = json!(1);
+    }
     run_with(host, &p)
 }
 
@@ -130,7 +134,7 @@ fn a_call_is_checked_before_anything_runs() {
     let ok = |p: Value| Request::parse(&p).map(|_| ());
     assert!(ok(json!({"tests": ["/a.dex"]})).is_ok());
     let r = Request::parse(&json!({"tests": "/a.dex", "classpath": ["/b.jar"], "filter": "a.B#m", "timeout_s": 5, "jobs": 3, "framework": true, "module": ":a:b", "task": "test"})).expect("parses");
-    assert_eq!((r.tests.len(), r.classpath.len(), r.jobs, r.timeout, r.framework), (1, 1, 3, Duration::from_secs(5), Some(true)));
+    assert_eq!((r.tests.len(), r.classpath.len(), r.jobs, r.timeout, r.framework), (1, 1, Some(3), Duration::from_secs(5), Some(true)));
     for (what, p, needle) in [
         ("zero timeout", json!({"tests": "/a", "timeout_s": 0}), "timeout_s"),
         ("a huge timeout", json!({"tests": "/a", "timeout_s": 999_999}), "timeout_s"),
@@ -203,7 +207,7 @@ fn a_test_that_exits_the_process_or_hangs_is_reported_as_that() {
     let v = call(&host(&d), json!({"tests": [dex(&d)], "timeout_s": 1})).expect("runs");
     assert_eq!(v["status"], "timeout");
     assert_eq!(v["ending"]["timeout_s"], 1);
-    assert!(v["wall_ms"].as_u64().is_some_and(|ms| ms < 20_000), "{}", v["wall_ms"]);
+    assert!(v["duration_ms"].as_u64().is_some_and(|ms| ms < 20_000), "{}", v["duration_ms"]);
 }
 
 #[test]
@@ -515,4 +519,15 @@ fn a_filter_that_matches_nothing_is_no_tests_in_stock_too() {
     let project = scripted_project(&d, "echo 'No tests found for given includes: [x.Y](--tests filter)'; exit 1");
     let v = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock", "filter": "x.Y"})).expect("answers");
     assert_eq!((v["status"].as_str(), v["passed"].as_bool()), (Some("no_tests"), Some(false)), "{v}");
+}
+
+#[test]
+fn the_processes_default_to_the_hosts_cores_and_one_class_is_one_process() {
+    let jobs = |p: Value| Request::parse(&p).expect("parses").jobs();
+    let cores = run::default_jobs().min(MAX_JOBS as usize);
+    assert!(cores >= 1);
+    assert_eq!(jobs(json!({"tests": "/a"})), cores);
+    assert_eq!(jobs(json!({"tests": "/a", "filter": "a.*"})), cores);
+    assert_eq!(jobs(json!({"tests": "/a", "filter": "a.B#t*"})), 1);
+    assert_eq!(jobs(json!({"tests": "/a", "filter": "a.B", "jobs": 3})), 3);
 }

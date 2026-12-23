@@ -24,7 +24,7 @@ pub struct HostTestArgs {
     /// How long each test process may run (default 900).
     #[arg(long)]
     pub timeout_s: Option<u64>,
-    /// Processes that share the test classes (default 1).
+    /// Processes that share the test classes (default: the host's physical cores; 1 for one class).
     #[arg(long)]
     pub jobs: Option<u64>,
     /// Put the API 35 system image's android.* on the boot classpath, for tests that touch the framework
@@ -137,7 +137,7 @@ pub fn write_report(r: &Value, out: &mut dyn Write) -> std::io::Result<()> {
         "{} [{}: {} ms, {} ok, {} failures, {} errors, {} ignored]",
         text(&r["summary"]),
         text(&r["backend_used"]),
-        text(&r["wall_ms"]),
+        text(&r["duration_ms"]),
         text(&r["ok"]),
         text(&r["failures"]),
         text(&r["errors"]),
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn the_report_lists_what_didnt_pass_and_ends_with_the_summary() {
         let r = json!({
-            "summary": "FAILURES!!! Tests run: 2, Failures: 1", "backend_used": "native", "wall_ms": 1234, "ok": 1, "failures": 1, "errors": 0, "ignored": 0,
+            "summary": "FAILURES!!! Tests run: 2, Failures: 1", "backend_used": "native", "duration_ms": 1234, "ok": 1, "failures": 1, "errors": 0, "ignored": 0,
             "passed": false, "ending": {"kind": "completed"},
             "results": [
                 {"class": "A", "test": "fine", "status": "ok"},
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn a_run_that_didnt_end_says_how_and_in_which_test_and_the_command_fails() {
         let r = json!({
-            "summary": "FAILURES!!! Tests run: 1, Failures: 1", "backend_used": "native", "wall_ms": 5, "ok": 0, "failures": 0, "errors": 1, "ignored": 0, "passed": false,
+            "summary": "FAILURES!!! Tests run: 1, Failures: 1", "backend_used": "native", "duration_ms": 5, "ok": 0, "failures": 0, "errors": 1, "ignored": 0, "passed": false,
             "failure": "the test run ended with exit in `quits` instead of finishing",
             "ending": {"kind": "exit", "exit_code": 0, "during": {"class": "A", "test": "quits"}}, "results": [{"class": "A", "test": "quits", "status": "error", "stack": "the process exited"}],
         });
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn a_passing_run_succeeds_and_json_prints_the_answer() {
-        let r = json!({"passed": true, "summary": "OK (1 test)", "backend_used": "stock", "wall_ms": 9, "ok": 1, "failures": 0, "errors": 0, "ignored": 0, "ending": {"kind": "completed"}, "results": []});
+        let r = json!({"passed": true, "summary": "OK (1 test)", "backend_used": "stock", "duration_ms": 9, "ok": 1, "failures": 0, "errors": 0, "ignored": 0, "ending": {"kind": "completed"}, "results": []});
         let mut out = Vec::new();
         run(HostTestArgs { json: true, ..args() }, &mut |_, _| Ok(r.clone()), &mut out).expect("passes");
         assert_eq!(serde_json::from_slice::<Value>(&out).expect("json")["summary"], "OK (1 test)");

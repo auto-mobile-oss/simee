@@ -410,7 +410,6 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // (each runtime's own: the e2e test compares their first lines, the throwable and its message).
         "host_test" => &[
             "duration_ms",
-            "wall_ms",
             "prepare_ms",
             "output",
             "output_truncated",

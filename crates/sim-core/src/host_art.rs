@@ -385,6 +385,13 @@ pub fn boot_paths(pb: &[u8]) -> Vec<String> {
     out
 }
 
+/// The physical cores behind a Linux host's logical CPUs, from each CPU's
+/// `topology/thread_siblings_list` (`0,2` or `0-1`): threads of one core list the same siblings.
+pub fn physical_cores(siblings: &[String]) -> Option<usize> {
+    let cores: std::collections::BTreeSet<&str> = siblings.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    (!cores.is_empty()).then_some(cores.len())
+}
+
 /// Whether an image's file or APEX name is one plain name, safe to make a file of on this host.
 pub fn is_file_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'@' | b'+'))
@@ -630,5 +637,13 @@ mod tests {
         for bad in [&b""[..], b"\x0a", b"\x0a\x7fshort", b"\x0a\x03a/b", b"\x0a\x02..", b"\x12\x01a", b"\x0a\xff\xff"] {
             assert_eq!(apex_name(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn threads_of_one_core_count_once() {
+        let cpus = |l: &[&str]| l.iter().map(|s| format!("{s}\n")).collect::<Vec<_>>();
+        assert_eq!(physical_cores(&cpus(&["0-1", "0-1", "2-3", "2-3"])), Some(2), "4 vCPUs of a hosted runner");
+        assert_eq!(physical_cores(&cpus(&["0", "1", "2"])), Some(3), "no SMT");
+        assert_eq!(physical_cores(&cpus(&[""])), None);
     }
 }

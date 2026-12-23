@@ -194,7 +194,7 @@ fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_f
     assert!(unloadable["results"][0]["stack"].as_str().is_some_and(|s| s.contains("android/app/Activity")), "{unloadable}");
 
     // The first class kills the process: each of the others is an error, whether it was in the dex or could load.
-    let (dead, _) = native(&["--filter", "fixture.*Case", "--timeout-s", "20"]);
+    let (dead, _) = native(&["--filter", "fixture.*Case", "--timeout-s", "20", "--jobs", "1"]);
     assert_ne!(dead["status"], "passed", "{dead}");
     for class in ["CrashCase", "ExitCase", "FrameworkCase", "HangCase", "UndexableCase", "UnloadableCase"] {
         let of = |r: &&Value| r["class"] == format!("fixture.{class}") && r["status"] == "error";
