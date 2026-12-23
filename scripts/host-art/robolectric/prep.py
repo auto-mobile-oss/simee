@@ -289,9 +289,14 @@ def awt():
     home = os.environ["JAVA_HOME"]
     if not os.path.isdir(x):
         subprocess.run([home + "/bin/jmod", "extract", "--dir", x, home + "/jmods/java.desktop.jmod"], check=True)
+    b = os.path.join(fw, "base-x")
+    if not os.path.isdir(b):
+        subprocess.run([home + "/bin/jmod", "extract", "--dir", b, home + "/jmods/java.base.jmod"], check=True)
     want = re.compile(r"(java/awt/(geom|image|color)/[^/]+|sun/awt/geom/[^/]+|sun/awt/image/(\w*Raster|\w*BandedRaster|BytePackedRaster|SunWritableRaster\S*)"
-                      r"|java/awt/(Shape|Rectangle|Point|Dimension|Color|Paint|PaintContext|ColorPaintContext|Transparency|Image\S*|Graphics|Graphics2D|RenderingHints\S*|Insets|Composite|Stroke)|sun/java2d/StateTrack\S*)\.class")
+                      r"|java/awt/(Shape|Rectangle|Point|Dimension|Color|Paint|PaintContext|ColorPaintContext|Transparency|Image\S*|Graphics|Graphics2D|RenderingHints\S*|Insets|Composite|AlphaComposite|Stroke)|sun/awt/SunHints\S*|sun/awt/image/SurfaceManager\S*|sun/java2d/StateTrack\S*"
+                      r"|javax/imageio/\S*|com/sun/imageio/\S*)\.class")
     c = {n: quiet(f()) for n, f in entries(os.path.join(x, "classes")) if want.fullmatch(n)}
+    c.update((n, f()) for n, f in entries(os.path.join(b, "classes")) if re.fullmatch(r"jdk/internal/util/ByteArray(LittleEndian)?\.class", n))
     c.update(javac(sources("awt"), os.path.join(out, "c-awt"), "--patch-module", "java.desktop=" + os.path.join(here, "awt")))
     return c
 

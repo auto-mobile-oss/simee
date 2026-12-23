@@ -78,7 +78,7 @@ oat() { # oat DIR FILTER JAR...: compiles each jar alone, where ART looks for it
       ANDROID_TZDATA_ROOT=$art/com.android.tzdata LD_LIBRARY_PATH=$art/lib64 timeout 900 "$art/bin/dex2oat64" --instruction-set=x86_64 --android-root="$art" \
       --runtime-arg -Xbootclasspath:"$bcp$d/boot.jar" --runtime-arg -Xbootclasspath-locations:"$loc$d/boot.jar" \
       --boot-image="$art/apex/art_boot_images/javalib/boot.art" --dex-file="$j" --dex-location="$j" \
-      --oat-file="$(dirname "$j")/oat/x86_64/$n.odex" "--class-loader-context=PCL[]" --compiler-filter="$f" >"$O/oat-$n.log" 2>&1
+      --oat-file="$(dirname "$j")/oat/x86_64/$n.odex" "--class-loader-context=PCL[]" --inline-max-code-units=0 --compiler-filter="$f" >"$O/oat-$n.log" 2>&1
     say "dex2oat $f $n: exit $? in $((SECONDS - t0)) s, $(du -m "$(dirname "$j")/oat/x86_64/$n.odex" 2>/dev/null | cut -f1) MB"
   done
 }
@@ -104,7 +104,7 @@ grep PROBE "$O/probe.out" | tee -a "$O/facts.txt"
 head -c 7000 "$O/probe.out"
 # If the first form aborts the runtime, the second says whether native SQLite is why.
 for v in NATIVE LEGACY; do
-  TAGS='*:w' hart 300 "$T/$m" -Drobolectric.logging=stderr -Drobolectric.sqliteMode=$v -- SimeeRunner --results "$O/smoke-$v.jsonl" --select SmokeTest >"$O/smoke-$v.out" 2>&1
+  (cd "$repo/ondevice/android/$m" && TAGS='*:w' hart 300 "$T/$m" -Drobolectric.logging=stderr -Drobolectric.sqliteMode=$v -- SimeeRunner --results "$O/smoke-$v.jsonl" --select SmokeTest) >"$O/smoke-$v.out" 2>&1
   say "smoke, SQLite $v: exit $?:$(count "$O/smoke-$v.jsonl")"
   grep -q '"status":"ok"' "$O/smoke-$v.jsonl" && break
 done
