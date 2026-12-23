@@ -2632,7 +2632,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          no keyboard shown every field but shown is null. wait_ms (0-10000, default 0) reads again until a keyboard comes \
          up or that long passes, as right after a tap focuses a field (it animates in over a few hundred ms). hide: true hides a shown keyboard first and waits up to 2 s for it \
          to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
-         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
+         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s), and on Android takes \
+         return_key from the focused editor's imeOptions through simee's guest agent, as the stock path does (the key's \
+         English label when the agent can't); Android hides with \
          the reader's global Back, iOS by connecting the hardware keyboard and pressing a hardware key (F13), which puts the \
          software keyboard down whichever mode the simulator was in and keeps it down until hardware_keyboard {on: false} \
          (the result carries a `warning` and `hardware_keyboard` saying it connected the hardware keyboard, which it assumes was disconnected since the software keyboard was up; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
@@ -2650,8 +2652,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
          reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
          sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native \
-         also can't act (and auto runs stock) when the frame has no focused node or the keyboard doesn't name its return \
-         key (Gboard's toolbar after a hardware key); stock then reads imeOptions and refuses, sending nothing, when the field \
+         also can't act (and auto runs stock) when the frame has no focused node or neither the focused editor nor the keyboard \
+         names the return key; stock then reads imeOptions and refuses, sending nothing, when the field \
          names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read \
          (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
          over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \

@@ -493,3 +493,55 @@ fn every_ios_answer_says_what_it_left_of_the_hardware_keyboard() {
         .expect("read");
     assert!(out.get("hardware_keyboard").is_none(), "{out}");
 }
+
+/// #4260: Android's native return key is the focused editor's action, read by the guest agent,
+/// whatever the IME calls its key: a keyboard that names none (`None`), a translated label, or a
+/// custom action label. The stock path says the same.
+#[test]
+fn native_android_return_key_is_the_focused_editors_action() {
+    let read = Request::State { hide: false, wait_ms: 0 };
+    for (options, key) in [(3, "search"), (2, "go"), (4, "send"), (5, "next"), (6, "done"), (0, "return")] {
+        for ime_says in [None, Some("done")] {
+            let mut r = FakeReader::new(vec![frame(true, ime_says)]);
+            let mut with = WithEditor {
+                reader: &mut r,
+                editor: Box::new(move || soft::agent_editor(&json!({"ok": true, "output": dump(true, 1, options)}))),
+                ask: true,
+            };
+            let out = native(&mut with, None, Platform::Android, "phone", read).expect("read");
+            assert_eq!(out["return_key"], key, "{out}");
+            assert_eq!(stock(&FakeGuest::new(&[&dump(true, 1, options)]), read).expect("stock")["return_key"], out["return_key"]);
+        }
+    }
+    // An ime_action the keyboard couldn't name is checked against the editor, and performed.
+    let mut r = FakeReader::new(vec![frame(true, None)]);
+    let mut with = WithEditor { reader: &mut r, editor: Box::new(|| soft::parse_input_method(&dump(true, 1, 2))), ask: true };
+    let out = native(&mut with, None, Platform::Android, "phone", Request::Action(ImeAction::Go)).expect("acted");
+    drop(with);
+    assert_eq!(out, json!({"action": "go", "return_key": "go", "via": "act ime_enter"}));
+    assert_eq!(r.sent, ["act 0 f1 ime_enter"]);
+}
+
+/// The editor is asked only while a keyboard is shown, and once per call when it can't be read:
+/// the frame's own reading stands then.
+#[test]
+fn an_editor_that_cannot_be_read_leaves_the_frames_return_key() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let failing = || -> Result<Editor, String> {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err("the settings agent did not start: no d8".into())
+    };
+    let mut r = FakeReader::new(vec![frame(false, None), frame(true, Some("search"))]);
+    let mut with = WithEditor { reader: &mut r, editor: Box::new(failing), ask: true };
+    assert_eq!(read(&mut with, "phone", Platform::Android).expect("hidden").0.return_key, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "no keyboard, nothing to ask");
+    for _ in 0..2 {
+        assert_eq!(read(&mut with, "phone", Platform::Android).expect("shown").0.return_key.as_deref(), Some("search"));
+    }
+    drop(with);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // A keyboard over a view that isn't a text editor: no EditorInfo action, the frame's stands.
+    let mut r = FakeReader::new(vec![frame(true, Some("return"))]);
+    let mut with = WithEditor { reader: &mut r, editor: Box::new(|| soft::parse_input_method(&dump(true, 0, 0))), ask: true };
+    assert_eq!(read(&mut with, "phone", Platform::Android).expect("shown").0.return_key.as_deref(), Some("return"));
+}

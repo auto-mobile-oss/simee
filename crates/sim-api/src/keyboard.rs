@@ -9,6 +9,10 @@
 //!   keyevent` Back and Enter. iOS has none: `simctl` can neither read nor drive the keyboard, so
 //!   `backend: stock` there is refused as `unsupported`.
 //!
+//! Android's frame gives the return key only as the IME labels it (in English, and when the IME
+//! exposes its keys at all), so the native path takes it from the focused editor instead: simee's
+//! guest agent reads the `EditorInfo` the input_method service holds ([`WithEditor`], #4260).
+//!
 //! Each path looks first (one read) and refuses there, before anything is sent, so `auto` can
 //! still run stock: an `ime_action` with no keyboard shown or whose return key is another action
 //! (`sim_core::soft_keyboard::check`), and on Android's native path one whose keyboard doesn't
@@ -18,7 +22,7 @@
 use std::time::Instant;
 
 use serde_json::{Value, json};
-use sim_a11y::act::{Act, Global};
+use sim_a11y::act::{Act, Acted, Global};
 use sim_a11y::keyboard::Keyboard;
 use sim_core::platform::Platform;
 use sim_core::soft_keyboard::{self as soft, Editor, HIDE_WITHIN, ImeAction, POLL};
@@ -38,7 +42,8 @@ fn hide_within() -> std::time::Duration {
     HIDE_WITHIN
 }
 
-use crate::observe::{Automation, Reader};
+use crate::android_ime::{Agent, DeviceAgent};
+use crate::observe::{Automation, Reader, Stream};
 use crate::params::{opt_bool, str_param};
 
 /// The parameter the dispatcher sets on an iOS `scroll` to a shown software keyboard's top, in
@@ -163,8 +168,17 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, metho
         Platform::Android => {
             let android = s.android.backend().clone();
             let d = android.device(udid)?;
-            let reader = s.observe.reader(Platform::Android);
-            let mut ctx = Ctx { reader, keys: None };
+            let mut reader = WithEditor {
+                reader: s.observe.reader(Platform::Android),
+                editor: Box::new(|| {
+                    sim_android::settings_agent::available(&android)?;
+                    let agent = DeviceAgent { adb: d.adb(&android)?, android: &android };
+                    soft::agent_editor(&agent.request(&soft::agent_request())?)
+                }),
+                // A hide answers the state it leaves: no keyboard, so no return key to read.
+                ask: !matches!(req, Request::State { hide: true, .. }),
+            };
+            let mut ctx = Ctx { reader: &mut reader, keys: None };
             crate::backend::run(
                 method,
                 Platform::Android,
@@ -212,16 +226,61 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, metho
     }
 }
 
+/// An Android reader whose frames' `keyboard.return_key` is the focused editor's action, as the
+/// stock path reads it (#4260), while a keyboard is shown. The frame's own reading (the IME's key
+/// label) stands when the editor can't be read or names no field.
+struct WithEditor<'a> {
+    reader: &'a mut dyn Reader,
+    editor: Box<dyn FnMut() -> Result<Editor, String> + Send + 'a>,
+    /// Cleared once the editor couldn't be read, so one call never waits on a failing agent twice.
+    ask: bool,
+}
+
+impl Reader for WithEditor<'_> {
+    fn observe(&mut self, device: &str, automation: Automation) -> Result<Value, String> {
+        let mut frame = self.reader.observe(device, automation)?;
+        let mut k = frame_keyboard(&frame);
+        if self.ask && k.shown {
+            match (self.editor)() {
+                Ok(editor) => {
+                    if let Some(key) = editor.return_key() {
+                        k.return_key = Some(key.to_owned());
+                        frame["keyboard"] = json!(k);
+                    }
+                }
+                Err(_) => self.ask = false,
+            }
+        }
+        Ok(frame)
+    }
+    fn watch(&mut self, device: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {
+        self.reader.watch(device, automation)
+    }
+    fn stop(&mut self, device: &str) -> Result<bool, String> {
+        self.reader.stop(device)
+    }
+    fn act(&mut self, device: &str, act: &Act) -> Result<Acted, String> {
+        self.reader.act(device, act)
+    }
+    fn global(&mut self, device: &str, global: &Global) -> Result<Acted, String> {
+        self.reader.global(device, global)
+    }
+}
+
+/// A frame's `keyboard`, read from its windows when the reader gave none.
+fn frame_keyboard(frame: &Value) -> Keyboard {
+    frame
+        .get("keyboard")
+        .and_then(|k| serde_json::from_value::<Keyboard>(k.clone()).ok())
+        .unwrap_or_else(|| sim_a11y::keyboard::of_frame(frame))
+}
+
 /// The keyboard of one observe read, and the read itself (for its `focus`).
 fn read(reader: &mut dyn Reader, device: &str, platform: Platform) -> Result<(Keyboard, Value), String> {
     // iOS answers no windows without its automation mode: the default asserts it, as observe's does.
     let automation = if platform == Platform::Ios { Automation::Default } else { Automation::Off };
     let frame = reader.observe(device, automation)?;
-    let keyboard = frame
-        .get("keyboard")
-        .and_then(|k| serde_json::from_value::<Keyboard>(k.clone()).ok())
-        .unwrap_or_else(|| sim_a11y::keyboard::of_frame(&frame));
-    Ok((keyboard, frame))
+    Ok((frame_keyboard(&frame), frame))
 }
 
 /// The frame's keyboard as `keyboard` answers it.

@@ -352,7 +352,7 @@ pub fn agent_reply(text: &str) -> Result<serde_json::Value, AgentError> {
 /// Whether an agent request may be sent again after its connection dropped with no whole reply
 /// (#4276): the agent may have run it, so only a request whose second run leaves the device as
 /// one run would is repeated. Those are the reads (a provider `get` or `list`, `ping`, `clock`,
-/// `users`, a service dump, `appops get`, `ime list` and `ime current`), a provider `put` or
+/// `users`, a service dump, `appops get`, `ime list`, `ime current` and `ime editor`), a provider `put` or
 /// `delete` (the row ends with the value either way), and the service commands that set a state
 /// rather than add to one: `appops set`, `cmd notification allow_dnd`, `disallow_dnd`,
 /// `allow_listener` and `disallow_listener`, and `cmd package grant` and `revoke`. Anything else
@@ -363,7 +363,7 @@ pub fn agent_repeatable(request: &serde_json::Value) -> bool {
     let verb = request.get("args").and_then(|a| a.get(0)).and_then(serde_json::Value::as_str).unwrap_or("");
     match field("op") {
         "get" | "list" | "ping" | "clock" | "users" | "put" | "delete" => true,
-        "ime" => matches!(field("action"), "list" | "current"),
+        "ime" => matches!(field("action"), "list" | "current" | "editor"),
         "svc" => match (field("call"), field("service")) {
             ("dump", _) => true,
             ("shell", "appops") => matches!(verb, "get" | "set"),
