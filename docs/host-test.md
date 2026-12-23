@@ -162,7 +162,7 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   `Bundle` (18) (these two work), `AccessibilityNodeInfo` and `AccessibilityWindowInfo` (11 and 15),
   `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: see below). The follow-up is the in-process
   fake services of research section 6.
-- **`android.os.Build` doesn't initialize** with `framework: true`, so a test that reaches it (or
+- **`android.os.Build` doesn't initialize** ([#4720](https://github.com/auto-mobile-oss/simee/issues/4720)) with `framework: true`, so a test that reaches it (or
   `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
   and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
   Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
