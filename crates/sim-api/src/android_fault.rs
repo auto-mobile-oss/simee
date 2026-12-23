@@ -335,20 +335,21 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
     let mut out = json!({"kind": plan.kind().name()});
     match plan {
         Plan::Reset => return reset(sh, record_path, record),
-        Plan::Doze(on) => unplugged(sh, &Fault::Doze(*on), &mut ran)?,
-        Plan::BatterySaver(on) => unplugged(sh, &Fault::BatterySaver(*on), &mut ran)?,
+        Plan::Doze(on) => unplugged(sh, &record, &Fault::Doze(*on), &mut ran)?,
+        Plan::BatterySaver(on) => unplugged(sh, &record, &Fault::BatterySaver(*on), &mut ran)?,
         Plan::DataSaver(on) => run_all(sh, &Fault::DataSaver(*on), &mut ran)?,
         Plan::Thermal(status) => run_all(sh, &Fault::Thermal(*status), &mut ran)?,
         Plan::AlwaysFinish(on) => run_all(sh, &Fault::AlwaysFinishActivities(*on), &mut ran)?,
-        Plan::Trim { target, level } => run_all(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran)?,
+        Plan::Trim { target, level } => trim(sh, &Fault::TrimMemory { target: target.clone(), level }, &mut ran, &mut out)?,
         Plan::Kill { package } => {
             run_all(sh, &Fault::Kill { package: package.clone() }, &mut ran)?;
             survivor(sh, package, &mut ran)?;
         }
         Plan::Inactive { package, on } => {
-            run_all(sh, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
+            unplugged(sh, &record, &Fault::Inactive { package: package.clone(), on: *on }, &mut ran)?;
             record.note_inactive(package, *on);
             write_record(record_path, &record)?;
+            confirm_inactive(sh, package, *on, &mut out)?;
         }
         Plan::StandbyBucket { package, bucket: Some(bucket) } => {
             // The bucket it had, read only the first time: a later set keeps the first one to put back.
@@ -483,9 +484,9 @@ pub(crate) fn apply(sh: &impl Shell, record_path: Option<&Path>, plan: &Plan) ->
         Plan::Profile { .. } => unreachable!("handled before the lock"),
     }
     let mut st = read_state(sh, &record)?;
-    // The device back on its own battery once neither Doze nor battery saver needs it unplugged.
-    if matches!(plan, Plan::Doze(false) | Plan::BatterySaver(false))
-        && let Some(argv) = fault::replug(&st)
+    // The device back on its own battery once neither Doze, battery saver nor an inactive app needs it unplugged.
+    if matches!(plan, Plan::Doze(false) | Plan::BatterySaver(false) | Plan::Inactive { on: false, .. })
+        && let Some(argv) = fault::replug(&st, &record)
     {
         run(sh, &argv, &mut ran)?;
         st = read_state(sh, &record)?;
@@ -562,7 +563,7 @@ fn package_flag(
             record.note_flag(package, flag, true);
             write_record(record_path, record)?;
         }
-        let done = run_all(sh, fault, ran).and_then(|()| confirm_flag(sh, package, on, what, get));
+        let done = run_flag(sh, fault, ran).and_then(|()| confirm_flag(sh, package, on, what, get));
         if let Err(e) = done {
             // A refused command (a missing package, an API without the service) changed nothing:
             // the record forgets it, or every later reset would fail on it.
@@ -578,6 +579,44 @@ fn package_flag(
         }
     }
     out["already"] = json!(already);
+    Ok(())
+}
+
+/// Runs an app flag's commands: `pm hide` and `unhide` as root where the device gives it, since
+/// Android keeps them from adb's shell user (MANAGE_USERS); without root they run as they are, and a
+/// refusal says what they need.
+fn run_flag(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+    if !matches!(fault, Fault::PackageHide { .. }) {
+        return run_all(sh, fault, ran);
+    }
+    match rooted(sh, fault) {
+        Ok(cmds) => run_root(sh, &cmds, ran),
+        Err(no_root) => run_all(sh, fault, ran).map_err(|e| format!("{e} ({no_root})")),
+    }
+}
+
+/// Whether the app is inactive after a set: `inactive` is what the device says, and a `note` says so
+/// when Android kept the app active (one with an exact alarm, a widget or a role it exempts). The set
+/// exited 0, so that is reported, not an error, as for a bucket.
+fn confirm_inactive(sh: &impl Shell, package: &str, want: bool, out: &mut Value) -> Result<(), String> {
+    let now = read_flag(sh, package, |s| s.inactive)?;
+    out["inactive"] = json!(now);
+    if want && now == Some(false) {
+        out["note"] = json!(format!("the command ran, but Android keeps `{package}` active: it exempts some apps from standby"));
+    }
+    Ok(())
+}
+
+/// `am send-trim-memory`; a process already at the level or past it refuses a repeat, and has what
+/// was asked: `already`.
+fn trim(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>, out: &mut Value) -> Result<(), String> {
+    match run_all(sh, fault, ran) {
+        Err(e) if sim_core::shell_error::trim_already_applied(&e) => out["already"] = json!(true),
+        done => {
+            done?;
+            out["already"] = json!(false);
+        }
+    }
     Ok(())
 }
 
@@ -708,16 +747,16 @@ fn survivor(sh: &impl Shell, package: &str, ran: &mut Vec<String>) -> Result<(),
     ))
 }
 
-/// Doze or battery saver: on, they unplug the battery first, so a later step that fails plugs it
-/// back in (when the other doesn't need it unplugged) rather than leave the device on battery with
+/// Doze, battery saver or an inactive app: on, they unplug the battery first, so a later step that fails plugs it
+/// back in (when nothing else needs it unplugged) rather than leave the device on battery with
 /// nothing on that `fault_state` would show.
-fn unplugged(sh: &impl Shell, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
+fn unplugged(sh: &impl Shell, record: &Record, fault: &Fault, ran: &mut Vec<String>) -> Result<(), String> {
     let Err(e) = run_all(sh, fault, ran) else { return Ok(()) };
-    if !matches!(fault, Fault::Doze(true) | Fault::BatterySaver(true)) {
+    if !matches!(fault, Fault::Doze(true) | Fault::BatterySaver(true) | Fault::Inactive { on: true, .. }) {
         return Err(e);
     }
     match read_state(sh, &Record::default()) {
-        Ok(st) => match fault::replug(&st) {
+        Ok(st) => match fault::replug(&st, record) {
             Some(argv) => match run(sh, &argv, ran) {
                 Ok(_) => Err(e),
                 Err(r) => Err(format!("{e}; the battery may still be unplugged ({r}): `fault {{kind: reset}}` plugs it back in")),
@@ -751,6 +790,7 @@ fn reset(sh: &impl Shell, record_path: Option<&Path>, mut record: Record) -> Res
                     continue;
                 }
             },
+            None if step.root => as_root(sh, &step.argv).unwrap_or_else(|_| step.argv.clone()),
             None => step.argv.clone(),
         };
         let line = argv.join(" ");
@@ -1640,6 +1680,99 @@ esac"#;
         // The fake stays enforcing, so the read-back fails: the command still ran behind `su 0`.
         let _ = apply(&su, Some(&temp("su")), &Plan::Selinux(true));
         assert!(su.0.log.borrow().contains(&"su 0 setenforce 0".to_owned()), "{:?}", su.0.log.borrow());
+    }
+
+    #[test]
+    fn hiding_and_unhiding_an_app_run_as_root_where_there_is_one() {
+        struct Su<F: Fn(&str) -> (String, i32)>(Fake<F>);
+        impl<F: Fn(&str) -> (String, i32)> Shell for Su<F> {
+            fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
+                self.0.run(argv)
+            }
+            fn root_prefix(&self) -> Result<Vec<String>, String> {
+                Ok(vec!["su".into(), "0".into()])
+            }
+        }
+        // API 36: `pm hide` as adb's own user is a SecurityException.
+        let hidden = std::cell::Cell::new(false);
+        let sh = Su(fake(move |line: &str| match line {
+            "su 0 pm hide --user 0 com.example.app" => {
+                hidden.set(true);
+                ("Package com.example.app new hidden state: true\n".into(), 0)
+            }
+            "su 0 pm unhide --user 0 com.example.app" => {
+                hidden.set(false);
+                ("Package com.example.app new hidden state: false\n".into(), 0)
+            }
+            l if l.starts_with("pm ") => {
+                ("java.lang.SecurityException: Access denied, requires: android.permission.MANAGE_USERS\n".into(), 255)
+            }
+            l if l.starts_with("sh -c") => {
+                (format!("@simee:pm:com.example.app\n    User 0: installed=true hidden={} enabled=0\n", hidden.get()), 0)
+            }
+            _ => (String::new(), 0),
+        }));
+        let path = temp("hideroot");
+        let on = apply(&sh, Some(&path), &Plan::PackageHide { package: "com.example.app".into(), on: true }).expect("hide");
+        assert_eq!(on["state"]["active"], json!(["package_hide"]));
+        let off = reset(&sh, Some(&path), read_record(Some(&path)).expect("record")).expect("reset");
+        assert!(off["commands"].as_array().expect("c").iter().any(|c| c == "su 0 pm unhide --user 0 com.example.app"), "{off}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn an_inactive_app_needs_the_battery_unplugged_and_says_when_android_keeps_it_active() {
+        // Android calls no app idle while the device charges; `exempt` never is.
+        fn guest(exempt: bool) -> Fake<impl Fn(&str) -> (String, i32)> {
+            let (plugged, idle) = (std::cell::Cell::new(true), std::cell::Cell::new(false));
+            fake(move |line| {
+                match line {
+                    "dumpsys battery unplug" => plugged.set(false),
+                    "dumpsys battery reset" => plugged.set(true),
+                    l if l.starts_with("am set-inactive") => idle.set(l.ends_with("true")),
+                    l if l.starts_with("sh -c") => {
+                        let now = idle.get() && !plugged.get() && !exempt;
+                        return (
+                            format!("@simee:doze\n  mForceIdle=false\n@simee:low_power\n0\n@simee:inactive:com.example.app\nIdle={now}\n"),
+                            0,
+                        );
+                    }
+                    _ => {}
+                }
+                (String::new(), 0)
+            })
+        }
+        let path = temp("inactive");
+        let plan = |on| Plan::Inactive { package: "com.example.app".into(), on };
+        let sh = guest(false);
+        let on = apply(&sh, Some(&path), &plan(true)).expect("on");
+        assert_eq!((on["inactive"].clone(), on["note"].clone()), (json!(true), Value::Null));
+        // Doze's off leaves the device on battery: the app still needs it.
+        let doze = apply(&sh, Some(&path), &Plan::Doze(false)).expect("doze off");
+        assert!(!doze["commands"].to_string().contains("battery reset"), "{doze}");
+        let off = apply(&sh, Some(&path), &plan(false)).expect("off");
+        assert_eq!(off["commands"], json!(["am set-inactive com.example.app false", "dumpsys battery reset"]));
+        let kept = apply(&guest(true), Some(&path), &plan(true)).expect("ran");
+        assert_eq!(kept["inactive"], json!(false));
+        assert!(kept["note"].as_str().is_some_and(|n| n.contains("com.example.app")), "{kept}");
+        let _ = std::fs::remove_dir_all(path.parent().and_then(Path::parent).expect("dir"));
+    }
+
+    #[test]
+    fn a_repeated_trim_is_already_applied_and_another_refusal_an_error() {
+        let plan = Plan::Trim { target: fault::Target::Package("com.example.app".into()), level: "COMPLETE" };
+        let why = |cause: &'static str| {
+            fake(move |line: &str| match line {
+                l if l.starts_with("am send-trim") => {
+                    (format!("Exception occurred while executing 'send-trim-memory':\njava.lang.IllegalArgumentException: {cause}\n"), 255)
+                }
+                l => quiet(l),
+            })
+        };
+        let again = apply(&why("Unable to set a higher trim level than current level"), None, &plan).expect("has it");
+        assert_eq!(again["already"], json!(true));
+        assert_eq!(apply(&fake(quiet), None, &plan).expect("first")["already"], json!(false));
+        assert!(apply(&why("Unknown process: com.example.app"), None, &plan).expect_err("none").contains("Unknown process"));
     }
 
     #[test]
