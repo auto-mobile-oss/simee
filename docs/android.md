@@ -977,6 +977,9 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, since software mode has only the x86 board.
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
+  `GuestAngle`. Older ones draw with the host's GL, which this board runs the renderer without, so
+  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen).
 
 - **CPU: QEMU's TCG, 11.1 or newer, one translator thread per vCPU.** It is the fastest
   translator available and is multi-threaded; a translator library (Unicorn) runs one thread

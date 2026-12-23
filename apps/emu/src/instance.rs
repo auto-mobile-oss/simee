@@ -695,6 +695,7 @@ impl Instance {
             width: w,
             height: h,
             display: display.clone(),
+            image_features: image_renderer_features(&self.avd),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -1011,7 +1012,7 @@ impl std::io::Write for RotatingFile {
 
 /// Why a boot has no graphics although a renderer may be installed ([`host_gl_missing`]).
 #[cfg(boots)]
-const NO_HOST_GL: &str = "this image draws with the host's GL, which the arm64 Linux renderer doesn't have (#2239); booting without \
+const NO_HOST_GL: &str = "this image draws with the host's GL, which simee has none of on Linux (#2239); booting without \
      graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
@@ -1034,10 +1035,11 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     }
 }
 
-/// Whether the guest draws with the host's GL where the renderer has none: on arm64 Linux with KVM
-/// it comes without ANGLE, so it serves only guests on ANGLE ([`guest_on_angle`]).
+/// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
+/// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without ANGLE, and x86_64 Linux's
+/// software board starts it on Vulkan alone (`emu_vmm::soft`).
 pub fn host_gl_missing(avd: &Avd) -> bool {
-    cfg!(hv_kvm) && !guest_on_angle(avd)
+    cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
@@ -2187,7 +2189,7 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
 /// stock turns them on (`sim_core::image_features::FROM_IMAGE`): the YUV cache for images that
 /// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519), except
 /// google-xr images (`sim_core::image_features::NO_YUV_CACHE_TAG`).
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
@@ -2499,10 +2501,10 @@ mod tests {
         }
     }
 
-    /// The arm64 Linux renderer comes without host GL: its KVM boots take guests on ANGLE only.
+    /// Linux boots have no host GL ([`host_gl_missing`]), so they take guests on ANGLE only.
     /// Every other host boots the guests on the GLES encoder too.
     #[test]
-    fn only_kvm_lacks_the_host_gl_an_encoder_guest_needs() {
+    fn only_linux_lacks_the_host_gl_an_encoder_guest_needs() {
         let s = sdk("kvm-host-gl");
         add_image(&s, "t", 33, "AndroidbootProps2 = on\n");
         add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
@@ -2510,7 +2512,7 @@ mod tests {
         for (name, encoder) in [("t", true), ("u", true), ("w", false)] {
             let avd = s.env.load(name).expect("load");
             assert_eq!(guest_on_angle(&avd), !encoder, "{name}");
-            assert_eq!(host_gl_missing(&avd), cfg!(hv_kvm) && encoder, "{name}");
+            assert_eq!(host_gl_missing(&avd), cfg!(any(hv_kvm, soft)) && encoder, "{name}");
         }
     }
 
