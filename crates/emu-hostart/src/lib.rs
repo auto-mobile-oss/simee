@@ -13,6 +13,7 @@
 //! - [`framework`]: an API 35 system image's boot jars and layoutlib's natives as a
 //!   [`sim_core::host_art::Framework`], for tests that touch `android.*`.
 //! - [`inputs`]: the input files checked: dex, or a jar or APK holding dex.
+//! - [`prepare`]: a Gradle module's tests made into those files, by the `test-dex.py` this crate carries.
 //! - [`run`]: a test run: input files checked, classes listed and sharded over processes,
 //!   shards run, results merged.
 //!
@@ -22,6 +23,7 @@
 pub mod framework;
 pub mod inputs;
 pub mod launch;
+pub mod prepare;
 pub mod run;
 pub mod runner;
 pub mod runtime;

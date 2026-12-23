@@ -25,7 +25,7 @@ fn a_finished_run_reads_in_order_and_passes() {
         DONE.to_owned(),
     ]);
     let events = parse(&text);
-    assert!(events.done && events.in_flight.is_none() && events.unreadable == 0);
+    assert!(events.done && events.unfinished.is_empty() && events.unreadable == 0);
     assert_eq!(events.engines, ["junit4", "platform"]);
     let run = build(events, Ending::Completed);
     assert!(run.passed());
@@ -118,7 +118,7 @@ fn a_torn_last_line_is_counted_and_the_records_before_it_count() {
     let events = parse(&text);
     assert_eq!(events.unreadable, 1);
     assert_eq!(events.tests.len(), 1);
-    assert_eq!(events.in_flight, Some(("A".into(), "u".into())));
+    assert_eq!(events.unfinished, [("A".into(), "u".into())]);
     let run = build(events, Ending::Crashed { signal: 9 });
     assert!(run.notes.iter().any(|n| n.contains("1 line(s)")), "{:?}", run.notes);
 }
@@ -127,7 +127,7 @@ fn a_torn_last_line_is_counted_and_the_records_before_it_count() {
 fn an_unknown_status_is_unreadable_not_a_pass() {
     let events = parse(&file(&[started("A", "t"), finished("A", "t", "great", None)]));
     assert_eq!((events.tests.len(), events.unreadable), (0, 1));
-    assert_eq!(events.in_flight, Some(("A".into(), "t".into())), "the test never finished as far as the host can tell");
+    assert_eq!(events.unfinished, [("A".into(), "t".into())], "the test never finished as far as the host can tell");
 }
 
 #[test]
@@ -224,4 +224,60 @@ fn tests_are_grouped_by_class_in_name_order_and_keep_their_order_within_one() {
     let run = build(parse(&text), Ending::Completed);
     let order: Vec<(&str, &str)> = run.tests.iter().map(|t| (t.class.as_str(), t.test.as_str())).collect();
     assert_eq!(order, [("A", "z"), ("A", "a"), ("B", "two"), ("B", "one")]);
+}
+
+fn class(event: &str, name: &str) -> String {
+    format!(r#"{{"event":"{event}","name":"{name}"}}"#)
+}
+
+#[test]
+fn a_death_names_every_class_that_did_not_get_to_its_end() {
+    let text = file(&[
+        class("class", "A"),
+        class("class", "B"),
+        class("class", "C"),
+        class("class", "D"),
+        started("A", "t"),
+        finished("A", "t", "ok", None),
+        class("class_done", "A"),
+        started("B", "dies"),
+        started("C", "one"),
+        finished("C", "one", "ok", None),
+    ]);
+    let run = build(parse(&text), Ending::Crashed { signal: 6 });
+    let bad: Vec<(&str, &str)> = run.tests.iter().filter(|t| t.status.is_bad()).map(|t| (t.class.as_str(), t.test.as_str())).collect();
+    assert_eq!(bad, [("B", "dies"), ("C", WHOLE_CLASS), ("D", WHOLE_CLASS)]);
+    let why = |class: &str| run.tests.iter().rfind(|t| t.class == class).and_then(|t| t.stack.clone()).unwrap_or_default();
+    assert!(why("C").contains("signal 6 before the end of this class"), "{}", why("C"));
+    assert!(why("D").contains("signal 6 before this class ran"), "{}", why("D"));
+    assert_eq!(run.during, Some(("B".to_owned(), "dies".to_owned())));
+}
+
+#[test]
+fn every_test_in_flight_is_an_error_when_tests_run_side_by_side() {
+    let text = file(&[started("A", "one"), started("A", "two"), started("A", "three"), finished("A", "two", "ok", None)]);
+    let run = build(parse(&text), Ending::TimedOut { secs: 5 });
+    let bad: Vec<&str> = run.tests.iter().filter(|t| t.status.is_bad()).map(|t| t.test.as_str()).collect();
+    assert_eq!(bad, ["one", "three"]);
+}
+
+#[test]
+fn a_class_the_runner_forgot_fails_a_run_that_finished() {
+    let text = file(&[class("class", "A"), DONE.to_owned()]);
+    let run = build(parse(&text), Ending::Completed);
+    assert_eq!((run.status(), run.tests.len()), ("failed", 1));
+}
+
+#[test]
+fn a_class_d8_refused_is_an_error_naming_it_and_never_a_pass() {
+    let ok = || build(parse(&file(&[started("x.A", "t"), finished("x.A", "t", "ok", None), DONE.to_owned()])), Ending::Completed);
+    let refused = |class: &str, test: bool| Rejected { class: class.into(), reason: "Method name 'a,b' can't be".into(), test };
+    let all = [refused("x.B", true), refused("x.B$a, b$1", true), refused("y.C", true), refused("lib.D", false)];
+    let run = with_rejected(ok(), &all, None);
+    let bad: Vec<&str> = run.tests.iter().filter(|t| t.status.is_bad()).map(|t| t.class.as_str()).collect();
+    assert_eq!((run.status(), bad), ("failed", vec!["x.B", "y.C"]));
+    assert!(run.tests[1].stack.as_deref().is_some_and(|s| s.contains("D8 refused it: Method name 'a,b'")));
+    assert!(run.notes.iter().any(|n| n.contains("lib.D")), "{:?}", run.notes);
+    assert!(with_rejected(ok(), &all, Some("x.A")).passed(), "a class the filter leaves out is not this run's");
+    assert_eq!(with_rejected(ok(), &all, Some("x.*")).count(Status::Error), 1);
 }

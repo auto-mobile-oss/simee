@@ -23,7 +23,7 @@ impl Runtime {
         } else {
             let shown: Vec<&str> = missing.iter().map(String::as_str).take(5).collect();
             Err(Error::Setup(format!(
-                "the host ART runtime at {} lacks {} file(s) ({}{}): install it again with `simee tooling_install`'s host-art step or delete the directory so the next run fetches it",
+                "the host ART runtime at {} lacks {} file(s) ({}{}): delete the directory and run again with `install: true` to fetch it whole",
                 root.display(),
                 missing.len(),
                 shown.join(", "),

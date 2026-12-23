@@ -411,6 +411,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         "host_test" => &[
             "duration_ms",
             "wall_ms",
+            "prepare_ms",
             "output",
             "output_truncated",
             "runtime",

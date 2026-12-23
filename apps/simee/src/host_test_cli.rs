@@ -1,6 +1,6 @@
 //! `simee host-test` (#4486): the `host_test` method (docs/api.md, docs/host-test.md). A module's
-//! JUnit tests with no emulator: host ART over dex files (`--tests`), or the project's Gradle unit
-//! test task (`--project`, `--module`). The report is a line per test that didn't pass, then
+//! JUnit tests with no emulator (`--project`, `--module`): on host ART, or by the project's Gradle
+//! unit test task; `--tests` gives host ART dex files made before. The report is a line per test that didn't pass, then
 //! instrumentation's summary line; the command exits non-zero unless every test ran and passed, so
 //! a CI step is the command itself. `--json` prints the method's answer instead.
 
@@ -27,7 +27,8 @@ pub struct HostTestArgs {
     /// Processes that share the test classes (default 1).
     #[arg(long)]
     pub jobs: Option<u64>,
-    /// Put the API 35 system image's android.* on the boot classpath, for tests that touch the framework.
+    /// Put the API 35 system image's android.* on the boot classpath, for tests that touch the framework
+    /// (already on for an Android `--module` with no `--tests`).
     #[arg(long)]
     pub framework: bool,
     /// The system image for `--framework`, else the SDK's API 35 x86_64 image.
@@ -36,7 +37,7 @@ pub struct HostTestArgs {
     /// Fetch the pinned host ART runtime (about 92 MB kept of a 979 MB download) if it isn't installed.
     #[arg(long)]
     pub install: bool,
-    /// A Gradle project's directory (the stock path).
+    /// A Gradle project's directory: its tests are dexed for host ART, or run by Gradle.
     #[arg(long)]
     pub project: Option<String>,
     /// The Gradle module, `:protocol` or `:playground:demos`.

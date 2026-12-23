@@ -13,6 +13,7 @@
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sim_core::dex_critical;
 use sim_core::host_art::{self, ApiProfile, Framework};
@@ -43,24 +44,38 @@ impl Fs<'_> {
         }
     }
 
-    /// Copies `path` (a file, or a directory with everything in it) to `out`; files that can't be
-    /// read (links, special files) are skipped.
-    fn copy(&self, path: &str, out: &Path) -> Result<()> {
-        if let Ok(names) = self.list(path) {
-            std::fs::create_dir_all(out).map_err(Error::io(out))?;
-            for name in names {
-                self.copy(&format!("{}/{name}", path.trim_end_matches('/')), &out.join(&name))?;
+    /// Copies the files of directory `path` whose names end in `suffix` to `out`. A directory the
+    /// image lacks has none; an entry that isn't a readable file (a link, a directory) is left out,
+    /// and a name that isn't one plain name is refused: `out` is on this host.
+    fn copy_files(&self, path: &str, suffix: &str, out: &Path) -> Result<()> {
+        let Ok(names) = self.list(path) else { return Ok(()) };
+        std::fs::create_dir_all(out).map_err(Error::io(out))?;
+        for name in names.iter().filter(|n| n.ends_with(suffix)) {
+            if !host_art::is_file_name(name) {
+                return Err(Error::Setup(format!("the image's {path} holds a file called {name:?}: not a name this can copy")));
             }
-            return Ok(());
-        }
-        if let Ok(data) = self.read(path) {
-            if let Some(dir) = out.parent() {
-                std::fs::create_dir_all(dir).map_err(Error::io(dir))?;
+            if let Ok(data) = self.read(&format!("{path}/{name}")) {
+                let file = out.join(name);
+                std::fs::write(&file, data).map_err(Error::io(&file))?;
             }
-            std::fs::write(out, data).map_err(Error::io(out))?;
         }
         Ok(())
     }
+}
+
+/// The most bytes read out of one entry of an APEX or a jar: the largest on an API 35 image is about 150 MB.
+const MAX_ENTRY: u64 = 1 << 30;
+
+/// Entry `name` of a zip whole, its size not trusted.
+fn read_entry(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> std::result::Result<Vec<u8>, String> {
+    let entry = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
+    read_bounded(entry, name)
+}
+
+fn read_bounded(from: impl Read, name: &str) -> std::result::Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    from.take(MAX_ENTRY + 1).read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
+    if data.len() as u64 > MAX_ENTRY { Err(format!("{name}: more than {MAX_ENTRY} bytes")) } else { Ok(data) }
 }
 
 /// Opens the filesystem at `file`'s system partition (or the whole file, for an APEX payload) and
@@ -118,16 +133,20 @@ pub fn prepare(image: &Path, layoutlib: &Path, cache: &Path, profile: &ApiProfil
         return Ok(f);
     }
     let _ = std::fs::remove_dir_all(&dir);
-    let tmp = cache.join(format!(".extract-{}", std::process::id()));
+    // One directory per call: two calls of one server may both be first.
+    static CALL: AtomicU64 = AtomicU64::new(0);
+    let tmp = cache.join(format!(".extract-{}-{}", std::process::id(), CALL.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(Error::io(&tmp))?;
     let made = extract(image, &tmp).and_then(|()| patch_jars(&tmp, profile)).and_then(|()| {
         std::fs::write(tmp.join(DONE), stamp(profile)).map_err(Error::io(&tmp))?;
-        std::fs::rename(&tmp, &dir).map_err(Error::io(&dir))
+        match std::fs::rename(&tmp, &dir) {
+            // Another call finished first: its extraction is the same one.
+            Err(_) if dir.join(DONE).is_file() => Ok(()),
+            r => r.map_err(Error::io(&dir)),
+        }
     });
-    if made.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
+    let _ = std::fs::remove_dir_all(&tmp);
     made?;
     assemble(&dir, layoutlib, profile)
 }
@@ -139,21 +158,18 @@ fn extract(image: &Path, out: &Path) -> Result<()> {
     let file = File::open(image).map_err(Error::io(image))?;
     let name = image.display().to_string();
     with_fs(&file, &name, |fs| {
-        for p in ["/system/framework", "/system/etc/classpaths", "/system/build.prop"] {
-            fs.copy(p, &out.join(p.trim_start_matches('/')))?;
-        }
+        fs.copy_files("/system/framework", ".jar", &out.join("system/framework"))?;
+        fs.copy_files("/system/etc/classpaths", ".pb", &out.join("system/etc/classpaths"))?;
+        fs.copy_files("/system", "build.prop", &out.join("system"))?;
         let apexes = fs.list("/system/apex").map_err(|e| Error::Setup(format!("{name}: no /system/apex: {e}")))?;
         for entry in apexes {
             let path = format!("/system/apex/{entry}");
-            let base = entry.rsplit_once('.').map_or(entry.as_str(), |(b, _)| b);
-            let dest = out.join("apex").join(base);
             if entry.ends_with(".apex") || entry.ends_with(".capex") {
                 let bytes = fs.read(&path).map_err(|e| Error::Setup(format!("{name}: {path}: {e}")))?;
-                copy_apex(&bytes, &dest, &entry)?;
-            } else if fs.list(&path).is_ok() {
+                copy_apex(&bytes, &out.join("apex"), &entry)?;
+            } else if let Ok(manifest) = fs.read(&format!("{path}/apex_manifest.pb")) {
                 // A flattened APEX: its directory is the payload.
-                fs.copy(&format!("{path}/javalib"), &dest.join("javalib"))?;
-                fs.copy(&format!("{path}/etc/classpaths"), &dest.join("etc/classpaths"))?;
+                copy_payload(fs, &path, &manifest, &out.join("apex"), &entry)?;
             }
         }
         Ok(())
@@ -179,54 +195,57 @@ fn extract(image: &Path, out: &Path) -> Result<()> {
     std::fs::write(out.join("bootclasspath.txt"), jars.join("\n") + "\n").map_err(Error::io(out))
 }
 
-/// Copies an APEX's `javalib` and `etc/classpaths` into `dest`. An APEX is a zip with its payload
-/// filesystem as `apex_payload.img`; a compressed one holds the APEX as `original_apex`.
-fn copy_apex(bytes: &[u8], dest: &Path, name: &str) -> Result<()> {
-    let setup = |what: &str, e: &dyn std::fmt::Display| Error::Setup(format!("{name}: {what}: {e}"));
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| setup("not a zip", &e))?;
-    let inner: Vec<u8>;
-    let mut payload: Vec<u8> = Vec::new();
-    if zip.by_name("apex_payload.img").is_ok() {
-        zip.by_name("apex_payload.img").map_err(|e| setup("payload", &e))?.read_to_end(&mut payload).map_err(|e| setup("payload", &e))?;
-    } else {
-        let mut original = Vec::new();
-        zip.by_name("original_apex")
-            .map_err(|e| setup("neither apex_payload.img nor original_apex", &e))?
-            .read_to_end(&mut original)
-            .map_err(|e| setup("original_apex", &e))?;
-        inner = original;
-        let mut inner_zip = zip::ZipArchive::new(Cursor::new(&inner[..])).map_err(|e| setup("original_apex isn't a zip", &e))?;
-        inner_zip
-            .by_name("apex_payload.img")
-            .map_err(|e| setup("no payload in original_apex", &e))?
-            .read_to_end(&mut payload)
-            .map_err(|e| setup("payload", &e))?;
+/// Copies `javalib` and `etc/classpaths` of an APEX's payload at `root` of `fs` into
+/// `apexes/<name>`, the name its manifest gives it.
+fn copy_payload(fs: &Fs<'_>, root: &str, manifest: &[u8], apexes: &Path, file: &str) -> Result<()> {
+    let name = host_art::apex_name(manifest).ok_or_else(|| Error::Setup(format!("{file}: its apex_manifest.pb names no package")))?;
+    let dest = apexes.join(name);
+    fs.copy_files(&format!("{root}/javalib"), ".jar", &dest.join("javalib"))?;
+    // Some APEXes (the Wi-Fi one on a user build) have no classpaths: that is fine.
+    fs.copy_files(&format!("{root}/etc/classpaths"), ".pb", &dest.join("etc/classpaths"))
+}
+
+/// Copies an APEX's `javalib` and `etc/classpaths` under `apexes`. An APEX is a zip with its payload
+/// filesystem as `apex_payload.img` and its manifest beside it; a compressed one holds the APEX as
+/// `original_apex`.
+fn copy_apex(bytes: &[u8], apexes: &Path, file: &str) -> Result<()> {
+    let setup = |e: String| Error::Setup(format!("{file}: {e}"));
+    let open = |b| zip::ZipArchive::new(Cursor::new(b)).map_err(|e| setup(format!("not a zip: {e}")));
+    let original: Vec<u8>;
+    let mut zip = open(bytes)?;
+    if zip.index_for_name("original_apex").is_some() {
+        original = read_entry(&mut zip, "original_apex").map_err(setup)?;
+        zip = open(&original)?;
     }
+    let manifest = read_entry(&mut zip, "apex_manifest.pb").map_err(setup)?;
+    let payload = read_entry(&mut zip, "apex_payload.img").map_err(setup)?;
     // The payload is a filesystem image: write it where the partition reader can map it.
-    std::fs::create_dir_all(dest).map_err(Error::io(dest))?;
-    let img = dest.join(".payload.img");
+    std::fs::create_dir_all(apexes).map_err(Error::io(apexes))?;
+    let img = apexes.join(".payload.img");
     std::fs::write(&img, &payload).map_err(Error::io(&img))?;
     drop(payload);
-    let file = File::open(&img).map_err(Error::io(&img))?;
-    let copied = with_fs(&file, name, |fs| {
-        fs.copy("/javalib", &dest.join("javalib"))?;
-        // Some APEXes (the Wi-Fi one on a user build) have no classpaths: that is fine.
-        fs.copy("/etc/classpaths", &dest.join("etc/classpaths"))
-    });
+    let copied =
+        File::open(&img).map_err(Error::io(&img)).and_then(|f| with_fs(&f, file, |fs| copy_payload(fs, "", &manifest, apexes, file)));
     let _ = std::fs::remove_file(&img);
     copied
 }
 
-/// The jars of `bootclasspath.txt` the runtime doesn't bring, as (device path, file).
+/// The jars of `bootclasspath.txt` the runtime doesn't bring, as (device path, file). One the
+/// extraction lacks is an error: a framework with a jar missing fails later and says less.
 fn image_jars(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     let list = dir.join("bootclasspath.txt");
     let text = std::fs::read_to_string(&list).map_err(Error::io(&list))?;
-    Ok(text
+    let jars: Vec<(String, PathBuf)> = text
         .lines()
         .filter(|l| !l.is_empty() && !host_art::runtime_has(l))
         .map(|l| (l.to_owned(), host_art::extracted_path(dir, l)))
-        .filter(|(_, f)| f.is_file())
-        .collect())
+        .collect();
+    let gone: Vec<&str> = jars.iter().filter(|(_, f)| !f.is_file()).map(|(d, _)| d.as_str()).collect();
+    if gone.is_empty() {
+        Ok(jars)
+    } else {
+        Err(Error::Setup(format!("the image names boot jars this didn't find in it: {}", gone.join(", "))))
+    }
 }
 
 /// Rewrites each boot jar's dex so the classes layoutlib registers with plain JNI are called that way
@@ -239,13 +258,12 @@ fn patch_jars(dir: &Path, profile: &ApiProfile) -> Result<()> {
         let mut changed = false;
         let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for i in 0..zin.len() {
-            let mut entry = zin.by_index(i).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
+            let entry = zin.by_index(i).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
             if entry.is_dir() {
                 continue;
             }
             let name = entry.name().map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?.into_owned();
-            let mut data = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or(0));
-            entry.read_to_end(&mut data).map_err(Error::io(&jar))?;
+            let mut data = read_bounded(entry, &name).map_err(|e| Error::Setup(format!("{}: {e}", jar.display())))?;
             if name.ends_with(".dex") {
                 let patched = dex_critical::patch(&data, prefixes).map_err(|e| Error::Setup(format!("{}: {name}: {e}", jar.display())))?;
                 if let Some(new) = patched.dex {
@@ -316,11 +334,8 @@ mod tests {
         std::fs::create_dir_all(fw.join("system/framework")).expect("dirs");
         std::fs::write(fw.join("system/framework/framework.jar"), "j").expect("jar");
         std::fs::write(fw.join("system/build.prop"), "ro.build.id=X\n").expect("prop");
-        std::fs::write(
-            fw.join("bootclasspath.txt"),
-            "/apex/com.android.art/javalib/core-oj.jar\n/system/framework/framework.jar\n/system/framework/gone.jar\n",
-        )
-        .expect("list");
+        std::fs::write(fw.join("bootclasspath.txt"), "/apex/com.android.art/javalib/core-oj.jar\n/system/framework/framework.jar\n")
+            .expect("list");
         let ll = dir.join("ll");
         let profile = host_art::api_profile(35).expect("35");
         let e = assemble(&fw, &ll, profile).expect_err("no layoutlib").to_string();
@@ -336,8 +351,11 @@ mod tests {
         }
         let f = assemble(&fw, &ll, profile).expect("whole");
         let names: Vec<&str> = f.boot_jars.iter().map(|(d, _)| d.as_str()).collect();
-        assert_eq!(names, ["/system/framework/framework.jar"], "the runtime's own libcore and a jar the image lacks are left out");
+        assert_eq!(names, ["/system/framework/framework.jar"], "the runtime's own libcore is left out");
         assert_eq!(f.icu_data, ll.join("data/icu/icudt75l.dat"));
+        std::fs::write(fw.join("bootclasspath.txt"), "/system/framework/framework.jar\n/system/framework/gone.jar\n").expect("list");
+        assert!(assemble(&fw, &ll, profile).expect_err("a jar short").to_string().contains("/system/framework/gone.jar"));
+        std::fs::write(fw.join("bootclasspath.txt"), "/system/framework/framework.jar\n").expect("list");
         std::fs::remove_file(ll.join("data/keyboards/Generic.kcm")).expect("remove");
         assert!(assemble(&fw, &ll, profile).expect_err("no keyboard").to_string().contains("Generic.kcm"));
     }
@@ -349,5 +367,30 @@ mod tests {
         std::fs::write(&img, vec![0u8; 4096]).expect("img");
         let e = cache_dir(&dir, &img, 35).expect_err("not an image").to_string();
         assert!(e.contains("system.img"), "{e}");
+    }
+
+    #[test]
+    fn a_zip_entry_is_read_no_further_than_its_bound() {
+        assert!(read_bounded(std::io::repeat(0).take(10), "small").is_ok_and(|d| d.len() == 10));
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("x", zip::write::SimpleFileOptions::default()).expect("start");
+        let bytes = zip.finish().expect("zip").into_inner();
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-apex");
+        let e = copy_apex(&bytes, &dir, "bad.apex").expect_err("no payload").to_string();
+        assert!(e.contains("bad.apex") && e.contains("apex_manifest.pb"), "{e}");
+        assert!(copy_apex(b"nope", &dir, "bad.apex").is_err());
+    }
+
+    /// Against a real API 35 `system.img` (any CPU: only its jars are read):
+    /// `SIMEE_HOSTART_IMAGE=<system.img> cargo nextest run -p simee-emu-hostart --run-ignored all real_image`.
+    #[test]
+    #[ignore = "needs SIMEE_HOSTART_IMAGE, an API 35 system.img"]
+    fn a_real_image_gives_its_whole_boot_classpath() {
+        let Ok(image) = std::env::var("SIMEE_HOSTART_IMAGE") else { return eprintln!("skipped: set SIMEE_HOSTART_IMAGE") };
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-image");
+        extract(Path::new(&image), &dir).expect("extracts");
+        patch_jars(&dir, host_art::api_profile(35).expect("35")).expect("patches");
+        let jars = image_jars(&dir).expect("every jar is there");
+        assert!(jars.len() > 30 && jars.iter().any(|(d, _)| d == "/system/framework/framework.jar"), "{jars:#?}");
     }
 }

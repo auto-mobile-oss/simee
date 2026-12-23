@@ -10,7 +10,7 @@ homepage.workspace = true
 readme = "../../README.md"
 keywords = ["android", "art", "junit", "testing", "linux"]
 categories = ["development-tools::testing"]
-include = ["/Cargo.toml", "/LICENSE", "/src", "/runner", "/tests"]
+include = ["/Cargo.toml", "/LICENSE", "/src", "/prepare", "/runner", "/tests"]
 
 [lib]
 doctest = false

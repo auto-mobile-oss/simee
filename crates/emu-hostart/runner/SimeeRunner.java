@@ -8,8 +8,8 @@
 //               [--list] [--scan PATH]... [--select CLASS[#METHOD]]... [--select-file FILE]
 //               [--filter PATTERN]
 //
-// --scan         a jar, APK or dex whose classes are candidates (every one of them, nested and
-//                synthetic classes left out); engines decide which hold tests
+// --scan         a jar, APK or dex whose classes are candidates: every one but abstract, anonymous,
+//                local and inner (non-static nested) classes; engines decide which hold tests
 // --select       one class, or one method of it, instead of scanning
 // --select-file  --select, one per line, from a file (a shard of a run's classes)
 // --filter       `Class`, `Class#method` or `pkg.*`: `*` matches any run of characters; a test
@@ -21,11 +21,16 @@
 //                boot; with a native lib the main Looper is prepared on the runner's thread
 //
 // Jupiter (and any other JUnit Platform engine on the classpath) runs through the platform
-// launcher. JUnit 4 classes run through JUnitCore when no vintage engine is present. Compiled
-// against junit 4.13 and the platform 1.x launcher API; neither is bundled (the test classpath
-// brings them), and a class the runner can't load is reported as an error of that class.
+// launcher. JUnit 4 and JUnit 3 classes run through JUnitCore when no vintage engine is present.
+// Compiled against junit 4.13 and the platform 1.x launcher API; neither is bundled (the test
+// classpath brings them). A class the runner can't load or read, one that needs Robolectric and
+// a Jupiter class with no launcher to run it are each reported as an error of that class.
 //
-// Records (all strings JSON-escaped, `stack` cut to 8 KiB):
+// Records (all strings JSON-escaped, `stack` cut to 8 KiB). Each class that holds tests is named
+// before the first test runs and again when it is over, so the host can tell a class the process
+// died before from one with nothing in it:
+//   {"event":"class","name":C}
+//   {"event":"class_done","name":C}
 //   {"event":"started","class":C,"test":T}
 //   {"event":"finished","class":C,"test":T,"status":S,"ms":N[,"stack":...]}
 //   {"event":"done","tests":N,"engines":[...]}
@@ -106,9 +111,7 @@ public final class SimeeRunner {
     if (results == null) throw new IllegalArgumentException("--results is required");
     out = new FileOutputStream(results, true);
     if (list) {
-      Set<String> names = new LinkedHashSet<>();
-      for (String path : scan) names.addAll(classNames(path));
-      for (String n : names) write("{\"event\":\"class\",\"name\":" + quote(n) + "}");
+      for (String n : candidates(scan, null)) event("class", n);
       write("{\"event\":\"done\",\"engines\":[]}");
       out.close();
       Runtime.getRuntime().halt(0);
@@ -147,41 +150,47 @@ public final class SimeeRunner {
       selected.add(cls);
       if (hash >= 0) methods.put(cls, s.substring(hash + 1));
     }
-    if (select.isEmpty()) {
-      Set<String> names = new LinkedHashSet<>();
-      for (String path : scan) names.addAll(classNames(path));
-      for (String n : names) {
-        if (!n.equals("SimeeRunner") && (classPart == null || glob(classPart, n))) selected.add(n);
-      }
-    }
+    if (select.isEmpty()) selected.addAll(candidates(scan, classPart));
     final String methodGlob = methodPart;
 
     boolean vintage = present("org.junit.vintage.engine.VintageTestEngine");
+    boolean launcher = present("org.junit.platform.launcher.core.LauncherFactory");
     List<Class<?>> platform = new ArrayList<>();
-    List<Class<?>> junit4 = new ArrayList<>();
+    Map<Class<?>, Runner> junit4 = new LinkedHashMap<>();
     for (String name : selected) {
-      Class<?> c;
+      // A class of the test dex the classpath can't link (a missing dependency) or that can't run
+      // here: its tests don't run, and it says so.
       try {
-        c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
-      } catch (Throwable t) {
-        // A class of the test dex the classpath can't link (a mocking library's agent, a missing
-        // dependency): its tests don't run, and it says so.
-        if (!select.isEmpty() || isTestLike(name)) {
-          started(name, "<class>");
-          finished(name, "<class>", "error", 0, t);
+        Class<?> c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
+        String why = robolectric(c);
+        if (why != null) {
+          classError(name, why);
+        } else if (!vintage && isJUnit4(c)) {
+          Runner r = junit4Runner(c, methods.containsKey(name) ? methods.get(name) : methodGlob);
+          if (r != null) junit4.put(c, r);
+        } else if (launcher) {
+          platform.add(c);
+        } else if (isJupiter(c)) {
+          classError(name, "a JUnit Jupiter class needs junit-platform-launcher and junit-jupiter-engine on the test classpath");
         }
-        continue;
+      } catch (Throwable t) {
+        classError(name, stack(t));
       }
-      if (!vintage && isJUnit4(c)) junit4.add(c);
-      else platform.add(c);
     }
 
+    PlatformRun platformRun = platform.isEmpty() ? null : new PlatformRun(platform, methods, methodGlob);
+    for (Class<?> c : junit4.keySet()) event("class", c.getName());
+    if (platformRun != null) platformRun.announce();
     List<String> engines = new ArrayList<>();
-    for (Class<?> c : junit4) runJUnit4(c, methods.containsKey(c.getName()) ? methods.get(c.getName()) : methodGlob);
+    for (Map.Entry<Class<?>, Runner> c : junit4.entrySet()) {
+      String name = c.getKey().getName();
+      runJUnit4(c.getValue(), methods.containsKey(name) ? methods.get(name) : methodGlob);
+      event("class_done", name);
+    }
     if (!junit4.isEmpty()) engines.add("junit4");
-    if (!platform.isEmpty()) {
+    if (platformRun != null) {
       engines.add("platform");
-      runPlatform(platform, methods, methodGlob);
+      platformRun.execute();
     }
 
     StringBuilder e = new StringBuilder();
@@ -253,89 +262,127 @@ public final class SimeeRunner {
     if (looper.getMethod("getMainLooper").invoke(null) == null) looper.getMethod("prepareMainLooper").invoke(null);
   }
 
-  private static void runPlatform(List<Class<?>> classes, final Map<String, String> methods, final String methodGlob) {
-    LauncherDiscoveryRequestBuilder b = LauncherDiscoveryRequestBuilder.request();
-    for (Class<?> c : classes) b.selectors(DiscoverySelectors.selectClass(c));
-    if (methodGlob != null || !methods.isEmpty()) {
-      b.filters(
-          (PostDiscoveryFilter)
-              d -> {
-                if (!d.getSource().isPresent() || !(d.getSource().get() instanceof MethodSource)) {
-                  return org.junit.platform.engine.FilterResult.included("a container");
-                }
-                MethodSource src = (MethodSource) d.getSource().get();
-                String g = methods.containsKey(src.getClassName()) ? methods.get(src.getClassName()) : methodGlob;
-                return g == null || glob(g, src.getMethodName())
-                    ? org.junit.platform.engine.FilterResult.included("method")
-                    : org.junit.platform.engine.FilterResult.excluded("method filter");
-              });
+  /** The classes the platform's engines run: discovered first, so what will run is known before it does. */
+  private static final class PlatformRun implements TestExecutionListener {
+    private final Launcher launcher;
+    private final TestPlan plan;
+    private final Map<String, Long> begun = new java.util.concurrent.ConcurrentHashMap<>();
+
+    PlatformRun(List<Class<?>> classes, final Map<String, String> methods, final String methodGlob) {
+      LauncherDiscoveryRequestBuilder b = LauncherDiscoveryRequestBuilder.request();
+      for (Class<?> c : classes) b.selectors(DiscoverySelectors.selectClass(c));
+      if (methodGlob != null || !methods.isEmpty()) {
+        b.filters(
+            (PostDiscoveryFilter)
+                d -> {
+                  if (!d.getSource().isPresent() || !(d.getSource().get() instanceof MethodSource)) {
+                    return org.junit.platform.engine.FilterResult.included("a container");
+                  }
+                  MethodSource src = (MethodSource) d.getSource().get();
+                  String g = methods.containsKey(src.getClassName()) ? methods.get(src.getClassName()) : methodGlob;
+                  return g == null || glob(g, src.getMethodName())
+                      ? org.junit.platform.engine.FilterResult.included("method")
+                      : org.junit.platform.engine.FilterResult.excluded("method filter");
+                });
+      }
+      LauncherDiscoveryRequest request = b.build();
+      launcher = LauncherFactory.create();
+      plan = launcher.discover(request);
     }
-    LauncherDiscoveryRequest request = b.build();
-    Launcher launcher = LauncherFactory.create();
-    TestPlan plan = launcher.discover(request);
-    launcher.execute(
-        plan,
-        new TestExecutionListener() {
-          private final java.util.Map<String, Long> begun = new java.util.HashMap<>();
 
-          private String classOf(TestIdentifier id) {
-            if (id.getSource().isPresent()) {
-              Object s = id.getSource().get();
-              if (s instanceof MethodSource) return ((MethodSource) s).getClassName();
-              if (s instanceof ClassSource) return ((ClassSource) s).getClassName();
-            }
-            return id.getParentId().isPresent() ? id.getParentId().get() : "<unknown>";
-          }
+    /** The class a top-level container of an engine stands for, or null for anything else. */
+    private String topClass(TestIdentifier id) {
+      if (!id.isContainer() || !id.getSource().isPresent() || !(id.getSource().get() instanceof ClassSource)) return null;
+      TestIdentifier parent = plan.getParent(id).orElse(null);
+      if (parent == null || parent.getParentId().isPresent()) return null;
+      return ((ClassSource) id.getSource().get()).getClassName();
+    }
 
-          private String nameOf(TestIdentifier id) {
-            if (id.getSource().isPresent() && id.getSource().get() instanceof MethodSource) {
-              MethodSource m = (MethodSource) id.getSource().get();
-              String legacy = id.getLegacyReportingName();
-              return legacy != null && legacy.startsWith(m.getMethodName()) ? legacy : m.getMethodName();
-            }
-            return id.getDisplayName();
-          }
+    void announce() {
+      for (TestIdentifier engine : plan.getRoots()) {
+        for (TestIdentifier id : plan.getChildren(engine)) {
+          String c = topClass(id);
+          if (c != null) event("class", c);
+        }
+      }
+    }
 
-          @Override
-          public void executionSkipped(TestIdentifier id, String reason) {
-            if (!id.isTest()) return;
-            started(classOf(id), nameOf(id));
-            finished(classOf(id), nameOf(id), "ignored", 0, reason);
-          }
+    void execute() {
+      launcher.execute(plan, this);
+    }
 
-          @Override
-          public void executionStarted(TestIdentifier id) {
-            if (!id.isTest()) return;
-            begun.put(id.getUniqueId(), System.nanoTime());
-            started(classOf(id), nameOf(id));
-          }
+    private String classOf(TestIdentifier id) {
+      // A dynamic test may have no source of its own: its class is its nearest parent's.
+      for (TestIdentifier at = id; at != null; at = plan.getParent(at).orElse(null)) {
+        Object s = at.getSource().orElse(null);
+        if (s instanceof MethodSource) return ((MethodSource) s).getClassName();
+        if (s instanceof ClassSource) return ((ClassSource) s).getClassName();
+      }
+      return "<unknown>";
+    }
 
-          @Override
-          public void executionFinished(TestIdentifier id, TestExecutionResult r) {
-            boolean failed = r.getStatus() != TestExecutionResult.Status.SUCCESSFUL;
-            if (!id.isTest() && !failed) return;
-            // A container that failed (a @BeforeAll, a class that doesn't initialize) has no
-            // test of its own to carry that: record it as an error of the container.
-            Long t0 = begun.remove(id.getUniqueId());
-            long ms = t0 == null ? 0 : (System.nanoTime() - t0) / 1_000_000;
-            if (!id.isTest()) started(classOf(id), nameOf(id));
-            String status = "ok";
-            Throwable t = r.getThrowable().orElse(null);
-            if (r.getStatus() == TestExecutionResult.Status.ABORTED) status = "assumption_failure";
-            else if (r.getStatus() == TestExecutionResult.Status.FAILED) status = t instanceof AssertionError ? "failure" : "error";
-            finished(classOf(id), nameOf(id), status, ms, t);
-          }
-        });
+    /** A test's display name, as Gradle's reports name it (`adds()`, `[1] 2`). */
+    private String nameOf(TestIdentifier id) {
+      return id.isTest() || !(id.getSource().orElse(null) instanceof ClassSource) ? id.getDisplayName() : "<class>";
+    }
+
+    @Override
+    public void executionSkipped(TestIdentifier id, String reason) {
+      // A skipped container (a @Disabled class or template) says nothing about the tests in it.
+      Set<TestIdentifier> children = plan.getChildren(id);
+      if (id.isTest() || children.isEmpty()) {
+        started(classOf(id), nameOf(id));
+        finished(classOf(id), nameOf(id), "ignored", 0, reason);
+      } else {
+        for (TestIdentifier c : children) executionSkipped(c, reason);
+      }
+      over(id);
+    }
+
+    @Override
+    public void executionStarted(TestIdentifier id) {
+      if (!id.isTest()) return;
+      begun.put(id.getUniqueId(), System.nanoTime());
+      started(classOf(id), nameOf(id));
+    }
+
+    @Override
+    public void executionFinished(TestIdentifier id, TestExecutionResult r) {
+      // A container that didn't succeed (a @BeforeAll, a class that doesn't initialize) has no
+      // test of its own to carry that: record it as one of the container's.
+      if (id.isTest() || r.getStatus() != TestExecutionResult.Status.SUCCESSFUL) {
+        long ms = since(begun.remove(id.getUniqueId()));
+        if (!id.isTest()) started(classOf(id), nameOf(id));
+        String status = "ok";
+        Throwable t = r.getThrowable().orElse(null);
+        if (r.getStatus() == TestExecutionResult.Status.ABORTED) status = "assumption_failure";
+        else if (r.getStatus() == TestExecutionResult.Status.FAILED) status = t instanceof AssertionError ? "failure" : "error";
+        finished(classOf(id), nameOf(id), status, ms, t);
+      }
+      over(id);
+    }
+
+    private void over(TestIdentifier id) {
+      String c = topClass(id);
+      if (c != null) event("class_done", c);
+    }
   }
 
-  private static void runJUnit4(Class<?> c, final String methodGlob) {
+  /** JUnit's runner of a class with the method glob applied, or null when the glob matches none of it. */
+  private static Runner junit4Runner(Class<?> c, final String methodGlob) {
     Runner runner = Request.aClass(c).getRunner();
+    // An @Ignore'd class is one event with no method: its own runner names the tests in it.
+    if (runner instanceof org.junit.internal.builders.IgnoredClassRunner) {
+      return methodGlob == null || !children(c, methodGlob).isEmpty() ? runner : null;
+    }
     if (methodGlob != null && runner instanceof Filterable) {
       try {
         ((Filterable) runner).filter(new Filter() {
           @Override
           public boolean shouldRun(Description d) {
-            return d.getMethodName() == null || glob(methodGlob, d.getMethodName());
+            if (d.getMethodName() != null) return glob(methodGlob, d.getMethodName());
+            for (Description child : d.getChildren()) if (shouldRun(child)) return true;
+            return d.getChildren().isEmpty();
           }
 
           @Override
@@ -344,11 +391,39 @@ public final class SimeeRunner {
           }
         });
       } catch (NoTestsRemainException e) {
-        return; // the glob matched none of this class's methods
+        return null;
       }
     }
-    final java.util.Map<String, Long> begun = new java.util.HashMap<>();
-    final java.util.Set<String> failedKeys = new java.util.HashSet<>();
+    return runner;
+  }
+
+  /** The test methods of an @Ignore'd class the glob matches. */
+  private static List<Description> children(Class<?> c, String methodGlob) {
+    List<Description> out = new ArrayList<>();
+    try {
+      Runner r = new org.junit.internal.builders.AllDefaultPossibilitiesBuilder(true) {
+        @Override
+        protected org.junit.internal.builders.IgnoredBuilder ignoredBuilder() {
+          return new org.junit.internal.builders.IgnoredBuilder() {
+            @Override
+            public Runner runnerForClass(Class<?> testClass) {
+              return null;
+            }
+          };
+        }
+      }.runnerForClass(c);
+      for (Description d : r.getDescription().getChildren()) {
+        if (d.getMethodName() != null && (methodGlob == null || glob(methodGlob, d.getMethodName()))) out.add(d);
+      }
+    } catch (Throwable t) {
+      // The class is ignored and can't be read either: it is reported as one ignored entry.
+    }
+    return out;
+  }
+
+  private static void runJUnit4(Runner runner, final String methodGlob) {
+    final Map<String, Long> begun = new java.util.concurrent.ConcurrentHashMap<>();
+    final Set<String> reported = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     JUnitCore core = new JUnitCore();
     core.addListener(
         new RunListener() {
@@ -358,47 +433,58 @@ public final class SimeeRunner {
 
           @Override
           public void testStarted(Description d) {
+            reported.remove(key(d));
             begun.put(key(d), System.nanoTime());
-            started(d.getClassName(), d.getMethodName());
+            started(d.getClassName(), name(d));
           }
 
           @Override
           public void testFailure(Failure f) {
             Description d = f.getDescription();
             Throwable t = f.getException();
-            String status = t instanceof AssertionError ? "failure" : "error";
             if (d.getMethodName() == null) {
               // A class-level failure (@BeforeClass, initialization): no test started.
-              started(d.getClassName(), "<class>");
-              finished(d.getClassName(), "<class>", "error", 0, t);
+              classError(d.getClassName(), stack(t));
               return;
             }
-            failedKeys.add(key(d));
-            finished(d.getClassName(), d.getMethodName(), status, since(begun.get(key(d))), t);
+            // A test and its @After can both fail: one record, the first.
+            if (!reported.add(key(d))) return;
+            finished(d.getClassName(), name(d), t instanceof AssertionError ? "failure" : "error", since(begun.get(key(d))), t);
           }
 
           @Override
           public void testAssumptionFailure(Failure f) {
             Description d = f.getDescription();
-            failedKeys.add(key(d));
-            finished(d.getClassName(), d.getMethodName(), "assumption_failure", since(begun.get(key(d))), f.getException());
+            if (d.getMethodName() == null) started(d.getClassName(), "<class>");
+            if (!reported.add(key(d))) return;
+            finished(d.getClassName(), name(d), "assumption_failure", since(begun.get(key(d))), f.getException());
           }
 
           @Override
           public void testIgnored(Description d) {
-            started(d.getClassName(), d.getMethodName());
-            failedKeys.add(key(d));
-            finished(d.getClassName(), d.getMethodName(), "ignored", 0, (Throwable) null);
+            List<Description> in = java.util.Collections.singletonList(d);
+            if (d.getMethodName() == null && d.getTestClass() != null) {
+              List<Description> c = children(d.getTestClass(), methodGlob);
+              if (!c.isEmpty()) in = c;
+            }
+            for (Description t : in) {
+              started(t.getClassName(), name(t));
+              finished(t.getClassName(), name(t), "ignored", 0, (Throwable) null);
+            }
           }
 
           @Override
           public void testFinished(Description d) {
-            if (!failedKeys.contains(key(d))) {
-              finished(d.getClassName(), d.getMethodName(), "ok", since(begun.get(key(d))), (Throwable) null);
+            if (!reported.contains(key(d))) {
+              finished(d.getClassName(), name(d), "ok", since(begun.get(key(d))), (Throwable) null);
             }
           }
         });
     core.run(runner);
+  }
+
+  private static String name(Description d) {
+    return d.getMethodName() == null ? "<class>" : d.getMethodName();
   }
 
   private static long since(Long t0) {
@@ -414,29 +500,77 @@ public final class SimeeRunner {
     }
   }
 
-  /** Whether JUnit 4 would run this class: an @Test method or a @RunWith. */
+  /** Whether JUnit 4 would run this class: an @Test method, a @RunWith or a JUnit 3 TestCase. */
   private static boolean isJUnit4(Class<?> c) {
-    try {
-      Class<?> test = Class.forName("org.junit.Test", false, SimeeRunner.class.getClassLoader());
-      Class<?> runWith = Class.forName("org.junit.runner.RunWith", false, SimeeRunner.class.getClassLoader());
-      @SuppressWarnings("unchecked")
-      Class<? extends java.lang.annotation.Annotation> t = (Class<? extends java.lang.annotation.Annotation>) test;
-      @SuppressWarnings("unchecked")
-      Class<? extends java.lang.annotation.Annotation> r = (Class<? extends java.lang.annotation.Annotation>) runWith;
-      if (c.isAnnotationPresent(r)) return true;
-      for (Method m : c.getMethods()) if (m.isAnnotationPresent(t)) return true;
-    } catch (Throwable ignored) {
-      // JUnit 4 isn't on the classpath, or the class doesn't link: the platform path reports it.
+    if (!present("org.junit.Test")) return false;
+    if (junit.framework.TestCase.class.isAssignableFrom(c) || c.isAnnotationPresent(org.junit.runner.RunWith.class)) return true;
+    // Declared, not only public: JUnit reports an @Test that isn't public as the class's error.
+    for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
+      for (Method m : k.getDeclaredMethods()) if (m.isAnnotationPresent(org.junit.Test.class)) return true;
     }
     return false;
   }
 
-  private static boolean isTestLike(String name) {
-    String simple = name.substring(name.lastIndexOf('.') + 1);
-    return simple.endsWith("Test") || simple.endsWith("Tests") || simple.startsWith("Test");
+  /** Whether a method of the class carries one of Jupiter's annotations. */
+  private static boolean isJupiter(Class<?> c) {
+    for (Class<?> k = c; k != null && k != Object.class; k = k.getSuperclass()) {
+      for (Method m : k.getDeclaredMethods()) {
+        for (java.lang.annotation.Annotation a : m.getAnnotations()) {
+          if (a.annotationType().getName().startsWith("org.junit.jupiter.")) return true;
+        }
+      }
+    }
+    return false;
   }
 
-  /** The class names a jar, APK or dex holds, nested and synthetic classes left out. */
+  /** Why a class that runs under Robolectric can't run here, or null. */
+  private static String robolectric(Class<?> c) {
+    if (!present("org.junit.runner.RunWith")) return null;
+    org.junit.runner.RunWith w = c.getAnnotation(org.junit.runner.RunWith.class);
+    for (Class<?> r = w == null ? null : w.value(); r != null; r = r.getSuperclass()) {
+      if (r.getName().startsWith("org.robolectric.") || r.getName().endsWith(".AndroidJUnit4")) {
+        return "runs under Robolectric (" + w.value().getName() + "), which host ART doesn't support yet (issue 4692)";
+      }
+    }
+    return null;
+  }
+
+  /** The classes of `paths` that may hold tests, narrowed by a class glob. */
+  private static Set<String> candidates(List<String> paths, String classGlob) throws IOException {
+    Set<String> names = new LinkedHashSet<>();
+    for (String path : paths) {
+      for (String n : classNames(path)) {
+        if (n.equals("SimeeRunner") || n.startsWith("SimeeRunner$")) continue;
+        if ((classGlob == null || glob(classGlob, n)) && mayHoldTests(n)) names.add(n);
+      }
+    }
+    return names;
+  }
+
+  /**
+   * Leaves out what no build tool runs: abstract, synthetic, anonymous and local classes, inner
+   * classes (Jupiter runs a @Nested one through its outer class) and those an Enclosed runner
+   * runs. A class that doesn't load stays, to be reported.
+   */
+  private static boolean mayHoldTests(String name) {
+    boolean numbered = name.matches(".*\\$[0-9].*");
+    try {
+      Class<?> c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
+      if (c.isInterface() || c.isSynthetic() || java.lang.reflect.Modifier.isAbstract(c.getModifiers())) return false;
+      if (name.indexOf('$') < 0) return true;
+      if (c.isAnonymousClass() || c.isLocalClass()) return false;
+      Class<?> outer = c.getEnclosingClass();
+      if (outer == null) return !numbered;
+      if (!java.lang.reflect.Modifier.isStatic(c.getModifiers())) return false;
+      if (!present("org.junit.runner.RunWith")) return true;
+      org.junit.runner.RunWith w = outer.getAnnotation(org.junit.runner.RunWith.class);
+      return w == null || !w.value().getName().equals("org.junit.experimental.runners.Enclosed");
+    } catch (Throwable t) {
+      return !numbered;
+    }
+  }
+
+  /** The class names a jar, APK or dex holds. */
   private static List<String> classNames(String path) throws IOException {
     List<String> names = new ArrayList<>();
     if (path.endsWith(".dex") || isZipWithDex(path)) {
@@ -445,10 +579,7 @@ public final class SimeeRunner {
         Object df = dexFile.getConstructor(String.class).newInstance(path);
         @SuppressWarnings("unchecked")
         Enumeration<String> e = (Enumeration<String>) dexFile.getMethod("entries").invoke(df);
-        while (e.hasMoreElements()) {
-          String n = e.nextElement();
-          if (n.indexOf('$') < 0) names.add(n);
-        }
+        while (e.hasMoreElements()) names.add(e.nextElement());
         return names;
       } catch (ReflectiveOperationException e) {
         throw new IOException(path + ": reading its classes: " + e, e);
@@ -457,9 +588,7 @@ public final class SimeeRunner {
     try (ZipFile z = new ZipFile(new File(path))) {
       for (Enumeration<? extends ZipEntry> e = z.entries(); e.hasMoreElements(); ) {
         String n = e.nextElement().getName();
-        if (n.endsWith(".class") && n.indexOf('$') < 0 && !n.startsWith("META-INF/")) {
-          names.add(n.substring(0, n.length() - 6).replace('/', '.'));
-        }
+        if (n.endsWith(".class") && !n.startsWith("META-INF/")) names.add(n.substring(0, n.length() - 6).replace('/', '.'));
       }
     }
     return names;
@@ -494,6 +623,16 @@ public final class SimeeRunner {
     return p == pattern.length();
   }
 
+  private static void event(String event, String cls) {
+    write("{\"event\":" + quote(event) + ",\"name\":" + quote(cls) + "}");
+  }
+
+  /** A class none of whose tests ran, and why. */
+  private static void classError(String cls, String why) {
+    started(cls, "<class>");
+    finished(cls, "<class>", "error", 0, why);
+  }
+
   private static void started(String cls, String test) {
     write("{\"event\":\"started\",\"class\":" + quote(cls) + ",\"test\":" + quote(test) + "}");
   }
@@ -502,7 +641,7 @@ public final class SimeeRunner {
     finished(cls, test, status, ms, t == null ? null : stack(t));
   }
 
-  private static void finished(String cls, String test, String status, long ms, String detail) {
+  private static synchronized void finished(String cls, String test, String status, long ms, String detail) {
     tests++;
     StringBuilder s = new StringBuilder();
     s.append("{\"event\":\"finished\",\"class\":").append(quote(cls));
@@ -529,6 +668,7 @@ public final class SimeeRunner {
   }
 
   private static String quote(String s) {
+    if (s == null) return "\"\"";
     StringBuilder b = new StringBuilder("\"");
     for (int i = 0; i < s.length(); i++) {
       char c = s.charAt(i);

@@ -240,13 +240,29 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     let seen = supervise(&mut command, req.timeout, req.output_limit, req.on_start, req.canceled)?;
     Ok(Outcome {
         ending: seen.ending,
-        results: std::fs::read_to_string(&results).unwrap_or_default(),
+        results: read_results(&results)?,
         output: seen.output,
         truncated: seen.truncated,
         pid: seen.pid,
         elapsed: seen.elapsed,
         canceled: seen.canceled,
     })
+}
+
+/// The most of a results file read: a run of 100,000 failing tests with full stacks is under it.
+const MAX_RESULTS: u64 = 1 << 30;
+
+/// The results file as text. A process that never wrote one left none, and a line torn inside a
+/// character by a kill costs that line, not the file.
+fn read_results(path: &Path) -> Result<String> {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(Error::io(path)(e)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_RESULTS).read_to_end(&mut bytes).map_err(Error::io(path))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(all(test, unix))]
@@ -418,6 +434,16 @@ echo hello from a test
         let out = go(&rt, &dir, Duration::from_secs(30), 4096);
         assert!(out.truncated && out.output.len() <= 4096, "{}", out.output.len());
         assert!(String::from_utf8_lossy(&out.output).trim_end().ends_with("THE-END"), "the end is what stays");
+    }
+
+    #[test]
+    fn a_line_torn_inside_a_character_costs_that_line_only() {
+        let (rt, dir) = runtime_running(
+            "echo '{\"event\":\"started\",\"class\":\"A\",\"test\":\"t\"}' >> $R\nprintf '{\"event\":\"finished\",\"class\":\"\\303' >> $R\nkill -KILL $$",
+        );
+        let out = go(&rt, &dir, Duration::from_secs(20), 1024);
+        let events = host_test::parse(&out.results);
+        assert_eq!((events.unfinished.len(), events.unreadable), (1, 1), "{}", out.results);
     }
 
     #[test]

@@ -356,7 +356,8 @@ pub fn classify_input(name: &str, head: &[u8], entries: impl FnOnce() -> Vec<Str
 }
 
 /// The jar paths a `bootclasspath.pb` names (a protobuf: the paths are its printable strings),
-/// in the order they appear: every `/system/...jar` and `/apex/...jar`.
+/// in the order they appear: every `/system/...jar` and `/apex/...jar`. The path becomes a file on
+/// this host, so one with an empty, `.` or `..` segment is not a jar path.
 pub fn boot_paths(pb: &[u8]) -> Vec<String> {
     let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-');
     let mut out = Vec::new();
@@ -372,13 +373,30 @@ pub fn boot_paths(pb: &[u8]) -> Vec<String> {
         let run_bytes = &rest[..run];
         match run_bytes.windows(4).rposition(|w| w == b".jar") {
             Some(at) => {
-                out.push(String::from_utf8_lossy(&run_bytes[..at + 4]).into_owned());
+                let path = String::from_utf8_lossy(&run_bytes[..at + 4]).into_owned();
+                if path[1..].split('/').all(is_file_name) {
+                    out.push(path);
+                }
                 i += at + 4;
             }
             None => i += run.max(1),
         }
     }
     out
+}
+
+/// Whether an image's file or APEX name is one plain name, safe to make a file of on this host.
+pub fn is_file_name(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'@' | b'+'))
+}
+
+/// The package name in an `apex_manifest.pb` (field 1, a string), which is the APEX's directory
+/// under `/apex`: its file may be called otherwise (`com.google.android.art.apex` holds
+/// `com.android.art`).
+pub fn apex_name(manifest: &[u8]) -> Option<String> {
+    let len = usize::from(*manifest.get(1).filter(|n| **n < 0x80)?);
+    let name = std::str::from_utf8(manifest.get(2..2 + len)?).ok()?;
+    (manifest[0] == 0x0a && is_file_name(name)).then(|| name.to_owned())
 }
 
 /// The image's boot classpath in the order a device uses: ART's fragment first, then the
@@ -595,5 +613,22 @@ mod tests {
                 && runtime_has("/apex/com.android.conscrypt/javalib/conscrypt.jar")
         );
         assert_eq!(extracted_path(Path::new("/fw"), "/system/framework/framework.jar"), Path::new("/fw/system/framework/framework.jar"));
+    }
+
+    #[test]
+    fn a_path_out_of_an_image_never_leaves_its_directory() {
+        assert_eq!(boot_paths(b"\x0a/system/../../etc/x.jar\x0a/apex//a.jar\x0a/system/framework/ok.jar"), ["/system/framework/ok.jar"]);
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0"] {
+            assert!(!is_file_name(bad), "{bad:?}");
+        }
+        assert!(is_file_name("com.android.art") && is_file_name("framework-wifi.jar"));
+    }
+
+    #[test]
+    fn an_apex_is_named_by_its_manifest() {
+        assert_eq!(apex_name(b"\x0a\x0fcom.android.art\x10\x01").as_deref(), Some("com.android.art"));
+        for bad in [&b""[..], b"\x0a", b"\x0a\x7fshort", b"\x0a\x03a/b", b"\x0a\x02..", b"\x12\x01a", b"\x0a\xff\xff"] {
+            assert_eq!(apex_name(bad), None, "{bad:?}");
+        }
     }
 }

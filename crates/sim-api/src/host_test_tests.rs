@@ -19,7 +19,9 @@ fn host(root: &Path) -> Host {
         runtime: Pinned { url: "file:///none", size: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000" },
         layoutlib: Pinned { url: "file:///none", size: 1, sha256: "0000000000000000000000000000000000000000000000000000000000000000" },
         work_root: root.join("work"),
-        gate: None,
+        python: None,
+        // The host these fakes stand in for; `another_host_answers_unsupported...` names another.
+        gate: Some(("linux".into(), "x86_64".into())),
     }
 }
 
@@ -59,10 +61,39 @@ echo '{"event":"done","engines":["platform"]}' >> $R
 echo "tests ran"
 "#;
 
+/// A dex file with no classes in it: a header of zero counts.
+fn empty_dex() -> Vec<u8> {
+    let mut d = b"dex\n039\0".to_vec();
+    d.resize(112, 0);
+    d
+}
+
 fn dex(root: &Path) -> PathBuf {
     let p = root.join("t.dex");
-    std::fs::write(&p, b"dex\n039\0padding").expect("dex");
+    std::fs::write(&p, empty_dex()).expect("dex");
     p
+}
+
+/// A tests jar as `test-dex.py` writes one, holding `dex` and D8's refusals.
+fn tests_jar(root: &Path, dex: &[u8], rejected: &str) -> PathBuf {
+    let p = root.join("tests.jar");
+    std::fs::write(&p, emu_sdk::testing::stored_zip(&[("classes.dex", dex), (host_test::REJECTED_ENTRY, rejected.as_bytes())]))
+        .expect("jar");
+    p
+}
+
+/// A `python3` that stands in for `test-dex.py`: it copies `tests` to where the script would write.
+fn preparing(h: &mut Host, root: &Path, tests: &Path) {
+    let python = root.join("python3");
+    let t = tests.display();
+    executable(
+        &python,
+        &format!(
+            "#!/bin/sh\necho \"$@\" > {0}/prepare-args\nfor o; do :; done\ncp {t} $o/tests.jar\ncp {t} $o/classpath.jar\n",
+            root.display()
+        ),
+    );
+    h.python = Some(python);
 }
 
 const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -99,7 +130,7 @@ fn a_call_is_checked_before_anything_runs() {
     let ok = |p: Value| Request::parse(&p).map(|_| ());
     assert!(ok(json!({"tests": ["/a.dex"]})).is_ok());
     let r = Request::parse(&json!({"tests": "/a.dex", "classpath": ["/b.jar"], "filter": "a.B#m", "timeout_s": 5, "jobs": 3, "framework": true, "module": ":a:b", "task": "test"})).expect("parses");
-    assert_eq!((r.tests.len(), r.classpath.len(), r.jobs, r.timeout, r.framework), (1, 1, 3, Duration::from_secs(5), true));
+    assert_eq!((r.tests.len(), r.classpath.len(), r.jobs, r.timeout, r.framework), (1, 1, 3, Duration::from_secs(5), Some(true)));
     for (what, p, needle) in [
         ("zero timeout", json!({"tests": "/a", "timeout_s": 0}), "timeout_s"),
         ("a huge timeout", json!({"tests": "/a", "timeout_s": 999_999}), "timeout_s"),
@@ -289,7 +320,9 @@ fn stock_needs_a_project_and_a_module_and_native_needs_tests() {
     assert!(e.contains("isn't a directory"), "{e}");
     let project = gradle_project(&d, "exit 0");
     let e = call(&host(&d), json!({"project": project, "module": "m", "backend": "native"})).expect_err("no tests");
-    assert!(e.contains("native needs `tests`"), "{e}");
+    assert!(e.contains("host ART isn't installed") && e.contains("install: true"), "{e}");
+    let e = call(&host(&d), json!({"project": project, "backend": "native"})).expect_err("no module");
+    assert!(e.contains("native, with no `tests`, needs `module`"), "{e}");
     let e = call(&host(&d), json!({"project": project, "module": "gone", "backend": "stock"})).expect_err("no module dir");
     assert!(e.contains("has no directory"), "{e}");
 }
@@ -359,4 +392,127 @@ fn images_are_found_by_api_with_default_first() {
 fn the_catalog_classes_it_as_code_run_on_the_host_for_android_only() {
     assert_eq!(crate::catalog::effect("host_test"), Some(crate::catalog::Effect::Danger));
     assert!(crate::methods::platforms("host_test") == [Platform::Android]);
+}
+
+#[test]
+fn a_project_and_a_module_are_dexed_and_run_on_host_art() {
+    let d = dir("prepare");
+    installed_runtime(&d, FOUR);
+    let project = gradle_project(&d, "exit 1");
+    let mut h = host(&d);
+    preparing(&mut h, &d, &tests_jar(&d, &empty_dex(), "[]"));
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("runs");
+    assert_eq!((v["backend_used"].as_str(), v["tests"].as_u64()), (Some("native"), Some(4)), "{v}");
+    assert!(v["prepare_ms"].is_u64() && v.get("fallback_reason").is_none(), "{v}");
+    assert_eq!(v["runtime"]["profile"], "jvm", "a module with no Android plugin needs no framework");
+    let args = std::fs::read_to_string(d.join("prepare-args")).expect("args");
+    assert!(args.contains("--module :m --task test --api 35"), "{args}");
+    assert!(std::fs::read_dir(d.join("work")).expect("work").next().is_none(), "the dex went with the call");
+    // An Android module gets the framework, so it needs layoutlib and an image, and says so before it builds.
+    std::fs::remove_file(d.join("prepare-args")).expect("remove");
+    std::fs::write(project.join("m/build.gradle.kts"), "plugins { id(\"com.android.library\") }").expect("build file");
+    let e = call(&h, json!({"project": project, "module": "m", "backend": "native"})).expect_err("no layoutlib");
+    assert!(e.contains("layoutlib") && !d.join("prepare-args").exists(), "{e}");
+    let v = call(&h, json!({"project": project, "module": "m", "backend": "native", "framework": false})).expect("runs without");
+    assert_eq!(v["runtime"]["profile"], "jvm");
+}
+
+#[test]
+fn a_module_that_does_not_dex_goes_to_stock_with_the_reason() {
+    let d = dir("noprep");
+    installed_runtime(&d, FOUR);
+    let project = gradle_project(&d, "exit 1");
+    let mut h = host(&d);
+    let python = d.join("python3");
+    executable(&python, "#!/bin/sh\necho 'test-dex: d8 failed: boom' >&2\nexit 1\n");
+    h.python = Some(python);
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("falls back");
+    assert_eq!(v["backend_used"], "stock");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("d8 failed: boom")), "{v}");
+}
+
+#[test]
+fn robolectric_tests_send_the_whole_call_to_stock_and_native_names_them() {
+    let d = dir("robolectric");
+    installed_runtime(&d, FOUR);
+    let project = gradle_project(&d, "exit 1");
+    let mut h = host(&d);
+    let jar = tests_jar(&d, sim_core::dex_classes::FIXTURE, "[]");
+    preparing(&mut h, &d, &jar);
+    let e = call(&h, json!({"tests": jar, "backend": "native"})).expect_err("Robolectric");
+    assert!(e.contains("issue 4692") && e.contains("t.CustomTest, t.DirectTest, t.ExtTest, t.InheritsTest"), "{e}");
+    let v = call(&h, json!({"project": project, "module": "m"})).expect("falls back");
+    assert_eq!(v["backend_used"], "stock");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("Robolectric") && r.contains("t.DirectTest")), "{v}");
+    let v = call(&h, json!({"tests": jar, "backend": "native", "filter": "t.PlainTest"})).expect("the rest run");
+    assert_eq!(v["backend_used"], "native");
+}
+
+#[test]
+fn a_class_d8_refused_fails_the_run_by_name() {
+    let d = dir("rejected");
+    installed_runtime(
+        &d,
+        "echo '{\"event\":\"started\",\"class\":\"A\",\"test\":\"t\"}' >> $R\necho '{\"event\":\"finished\",\"class\":\"A\",\"test\":\"t\",\"status\":\"ok\",\"ms\":1}' >> $R\necho '{\"event\":\"done\",\"engines\":[]}' >> $R",
+    );
+    let jar = tests_jar(&d, &empty_dex(), r#"[{"class": "x.OddTest", "reason": "Method name 'a,b' ...", "test": true}]"#);
+    let v = call(&host(&d), json!({"tests": jar, "backend": "native"})).expect("runs");
+    assert_eq!((v["status"].as_str(), v["ok"].as_u64(), v["errors"].as_u64()), (Some("failed"), Some(1), Some(1)), "{v}");
+    let bad = &v["results"][1];
+    assert_eq!((bad["class"].as_str(), bad["test"].as_str()), (Some("x.OddTest"), Some("<class>")));
+    assert!(bad["stack"].as_str().is_some_and(|s| s.contains("D8 refused it: Method name 'a,b'")), "{bad}");
+}
+
+const PASSING: &str = r#"<testsuite name="fx.OkTest"><testcase name="t" classname="fx.OkTest" time="0.001"/></testsuite>"#;
+
+/// A project whose `gradlew` runs `script`; `$X` is where the reports go.
+fn scripted_project(root: &Path, script: &str) -> PathBuf {
+    let project = root.join("proj");
+    std::fs::create_dir_all(project.join("m")).expect("module");
+    executable(&project.join("gradlew"), &format!("#!/bin/sh\nX=m/build/test-results/test\n{script}\n"));
+    project
+}
+
+#[test]
+fn a_gradle_failure_that_no_test_explains_is_never_a_pass() {
+    let d = dir("stock-died");
+    let project =
+        scripted_project(&d, &format!("mkdir -p $X; echo '{PASSING}' > $X/TEST-fx.OkTest.xml; echo 'Could not write XML'; exit 1"));
+    let v = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock"})).expect("answers");
+    assert_eq!((v["status"].as_str(), v["passed"].as_bool(), v["ok"].as_u64()), (Some("exit"), Some(false), Some(1)), "{v}");
+    assert!(v["notes"][0].as_str().is_some_and(|n| n.contains("Could not write XML")), "{v}");
+
+    // A dead test process is that even when another test failed.
+    let project = gradle_project(&d, "echo \"Process 'Gradle Test Executor 1' finished with non-zero exit value 134\"; exit 1");
+    let v = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock"})).expect("answers");
+    assert_eq!((v["status"].as_str(), v["tests"].as_u64()), (Some("exit"), Some(4)), "{v}");
+}
+
+#[test]
+fn an_earlier_runs_reports_are_never_this_runs() {
+    let d = dir("stale");
+    let project = scripted_project(&d, "echo 'e: Unresolved reference'; exit 1");
+    let old = project.join("m/build/test-results/test");
+    std::fs::create_dir_all(&old).expect("dirs");
+    std::fs::write(old.join("TEST-fx.OkTest.xml"), PASSING).expect("old report");
+    let e = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock"})).expect_err("the build failed");
+    assert!(e.contains("wrote no test reports") && e.contains("Unresolved reference"), "{e}");
+}
+
+#[test]
+fn a_report_that_cannot_be_read_is_an_error_of_its_class() {
+    let d = dir("torn");
+    let project =
+        scripted_project(&d, &format!("mkdir -p $X; echo '{PASSING}' > $X/TEST-fx.OkTest.xml; echo '<testsu' > $X/TEST-fx.TornTest.xml"));
+    let v = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock"})).expect("answers");
+    assert_eq!((v["status"].as_str(), v["errors"].as_u64()), (Some("failed"), Some(1)), "{v}");
+    assert_eq!(v["results"][1]["class"], "fx.TornTest");
+}
+
+#[test]
+fn a_filter_that_matches_nothing_is_no_tests_in_stock_too() {
+    let d = dir("nomatch");
+    let project = scripted_project(&d, "echo 'No tests found for given includes: [x.Y](--tests filter)'; exit 1");
+    let v = call(&host(&d), json!({"project": project, "module": "m", "backend": "stock", "filter": "x.Y"})).expect("answers");
+    assert_eq!((v["status"].as_str(), v["passed"].as_bool()), (Some("no_tests"), Some(false)), "{v}");
 }

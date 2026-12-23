@@ -27,11 +27,11 @@ pub struct Patched {
     pub left: usize,
 }
 
-struct Dex<'a> {
-    d: &'a [u8],
+pub(crate) struct Dex<'a> {
+    pub(crate) d: &'a [u8],
 }
 
-fn uleb(data: &[u8], mut off: usize) -> Option<(u32, usize)> {
+pub(crate) fn uleb(data: &[u8], mut off: usize) -> Option<(u32, usize)> {
     let (mut result, mut shift) = (0u32, 0);
     loop {
         let b = *data.get(off)?;
@@ -48,7 +48,7 @@ fn uleb(data: &[u8], mut off: usize) -> Option<(u32, usize)> {
 }
 
 impl Dex<'_> {
-    fn u(&self, off: usize) -> Option<u32> {
+    pub(crate) fn u(&self, off: usize) -> Option<u32> {
         self.d.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
@@ -59,7 +59,7 @@ impl Dex<'_> {
         self.d.get(start..start + len)
     }
 
-    fn type_name(&self, idx: u32) -> Option<&[u8]> {
+    pub(crate) fn type_name(&self, idx: u32) -> Option<&[u8]> {
         self.string(self.u(self.u(68)? as usize + 4 * idx as usize)?)
     }
 

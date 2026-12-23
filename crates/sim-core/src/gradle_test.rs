@@ -78,9 +78,9 @@ pub fn args(module: &str, task: &str, filter: Option<&str>) -> Result<Vec<String
     Ok(a)
 }
 
-/// Where the task writes its JUnit XML reports, relative to the project: `<module dir>/build/test-results/<task>`.
-pub fn results_dir(module: &str, task: &str) -> PathBuf {
-    module_dir(module).join("build/test-results").join(task)
+/// Where the task writes its JUnit XML reports, relative to the module: `build/test-results/<task>`.
+pub fn results_dir(task: &str) -> PathBuf {
+    PathBuf::from("build/test-results").join(task)
 }
 
 #[cfg(test)]
@@ -126,9 +126,6 @@ mod tests {
         );
         assert!(args(":m", "test; rm -rf /", None).is_err());
         assert_eq!(tests_pattern("a.*"), "a.*");
-        assert_eq!(
-            results_dir(":playground:demos", "testDebugUnitTest"),
-            PathBuf::from("playground/demos/build/test-results/testDebugUnitTest")
-        );
+        assert_eq!(results_dir("testDebugUnitTest"), PathBuf::from("build/test-results/testDebugUnitTest"));
     }
 }

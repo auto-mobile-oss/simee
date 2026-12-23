@@ -2,10 +2,12 @@
 //! of an instrumentation run.
 //!
 //! The runner (`crates/emu-hostart/runner/SimeeRunner.java`) appends one JSON object per line to a
-//! results file, flushing each: `started` before a test, `finished` after it, `done` once at the
+//! results file, flushing each: `class` for every class that holds tests before the first one runs,
+//! `started` before a test, `finished` after it, `class_done` after a class, `done` once at the
 //! end. The host reads the file after the process ends, so a test that calls `System.exit`, hangs
-//! or takes the runtime down leaves a `started` with no `finished` and a file with no `done`:
-//! [`build`] reports that as what it was and never as a pass.
+//! or takes the runtime down leaves a `started` with no `finished`, classes with no `class_done`
+//! and a file with no `done`: [`build`] reports each as what it was, never as a pass and never by
+//! leaving it out. A class D8 refused never reaches the runner: [`with_rejected`] adds it.
 //!
 //! The shape is `am instrument`'s: each test has `class`, `test`, a `status` named for the
 //! instrumentation status code (`ok` 0, `error` -1, `failure` -2, `ignored` -3,
@@ -14,7 +16,7 @@
 //! instrumentation's words (`OK (3 tests)`, `FAILURES!!! Tests run: 3, Failures: 1`). Gradle's
 //! JUnit XML reads into the same records ([`crate::junit_xml`]), so the two backends answer alike.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -128,8 +130,12 @@ enum Line {
         #[serde(default)]
         engines: Vec<String>,
     },
-    /// One candidate class, from the runner's `--list`.
+    /// A class that holds tests, or one candidate class from the runner's `--list`.
     Class {
+        name: String,
+    },
+    /// A class every test of which has been reported.
+    ClassDone {
         name: String,
     },
 }
@@ -138,15 +144,17 @@ enum Line {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Events {
     pub tests: Vec<Test>,
-    /// A test that started and never finished, the last one: what the process was running when it
-    /// ended.
-    pub in_flight: Option<(String, String)>,
+    /// The tests that started and never finished, in the order they started: what the process was
+    /// running when it ended (several when an engine runs tests side by side).
+    pub unfinished: Vec<(String, String)>,
     /// Whether the runner wrote `done`: the run reached its end.
     pub done: bool,
     /// The engines that ran tests (`platform`, `junit4`).
     pub engines: Vec<String>,
-    /// The candidate classes of a `--list` run, in the order the runner found them.
+    /// The classes the run was to run (a `--list` run: the candidates), in the runner's order.
     pub classes: Vec<String>,
+    /// The classes that were run to their end.
+    pub classes_done: BTreeSet<String>,
     /// Lines that weren't a record (a torn last line after a kill, or anything else).
     pub unreadable: usize,
 }
@@ -155,17 +163,17 @@ pub struct Events {
 /// was killed mid-write leaves a torn last line, and the records before it still count.
 pub fn parse(text: &str) -> Events {
     let mut e = Events::default();
-    let mut open: Option<(String, String)> = None;
+    let mut open: Vec<(String, String)> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         match serde_json::from_str::<Line>(line) {
-            Ok(Line::Started { class, test }) => open = Some((class, test)),
+            Ok(Line::Started { class, test }) => open.push((class, test)),
             Ok(Line::Finished { class, test, status, ms, stack }) => {
                 let Some(status) = Status::parse(&status) else {
                     e.unreadable += 1;
                     continue;
                 };
-                if open.as_ref().is_some_and(|(c, t)| *c == class && *t == test) {
-                    open = None;
+                if let Some(at) = open.iter().rposition(|(c, t)| *c == class && *t == test) {
+                    open.remove(at);
                 }
                 e.tests.push(Test { class, test, status, duration_ms: ms, stack: stack.map(|s| bound_stack(&s)) });
             }
@@ -174,10 +182,13 @@ pub fn parse(text: &str) -> Events {
                 e.engines = engines;
             }
             Ok(Line::Class { name }) => e.classes.push(name),
+            Ok(Line::ClassDone { name }) => {
+                e.classes_done.insert(name);
+            }
             Err(_) => e.unreadable += 1,
         }
     }
-    e.in_flight = open;
+    e.unfinished = open;
     e
 }
 
@@ -279,15 +290,13 @@ impl Ending {
         v
     }
 
-    /// Why a test that never finished didn't: the text its record carries.
-    fn why(&self) -> String {
+    /// What ended the process and `when`: the text the record of a test it took with it carries.
+    fn why(&self, when: &str) -> String {
         match self {
-            Ending::Completed => "the test never finished".into(),
-            Ending::TimedOut { secs } => format!("the test run hit its {secs} s timeout while this test ran, and the process was killed"),
-            Ending::Exited { code } => {
-                format!("the process exited with code {code} while this test ran (System.exit, or the runtime stopped)")
-            }
-            Ending::Crashed { signal } => format!("the runtime died of signal {signal} while this test ran"),
+            Ending::Completed => format!("the runner finished {when}"),
+            Ending::TimedOut { secs } => format!("the test run hit its {secs} s timeout {when}, and the process was killed"),
+            Ending::Exited { code } => format!("the process exited with code {code} {when} (System.exit, or the runtime stopped)"),
+            Ending::Crashed { signal } => format!("the runtime died of signal {signal} {when}"),
         }
     }
 }
@@ -303,8 +312,12 @@ pub struct Run {
     pub notes: Vec<String>,
 }
 
+/// The test name of a record that stands for a whole class.
+pub const WHOLE_CLASS: &str = "<class>";
+
 /// The run from a results file and the way the process ended. A test that started and never
-/// finished is an `error` record that says how the process ended; an ending other than
+/// finished is an `error` record that says how the process ended, and so is ([`WHOLE_CLASS`]) each
+/// class it was to run and didn't get to the end of; an ending other than
 /// [`Ending::Completed`] with nothing in flight (the runtime died between tests, or before the
 /// first) is said in `notes` and keeps [`Run::passed`] false. A process that ended with no `done`
 /// is never [`Ending::Completed`]: it is an exit, with the code it gave.
@@ -316,17 +329,80 @@ pub fn build(events: Events, ending: Ending) -> Run {
         (Ending::Completed, false) => Ending::Exited { code: 0 },
         _ => ending,
     };
-    if let Some((class, test)) = &events.in_flight {
-        // A `done` after a started-only test means the runner moved on without it: not a death.
-        let why = if events.done { "the test started and never finished".to_owned() } else { ending.why() };
-        tests.push(Test { class: class.clone(), test: test.clone(), status: Status::Error, duration_ms: 0, stack: Some(why) });
-    } else if ending != Ending::Completed {
-        notes.push(ending.why().replace("while this test ran", "between tests"));
+    let error = |class: &str, test: &str, why: String| Test {
+        class: class.to_owned(),
+        test: test.to_owned(),
+        status: Status::Error,
+        duration_ms: 0,
+        stack: Some(why),
+    };
+    // A `done` after a started-only test means the runner moved on without it: not a death.
+    let ended = if events.done { &Ending::Completed } else { &ending };
+    let mut lost = Vec::new();
+    for class in events.classes.iter().filter(|c| !events.classes_done.contains(*c)) {
+        // The class of a test in flight says so below; one whose tests ran in part is still cut short.
+        if !events.unfinished.iter().any(|(c, _)| c == class) {
+            let part = if tests.iter().any(|t| t.class == *class) { "the end of this class" } else { "this class ran" };
+            lost.push(error(class, WHOLE_CLASS, ended.why(&format!("before {part}"))));
+        }
     }
+    for (class, test) in &events.unfinished {
+        lost.push(error(class, test, ended.why("while this test ran")));
+    }
+    if events.unfinished.is_empty() && ending != Ending::Completed {
+        notes.push(ending.why("between tests"));
+    }
+    tests.extend(lost);
     if events.unreadable > 0 {
         notes.push(format!("{} line(s) of the results file weren't records", events.unreadable));
     }
-    Run::new(tests, ending, events.in_flight, notes)
+    Run::new(tests, ending, events.unfinished.last().cloned(), notes)
+}
+
+/// The entry of a tests jar that lists the classes D8 refused, as `test-dex.py` writes it
+/// (`crates/emu-hostart/prepare/test-dex.py`).
+pub const REJECTED_ENTRY: &str = "META-INF/simee/rejected.json";
+
+/// A class that isn't in the dex because D8 refused it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Rejected {
+    pub class: String,
+    pub reason: String,
+    /// Whether it is one of the module's test classes, not something they need.
+    pub test: bool,
+}
+
+/// The run with the classes D8 refused in it: each test class the filter selects is an `error` of
+/// the class, since its tests never ran, and what the tests need is said in a note (a test that uses
+/// such a class fails on its own).
+pub fn with_rejected(run: Run, rejected: &[Rejected], filter: Option<&str>) -> Run {
+    let Run { mut tests, ending, during, mut notes } = run;
+    let selected = |class: &str| filter.is_none_or(|f| glob(split_filter(f).0, class));
+    let (own, needed): (Vec<&Rejected>, Vec<&Rejected>) = rejected.iter().partition(|r| r.test);
+    for r in own.iter().filter(|r| selected(&r.class)) {
+        // A refused class's own nested classes and lambdas go with it.
+        if own.iter().any(|o| r.class.strip_prefix(&o.class).is_some_and(|rest| rest.starts_with('$'))) {
+            continue;
+        }
+        let why = format!("this class can't run on ART: D8 refused it: {}", r.reason);
+        tests.push(Test {
+            class: r.class.clone(),
+            test: WHOLE_CLASS.to_owned(),
+            status: Status::Error,
+            duration_ms: 0,
+            stack: Some(bound_stack(&why)),
+        });
+    }
+    if !needed.is_empty() {
+        let shown: Vec<&str> = needed.iter().map(|r| r.class.as_str()).take(10).collect();
+        let more = if needed.len() > shown.len() { ", ..." } else { "" };
+        notes.push(format!(
+            "D8 refused {} class(es) the tests may need, so one that uses them fails: {}{more}",
+            needed.len(),
+            shown.join(", ")
+        ));
+    }
+    Run::new(tests, ending, during, notes)
 }
 
 impl Run {

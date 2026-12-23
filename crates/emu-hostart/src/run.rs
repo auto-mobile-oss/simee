@@ -109,8 +109,10 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
         scan(&mut args);
         let listing = process(job.work.join("list"), &args)?;
         pids.push(listing.pid);
-        let events = host_test::parse(&listing.results);
+        let mut events = host_test::parse(&listing.results);
         if !events.done || listing.canceled {
+            // Candidates, not classes known to hold tests: a listing that died ran none of them.
+            events.classes.clear();
             let run = host_test::build(events, listing.ending.clone());
             return Ok(Report {
                 run,
