@@ -46,7 +46,7 @@ _PLUGINS = {
 MIN_SDK = 24
 TARGET_SDK = 37
 
-_RUNNER = "dev.simee.bazel.testing.ShardedTestRunner"
+_RUNNER = "dev.simee.bazel.testing.ModuleTestRunner"
 
 # org.gradle.testWorker.jvmargs (ondevice/android/gradle.properties).
 _TEST_JVM_FLAGS = [
@@ -252,11 +252,12 @@ def _unit_tests(
             manifest_values = dict(manifest_values, minSdkVersion = str(min_sdk)),
             robolectric_properties_file = props,
             tags = ["manual"],
-            # The launcher passes it through a shell: a nested class's $ would vanish.
-            test_class = "dev.simee.bazel.testing.ModuleSuite",
+            # android_local_test runs only Bazel's own JUnit 4 runner; in_module_dir.sh puts
+            # _RUNNER in front of it, which runs the tests instead.
+            test_class = _RUNNER,
             # Not test_deps (which :test_lib carries): Gradle's unit tests run against the main
             # variant's merged manifest, without the test libraries' (androidx.test's REORDER_TASKS).
-            deps = _uniq([":test_lib", "//bazel/android/testing:module_suite", library] + deps),
+            deps = _uniq([":test_lib", "//bazel/android/testing:runner", library] + deps),
             # runtime_deps go on the classpath ahead of the SDK's stub android.jar.
             runtime_deps = ["//bazel/android/testing:mockable_android" + ("_defaults" if return_default_values else "")],
         )
@@ -278,7 +279,7 @@ def _unit_tests(
         name = "tests",
         size = size,
         srcs = ["//bazel/android/testing:in_module_dir.sh"],
-        args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android"] if android else []),
+        args = ["$(rlocationpath :tests_jvm)", "_main/" + native.package_name()] + (["--android", _RUNNER] if android else []),
         data = [":tests_jvm"],
         shard_count = shards if shards > 1 else None,
         tags = tags,

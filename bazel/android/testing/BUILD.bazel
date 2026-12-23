@@ -1,13 +1,16 @@
-load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_library")
+load("@rules_java//java:defs.bzl", "java_binary", "java_import")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
 
 # How the on-device Android modules' unit tests run (docs/bazel.md "On-device Android"): each
 # module's tests in one JVM per shard, like Gradle's test task, started in the module's directory.
 
-# Kotlin/JVM modules: the JUnit Platform (JUnit 4 through the vintage engine, and Jupiter).
-java_library(
+# The runner of every module (JUnit 3 and 4 through the vintage engine, and Jupiter). Its Kotlin
+# standard library is the toolchain's, which the modules and their tests compile against too, so a
+# test JVM has one version of it.
+kt_jvm_library(
     name = "runner",
     testonly = True,
-    srcs = ["ShardedTestRunner.java"],
+    srcs = ["ModuleTestRunner.kt"],
     visibility = ["//visibility:public"],
     runtime_deps = [
         "@maven//:org_junit_jupiter_junit_jupiter_engine",
@@ -17,16 +20,6 @@ java_library(
         "@maven//:org_junit_platform_junit_platform_engine",
         "@maven//:org_junit_platform_junit_platform_launcher",
     ],
-)
-
-# Android modules: one JUnit 4 suite of the module's test classes for Bazel's own test runner,
-# which android_local_test requires (Robolectric's resources and SDK jars come with it).
-java_library(
-    name = "module_suite",
-    testonly = True,
-    srcs = ["ModuleSuite.java"],
-    visibility = ["//visibility:public"],
-    deps = ["@maven//:junit_junit"],
 )
 
 # The android.jar a module's plain JVM tests (not Robolectric's) run against: AGP's mockable jar,
