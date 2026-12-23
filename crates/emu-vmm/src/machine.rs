@@ -1,4 +1,5 @@
-//! The machine: builds the board, its devices and vCPUs, and runs the guest (Apple silicon only).
+//! The machine: builds the board, its devices and vCPUs, and runs the guest (Apple silicon, and arm64
+//! Linux with KVM).
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +23,7 @@ use crate::{board, boot, devices, disk, pipe, telephony, virtio};
 
 /// Host GPU rendering through gfxstream.
 pub struct GpuSpec {
-    /// The renderer's `lib64` (holds `libgfxstream_backend.dylib`): the SDK's `emulator/lib64`
+    /// The renderer's `lib64` (holds the backend, `emu_gfxstream::BACKEND`): the SDK's `emulator/lib64`
     /// or `<sdk>/simee/renderer/<revision>/lib64`.
     pub lib64: PathBuf,
     pub width: u32,
@@ -46,35 +47,29 @@ pub struct GpuSpec {
     /// `sim_core::image_features::renderer_features`), each turned on as stock does.
     pub image_features: Vec<&'static str>,
     /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
-    /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back.
+    /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back. macOS only.
     pub metal_present: bool,
     /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
     /// expect a post once per frame of it.
     pub vsync_hz: u32,
 }
 
-#[cfg(target_os = "macos")]
 static RENDERER: std::sync::OnceLock<Arc<emu_gfxstream::Renderer>> = std::sync::OnceLock::new();
 
 /// A Vulkan-only renderer's post notices (see `init_renderer`).
-#[cfg(target_os = "macos")]
 static TICKER: std::sync::OnceLock<Arc<crate::display::PostTicker>> = std::sync::OnceLock::new();
 
 /// Post notices of a Vulkan-only renderer ([`crate::display::PostTicker`]): one per post while
 /// the renderer signals fences, and for 50 ms (three frames) after; at most one per guest frame
 /// (`GpuSpec::vsync_hz`) while the last post can't be read.
-#[cfg(target_os = "macos")]
 const POST_NOTICE_TAIL: std::time::Duration = std::time::Duration::from_millis(50);
 /// How often the ticker asks the renderer for a new post while fences come: a notice follows its
 /// post within this, instead of the fence before it (issue #201).
-#[cfg(target_os = "macos")]
 const POST_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1);
 
-#[cfg(target_os = "macos")]
 type RendererInit = std::sync::mpsc::Receiver<Result<Arc<emu_gfxstream::Renderer>>>;
 
 /// An initialization [`start_renderer`] began, not yet claimed by [`run`].
-#[cfg(target_os = "macos")]
 static PENDING: std::sync::Mutex<Option<RendererInit>> = std::sync::Mutex::new(None);
 
 /// Loads and initializes the renderer on its own thread, so the dlopen chain and EGL/GLES/Vulkan
@@ -83,7 +78,6 @@ static PENDING: std::sync::Mutex<Option<RendererInit>> = std::sync::Mutex::new(N
 /// environment is configured (`emu_gfxstream::configure_environment`). The thread stays parked
 /// after init, like the main thread that initialized it before: thread-local EGL state made
 /// during init never sees its thread exit.
-#[cfg(target_os = "macos")]
 pub fn start_renderer(spec: GpuSpec) {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if RENDERER.get().is_some() || pending.is_some() {
@@ -109,7 +103,6 @@ pub fn start_renderer(spec: GpuSpec) {
 
 /// The renderer is process-wide: loaded and initialized once, reused across guest reboots.
 /// Claims an init [`start_renderer`] began, or initializes it here.
-#[cfg(target_os = "macos")]
 fn renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     if let Some(r) = RENDERER.get() {
         return Ok(r.clone());
@@ -127,7 +120,6 @@ fn renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
 /// compositor's pipelines) lands in Metal's shader cache, so the next process's init finds it
 /// there (`emu -provision-renderer` warms it this way, in a child per kind). Once per process,
 /// like any renderer init; call after `emu_gfxstream::configure_environment`.
-#[cfg(target_os = "macos")]
 pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> Result<Duration> {
     let t = Instant::now();
     let spec = GpuSpec {
@@ -151,7 +143,6 @@ pub fn warm_renderer(lib64: PathBuf, vulkan_only: bool, virtual_queue: bool) -> 
 /// Waits out an init [`start_renderer`] began that no boot claimed (a launch that fails before
 /// it reaches the GPU), so the process never exits while the renderer is inside dlopen or EGL
 /// init. The result is dropped: the launch is failing anyway.
-#[cfg(target_os = "macos")]
 fn settle_renderer() {
     let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(rx) = pending {
@@ -159,22 +150,11 @@ fn settle_renderer() {
     }
 }
 
-/// No renderer exists on this host yet (Linux renderer loading is #55's): nothing to start, so
-/// nothing is ever pending.
-#[cfg(not(target_os = "macos"))]
-pub fn start_renderer(spec: GpuSpec) {
-    drop(spec);
-}
-
-#[cfg(not(target_os = "macos"))]
-fn settle_renderer() {}
-
 /// The renderer features emu turns on (see [`init_renderer`]), with VulkanVirtualQueue when
 /// `virtual_queue` ([`GpuSpec::virtual_queue`]), without the virtio-gpu extensions for a
 /// [`GpuSpec::pipe_gles`] guest, the guest's Vulkan capped at stock's 1.3.0
 /// ([`emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION`]), each of `image`'s features
 /// ([`GpuSpec::image_features`]), then `extra` overrides.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra: Option<&str>) -> String {
     let mut features = String::from("RefCountPipe:enabled,GlDirectMem:enabled,");
     features.push_str(emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION);
@@ -210,7 +190,6 @@ fn renderer_features(virtual_queue: bool, pipe_gles: bool, image: &[&str], extra
 /// guest to GL composition ([`gl_composes`]: a renderer with GL composes with GL unless
 /// `EMU_VULKAN_COMPOSITION=1`), so `EMU_RENDERER_GL=1` and `EMU_READBACK=gl` no longer only keep
 /// GL beside Vulkan composition.
-#[cfg(target_os = "macos")]
 fn gl_requested() -> bool {
     std::env::var_os("EMU_GL_COMPOSITION").is_some()
         || std::env::var_os("EMU_RENDERER_GL").is_some()
@@ -233,7 +212,6 @@ fn gl_requested() -> bool {
 /// ([`emu_gfxstream::Renderer::run_ui_tasks_inline`], tried only when GL would compose): without
 /// that the first `rcCompose` waits forever, so a failed install composes with Vulkan instead,
 /// and `Err` carries why for the log.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn gl_composes<E: std::fmt::Display>(
     vulkan_only: bool,
     vulkan_asked: bool,
@@ -255,7 +233,10 @@ pub fn runs_without_gl(vulkan_only: bool, lib64: &std::path::Path) -> bool {
     vulkan_only && !gl_requested() && emu_gfxstream::has_vulkan_readback(lib64)
 }
 
-#[cfg(target_os = "macos")]
+/// Why [`init_renderer`] fails where the renderer has no host GL to run a GL backend on.
+const NEEDS_HOST_GL: &str = "this boot needs a renderer with host GL, which arm64 Linux has none of: boot an image whose GLES is \
+     ANGLE (API 35 or newer), without EMU_RENDERER_GL, EMU_GL_COMPOSITION, EMU_READBACK=gl or EMU_GUEST_EGL=emulation";
+
 fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     let r = emu_gfxstream::Renderer::load(&spec.lib64).context("loading the gfxstream renderer")?;
     // With a GL backend, every color buffer has a GL texture beside its Vulkan image, and each
@@ -267,6 +248,11 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     // of a core; see docs/benchmarks.md. Host frames are then read only through the direct
     // Vulkan readback, so a renderer build without it keeps GL. EMU_RENDERER_GL=1 keeps GL anyway.
     let vulkan_only = spec.vulkan_only && !gl_requested() && r.can_read_vulkan_directly();
+    // Every other host this module builds for is arm64 Linux, whose renderer comes alone (no
+    // ANGLE beside it): its GL backend would call into the EGL it didn't find and crash.
+    if !vulkan_only && cfg!(not(target_os = "macos")) {
+        bail!("{NEEDS_HOST_GL}");
+    }
     let gl_composition = gl_composes(vulkan_only, std::env::var_os("EMU_VULKAN_COMPOSITION").is_some(), || r.run_ui_tasks_inline())
         .unwrap_or_else(|why| {
             eprintln!("emu: composing with Vulkan: GL composition needs the renderer's UI-thread tasks run inline, and {why}");
@@ -331,6 +317,7 @@ fn init_renderer(spec: &GpuSpec) -> Result<Arc<emu_gfxstream::Renderer>> {
     if direct {
         display.set_readback(Box::new(|w, h, buf| RENDERER.get().is_some_and(|r| r.read_last_posted_to(w, h, buf).is_ok())));
     }
+    #[cfg(target_os = "macos")]
     if spec.metal_present {
         // Decided before any frame: a GPU that can't alias the renderer's heaps (a VM's
         // paravirtual one) never runs the copy.
@@ -717,7 +704,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
         if cfg.gpu.is_some() {
             let (dev, regs) = if cfg.hda.is_some() { (GOLDFISH_AS_DEV_STOCK, GOLDFISH_AS_REGS_STOCK) } else { (1, GOLDFISH_AS_REGS) };
-            let area = Arc::new(GuestRam::new(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
+            let area = Arc::new(GuestRam::sparse(GOLDFISH_AS_AREA, GOLDFISH_AS_AREA_SIZE)?);
             vm.map_ram(&area)?;
             functions.push(Placed {
                 dev,
@@ -859,16 +846,10 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         slots[slots::SOUND as usize] =
             Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone()).with_inject(cfg.sound_inject.clone())));
     }
-    #[cfg(target_os = "macos")]
     let Renderers { dma: dma_renderer, gpu: gpu_renderer, late: late_gpu } =
         attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), vm.granule_kib() * 1024, &mut slots)?;
-    #[cfg(target_os = "macos")]
     if gpu_renderer.is_some() {
         crate::launch::mark("renderer attached");
-    }
-    #[cfg(not(target_os = "macos"))]
-    if cfg.gpu.is_some() {
-        bail!("host GPU rendering isn't available on this host yet (the Linux gfxstream renderer is #2239)");
     }
     if let Some((w, h)) = cfg.input {
         use virtio::input::{Input, Kind};
@@ -907,7 +888,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         registry.register("qemud:adb", Box::new(svc));
         registry.register("qemud:boot-properties", Box::new(pipe::qemud::BootProperties { props: cfg.boot_props.clone() }));
         // The process-wide renderer, looked up when a reference goes: it may still be initializing now.
-        #[cfg(target_os = "macos")]
         let on_last_ref = cfg.gpu.is_some().then(|| -> devices::goldfish_pipe::OnLastRef {
             Arc::new(|handle| {
                 if let Some(r) = RENDERER.get() {
@@ -915,8 +895,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
                 }
             })
         });
-        #[cfg(not(target_os = "macos"))]
-        let on_last_ref = None;
         registry.register("refcount", Box::new(devices::goldfish_pipe::RefCount { on_last_ref }));
         registry.register("QemuMiscPipe", Box::new(pipe::misc::MiscService { on_event: cfg.on_guest_event.clone() }));
         registry.register(
@@ -943,6 +921,8 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
             .filter(|s| s.pipe_gles)
             .and(gpu_renderer.clone())
             .map(|r| Arc::new(GlPipes::new(r)) as Arc<dyn pipe::opengles::GlBackend>);
+        // Render channels are read out of the macOS renderer's image; `init_renderer` refuses a
+        // guest that needs one here.
         #[cfg(not(target_os = "macos"))]
         let gl_backend: Option<Arc<dyn pipe::opengles::GlBackend>> = None;
         if let Some(backend) = &gl_backend {
@@ -981,7 +961,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let profiler_bound = crate::profile::hub::UnbindOnDrop(&cfg.profiler);
     let threads = vm.start_vcpus(&cpus, entry, DTB_ADDR)?;
     crate::launch::mark("vCPUs started (first guest entry)");
-    #[cfg(target_os = "macos")]
     let late_gpu = match late_gpu.map(|l| l.finish(Arc::downgrade(&cpus), cfg.launched.is_some())).transpose() {
         Ok(handle) => handle,
         Err(e) => {
@@ -1007,7 +986,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         let _ = t.join();
     }
     // Done once the renderer is (it waits for nothing else); it holds guest RAM until then.
-    #[cfg(target_os = "macos")]
     let late_dma = late_gpu.and_then(|h| {
         teardown_step(Some("joining renderer-attach"), verbose);
         h.join().ok().flatten()
@@ -1028,11 +1006,9 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     teardown_step(Some("releasing the vCPUs"), verbose);
     drop(cpus);
-    #[cfg(target_os = "macos")]
     if let Some(r) = dma_renderer {
         let _ = r.set_dma_translator(None);
     }
-    #[cfg(target_os = "macos")]
     if let Some(r) = late_dma {
         let _ = r.set_dma_translator(None);
     }
@@ -1049,7 +1025,6 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
 }
 
 /// What [`attach_gpu`] leaves the boot.
-#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct Renderers {
     /// The renderer with its DMA translator installed, to remove at teardown.
@@ -1067,7 +1042,6 @@ struct Renderers {
 /// [`virtio::deferred::Deferred`] GPU, which [`LateGpu::finish`] completes. The init takes about
 /// 0.3 s and the guest first reads the GPU's config about 0.25 s after its vCPUs start
 /// (docs/android.md "Launch and warm-boot breakdown").
-#[cfg(target_os = "macos")]
 fn attach_gpu(
     spec: Option<&GpuSpec>,
     timings: bool,
@@ -1117,13 +1091,11 @@ fn attach_gpu(
 }
 
 /// Builds the virtio-gpu device on a ready renderer.
-#[cfg(target_os = "macos")]
 type GpuMaker = Box<dyn FnOnce(Arc<emu_gfxstream::Renderer>) -> virtio::gpu::Gpu + Send>;
 
 /// Guest-physical → host for the renderer's DMA paths (gralloc CPU reads land in the goldfish
 /// address-space area; direct-mapped buffers may be anywhere in RAM). Returns the renderer when
 /// it took the translator, to remove at teardown.
-#[cfg(target_os = "macos")]
 fn install_dma_translator(
     r: &Arc<emu_gfxstream::Renderer>,
     ram: Arc<GuestRam>,
@@ -1142,7 +1114,6 @@ fn install_dma_translator(
 }
 
 /// The GPU of a boot whose vCPUs started while its renderer was still initializing.
-#[cfg(target_os = "macos")]
 struct LateGpu {
     init: Option<RendererInit>,
     tx: std::sync::mpsc::SyncSender<virtio::deferred::Built>,
@@ -1151,7 +1122,6 @@ struct LateGpu {
     as_area: Option<Arc<GuestRam>>,
 }
 
-#[cfg(target_os = "macos")]
 impl LateGpu {
     /// On a thread of its own: waits for the renderer, installs its DMA translator and hands the
     /// guest its GPU. An init that failed stops the machine with the error (the boot used to fail
@@ -1184,7 +1154,6 @@ impl LateGpu {
     }
 }
 
-#[cfg(target_os = "macos")]
 impl Drop for LateGpu {
     /// Not finished (the boot failed before its vCPUs started): the init goes back to
     /// [`PENDING`], so [`settled`] waits it out and a later boot claims it.
@@ -1215,12 +1184,6 @@ fn queue_notifies(transport: &Arc<MmioTransport>, base: u64) -> Vec<crate::hv::Q
         .collect()
 }
 
-/// No renderer, no post notices to hold.
-#[cfg(not(target_os = "macos"))]
-fn next_post_hold(_verbose: bool) -> Option<(Arc<crate::display::PostTicker>, crate::display::Hold)> {
-    None
-}
-
 /// After a guest reset, the screen is black until the next boot posts, not the last boot's final
 /// frame. A Vulkan-only renderer's post notices are held until then too: they come with fences,
 /// which the next boot signals well before its first post, and would have readers read back the
@@ -1235,7 +1198,6 @@ fn blank_until_next_post(display: &dyn crate::display::DisplaySink, verbose: boo
 
 /// The Vulkan-only renderer's ticker and a hold met once the next boot posts (none for another
 /// renderer).
-#[cfg(target_os = "macos")]
 fn next_post_hold(verbose: bool) -> Option<(Arc<crate::display::PostTicker>, crate::display::Hold)> {
     let (ticker, r) = (TICKER.get()?, RENDERER.get()?);
     let stale = r.last_posted_color_buffer().ok()?;
@@ -1381,7 +1343,6 @@ mod tests {
         assert!(teardown_status().is_none());
     }
 
-    #[cfg(target_os = "macos")]
     fn spec(lib64: PathBuf) -> GpuSpec {
         GpuSpec {
             lib64,
@@ -1389,7 +1350,8 @@ mod tests {
             height: 1280,
             verbose: true,
             display: Arc::new(crate::display::FrameStore::default()),
-            vulkan_only: false,
+            // Under KVM the renderer has no host GL (see `NEEDS_HOST_GL`).
+            vulkan_only: cfg!(hv_kvm),
             virtual_queue: false,
             pipe_gles: false,
             image_features: Vec::new(),
@@ -1584,12 +1546,10 @@ mod tests {
     }
 
     /// Serializes the tests that use the process-wide `PENDING` slot.
-    #[cfg(target_os = "macos")]
     static SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// A launch that fails before it claims the renderer returns only after the init thread is
     /// done: exiting mid-dlopen or mid-EGL-init could crash or hang the process.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_failed_launch_waits_out_the_pending_renderer_init() {
         let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1615,7 +1575,6 @@ mod tests {
     }
 
     /// An init started early that fails reports its error where the boot claims it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn early_renderer_failure_surfaces_at_claim() {
         let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1630,7 +1589,6 @@ mod tests {
 
     /// A GPU device that waits for a renderer init no test runs: (the late GPU, the guest's
     /// side, the init's sender).
-    #[cfg(target_os = "macos")]
     fn late_gpu() -> (LateGpu, virtio::deferred::Deferred, std::sync::mpsc::SyncSender<Result<Arc<emu_gfxstream::Renderer>>>) {
         let (init_tx, init) = std::sync::mpsc::sync_channel(1);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -1642,7 +1600,6 @@ mod tests {
 
     /// A boot that fails between attaching its late GPU and starting its vCPUs leaves the renderer
     /// init pending, so `settled` waits it out and a later boot claims it.
-    #[cfg(target_os = "macos")]
     #[test]
     fn an_unfinished_late_gpu_gives_the_init_back() {
         let _slot = SLOT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1654,7 +1611,6 @@ mod tests {
 
     /// A renderer init that fails after the vCPUs started fails the guest's GPU with its error
     /// (and would stop the machine with it), instead of leaving the driver waiting.
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_late_renderer_failure_fails_the_gpu_with_its_error() {
         use virtio::VirtioDevice as _;
@@ -1676,7 +1632,8 @@ mod tests {
     /// bare-name dlopen of ANGLE needs a fallback path (without it, init crashes in the renderer):
     ///     L=~/Library/Android/sdk/emulator/lib64; DYLD_FALLBACK_LIBRARY_PATH=$L:$L/gles_angle:/usr/lib \
     ///       cargo test --release -p simee-emu-vmm renderer_init_off_thread -- --ignored --nocapture
-    #[cfg(target_os = "macos")]
+    /// On arm64 Linux it needs neither `/dev/kvm` nor that path, only the fork's `lib64`, and runs
+    /// on lavapipe.
     #[test]
     #[ignore = "needs a gfxstream renderer and a host GPU"]
     fn renderer_init_off_thread() {
@@ -1685,7 +1642,8 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Library/Android/sdk/emulator/lib64"));
         emu_gfxstream::link_beside_exe(&lib64);
-        emu_gfxstream::configure_environment(lib64.parent().expect("launcher dir"), emu_gfxstream::Icd::MoltenVk);
+        let icd = if cfg!(hv_kvm) { emu_gfxstream::Icd::Lavapipe } else { emu_gfxstream::Icd::MoltenVk };
+        emu_gfxstream::configure_environment(lib64.parent().expect("launcher dir"), icd);
         let t = Instant::now();
         start_renderer(spec(lib64.clone()));
         let started = t.elapsed();

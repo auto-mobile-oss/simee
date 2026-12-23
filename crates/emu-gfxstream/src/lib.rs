@@ -1769,7 +1769,7 @@ impl Renderer {
     /// read the frame back ([`Renderer::read_last_posted_to`]).
     ///
     /// It's used once its first frames that could show a difference match the readback of the
-    /// same buffer byte for byte (red and blue swapped), and never if they don't: until then
+    /// same buffer (red and blue swapped, alpha aside), and never if they don't: until then
     /// surfaces are made and checked but not handed out.
     ///
     /// The buffer is copied only if it is the post the display was last told of at `width` x

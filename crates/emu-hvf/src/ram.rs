@@ -85,10 +85,21 @@ impl GuestRam {
     /// Allocates `len` bytes of zeroed RAM that will appear at guest physical address `base`.
     /// Pages are committed lazily by the host as the guest touches them.
     pub fn new(base: u64, len: u64) -> Result<GuestRam> {
+        Self::alloc(base, len, sys::alloc)
+    }
+
+    /// [`GuestRam::new`] for an area far larger than the guest will ever touch: Linux refuses one
+    /// private mapping larger than the host's RAM and swap unless it is asked not to reserve for it
+    /// (`vm.overcommit_memory=2` refuses it even so).
+    pub fn sparse(base: u64, len: u64) -> Result<GuestRam> {
+        Self::alloc(base, len, sys::alloc_unreserved)
+    }
+
+    fn alloc(base: u64, len: u64, map: fn(usize) -> Option<*mut u8>) -> Result<GuestRam> {
         if len == 0 || !len.is_multiple_of(0x4000) || !base.is_multiple_of(0x4000) {
             return Err(Error::Invalid("guest RAM base and size must be non-zero multiples of 16 KiB"));
         }
-        let ptr = sys::alloc(len as usize).ok_or(Error::Mmap(len as usize))?;
+        let ptr = map(len as usize).ok_or(Error::Mmap(len as usize))?;
         Ok(GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false })
     }
 
@@ -694,9 +705,17 @@ mod sys {
     use std::os::fd::AsRawFd;
 
     pub(super) fn alloc(len: usize) -> Option<*mut u8> {
+        map(len, 0)
+    }
+
+    pub(super) fn alloc_unreserved(len: usize) -> Option<*mut u8> {
+        map(len, libc::MAP_NORESERVE)
+    }
+
+    fn map(len: usize, flags: libc::c_int) -> Option<*mut u8> {
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | flags;
         // SAFETY: anonymous private mapping with no address hint; the result is checked.
-        let ptr =
-            unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+        let ptr = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0) };
         (ptr != libc::MAP_FAILED).then_some(ptr.cast())
     }
 
@@ -732,6 +751,10 @@ mod sys {
 
     pub(super) fn alloc(len: usize) -> Option<*mut u8> {
         crate::win::alloc_zeroed(len)
+    }
+
+    pub(super) fn alloc_unreserved(len: usize) -> Option<*mut u8> {
+        alloc(len)
     }
 
     /// # Safety
@@ -783,6 +806,29 @@ mod tests {
         assert_eq!(b[0], b'x', "shared with the fd");
         ram.write(4 * page, b"hole").expect("the hole is plain memory");
         assert!(GuestRam::map_shared_spans(0, 4 * page, fd.as_fd(), &[(3 * page, 2 * page, 0)]).is_err(), "past the end");
+    }
+
+    /// Larger than this host's RAM and swap, which a plain mapping is refused for on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sparse_area_may_be_larger_than_the_hosts_memory() {
+        if std::fs::read_to_string("/proc/sys/vm/overcommit_memory").is_ok_and(|m| m.trim() == "2") {
+            eprintln!("skipped: this host refuses overcommit");
+            return;
+        }
+        let info = std::fs::read_to_string("/proc/meminfo").expect("meminfo");
+        let kib = |key: &str| -> u64 {
+            let line = info.lines().find(|l| l.starts_with(key)).expect("a total");
+            line.split_whitespace().nth(1).expect("a value").parse().expect("KiB")
+        };
+        let len = ((kib("MemTotal:") + kib("SwapTotal:")) * 1024 + (1 << 30)).next_multiple_of(0x8000);
+        let ram = GuestRam::sparse(0, len).expect("more than RAM and swap");
+        ram.write(len - 4, b"last").expect("write");
+        let mut b = [0u8; 4];
+        ram.read(len - 4, &mut b).expect("read");
+        assert_eq!(&b, b"last");
+        ram.read(len / 2, &mut b).expect("read");
+        assert_eq!(b, [0; 4], "zeroed");
     }
 
     #[test]

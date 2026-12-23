@@ -2994,6 +2994,8 @@ mod tests {
                         // `record/stock_tests.rs` runs the stock path on a fake adb and `record/tests.rs` the native one.
                         | "record_start"
                         | "record_stop"
+                        // Names no device and runs the files it is given: `host_test_tests.rs` drives both paths on a fake runtime and a fake `gradlew`.
+                        | "host_test"
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.

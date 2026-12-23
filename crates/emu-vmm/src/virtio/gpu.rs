@@ -104,18 +104,20 @@ pub trait ShmWindow: Send + Sync {
 }
 
 /// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv)]
 pub struct HvWindow {
     pub base: u64,
-    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before.
+    /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
+    /// kernel's page size (4, 16 or 64 KiB).
     pub page: u32,
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(hv)]
 impl ShmWindow for HvWindow {
     fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
         let host = host.ok_or("no host mapping")?;
-        crate::hv::map_raw(host, self.base + offset).map_err(|e| format!("hv_vm_map: {e}"))
+        crate::hv::map_raw(host, self.base + offset)
+            .map_err(|e| format!("{}: {e}", if cfg!(hv_kvm) { "KVM memory slot" } else { "hv_vm_map" }))
     }
 
     fn unmap(&self, offset: u64, len: usize) {
@@ -515,6 +517,18 @@ fn release_all(resources: &mut HashMap<u32, Resource>, contexts: &mut HashSet<u3
     r
 }
 
+/// Whether `req` creates a resource under an id it can't have: 0, which means no resource, or one
+/// still live. The renderer doesn't refuse the second create: it frees the first resource and takes
+/// the new one, and with the first's record gone nothing would remove its mapping from the guest,
+/// which would keep reaching memory the renderer has freed.
+fn creates_over(typ: u32, req: &[u8], resources: &HashMap<u32, Resource>) -> bool {
+    if !matches!(typ, cmd::RESOURCE_CREATE_2D | cmd::RESOURCE_CREATE_3D | cmd::RESOURCE_CREATE_BLOB) {
+        return false;
+    }
+    let id = le32(req, 24);
+    id == 0 || resources.contains_key(&id)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Hdr {
     typ: u32,
@@ -868,6 +882,9 @@ impl Worker {
                 eprintln!("emu: gpu: first command {:#06x} {} ms after activation", h.typ, self.timing.ms(Instant::now()));
             }
         }
+        if creates_over(h.typ, req, &self.resources) {
+            return cmd::ERR_INVALID_RESOURCE_ID;
+        }
         let r = &self.cfg.renderer;
         let ok = cmd::OK_NODATA;
         let or = |res: Result<(), emu_gfxstream::Error>, err: u32| if res.is_ok() { ok } else { err };
@@ -1120,6 +1137,10 @@ impl Worker {
     fn map_blob(&mut self, id: u32, offset: u64, body: &mut Vec<u8>) -> u32 {
         let r = &self.cfg.renderer;
         let Some(res) = self.resources.get_mut(&id) else { return cmd::ERR_INVALID_RESOURCE_ID };
+        // Only one mapping is recorded, so a second would outlive the renderer's memory at UNREF.
+        if res.mapped.is_some() {
+            return cmd::ERR_UNSPEC;
+        }
         let host = if self.cfg.window.needs_host_mapping() {
             match r.map(id) {
                 Ok(m) => Some(m),
@@ -1313,6 +1334,35 @@ mod tests {
         );
         assert!(resources.is_empty() && contexts.is_empty(), "the next boot starts empty");
         assert_eq!(release_all(&mut resources, &mut contexts), Release::default(), "a second reset has nothing to give back");
+    }
+
+    #[test]
+    fn a_create_never_replaces_a_live_resource() {
+        let creates = [cmd::RESOURCE_CREATE_2D, cmd::RESOURCE_CREATE_3D, cmd::RESOURCE_CREATE_BLOB];
+        let req = |id: u32| {
+            let mut b = [0u8; 80];
+            b[24..28].copy_from_slice(&id.to_le_bytes());
+            b
+        };
+        let mapped = Resource { mapped: Some((0x2_0000_0000, 0x4000)), ..Default::default() };
+        let mut resources = HashMap::from([(3, mapped)]);
+        for typ in creates {
+            assert!(creates_over(typ, &req(3), &resources), "{typ:#x}: 3 is live");
+            assert!(creates_over(typ, &req(0), &resources), "{typ:#x}: 0 is never a resource");
+            assert!(creates_over(typ, &[0; 24], &resources), "{typ:#x}: a request too short to name an id");
+            assert!(!creates_over(typ, &req(4), &resources), "{typ:#x}: 4 is free");
+        }
+        for typ in [cmd::RESOURCE_UNREF, cmd::RESOURCE_MAP_BLOB, cmd::RESOURCE_FLUSH, cmd::CTX_CREATE] {
+            assert!(!creates_over(typ, &req(3), &resources), "{typ:#x} creates no resource");
+        }
+        // The guest gives the id back with an unref, or a reset does it for every id.
+        let live = resources.remove(&3).expect("still recorded");
+        assert_eq!(live.mapped, Some((0x2_0000_0000, 0x4000)), "with the mapping its unref removes");
+        assert!(creates.iter().all(|&typ| !creates_over(typ, &req(3), &resources)), "free after its unref");
+        resources.insert(3, live);
+        let release = release_all(&mut resources, &mut HashSet::new());
+        assert_eq!(release.unmap, [(3, 0x2_0000_0000, 0x4000)]);
+        assert!(creates.iter().all(|&typ| !creates_over(typ, &req(3), &resources)), "free after a reset");
     }
 
     #[test]

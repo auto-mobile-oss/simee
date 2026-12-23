@@ -683,12 +683,16 @@ impl FrameStore {
         ReadCounts { frames: self.frames(), reads: self.reads.load(Ordering::Relaxed), readbacks: self.readbacks.load(Ordering::Relaxed) }
     }
 
-    /// Runs the renderer's readback of a `width` x `height` frame into `dst`, counted. False
-    /// without a renderer.
+    /// Runs the renderer's readback of a `width` x `height` frame into `dst`, counted, and makes it
+    /// opaque ([`make_opaque`]). False without a renderer.
     fn read_back(&self, width: u32, height: u32, dst: &mut [u8]) -> bool {
         self.readback.get().is_some_and(|r| {
             self.readbacks.fetch_add(1, Ordering::Relaxed);
-            r(width, height, dst)
+            let read = r(width, height, dst);
+            if read {
+                make_opaque(dst);
+            }
+            read
         })
     }
 
@@ -814,14 +818,14 @@ impl FrameStore {
         (s.width, s.height, s.frames, s.posted)
     }
 
-    /// The presented pixels of a `width` x `height` frame, as RGBA.
+    /// The presented pixels of a `width` x `height` frame, as opaque RGBA (see [`make_opaque`]).
     fn presented_rgba(&self, width: u32, height: u32, out: &mut Vec<u8>) -> bool {
         let s = lock(&self.inner);
         let (s, _) = self.posted.wait_timeout_while(s, FILL_WAIT, |s| s.filling).unwrap_or_else(|e| e.into_inner());
         if (s.width, s.height) != (width, height) || s.pixels.is_empty() {
             return false;
         }
-        let format = PixelFormat::from_virtio_gpu(s.format).unwrap_or(PixelFormat::Rgba);
+        let format = PixelFormat::from_virtio_gpu(s.format).unwrap_or(PixelFormat::Rgba).opaque();
         to_rgba_into(&s.pixels, width as usize, height as usize, s.stride as usize, format, out)
     }
 
@@ -876,6 +880,17 @@ impl FrameStore {
         drop(s);
         self.posted.notify_all();
         self.release_if_idle();
+    }
+}
+
+/// Sets every pixel's alpha to 0xff. A display shows no transparency, but the renderer keeps the
+/// alpha of a layer the guest calls opaque, and an app can leave anything there: a screenshot would
+/// come out see-through.
+fn make_opaque(rgba: &mut [u8]) {
+    // Whole pixels: half the time of storing the alpha bytes alone, which isn't vectorized as well.
+    const ALPHA: u32 = u32::from_ne_bytes([0, 0, 0, 0xff]);
+    for p in rgba.as_chunks_mut::<4>().0 {
+        *p = (u32::from_ne_bytes(*p) | ALPHA).to_ne_bytes();
     }
 }
 
@@ -1998,14 +2013,14 @@ mod tests {
         assert_eq!((red(&store), store.frames()), (3, n + 2), "and frames count again");
     }
 
-    /// A `w` x `h` frame whose pixels hold their own index (little-endian, all four bytes).
+    /// A `w` x `h` frame whose pixels hold their own index (little-endian, in the three color bytes).
     fn indexed(w: u32, h: u32) -> Vec<u8> {
-        (0..w * h).flat_map(|i| i.to_le_bytes()).collect()
+        (0..w * h).flat_map(|i| (i | 0xff00_0000).to_le_bytes()).collect()
     }
 
     fn index_at(c: &Capture, (x, y): (u32, u32)) -> u32 {
         let i = (y * c.width + x) as usize * 4;
-        u32::from_le_bytes(c.rgba[i..i + 4].try_into().expect("pixel"))
+        u32::from_le_bytes(c.rgba[i..i + 4].try_into().expect("pixel")) & 0xff_ffff
     }
 
     #[test]
@@ -2211,7 +2226,7 @@ mod tests {
             b.copy_from_slice(&[5, 6, 7, 8]);
             true
         });
-        assert_eq!(rx.recv().expect("reader"), Some(vec![5, 6, 7, 8]), "the new frame, after the fill");
+        assert_eq!(rx.recv().expect("reader"), Some(vec![5, 6, 7, 0xff]), "the new frame, after the fill");
         // A failed in-place fill shows nothing rather than a torn frame.
         std::thread::sleep(IDLE_TEST + Duration::from_millis(20));
         store.present_with(1, 1, 4, 67, &mut |b| {
@@ -2350,11 +2365,11 @@ mod tests {
         assert_eq!((f.frames, f.pixels, f.posted), (3, vec![5, 6, 7, 8], false));
         // The frame being filled doesn't hide the last one from readers.
         store.present_with(1, 1, 4, 67, &mut |b| {
-            assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![5, 6, 7, 8]));
+            assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![5, 6, 7, 0xff]));
             b.fill(1);
             true
         });
-        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![1; 4]));
+        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![1, 1, 1, 0xff]));
     }
 
     #[test]
@@ -2366,13 +2381,13 @@ mod tests {
             true
         }));
         store.present(1, 1, 4, 67, &[1, 2, 3, 4]);
-        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![1, 2, 3, 4]));
+        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![1, 2, 3, 0xff]));
         let mut dst = [0; 4];
         store.present(1, 1, 4, 67, &[5, 6, 7, 8]);
         assert!(store.read_into(1, 1, 2, &mut dst));
-        assert_eq!(dst, [5, 6, 7, 8]);
+        assert_eq!(dst, [5, 6, 7, 0xff]);
         store.posted(1, 1);
-        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![0xEE; 4]), "posted: the renderer's");
+        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![0xEE, 0xEE, 0xEE, 0xff]), "posted: the renderer's");
     }
 
     #[test]
@@ -2392,7 +2407,7 @@ mod tests {
         assert_eq!(store.geometry(), (2, 1, 1));
         let first = store.latest(|c| (c.frame, c.rgba.clone()));
         let again = store.latest(|c| (c.frame, c.rgba.clone()));
-        assert_eq!(first, Some((1, vec![1; 8])));
+        assert_eq!(first, Some((1, grey(1).to_vec())));
         assert_eq!(again, first, "the same frame: no second readback");
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         store.posted(2, 1);
@@ -2401,13 +2416,18 @@ mod tests {
         // A whole-frame consumer copies a captured frame, and reads a new one straight in.
         let mut dst = [0u8; 8];
         assert!(store.read_into(2, 1, 2, &mut dst));
-        assert_eq!((dst, reads.load(Ordering::Relaxed)), ([2; 8], 2), "copied from the capture");
+        assert_eq!((dst, reads.load(Ordering::Relaxed)), (grey(2), 2), "copied from the capture");
         store.posted(2, 1);
         assert!(store.read_into(2, 1, 3, &mut dst));
-        assert_eq!((dst, reads.load(Ordering::Relaxed)), ([3; 8], 3), "read back into dst");
+        assert_eq!((dst, reads.load(Ordering::Relaxed)), (grey(3), 3), "read back into dst");
         assert_eq!(store.latest(|c| c.rgba[0]), Some(4), "the capture wasn't updated: read again");
         assert!(!store.read_into(2, 1, 3, &mut [0; 7]), "wrong size");
         assert!(!store.read_into(2, 1, 0, &mut dst), "no frame");
+    }
+
+    /// Two pixels of a readback that filled its buffer with `v`, as readers get them: opaque.
+    fn grey(v: u8) -> [u8; 8] {
+        [v, v, v, 0xff, v, v, v, 0xff]
     }
 
     /// A store whose renderer fills `n` for the n-th readback, counting fills and the bytes it wrote.
@@ -2431,7 +2451,7 @@ mod tests {
         for n in 1..=5u64 {
             store.posted(2, 1);
             assert!(store.read_into(2, 1, n, &mut dst));
-            assert_eq!(dst, [n as u8; 8]);
+            assert_eq!(dst, grey(n as u8));
         }
         // One readback a frame, each straight into dst: no capture was filled, nothing copied.
         assert_eq!((fills.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed)), (5, 5 * 8));
@@ -2452,7 +2472,7 @@ mod tests {
             store.posted(2, 1);
             assert!(store.read_into(2, 1, n, &mut a));
             assert!(store.read_into(2, 1, n, &mut b));
-            assert_eq!((a, b), ([n as u8 + 1; 8], [n as u8 + 1; 8]), "same pixels: the second read was a copy");
+            assert_eq!((a, b), (grey(n as u8 + 1), grey(n as u8 + 1)), "same pixels: the second read was a copy");
         }
         assert_eq!(fills.load(Ordering::Relaxed), 2 + 4, "one readback a frame");
         assert_eq!(bytes.load(Ordering::Relaxed), 6 * 8, "the renderer wrote each readback once");
@@ -2607,6 +2627,24 @@ mod tests {
     }
 
     #[test]
+    fn frames_are_opaque_whatever_alpha_the_guest_left() {
+        let opaque = [9, 8, 7, 0xff, 6, 5, 4, 0xff];
+        let store = FrameStore::default();
+        store.set_readback(Box::new(|_, _, buf| {
+            buf.copy_from_slice(&[9, 8, 7, 0, 6, 5, 4, 0x80]);
+            true
+        }));
+        // Straight into the caller's buffer, then through the capture.
+        store.posted(2, 1);
+        let mut dst = [0; 8];
+        assert!(store.read_into(2, 1, 1, &mut dst));
+        assert_eq!(dst, opaque);
+        assert_eq!(store.latest(|c| c.rgba.clone()).as_deref(), Some(&opaque[..]));
+        store.present(2, 1, 8, PixelFormat::RGBA_VIRTIO, &[9, 8, 7, 0, 6, 5, 4, 0x80]);
+        assert_eq!(store.latest(|c| c.rgba.clone()).as_deref(), Some(&opaque[..]), "presented pixels");
+    }
+
+    #[test]
     fn a_failed_readback_falls_back_to_presented_pixels_or_nothing() {
         let store = FrameStore::default();
         store.set_readback(Box::new(|_, _, _| false));
@@ -2614,12 +2652,12 @@ mod tests {
         assert_eq!(store.latest(|_| ()), None, "no readback, no pixels");
         assert!(!store.read_into(1, 1, 1, &mut [0; 4]));
         // Guest composition presents pixels; the renderer has nothing posted to read.
-        store.present(1, 1, 4, 67, &[9, 8, 7, 6]);
-        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![9, 8, 7, 6]));
+        store.present(1, 1, 4, 67, &[9, 8, 7, 0xff]);
+        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![9, 8, 7, 0xff]));
         let mut dst = [0; 4];
-        store.present(1, 1, 4, 67, &[1, 2, 3, 4]);
+        store.present(1, 1, 4, 67, &[1, 2, 3, 0xff]);
         assert!(store.read_into(1, 1, 3, &mut dst), "converted presented pixels");
-        assert_eq!(dst, [1, 2, 3, 4]);
+        assert_eq!(dst, [1, 2, 3, 0xff]);
     }
 
     /// A shared surface from a pool of `free` (a count shared with the fake renderer).
@@ -2715,7 +2753,7 @@ mod tests {
         assert!(store.latest_surface().is_none());
         assert!(store.latest_surface().is_none(), "tried once per frame");
         assert_eq!(copies.load(Ordering::Relaxed), 1);
-        assert_eq!(store.latest(|c| c.rgba.clone()), Some(vec![0xAB; 16]));
+        assert_eq!(store.latest(|c| c.rgba.clone()), Some([0xAB, 0xAB, 0xAB, 0xff].repeat(4)));
         drop(held);
         store.posted(2, 2);
         assert!(store.latest_surface().is_some(), "free again: the next frame is a surface");

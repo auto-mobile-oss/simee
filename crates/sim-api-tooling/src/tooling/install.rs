@@ -306,12 +306,14 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         How::Adb(pin) => sdk.install_adb_new(&d, pin),
         How::Renderer => sdk.install_renderer_new(&d, || (h.have)(item, o).is_some()).map(|i| i.map(|i| i.dir)),
     };
+    // simee's own renderer, laid over Google's, where that is the one that loads (Linux).
+    let fork = matches!(&installed, Ok(Some(_)) if matches!(how, How::Renderer)).then(|| install_fork(&sdk)).flatten();
     match installed {
         Ok(None) => have(item, (h.have)(item, o).unwrap_or_else(|| d.path.clone())),
         Ok(Some(dir)) => result(
             item,
             "installed",
-            json!({"package": d.path, "revision": rev, "dir": dir, "bytes": d.size,
+            json!({"package": d.path, "revision": rev, "dir": dir, "bytes": d.size, "fork": fork,
                    "license": terms.as_ref().map(|t| json!({"id": t.id, "name": t.name, "url": t.url, "accepted": via.map(license::Via::name)})),
                    "next": if item == IMAGE { "`create` with `system_image` makes a device on it" } else { "ready" }}),
         ),
@@ -320,6 +322,22 @@ fn install_one(h: &InstallView, o: &InstallOptions, rules: &Rules, item: &str, s
         }
         Err(e) => result(item, "failed", json!({"reason": e.to_string(), "package": d.path, "revision": rev})),
     }
+}
+
+/// Installs simee's pinned renderer over Google's when boots here load it: its tag and directory, or
+/// why it isn't installed (Google's then runs). `None` where boots load Google's anyway.
+fn install_fork(sdk: &Sdk) -> Option<Value> {
+    use emu_sdk::fork;
+    let host = emu_sdk::renderer::host();
+    if fork::preference() != fork::Preference::Fork {
+        return None;
+    }
+    let pin = fork::pin().ok().filter(|p| p.asset_for(host).is_some())?;
+    let lavapipe = fork::lavapipe_pin().ok();
+    Some(match sdk.install_renderer_fork(&pin, lavapipe.as_ref(), host, &fork::base_url()) {
+        Ok(i) => json!({"release": pin.release, "dir": i.lib64()}),
+        Err(e) => json!({"release": pin.release, "reason": format!("{e}; `emu -provision-renderer` tries again")}),
+    })
 }
 
 /// The host's real lookups: what the SDK has, and which archive Google (or simee) publishes.

@@ -154,7 +154,8 @@ fn provisions_an_image_into_an_empty_sdk_and_plans_its_avd() {
     for key in ["hw.lcd.width=1920", "hw.dPad=yes", "hw.screen=no-touch", "hw.device.name=tv_1080p"] {
         assert!(config.contains(key), "{key} missing from\n{config}");
     }
-    let plan = m.ok(&["-avd", "TV", "-dry-run"]);
+    // Its GLES needs a host GL, which arm64 Linux lacks: there only `-no-renderer` boots it.
+    let plan = m.ok(&["-avd", "TV", "-no-renderer", "-dry-run"]);
     assert!(plan.contains("avd       TV (Android TV · TV)") && !plan.contains("multi-touch"), "{plan}");
 
     // The acceptance was remembered for this SDK root: a later download is not asked about again.

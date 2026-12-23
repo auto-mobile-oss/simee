@@ -845,7 +845,7 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    /// An image emu can't lay the CA over (#2279; here software mode's) is refused before
+    /// An image emu can't lay the CA over (#2279; here an x86_64 one) is refused before
     /// anything changes, with the manual path named; an EROFS system (a Play Store image) takes it.
     #[cfg(feature = "inspect")]
     #[test]
@@ -853,8 +853,8 @@ mod tests {
         let (mut s, root, adb, _emulator) = session_named("inspect-image-cant", Emu::Simee, "imagedcant");
         let avd_dir = s.android.backend().device("imagedcant").expect("device").avd.as_ref().expect("avd").dir.clone();
         adb.no_root();
-        let err = run_on(&mut s, "imagedcant", "network_inspect", json!({"on": true})).expect_err("software mode");
-        assert!(err.contains("software mode") && err.contains("trust: \"manual\""), "{err}");
+        let err = run_on(&mut s, "imagedcant", "network_inspect", json!({"on": true})).expect_err("an x86_64 image");
+        assert!(err.contains("x86_64 images") && err.contains("trust: \"manual\""), "{err}");
         assert!(emu_avd::system_ca::declared(&avd_dir).0.is_empty() && adb.http_proxy().is_none(), "nothing changed");
         assert!(run_on(&mut s, "imagedcant", "network_flows", json!({})).is_err(), "no proxy left running");
         std::fs::remove_dir_all(root).ok();
@@ -1057,8 +1057,8 @@ mod tests {
         session_with(tag, emu, name, None)
     }
 
-    /// The system image an AVD of [`session_with`] has: a placeholder (x86_64, software mode,
-    /// which takes no patch), or an arm64 image whose `system` is ext4 or EROFS. Only the
+    /// The system image an AVD of [`session_with`] has: a placeholder (x86_64,
+    /// which takes no CA yet), or an arm64 image whose `system` is ext4 or EROFS. Only the
     /// `inspect` tests build the arm64 variants.
     #[derive(Clone, Copy)]
     #[cfg_attr(not(feature = "inspect"), allow(dead_code))]

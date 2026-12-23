@@ -267,6 +267,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "recursive" | "fail_fast" if matches!(method, "plan_suite" | "plan_list") => Bool,
         "params" if method == "plan_suite" => Obj,
         "screenshots" if method == "plan_suite" => Str,
+        // host_test (#4486): the test and classpath files, the filter, the deadline and process count, the framework switch, the paths, the Gradle module.
+        "tests" | "classpath" if method == "host_test" => Strings,
+        "filter" | "system_image" | "project" | "module" | "task" | "cwd" if method == "host_test" => Str,
+        "timeout_s" | "jobs" | "api" if method == "host_test" => Int,
+        "framework" | "install" if method == "host_test" => Bool,
         // demo_list (#3605): the clips' directory and the benchmarks file their captions are checked against.
         "dir" | "benchmarks" if method == "demo_list" => Str,
         // demo_render: the clip file, the video file, `draft` or `final`, and the benchmarks file.
@@ -1298,6 +1303,7 @@ mod tests {
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
+            (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
             })),

@@ -141,6 +141,16 @@ simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```
 
+JUnit tests with no emulator and no KVM ([host-test.md](host-test.md)): on host ART, which
+runs a Gradle module's tests as dex on a Linux x86_64 host, or through the project's own Gradle task. It prints each test that didn't pass and `am instrument`'s summary line, and exits
+non-zero unless every test ran and passed.
+
+```bash
+simee host-test --install --project ondevice/android --module :playground:demos   # host ART, else the project's build tool and why
+simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Test#parses*' --jobs 2
+simee host-test --project ondevice/android --module :protoviewer --jobs 2   # Robolectric tests, through Bazel
+```
+
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot
 and a server restart. A source is a source id (`qr:TEXT`, `text:TEXT`, `image:PATH`,
 `solid:COLOR`, `pattern:testcard`, `webcam:ID`, `none`) or part of a host camera's name; a name

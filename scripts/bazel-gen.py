@@ -25,7 +25,8 @@ CURL = {
         "runtime_fetch::tests::fetch_text_reads_a_bounded_document",
     ],
     "simee-android": ["ctrlproxy_apk::tests::"],
-    "simee-emu-sdk": ["tests::installs_system_images_with_sparse_disks"],
+    "simee-emu-sdk": ["tests::installs_system_images_with_sparse_disks", "hostart::tests::"],
+    "simee-api": ["host_test::tests::install_fetches_the_pinned_runtime_once_and_runs_on_it"],
     "simee-api-tooling": [
         "tooling::apple_change::tests::native_sources::",
         "tooling::change::tests::staging_without_the_license_accepted_is_refused_naming_it_and_downloads_nothing",

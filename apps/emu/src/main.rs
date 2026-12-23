@@ -617,7 +617,7 @@ fn android_support(macos: Option<sim_core::support::Version>) -> std::result::Re
 /// image is missing files the boot reads.
 fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode> {
     let avd = env.load(name)?;
-    let renderer = if cfg!(any(hv_hvf, soft)) { instance::renderer(&avd) } else { None };
+    let renderer = if cfg!(boots) { instance::renderer(&avd) } else { None };
     let plan = instance::BootPlan::new(&avd, opts, renderer);
     print!("{plan}");
     let missing = plan.missing();
@@ -628,7 +628,14 @@ fn dry_run(env: &emu_avd::Env, name: &str, opts: &args::Opts) -> Result<ExitCode
     if let Some(why) = &unsupported {
         eprintln!("emu: {why}");
     }
-    Ok(if missing.is_empty() && unsupported.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    // The boot itself would refuse the image; `-no-renderer` boots it short of the home screen.
+    let no_gl = (instance::host_gl_missing(&avd) && !opts.no_renderer)
+        .then(|| emu_avd::gpu::renderer_gap(true, true, avd.sdk_root.as_deref()))
+        .flatten();
+    if let Some(why) = &no_gl {
+        eprintln!("emu: {why}");
+    }
+    Ok(if missing.is_empty() && unsupported.is_none() && no_gl.is_none() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// What can boot a guest, for the hosts that can't.

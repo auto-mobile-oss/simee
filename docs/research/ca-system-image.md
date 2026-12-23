@@ -68,8 +68,8 @@ changed, and init isn't allowed the mount.
 - emu: every boot plan (`BootPlan::new`, which runs again after a guest reset) reads the
   declarations. When the image takes them, the system disk's patch is preloaded into its ephemeral
   overlay (`Disk::preload`) and bootconfig gets `androidboot.verifiedbootstate=orange`. When it
-  can't, the boot goes on without the CA and prints why. Software mode (x86_64 under QEMU) takes no
-  patch: QEMU opens the image itself.
+  can't, the boot goes on without the CA and prints why. An x86_64 image takes
+  none yet.
 - `sim_android::inspect::{trust_through_image, distrust_through_image, image_trusts}`: what the
   inspect on/off path calls for an AVD emu runs. The CA is trusted from the guest's next boot.
 - On API 34+ the init script comes whenever a CA is declared, even one the image's system store

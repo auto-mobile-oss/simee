@@ -32,6 +32,7 @@ on:
       - "crates/emu-gfxstream/**"
       - "crates/emu-hvf/**"
       - "crates/emu-kvm/**"
+      - "crates/emu-hostart/**"
       - "crates/emu-sdk/**"
       - "crates/emu-sparse/**"
       - "crates/emu-virtq/**"

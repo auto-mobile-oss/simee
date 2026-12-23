@@ -4545,6 +4545,7 @@ dependencies = [
  "simee-coresim",
  "simee-debug",
  "simee-emu-avd",
+ "simee-emu-hostart",
  "simee-emu-proto",
  "simee-emu-sdk",
  "simee-emu-sparse",
@@ -4704,6 +4705,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha1_smol",
  "sha2",
  "simee-a11y",
  "simee-emu-proto",
@@ -4800,6 +4802,20 @@ dependencies = [
 [[package]]
 name = "simee-emu-guestclock"
 version = "0.5.1"
+
+[[package]]
+name = "simee-emu-hostart"
+version = "0.5.1"
+dependencies = [
+ "rustix 1.1.6",
+ "serde_json",
+ "sha2",
+ "simee-core",
+ "simee-emu-avd",
+ "simee-emu-ext4",
+ "thiserror 2.0.21",
+ "zip",
+]
 
 [[package]]
 name = "simee-emu-hvf"

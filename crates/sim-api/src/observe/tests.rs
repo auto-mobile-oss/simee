@@ -1807,3 +1807,30 @@ fn next_frames_view(fake: &mut Fake, dev: &str, at: &str) -> Value {
         }
     }
 }
+
+/// Two overlapping views whose draw orders are `(a, b)`.
+fn overlapping(a: u64, b: u64) -> ObserveFrame {
+    let view = |key: &str, order: u64| {
+        json!({"key": key, "role": "button", "label": key, "bounds": {"x": 0, "y": 0, "width": 100, "height": 100},
+               "native": {"drawing-order": order}, "actions": ["click"], "children": []})
+    };
+    let mut f = frame(1, "root");
+    f["windows"][0] = json!({"id": 1, "kind": "app", "app": "com.example", "title": null, "bounds": {"x": 0, "y": 0, "width": 720, "height": 1280},
+                             "display": 0, "layer": 0, "active": true, "focused": true, "pip": false, "hash": "h"});
+    f["windows"][0]["root"] = json!({"key": "root", "role": "group", "label": "", "bounds": {"x": 0, "y": 0, "width": 100, "height": 100},
+                                          "native": {}, "actions": [], "children": [view("a", a), view("b", b)]});
+    ObserveFrame::from_value(&f).expect("frame")
+}
+
+#[test]
+fn a_stock_frame_is_stale_when_two_overlapping_views_swap_their_drawing_order() {
+    // The check compares reads with the draw order kept (#4679)...
+    assert_ne!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(2, 1)));
+    assert_eq!(stock_print(&overlapping(1, 2)), stock_print(&overlapping(1, 2)));
+    // ...while the tap's own judgment (retry_if_no_change) still leaves it out (#4660).
+    let judged = |f: &ObserveFrame| sim_core::act_settle::Snapshot::of(f).fingerprint();
+    assert_eq!(
+        sim_core::act_settle::judge(Some(judged(&overlapping(1, 2))), Some(judged(&overlapping(2, 1)))),
+        sim_core::act_settle::Judgment::Unchanged
+    );
+}

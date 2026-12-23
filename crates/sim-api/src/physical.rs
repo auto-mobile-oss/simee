@@ -106,6 +106,8 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
 
 /// The other methods that reach Android: they work on a physical device.
 pub(crate) const SUPPORTED: &[&str] = &[
+    // Runs a module's tests on the host; names no device (#4486).
+    "host_test",
     "prototype",
     "help",
     "identity",

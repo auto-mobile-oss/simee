@@ -188,7 +188,9 @@ server's HID client outlives the command). The output is byte for byte the same.
   `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns), and `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` (a project's
-  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake.
+  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake. Two commands run here though their
+  methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, and `simee record start` in the foreground for a
+  take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.
 A call in flight stops at its next safe point and gets up to 10 s. Every call after the signal,
@@ -835,7 +837,7 @@ says what an agent needs to choose and call it. The rest is here.
   and the `device_incident` record of an emulator's loss, which stay open on #2469.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
-  the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event. Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
+  the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
   user can read it on a rooted image only; the file must be a dump of the ANR's pid), else in the DropBox `*_anr` entry, which
   is also the report `crash_reports` and `failures_watch` list. The event is `{seq, kind: "hang", source: "anr", pid,
   bundle_id, component, reason, summary, stack, stack_from: "trace"|"dropbox", dropbox: {tag, time}, error}`; when neither
@@ -1521,7 +1523,7 @@ pressure: a stopped process keeps its pages until macOS needs them (#1102).
       `display`) still unparks first and is then refused. A device that isn't parked sees no
       change: the check runs only once a record says it is parked. Which methods make which
       refusals early is `android::EARLY` and `refuse_early::IOS` in `sim-api`; the methods not
-      listed yet are `crates/sim-api/src/refuse_early_later.txt`, which only shrinks.
+      listed yet are in `refuse_early_later.txt` beside it, which only shrinks.
       **Limits:** this holds for the methods those tables list, and for the refusals of their
       own parameters only. Still made after the unpark, though the method is listed: Android
       `tap` and `swipe`'s `retry_if_no_change`, `wait_settled` and `system_alerts`, iOS input's
@@ -3229,7 +3231,7 @@ routed call, so the wait isn't ported yet (#4465).
   (200: the first change takes a moment to reach the tree, as AutoMobile's CtrlProxy waits 200 ms for its first
   accessibility event), reads the device's UI reader, and reads again every `poll_ms` (150) until `stable_reads`
   (2) consecutive reads match or `timeout_ms` (2500, AutoMobile's standalone wait) passes. The comparison is per
-  node: shape (role, bounds, flags, actions, native fields) and text, over every window but SystemUI's status bar
+  node: shape (role, bounds, flags, actions, and every native field but `drawing-order` and the `occlu*` marks, which flip when a button is pressed with nothing visible changing, #4660) and text, over every window but SystemUI's status bar
   (the reader reports it as a `system` window of `com.android.systemui` along the top edge; its root, clock and
   chrome ids are left out wherever they show, as AutoMobile's `isStatusBarDiffSubtree` does, unless a dialog
   makes them touchable). A node whose text changed in two of the last three comparisons (a clock, a typing

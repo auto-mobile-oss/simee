@@ -334,11 +334,11 @@ impl Instance {
             .with_context(|| format!("creating {}", dir.join("console.log").display()))?;
         let adb_port = opts.adb_port.unwrap_or(console_port + 1);
         let adb = emu_vmm::pipe::adb::AdbListener::bind(adb_port).with_context(|| format!("binding adb port {adb_port}"))?;
-        // The KVM backend builds its machine without the renderer so far (#2239): there the boot
-        // has no host graphics, and Android doesn't finish booting without them (#2270).
-        let gpu_lib64 = if cfg!(any(hv_hvf, soft)) { renderer(avd) } else { None };
-        if cfg!(hv_kvm) {
-            eprintln!("emu: {NO_RENDERER_KVM}");
+        // A guest whose GLES the host's renderer can't serve boots without it (`-no-renderer`; it
+        // is refused otherwise).
+        let gpu_lib64 = if cfg!(boots) && !host_gl_missing(avd) { renderer(avd) } else { None };
+        if cfg!(boots) && host_gl_missing(avd) {
+            eprintln!("emu: {NO_HOST_GL}");
         } else if cfg!(boots) && gpu_lib64.is_none() {
             eprintln!("emu: {NO_RENDERER_SDK}");
         }
@@ -407,6 +407,25 @@ impl Instance {
             }
             // gfxstream gets the driver chosen here whatever ANDROID_EMU_VK_ICD said; a user's
             // value is reported honored or overridden.
+            for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
+                eprintln!("{n}");
+            }
+        }
+        // KVM: software Vulkan from the renderer's own `lib64`. The fork's overlay brings lavapipe
+        // alone; its loader, X11 and xcb are the host's (docs/android.md "Linux hosts with KVM").
+        #[cfg(hv_kvm)]
+        if let Some(lib64) = &gpu_lib64
+            && let Some(emulator_dir) = lib64.parent()
+        {
+            use emu_gfxstream::Icd;
+            let choice = emu_avd::gpu::resolve_lavapipe(opts.gpu.as_deref(), avd.get("hw.gpu.mode"), Icd::SwiftShader.ships_in(lib64));
+            if choice.guest_fallback {
+                eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
+            }
+            if let Some(n) = choice.notice {
+                eprintln!("{n}");
+            }
+            let icd = if choice.backend == emu_avd::gpu::Backend::SwiftShader { Icd::SwiftShader } else { Icd::Lavapipe };
             for n in emu_gfxstream::configure_environment(emulator_dir, icd) {
                 eprintln!("{n}");
             }
@@ -505,12 +524,7 @@ impl Instance {
                 bail!("missing disk image {}", d.path.display());
             }
         }
-        if let Some(Err(why)) = &plan.system_ca {
-            eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
-        }
-        if let Some(Err(why)) = &plan.vendor_fix {
-            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
-        }
+        plan.warn_unpatched();
         if hda_ignores_host_audio(plan.hda, opts) {
             eprintln!(
                 "emu: -allow-host-audio: host microphone capture isn't implemented on the Intel HDA card; the guest records injected audio or silence"
@@ -621,9 +635,42 @@ impl Instance {
     }
 }
 
-/// The software board's Vulkan driver for a resolved mode: only lavapipe asked for runs
-/// lavapipe; anything else, the host backend included (nothing drives a host GPU here), runs
-/// SwiftShader.
+/// The software board's rendering mode (#4160): simee's lavapipe for every mode but SwiftShader by
+/// name, when the renderer carries it and this host has the libraries it links; otherwise the table
+/// that keeps to SwiftShader, with a line naming what is missing when that is why.
+#[cfg(soft)]
+fn soft_gpu(
+    flag: Option<&str>,
+    config: Option<&str>,
+    lib64: Option<&Path>,
+    missing: impl Fn(&Path) -> Vec<String>,
+) -> (emu_avd::gpu::GpuChoice, Option<String>) {
+    let Some(lib64) = lib64.filter(|l| emu_sdk::fork::lavapipe_in(l).is_some()) else {
+        return (emu_avd::gpu::resolve(flag, config), None);
+    };
+    let ours = emu_avd::gpu::resolve_lavapipe(flag, config, emu_gfxstream::Icd::SwiftShader.ships_in(lib64));
+    if ours.backend != emu_avd::gpu::Backend::Lavapipe {
+        return (ours, None);
+    }
+    let missing = missing(&lib64.join(emu_sdk::fork::LVP_LIBRARY));
+    if missing.is_empty() {
+        return (ours, None);
+    }
+    // The table's own notice is about Google's lavapipe, so it isn't said here.
+    let choice = emu_avd::gpu::GpuChoice { notice: None, ..emu_avd::gpu::resolve(flag, config) };
+    let runs = if choice.backend == emu_avd::gpu::Backend::Lavapipe {
+        "install them, or run -gpu swiftshader"
+    } else {
+        "running SwiftShader, which is slower"
+    };
+    (
+        choice,
+        Some(format!("emu: lavapipe needs {}, which this host lacks; {runs} (docs/android.md, \"Rendering modes\")", missing.join(", "))),
+    )
+}
+
+/// The software board's Vulkan driver for a resolved mode: lavapipe for lavapipe; anything else,
+/// the host backend included (nothing drives a host GPU here), runs SwiftShader.
 #[cfg(soft)]
 fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
     match backend {
@@ -635,8 +682,8 @@ fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
 #[cfg(soft)]
 impl Instance {
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
-    /// (`emu_vmm::soft`). The renderer runs on SwiftShader: the SDK's lavapipe crashed in a render
-    /// thread on every booted guest (docs/android.md); `-gpu lavapipe` picks it anyway.
+    /// (`emu_vmm::soft`). The renderer runs on simee's lavapipe where it is installed and loads
+    /// ([`soft_gpu`]), else on SwiftShader.
     pub fn soft_config(
         &self,
         opts: &Opts,
@@ -644,7 +691,7 @@ impl Instance {
         accel: emu_vmm::soft::Accel,
         child_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     ) -> Result<emu_vmm::soft::Config> {
-        let plan = self.plan(opts);
+        let mut plan = self.plan(opts);
         if !plan.x86 {
             bail!(
                 "{}: software mode runs x86_64 images on stock's x86 board; this AVD's image is arm64 (create one from an x86_64 image)",
@@ -654,12 +701,27 @@ impl Instance {
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
+        // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts.
+        if accel == emu_vmm::soft::Accel::Tcg {
+            let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
+            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref()).map_err(anyhow::Error::msg)?;
+        }
+        plan.warn_unpatched();
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
-        let choice = emu_avd::gpu::resolve(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"));
-        if let Some(n) = choice.notice {
+        let missing = crate::software::missing_libraries;
+        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing);
+        // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
+        if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
+            bail!("{}", why.trim_start_matches("emu: "));
+        }
+        if choice.guest_fallback {
+            eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
+        }
+        // A driver named by -gpu-driver replaces the choice, so a lavapipe that can't load is moot.
+        for n in passed_over.filter(|_| opts.gpu_driver.is_none()).into_iter().chain(choice.notice.map(str::to_owned)) {
             eprintln!("{n}");
         }
         let icd = soft_icd(choice.backend);
@@ -671,6 +733,7 @@ impl Instance {
             width: w,
             height: h,
             display: display.clone(),
+            image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -985,10 +1048,10 @@ impl std::io::Write for RotatingFile {
     }
 }
 
-/// Why a KVM boot has no graphics, and what that means for the guest.
+/// Why a boot has no graphics although a renderer may be installed ([`host_gl_missing`]).
 #[cfg(boots)]
-const NO_RENDERER_KVM: &str = "no host GPU renderer on arm64 Linux yet (#2239); booting without graphics (-no-renderer), so Android \
-     stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
+const NO_HOST_GL: &str = "this image draws with the host's GL, which simee has none of on Linux (#2239); booting without \
+     graphics (-no-renderer), so Android stops short of sys.boot_completed: its hwcomposer needs the renderer (#2270)";
 
 /// Why a boot with no renderer installed has no graphics, and the fix.
 #[cfg(boots)]
@@ -1004,11 +1067,17 @@ pub fn refuse_without_renderer(avd: &Avd, opts: &Opts) -> Result<()> {
     if opts.no_renderer {
         return Ok(());
     }
-    let has = cfg!(any(hv_hvf, soft)) && renderer(avd).is_some();
-    match emu_avd::gpu::renderer_gap(has, cfg!(hv_kvm), avd.sdk_root.as_deref()) {
+    match emu_avd::gpu::renderer_gap(renderer(avd).is_some(), host_gl_missing(avd), avd.sdk_root.as_deref()) {
         Some(why) => bail!(why),
         None => Ok(()),
     }
+}
+
+/// Whether the guest draws with the host's GL where the renderer runs without it, so it serves only
+/// guests on ANGLE ([`guest_on_angle`]): arm64 Linux's comes without ANGLE, and x86_64 Linux's
+/// software board starts it on Vulkan alone (`emu_vmm::soft`).
+pub fn host_gl_missing(avd: &Avd) -> bool {
+    cfg!(any(hv_kvm, soft)) && !guest_on_angle(avd)
 }
 
 /// The gfxstream renderer's `lib64` the AVD's SDK offers. Every `-gpu` mode uses it: like stock,
@@ -1090,6 +1159,9 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
+    /// unless QEMU emulates the guest's CPU.
+    pub timeout_multiplier: u32,
 }
 
 impl BootPlan {
@@ -1181,6 +1253,7 @@ impl BootPlan {
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
+            timeout_multiplier: 1,
         };
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
@@ -1268,7 +1341,8 @@ impl BootPlan {
     }
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
-    /// then `-balloon`'s driver archive, then the bootconfig block (which must come last). A driver
+    /// then `-balloon`'s driver archive, then a slow guest's timeouts, then the bootconfig block
+    /// (which must come last). A driver
     /// that can't go in is said on stderr and the boot goes on without it.
     #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
@@ -1288,6 +1362,10 @@ impl BootPlan {
             }
             None => None,
         };
+        let timeouts = emu_avd::slow_guest::archive(&initrd, self.timeout_multiplier).unwrap_or_else(|why| {
+            eprintln!("emu: Android's timeouts stay as the image has them: {why}");
+            None
+        });
         match &self.debug_boot {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1300,6 +1378,7 @@ impl BootPlan {
             }
         }
         initrd.extend(balloon.unwrap_or_default());
+        initrd.extend(timeouts.unwrap_or_default());
         if !self.bootconfig.entries().is_empty() {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
@@ -1361,6 +1440,19 @@ impl BootPlan {
     }
 }
 
+impl BootPlan {
+    /// Says on stderr which of the system disk's patches this boot goes without, and why.
+    #[cfg_attr(not(boots), allow(dead_code))]
+    fn warn_unpatched(&self) {
+        if let Some(Err(why)) = &self.system_ca {
+            eprintln!("emu: the system CA simee declared isn't added on this boot: {why}");
+        }
+        if let Some(Err(why)) = &self.vendor_fix {
+            eprintln!("emu: the image's vendor fixes aren't applied on this boot: {why}");
+        }
+    }
+}
+
 impl std::fmt::Display for BootPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (w, h, dpi) = self.screen;
@@ -1386,6 +1478,9 @@ impl std::fmt::Display for BootPlan {
             Some(Err(why)) => writeln!(f, "system CA not added: {why}")?,
         }
         match &self.vendor_fix {
+            Some(Ok(p)) if !p.is_empty() && cfg!(soft) && !system_is_ephemeral(self) => {
+                writeln!(f, "vendor    fix not applied: software mode fixes only an image whose writes are discarded")?
+            }
             Some(Ok(p)) if !p.is_empty() => writeln!(f, "vendor    fixed in memory: {}", p.fixed.join("; "))?,
             Some(Err(why)) => writeln!(f, "vendor    fix not applied: {why}")?,
             _ => {}
@@ -1398,6 +1493,9 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "balloon   {} from {}{release}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
+        }
+        if self.timeout_multiplier > 1 {
+            writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -1589,8 +1687,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
-/// Software mode hands QEMU the image itself, so it can't take a patch yet. `image` is the system
-/// image this boot reads.
+/// Software mode takes none yet (`emu_avd::system_ca::for_image`). `image` is the system image this
+/// boot reads.
 fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
@@ -1913,7 +2011,6 @@ fn checked_host_icd(
 /// The guest draws with ANGLE on its Vulkan (an image that boots on bootconfig, its GLES ANGLE),
 /// so the renderer can run without GL (`emu_vmm::GpuSpec::vulkan_only`). Images without
 /// bootconfig have no ANGLE: their GLES is the encoder, on the host's GL.
-#[cfg_attr(not(hv_hvf), allow(dead_code))]
 fn guest_on_angle(avd: &Avd) -> bool {
     guest_egl(avd) == "angle" && takes_bootconfig(avd)
 }
@@ -2146,9 +2243,35 @@ fn virtual_queue(egl: &str, image: AngleImage) -> bool {
 /// stock turns them on (`sim_core::image_features::FROM_IMAGE`): the YUV cache for images that
 /// list `YUVCache`, whose mapper aborts reading YUV buffers back without it (#1519), except
 /// google-xr images (`sim_core::image_features::NO_YUV_CACHE_TAG`).
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
+}
+
+/// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
+/// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
+/// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
+/// and the display restarts, where without the cache only the decoder crashes (#4723).
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
+    let mut features = image_renderer_features(avd);
+    if !fixed && avd.api_level().is_some_and(|api| api < 36) {
+        features.retain(|&f| f != "YuvCache");
+    }
+    features
+}
+
+/// Whether software mode's boot of `plan` fixes the image's allocator, which the YUV cache needs.
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_vendor_fixed(plan: &BootPlan) -> bool {
+    let what = sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86.what;
+    system_is_ephemeral(plan) && matches!(&plan.vendor_fix, Some(Ok(p)) if p.fixed.contains(&what))
+}
+
+/// Whether the guest's writes to the system disk are discarded: the only kind software mode's QEMU
+/// takes a patch over.
+fn system_is_ephemeral(plan: &BootPlan) -> bool {
+    plan.disks.iter().any(|d| d.serial == "system" && d.mode == DiskMode::Ephemeral)
 }
 
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
@@ -2248,7 +2371,11 @@ mod tests {
 
     /// Adds an image of `api` (with `features` as its `advancedFeatures.ini`) and an AVD on it.
     fn add_image(s: &Sdk, name: &str, api: u32, features: &str) {
-        let rel = format!("system-images/android-{api}/default/arm64-v8a");
+        add_image_for(s, name, api, "arm64-v8a", features);
+    }
+
+    fn add_image_for(s: &Sdk, name: &str, api: u32, abi: &str, features: &str) {
+        let rel = format!("system-images/android-{api}/default/{abi}");
         let d = s.root.join("sdk").join(&rel);
         std::fs::create_dir_all(&d).expect("image dir");
         for f in ["kernel-ranchu", "ramdisk.img", "system.img", "vendor.img"] {
@@ -2270,6 +2397,32 @@ mod tests {
         assert_eq!(of("yuv-cache"), ["YuvCache"]);
         assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
         assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn software_mode_keeps_the_yuv_cache_off_before_api_36_unless_the_allocator_is_fixed() {
+        let s = sdk("yuvsoft");
+        add_image(&s, "new", 36, "YUVCache = on\n");
+        add_image(&s, "old", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
+        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"), false);
+        assert_eq!(of("new"), ["YuvCache"]);
+        assert_eq!(of("old"), ["Yuv420888ToNv21"]);
+        assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+
+        // An x86_64 image is looked at too; this one has no vendor partition to fix.
+        add_image_for(&s, "x86-35", 35, "x86_64", "YUVCache = on\n");
+        let mut p = plan(&s, "x86-35");
+        assert!(p.x86);
+        assert!(matches!(&p.vendor_fix, Some(Ok(none)) if none.is_empty()));
+        assert!(!software_vendor_fixed(&p));
+        let fixed = |what| Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec![what] }));
+        p.vendor_fix = fixed("another fix");
+        assert!(!software_vendor_fixed(&p), "only the allocator's fix counts");
+        p.vendor_fix = fixed(sim_core::vendor_fix::ALLOCATOR_YV12_API35_X86.what);
+        assert!(software_vendor_fixed(&p));
+        let system = p.disks.iter_mut().find(|d| d.serial == "system").expect("system");
+        system.mode = DiskMode::Persistent;
+        assert!(!software_vendor_fixed(&p), "-writable-system's own copy takes no overlay");
     }
 
     #[test]
@@ -2458,9 +2611,24 @@ mod tests {
         }
     }
 
+    /// Linux boots have no host GL ([`host_gl_missing`]), so they take guests on ANGLE only.
+    /// Every other host boots the guests on the GLES encoder too.
+    #[test]
+    fn only_linux_lacks_the_host_gl_an_encoder_guest_needs() {
+        let s = sdk("kvm-host-gl");
+        add_image(&s, "t", 33, "AndroidbootProps2 = on\n");
+        add_image(&s, "u", 34, "AndroidbootProps2 = on\n");
+        add_image(&s, "w", 36, "AndroidbootProps2 = on\nVulkanVirtualQueue = on\n");
+        for (name, encoder) in [("t", true), ("u", true), ("w", false)] {
+            let avd = s.env.load(name).expect("load");
+            assert_eq!(guest_on_angle(&avd), !encoder, "{name}");
+            assert_eq!(host_gl_missing(&avd), cfg!(any(hv_kvm, soft)) && encoder, "{name}");
+        }
+    }
+
     #[test]
     #[cfg(soft)]
-    fn the_software_board_runs_lavapipe_only_for_lavapipe() {
+    fn without_simees_lavapipe_the_software_board_runs_lavapipe_only_for_lavapipe() {
         use emu_avd::gpu::{Backend, System, resolve_on};
         let icd = |flag, config| soft_icd(resolve_on(flag, config, System::Linux).backend);
         assert_eq!(icd(Some("lavapipe"), None), emu_gfxstream::Icd::Lavapipe);
@@ -2469,6 +2637,50 @@ mod tests {
             assert_eq!(icd(Some(m), None), emu_gfxstream::Icd::SwiftShader, "{m}");
         }
         assert_eq!(soft_icd(Backend::Host), emu_gfxstream::Icd::SwiftShader);
+    }
+
+    /// #4160: an overlay with simee's lavapipe draws on it unless SwiftShader is named or the
+    /// driver's libraries are missing.
+    #[test]
+    #[cfg(soft)]
+    fn the_software_board_defaults_to_simees_lavapipe_where_it_loads() {
+        use emu_avd::gpu::Backend::{Lavapipe, SwiftShader};
+        let dir = std::env::temp_dir().join(format!("emu-soft-gpu-{}", std::process::id()));
+        let lib64 = dir.join("lib64");
+        std::fs::create_dir_all(lib64.join("vulkan")).expect("mkdir");
+        for f in [emu_sdk::fork::LVP_ICD, "vulkan/vk_swiftshader_icd.json"] {
+            std::fs::write(lib64.join(f), "{}").expect("manifest");
+        }
+        // This test's own executable is an ELF whose libraries are all here.
+        std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
+        let all_here = |_: &Path| Vec::new();
+        let backend = |flag| soft_gpu(flag, None, Some(&lib64), all_here).0.backend;
+        assert_eq!(backend(None), SwiftShader, "no marker: not simee's lavapipe");
+        let marker = emu_sdk::fork::Marker {
+            release: "simee-1".into(),
+            asset: "a.tar.gz".into(),
+            sha256: "ab".into(),
+            base: "none".into(),
+            lavapipe: Some(emu_sdk::fork::Lavapipe { release: "lavapipe-1".into(), asset: "l.tar.gz".into(), sha256: "cd".into() }),
+        };
+        std::fs::write(dir.join(emu_sdk::fork::MARKER), marker.to_string()).expect("marker");
+        for m in [None, Some("auto"), Some("host"), Some("software"), Some("swangle"), Some("off"), Some("lavapipe")] {
+            assert_eq!(backend(m), Lavapipe, "{m:?}");
+        }
+        assert_eq!(backend(Some("swiftshader")), SwiftShader);
+        assert_eq!(soft_gpu(None, Some("swiftshader"), Some(&lib64), all_here).0.backend, SwiftShader);
+        assert_eq!(soft_gpu(None, None, None, all_here).0.backend, SwiftShader, "no renderer");
+        // A host without a library lavapipe links runs SwiftShader and names it, with nothing about Google's lavapipe.
+        let without = |flag| soft_gpu(flag, None, Some(&lib64), |_| vec!["libxshmfence.so.1".into()]);
+        for m in [None, Some("software"), Some("host")] {
+            let (choice, why) = without(m);
+            assert_eq!((choice.backend, choice.notice), (SwiftShader, None), "{m:?}");
+            assert!(why.is_some_and(|w| w.contains("libxshmfence.so.1") && w.contains("running SwiftShader")), "{m:?}");
+        }
+        let (choice, why) = without(Some("lavapipe"));
+        assert!(choice.backend == Lavapipe && why.is_some_and(|w| w.contains("-gpu swiftshader")), "by name: the boot stops there");
+        assert_eq!(without(Some("swiftshader")), (soft_gpu(Some("swiftshader"), None, Some(&lib64), all_here).0, None));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -2855,6 +3067,13 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(normal.balloon_driver.is_none());
         assert!(!normal.cmdline.contains("page_reporting"), "{}", normal.cmdline);
         assert!(normal.initrd().expect("initrd").starts_with(&ramdisk));
+        // A guest on an emulated CPU gets longer timeouts, right before the bootconfig.
+        let mut slow = BootPlan::new(&avd, &Opts::default(), None);
+        slow.timeout_multiplier = 10;
+        let slow = slow.initrd().expect("initrd");
+        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("read").expect("archive");
+        assert_eq!(slow.len(), normal.initrd().expect("initrd").len() + timeouts.len());
+        assert!(slow[ramdisk.len()..].starts_with(&timeouts));
 
         let plan = BootPlan::new(&avd, &Opts { balloon: true, ..Opts::default() }, None);
         assert!(plan.cmdline.contains(" page_reporting.page_reporting_order=2"), "{}", plan.cmdline);

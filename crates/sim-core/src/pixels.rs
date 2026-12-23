@@ -32,6 +32,16 @@ impl PixelFormat {
             _ => return None,
         })
     }
+
+    /// This byte order with its alpha taken as padding, so the conversion writes opaque pixels.
+    pub fn opaque(self) -> Self {
+        match self {
+            Self::Bgra | Self::Bgrx => Self::Bgrx,
+            Self::Argb | Self::Xrgb => Self::Xrgb,
+            Self::Rgba | Self::Rgbx => Self::Rgbx,
+            Self::Abgr | Self::Xbgr => Self::Xbgr,
+        }
+    }
 }
 
 /// Converts a framebuffer with `stride` bytes per row into tightly packed RGBA. Returns `None`
@@ -337,6 +347,16 @@ pub fn rgba_to_rgb(rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_opaque_format_reads_the_same_colors_without_the_alpha() {
+        use PixelFormat::{Abgr, Argb, Bgra, Bgrx, Rgba, Rgbx, Xbgr, Xrgb};
+        for f in [Bgra, Bgrx, Argb, Xrgb, Rgba, Rgbx, Abgr, Xbgr] {
+            let mut want = to_rgba(&[1, 2, 3, 4], 1, 1, 4, f).expect("fits");
+            want[3] = 0xff;
+            assert_eq!(to_rgba(&[1, 2, 3, 4], 1, 1, 4, f.opaque()), Some(want), "{f:?}");
+        }
+    }
 
     #[test]
     fn resize_nearest_samples_the_source_pixel_under_each_target_pixel() {

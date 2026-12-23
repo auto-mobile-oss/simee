@@ -208,13 +208,18 @@ Host requirements:
   $USER`, then log in again). `emu` checks this up front and prints that fix when access is
   denied, or how to get KVM when there is no `/dev/kvm` (module, firmware, nested
   virtualization).
-- **No host GPU rendering yet**, so Android doesn't finish booting. Google ships no arm64 Linux
-  gfxstream renderer ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)). Without one, the
-  guest gets through init, apexd and zygote, but its hwcomposer exits for want of the host
-  connection, and SurfaceFlinger and zygote restart in a loop
-  ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)). `emu` refuses the boot with that reason;
-  `emu -avd NAME -no-renderer` boots anyway, which checks the kernel, the board and early
-  userspace.
+- **A renderer and its host libraries.** Google ships no arm64 Linux gfxstream renderer, so the
+  fork's is the one that loads ([#2239](https://github.com/auto-mobile-oss/simee/issues/2239)): `emu -provision`
+  and `emu -provision-renderer` install it with simee's lavapipe ("The fork's renderer release"
+  below). Rendering is software Vulkan on lavapipe for every `-gpu` mode; `-gpu swiftshader` runs
+  SwiftShader only where the renderer's `lib64/vulkan` has it, and there is no host GPU backend.
+  The overlay has no Vulkan loader, so the host needs `libvulkan1`, and lavapipe needs the X11
+  and xcb libraries listed there. Without a renderer `emu` refuses the boot and names
+  `emu -provision-renderer`; `-no-renderer` boots anyway, as far as Android gets without graphics
+  ([#2270](https://github.com/auto-mobile-oss/simee/issues/2270)).
+- **An image whose GLES is ANGLE**: API 35 or newer, or an API 34 image that lists `GuestAngle`.
+  Older ones draw with the host's GL, which this renderer comes without, so `emu` refuses them
+  with that reason.
 
 What KVM does in the kernel, where Hypervisor.framework makes `emu` do it in userspace:
 
@@ -240,8 +245,12 @@ machine with EL2 (QEMU TCG, `virt,virtualization=on,gic-version=3`). That proves
 correct, not that it is fast. GitHub's hosted arm64 runners don't expose `/dev/kvm` (their kernel
 logs `kvm: HYP mode not available`), so CI runs the emulated smoke test on x86_64. On an arm64
 KVM host, run it natively with `scripts/kvm-smoke.sh --native`, or dispatch the `kvm-arm64`
-workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware and
-numbers against stock on the same host ([benchmarks](benchmarks-pending.md)).
+workflow on a self-hosted runner. Not yet verified: an Android boot on arm64 KVM hardware, with
+the renderer attached or without, and numbers against stock on the same host
+([benchmarks](benchmarks-pending.md)). The renderer is connected to the KVM machine as it is on
+macOS, but no guest has drawn through it there. Hosts with 16 or 64 KiB pages are untested too:
+KVM maps a blob only when its address, offset and length are whole host pages, and `emu` fails
+the guest's map request otherwise.
 
 ## ARM-only native libraries on x86_64 guests (#3046)
 
@@ -270,6 +279,7 @@ bridge, and the cost of translated code. They need a Linux host with `/dev/kvm`.
 | `crates/emu-ext4` | Native ext4 formatter for first-boot userdata: writes only metadata, so a fresh 10 GiB image takes under 1 MB on disk |
 | `crates/emu-fdt` | Flattened device tree writer |
 | `crates/emu-container` | Host probe, backend selection (KVM, container, TCG) and the Redroid-style container launcher for Linux hosts with binder ([below](#container-backend-linux-with-binder-and-no-kvm)) |
+| `crates/emu-hostart` | Android's runtime (ART) on a plain Linux host, no emulator and no KVM: the launcher behind `host_test`, which runs a module's JUnit tests on it ([host-test.md](host-test.md)) |
 | `apps/emu` | The `emu` CLI: SDK-emulator-compatible flags, per-AVD instance state, console server, display server |
 | `crates/sim-android` | The client front ends use: AVDs as devices, starting `emu`, the console and display-socket clients |
 | `desktop/` | simee's Rune window (both platforms), its own workspace |
@@ -381,15 +391,28 @@ type for ColorBuffers" (6 of 6 boots on API 30 and 36, M3 Max, 2026-11-27, #397)
 swiftshader` (or `swiftshader_indirect`) is refused up front with "use -gpu lavapipe", and an AVD
 whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice.
 
-On Linux hosts the flag and `hw.gpu.mode` resolve through the same table (`emu_avd::gpu::resolve`),
-but only the modes that name a software driver mean it:
+On Linux hosts the driver depends on the renderer that loads. With simee's own (the fork's release,
+which `emu -provision` and `emu -provision-renderer` install and Linux loads by default, #4160),
+drawing runs on its lavapipe:
 
-| Mode (flag or `hw.gpu.mode`) | Runs on, Linux | Notice |
+| Mode (flag or `hw.gpu.mode`) | Runs on, Linux with simee's renderer | Notice |
 |---|---|---|
-| `lavapipe` | the SDK's lavapipe | none (it can crash `emu` late in boot, #4033) |
-| `swiftshader`, `swiftshader_indirect`, `auto`, unset | SwiftShader | none |
-| `host` | SwiftShader: there is no host GPU backend on Linux yet | yes |
-| `software`, `swangle`, `angle_indirect`, `guest`, `off`, `none` | SwiftShader, not lavapipe, until #4033 is fixed | yes |
+| unset, `auto`, `lavapipe`, `swangle`, `angle_indirect` | simee's lavapipe | none |
+| `host` | simee's lavapipe: there is no host GPU backend on Linux yet | yes |
+| `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
+| `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
+
+lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, when `ldd` can't find one,
+`emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
+`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+
+lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
+each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
+`-gpu swiftshader` goes back.
+
+With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
+`-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
+(#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
 
 `emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
 `/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
@@ -775,9 +798,10 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too: on x86_64 `-provision` installs the renderer (software mode renders with it), on
-hosts that render no guests yet (arm64 Linux) it skips it, and `-provision-renderer` installs it
-anyway (267 MB on disk from a 350 MB archive, 37.3.10).
+works on Linux too: on x86_64 `-provision` installs Google's renderer and simee's over it (software mode renders with
+that; 267 MB on disk from a 350 MB archive, 37.3.10), and on arm64, which Google has none for, the
+fork's with its lavapipe. Hosts that render no guests skip it; `-provision-renderer` installs it
+anyway.
 
 **The renderer** comes out of the SDK's `emulator` package, fetched on demand: the archive
 (420.6 MB for 37.3.10) is verified like any other, but only `emulator/lib64/**` minus
@@ -825,9 +849,9 @@ and the ICDs keep coming from Google. It lives beside `simee/renderer/`, never i
 directory's names are SDK revisions, and a fork tag would be ignored or win by number. The
 newest two tags are kept; `Sdk::prune` removes older ones.
 
-Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
-Linux and arm64 Windows (Google ships none for either; the overlay holds the backend alone), which
-default to the fork. A preferred source that isn't installed
+Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
+much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
+ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
 The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
@@ -840,8 +864,10 @@ macOS, read from the release's DLLs; they are untested on a Windows host (no Win
 
 Google's lavapipe crashes or draws a black screen, and arm64 Linux has no software driver at all,
 so the overlay also carries simee's own: Mesa 26.2.8's `libvulkan_lvp.so` (LLVM 22.1.8 linked
-statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer), released from
-the same fork under its own tag, `lavapipe-26.2.8-1`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
+statically; exports only the three `vk_icd*` entry points; glibc 2.35 or newer; built with X11,
+which gfxstream's native swapchain needs, so it loads the host's `libX11`, `libX11-xcb`, `libxcb*` and
+`libxshmfence`), released from
+the same fork under its own tag, `lavapipe-26.2.8-3`. `crates/emu-sdk/lavapipe-pin.txt` pins it by
 size and SHA-256 for `linux-x86_64` and `linux-arm64`; macOS has none (it has MoltenVK) and installs
 the renderer alone. The install puts `lib64/vulkan/libvulkan_lvp.so` and `lvp_icd.json` over
 Google's copies in `renderer-fork/<renderer tag>/` and the archive's `licenses/` beside `lib64`
@@ -853,14 +879,12 @@ installed lavapipe. A lavapipe-only update replaces the overlay of the same rend
 retention still counts overlays (`KEEP`). The history records the renderer as
 `simee;renderer-fork` and lavapipe as `simee;lavapipe`; `SIMEE_GFXSTREAM_BASE_URL` serves both.
 The overlay (not a separate `VK_DRIVER_FILES` directory, which needs the driver choice of #4031)
-is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: with
-`SIMEE_RENDERER_SOURCE=fork` there, and by default on arm64 Linux. The default stays Google's
-prebuilt on x86_64 until #4160 changes it. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
+is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: by default on Linux. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
 `lib64` that loads when `ANDROID_EMU_VK_ICD=lavapipe`.
 `emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
-install is a warning unless the fork is preferred: Google's still loads. A boot that loads the
+install is a warning while another renderer can load, and an error when none can or `SIMEE_RENDERER_SOURCE` names one. A boot that loads the
 fork, or passed a source over (`SIMEE_RENDERER_SOURCE=fork` with no fork installed boots on
 Google's), says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
 the source selected (`prebuilt`, `fork` or `override`), the preference, what was passed over and
@@ -910,6 +934,14 @@ instead of 10 (an idle guest read 44 % of a core). A `cpu_pct` you pass stands. 
 names the busiest process of its last window. The 60 and 120 s are first estimates from that report, not
 yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
 
+Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots API 31 and later with
+`ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
+time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
+them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are (1 to 100).
+A real hang takes as much longer to be reported.
+On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
+this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
+
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
 emu -provision-renderer
@@ -949,14 +981,23 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   arm64 hosted runners have no `/dev/kvm` (probed in #56), so the arm64 KVM backend can't run
   natively there.
 
-- **Host:** x86_64 Linux with QEMU 11.1 or newer and the SDK's Linux renderer
+- **Host:** x86_64 Linux with QEMU 11.1 or newer and the Linux renderer
   (`emu -provision-renderer`); no GPU. The smallest host it has run on is 4 cores and 3.8 GiB (a
-  3.3 GiB cgroup limit), with a 1.5 GB guest (emu and QEMU at 2.3 GB PSS); the research host had 8 GiB.
+  3.3 GiB cgroup limit), with a 1.5 GB guest (emu and QEMU at 2.3 GB PSS on SwiftShader; lavapipe needs more); the research host had 8 GiB.
   QEMU's peak RSS is about 3 GB for a 2 GB guest, and emu's about 0.25 GB (measured under TCG).
 - **What runs where:** `emu_vmm::soft` builds QEMU's command line for stock's x86 board, serves
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
   reboots. `apps/emu/src/software.rs` is the boot. AVDs from arm64 images are refused with the
   reason, since software mode has only the x86 board.
+- **Images:** the ones whose GLES is ANGLE: API 35 or newer, or an API 34 image that lists
+  `GuestAngle`. Older ones draw with the host's GL, which this board runs the renderer without, so
+  `emu` refuses them with that reason (`-no-renderer` boots them short of the home screen). Video
+  plays from API 36, and on API 35 images whose allocator emu knows how to fix
+  (`sim_core::vendor_fix`): the fix is a few bytes over the vendor partition, given to QEMU as a small
+  qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
+  (`emu_vmm::qcow2`, #4723). That covers `default` and `google_apis`. On any other API 35 image,
+  `google_apis_playstore` included (its vendor partition isn't ext4), the renderer's YUV cache stays
+  off and the image's decoder crashes, since with it on the whole display would restart.
 
 - **CPU: QEMU's TCG, 11.1 or newer, one translator thread per vCPU.** It is the fastest
   translator available and is multi-threaded; a translator library (Unicorn) runs one thread
@@ -1100,7 +1141,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   FallbackHome draw); the launcher once failed to make a bitmap at unlock (`DotRenderer`, null
   `Bitmap`); and under emulation apps can overrun Android's startup timeouts and show "isn't
   responding" dialogs.
-- **Rendering: gfxstream on SwiftShader**, both from the SDK's Linux `emulator` package
+- **Rendering, as first built: gfxstream on SwiftShader** (simee's lavapipe is the default now, "Rendering modes"), both from the SDK's Linux `emulator` package
   (`lib64` carries `libgfxstream_backend.so`, its lavapipe and SwiftShader; 238 MB without the Qt
   UI). gfxstream picks the driver itself (`ANDROID_EMU_VK_ICD`; it refuses the host's own
   lavapipe). The SDK's lavapipe (Mesa 26.2-devel, LLVM 21) crashes in a render thread minutes

@@ -107,8 +107,8 @@ way.
 
 ## Released targets
 
-The fork's release `simee-2026.12.14` (fork commit `93bd3103388cd6b896238a69387d6342759b4116`, on
-upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`, #4248) has six archives, each pinned in
+The fork's release `simee-2026.12.23` (fork commit `14261a7a8bc6bf068da72dedc82b0203ce866c9c`, on
+upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`) has six archives, each pinned in
 `crates/emu-sdk/renderer-pin.txt` by size and SHA-256:
 
 | Host | Archive library | Notes |
@@ -118,7 +118,8 @@ upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`, #4248) has six archives, ea
 | windows-x86_64, windows-arm64 | `lib64/libgfxstream_backend.dll` | MinGW (MSYS2 g++ 16.2); Itanium-mangled exports, no leading underscore |
 
 Google ships no prebuilt for arm64 Linux or arm64 Windows, so there the fork is the default and
-the overlay holds the backend alone; elsewhere Google's prebuilt stays the default.
+the overlay holds the backend alone. It is the default on x86_64 Linux too, for its lavapipe (#4160);
+elsewhere Google's prebuilt stays the default.
 
 ## Recipe
 
@@ -221,7 +222,8 @@ In the order the issue's scope needs them. Each is a follow-up, not part of this
    newer on `GuestAngle`) don't. The Bazel build produces ANGLE; building it is the bulk of #2102.
 5. **Provisioning**: `emu-sdk` installs `out/lib64` into `<sdk>/simee/renderer/<rev>/lib64` with a
    pinned size and SHA-256 from the CI artifact and names the renderer it installed; `BOOTS`
-   in `apps/emu/src/provision.rs` enables `hv_kvm` once a guest boots to the launcher.
+   in `apps/emu/src/provision.rs` includes `hv_kvm` since the KVM machine attaches the renderer
+   (#2239); a guest booting to the launcher there is still unverified.
 6. **Notices**: collect third-party notices for what is compiled in and ship a `NOTICE`.
 7. **Patches** (#2102's list: thread QoS at creation, a blocking ring wait): a new revision or a
    patch series applied after the fetch, with its hash in `pins.env`.

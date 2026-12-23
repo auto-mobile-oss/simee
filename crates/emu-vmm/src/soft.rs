@@ -120,6 +120,27 @@ pub fn provisioned_data_dir(qemu: &Path) -> Option<PathBuf> {
     data.is_dir().then_some(data)
 }
 
+/// The overlay file in `dir` that carries `disk`'s patch ([`crate::qcow2`]); `None` when it has none.
+/// Only an ephemeral disk takes one: what a persistent disk's guest writes has to reach its file.
+fn overlay_of(dir: &Path, disk: &DiskSpec) -> Option<PathBuf> {
+    let patched = disk.mode == DiskMode::Ephemeral && disk.patch.as_ref().is_some_and(|p| !p.is_empty());
+    patched.then(|| dir.join(format!("{}.qcow2", disk.serial)))
+}
+
+/// Writes the overlays of the patched disks.
+fn write_overlays(dir: &Path, disks: &[DiskSpec]) -> anyhow::Result<()> {
+    use anyhow::Context;
+    for d in disks {
+        let (Some(path), Some(patch)) = (overlay_of(dir, d), &d.patch) else { continue };
+        // Absolute: QEMU takes a relative backing file from the overlay's directory.
+        let base = std::path::absolute(&d.path)?;
+        let made = std::fs::File::open(&base).and_then(|mut f| crate::qcow2::overlay(&mut f, &base, patch));
+        std::fs::write(&path, made.with_context(|| format!("laying the fixes over {}", base.display()))?)
+            .with_context(|| format!("writing {}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// QEMU's command line (after the binary) for `board`.
 pub fn qemu_args(b: &Board) -> Vec<String> {
     let (accel, cpu) = match b.accel {
@@ -144,9 +165,14 @@ pub fn qemu_args(b: &Board) -> Vec<String> {
         let Some(slot) = disk_slot(&d.serial) else { continue };
         let cache = if b.disk_fsync { "writeback" } else { "unsafe" };
         let snapshot = if d.mode == DiskMode::Ephemeral { ",snapshot=on" } else { "" };
+        // A patched disk is its overlay, which reads the rest from the image.
+        let (path, format) = match overlay_of(b.dir, d) {
+            Some(overlay) => (overlay, "qcow2"),
+            None => (d.path.clone(), "raw"),
+        };
         a.extend([
             "-drive".into(),
-            format!("file={},if=none,id={},format=raw,cache={cache},aio=threads{snapshot}", d.path.display(), d.serial),
+            format!("file={},if=none,id={},format={format},cache={cache},aio=threads{snapshot}", path.display(), d.serial),
             "-device".into(),
             format!("virtio-blk-pci,drive={},addr={slot}", d.serial),
         ]);
@@ -203,6 +229,8 @@ pub struct Gpu {
     pub width: u32,
     pub height: u32,
     pub display: Arc<crate::display::FrameStore>,
+    /// Renderer features the image's own list asks for, as `machine::GpuSpec::image_features`.
+    pub image_features: Vec<&'static str>,
     pub verbose: bool,
 }
 
@@ -323,6 +351,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
     std::fs::create_dir_all(&cfg.dir).with_context(|| format!("creating {}", cfg.dir.display()))?;
     let initrd = cfg.dir.join("initrd");
     std::fs::write(&initrd, &cfg.initrd).context("writing the initrd")?;
+    write_overlays(&cfg.dir, &cfg.disks)?;
     let mut served = Vec::new();
 
     // The goldfish address space and the renderer first: `refcount` frees color buffers in the
@@ -636,13 +665,19 @@ struct GpuParts {
     renderer: Arc<emu_gfxstream::Renderer>,
 }
 
-/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, then
-/// `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
-fn software_features(extra: Option<&str>) -> String {
+/// The renderer features software mode turns on, the guest's Vulkan capped at stock's 1.3.0, each of
+/// `image`'s ([`Gpu::image_features`]: without `YuvCache` the guest's video decoder aborts on its
+/// first frame), then `extra` (`EMU_RENDERER_FEATURES`) last so its entries override, as `machine.rs` does.
+fn software_features(image: &[&str], extra: Option<&str>) -> String {
     let mut features = format!(
         "RefCountPipe:enabled,GlDirectMem:enabled,HasSharedSlotsHostMemoryAllocator:enabled,VulkanVirtualQueue:enabled,{}",
         emu_gfxstream::features::GUEST_VULKAN_MAX_API_VERSION
     );
+    for name in image {
+        features.push(',');
+        features.push_str(name);
+        features.push_str(":enabled");
+    }
     if let Some(extra) = extra.filter(|e| !e.is_empty()) {
         features.push(',');
         features.push_str(extra);
@@ -678,7 +713,7 @@ fn gpu(spec: &Gpu, area: vfio_user::AreaHandle, ram: vfio_user::AreaHandle) -> a
         fences(f);
         ticker.poke();
     });
-    let features = software_features(std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
+    let features = software_features(&spec.image_features, std::env::var("EMU_RENDERER_FEATURES").ok().as_deref());
     let features = features.as_str();
     let rflags = flags::USE_EGL | flags::USE_VK | flags::VULKAN_NATIVE_SWAPCHAIN | flags::USE_EXTERNAL_BLOB;
     r.init_with_features(spec.width, spec.height, rflags, Some(features), spec.verbose, on_fence)?;
@@ -709,11 +744,14 @@ mod tests {
 
     #[test]
     fn software_features_cap_vulkan_and_take_overrides_last() {
-        let base = software_features(None);
+        let base = software_features(&[], None);
         assert!(base.split(',').any(|x| x == "GuestVulkanMaxApiVersion:1.3.0"), "{base}");
-        assert_eq!(software_features(Some("")), base);
-        let lifted = software_features(Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
+        assert_eq!(software_features(&[], Some("")), base);
+        let lifted = software_features(&[], Some("GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"));
         assert!(lifted.starts_with(&base) && lifted.ends_with(",GuestVulkanMaxApiVersion:1.4.0,HostComposition:disabled"), "{lifted}");
+        assert!(!base.contains("YuvCache"), "not asked for: the renderer's default");
+        let video = software_features(&["YuvCache"], Some("YuvCache:disabled"));
+        assert!(video.ends_with(",YuvCache:enabled,YuvCache:disabled"), "the image's, then the override: {video}");
     }
 
     fn disks() -> Vec<DiskSpec> {
@@ -728,6 +766,49 @@ mod tests {
                 patch: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_patched_image_is_opened_through_its_overlay_and_a_persistent_disk_never_is() {
+        let dir = sim_core::scratch::Scratch::new("emu-soft-overlay");
+        let mut disks = disks();
+        for d in &mut disks {
+            d.path = dir.join(format!("{}.img", d.serial));
+            std::fs::write(&d.path, vec![0; 1 << 20]).expect("image");
+        }
+        let overlays =
+            |disks: &[DiskSpec]| disks.iter().filter(|d| overlay_of(&dir, d).is_some()).map(|d| d.serial.clone()).collect::<Vec<_>>();
+        assert!(overlays(&disks).is_empty(), "no patch: QEMU opens the images");
+        disks[4].patch = Some(Arc::new(Vec::new()));
+        for i in [0, 2] {
+            disks[i].patch = Some(Arc::new(vec![(4096, vec![1, 2, 3])]));
+        }
+        assert_eq!(overlays(&disks), ["system"], "not an empty patch, nor userdata, which keeps its writes");
+        write_overlays(&dir, &disks).expect("written");
+        let line = joined(&qemu_args(&Board {
+            cpus: 4,
+            ram_mb: 2048,
+            kernel: Path::new("/i/kernel-ranchu"),
+            initrd: Path::new("/r/initrd"),
+            cmdline: "console=ttyS0",
+            disks: &disks,
+            disk_fsync: false,
+            dir: &dir,
+            served: &[],
+            acpi_table: None,
+            accel: Accel::Tcg,
+            data_dir: None,
+        }));
+        let at = |f: &str| dir.join(f).display().to_string();
+        let system = format!("file={},if=none,id=system,format=qcow2,cache=unsafe,aio=threads,snapshot=on", at("system.qcow2"));
+        assert!(line.contains(&system), "{line}");
+        for raw in ["userdata", "vendor"] {
+            assert!(line.contains(&format!("file={},if=none,id={raw},format=raw", at(&format!("{raw}.img")))), "{raw}: {line}");
+        }
+        assert!(std::fs::read(dir.join("system.qcow2")).expect("overlay").starts_with(b"QFI\xfb"));
+        assert_eq!(std::fs::read(dir.join("system.img")).expect("image"), vec![0; 1 << 20], "the image is only read");
+        disks[0].patch = Some(Arc::new(vec![(1 << 20, vec![1])]));
+        assert!(write_overlays(&dir, &disks).is_err(), "past the end");
     }
 
     #[test]

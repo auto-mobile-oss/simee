@@ -6,8 +6,7 @@ name: Renderer compare
 # scripts/bench/host-paths.sh's renderer item for each lib64, interleaved per round). The fork arm
 # is an overlay: a copy of Google's lib64 with only libgfxstream_backend replaced, as
 # crates/emu-sdk/src/fork.rs installs it. A hosted runner can't boot emu (macOS arm64 runners have
-# no nested virtualization; Linux emu renders in software through SwiftShader and never loads
-# gfxstream), so this microbenchmark is the comparison a hosted runner can make.
+# no nested virtualization), so this microbenchmark is the comparison a hosted runner can make.
 # A hosted runner is a shared VM: the runs pass --no-quiet-gate, record the runner's CPU, cores and
 # load, and their numbers are labeled "GitHub runner, not publishable" (summarize.py check calls a
 # run without the quiet gate not publishable). They are the artifact and the job summary, never a
