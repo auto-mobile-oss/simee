@@ -695,7 +695,7 @@ impl Instance {
             width: w,
             height: h,
             display: display.clone(),
-            image_features: image_renderer_features(&self.avd),
+            image_features: software_renderer_features(&self.avd),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -2194,6 +2194,20 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
+/// [`image_renderer_features`] for software mode's x86 board. Images before API 36 go without the YUV
+/// cache there: their allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so
+/// SurfaceFlinger aborts and the display restarts, where without the cache only the decoder crashes.
+/// The other boards fix that allocator in memory (`sim_core::vendor_fix`), which QEMU, reading the
+/// image itself, doesn't see (#4723).
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_renderer_features(avd: &Avd) -> Vec<&'static str> {
+    let mut features = image_renderer_features(avd);
+    if avd.api_level().is_some_and(|api| api < 36) {
+        features.retain(|&f| f != "YuvCache");
+    }
+    features
+}
+
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
 /// replaces an earlier entry of the same name in place, so the guest sees each name once.
 fn boot_props(avd: &Avd, extra: &[(String, String)]) -> Vec<(String, String)> {
@@ -2313,6 +2327,16 @@ mod tests {
         assert_eq!(of("yuv-cache"), ["YuvCache"]);
         assert_eq!(of("both"), ["YuvCache", "Yuv420888ToNv21"]);
         assert!(of("neither").is_empty());
+    }
+
+    #[test]
+    fn software_mode_keeps_the_yuv_cache_off_before_api_36() {
+        let s = sdk("yuvsoft");
+        add_image(&s, "new", 36, "YUVCache = on\n");
+        add_image(&s, "old", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
+        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"));
+        assert_eq!(of("new"), ["YuvCache"]);
+        assert_eq!(of("old"), ["Yuv420888ToNv21"]);
     }
 
     #[test]
