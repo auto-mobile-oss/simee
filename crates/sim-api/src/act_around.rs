@@ -14,7 +14,8 @@
 //!   read 300 ms after it (1.5 s to answer) whether the screen changed; when it didn't, tap once more
 //!   after 100 ms, and never when that read failed or ran out (`sim_core::act_retry`, AutoMobile's
 //!   `androidGhostTapRetry.ts`). With `wait_settled`, that read is the wait's first, and the wait runs
-//!   after the last tap sent. The result says `retry {judged, retried}`. A node action is never
+//!   after the last tap sent; when that read failed or ran out the wait reads on its own, inside
+//!   its timeout (#4657). The result says `retry {judged, retried, error?}`. A node action is never
 //!   sent twice (it may have run) and a swipe is not idempotent, so `act` and `swipe` refuse it.
 //! - `system_alerts` (#4471): a mode (`off`, `report`, `allow`, `deny`, `allow_once`) for this call,
 //!   over the device's `system_alert_policy`, which applies without the parameter. The policy

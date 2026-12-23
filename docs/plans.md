@@ -137,7 +137,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   | Rule | AutoMobile | simee |
   |---|---|---|
   | when it judges | one read 300 ms after the tap (`androidGhostTapRetry.ts:11,29`), a screen that changes later is unchanged | the same, with `wait_settled` too: the wait runs after the last tap sent and its first read is the judging read |
-  | how long the read may take | 1500 ms (`:12,33`) | 1500 ms on the native reader (`with_answer_limit`); a read that runs out is no retry, never a failed tap (`stock` reads can't be bounded) |
+  | how long the read may take | 1500 ms (`:12,33`) | 1500 ms on the native reader (`with_answer_limit`); a read that runs out is no retry, never a failed tap (`stock` reads can't be bounded). The answer's `retry.error` says why the tap wasn't judged, and a `wait_settled` the caller asked for reads on its own inside its own timeout (the cut read's time counts against it), so a slow read doesn't end the wait (#4657) |
   | what it compares with | the hierarchy the target came from (`TapExecution.ts:788-790`) | the read just before the tap (see below) |
   | unreadable, cut, no fingerprint | no retry (`androidGhostTapRetry.ts:51-57`, `tapGhostRetryProbe.ts:50-60`) | no retry |
   | changed | no retry (`:58-60`) | no retry, and so a target that is gone or moved is never tapped at its old place |

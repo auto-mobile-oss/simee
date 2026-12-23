@@ -3257,7 +3257,8 @@ routed call, so the wait isn't ported yet (#4465).
   tree (a target that is gone included) and a cancel are never retried, and a cancel says the tap was sent.
   With `wait_settled` the wait runs after the last tap sent; when the tap isn't retried, the judging read is
   the wait's first, so the screen that changed is waited for as long as before, and `settle.waited_ms` counts
-  the pauses. An `act` is never sent twice (it may have run) and a swipe isn't safe to repeat, so both refuse it.
+  the pauses. A judging read that failed or ran out doesn't end that wait: it reads on inside its own
+  `timeout_ms`, which that read's time counts against, and `retry.error` says why the tap wasn't judged (#4657). An `act` is never sent twice (it may have run) and a swipe isn't safe to repeat, so both refuse it.
 - `system_alerts`: `off`, `report`, `allow`, `deny` or `allow_once` for this call, over the device's
   `system_alert_policy {device, mode?, match?}`, which applies without it (off until set; `mode: off` clears it;
   set whole: the `match` goes with the mode). A match entry `{text_contains?, button}` presses the button

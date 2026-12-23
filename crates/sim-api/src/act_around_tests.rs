@@ -39,6 +39,8 @@ pub(crate) struct State {
     pub now: u64,
     /// The screen's rows from this time on, instead of `rows` (a screen that changes later on its own).
     pub change: Option<(u64, Vec<String>)>,
+    /// The next this many `observe`s cost 15 s (a slow server that then answers at once).
+    pub slow_next: usize,
     /// What an `observe` costs, in ms; one that costs more than the answer limit in force fails after it.
     pub read_cost: u64,
     /// The answer limit each `observe` ran under, in ms.
@@ -107,7 +109,12 @@ impl Reader for FakeReader {
         }
         let limit = sim_android::ui::answer_limit();
         st.limits.push(limit.as_millis() as u64);
-        let cost = st.read_cost;
+        let cost = if st.slow_next > 0 {
+            st.slow_next -= 1;
+            15_000
+        } else {
+            st.read_cost
+        };
         st.now += cost.min(limit.as_millis() as u64);
         if cost > limit.as_millis() as u64 {
             return Err(format!("the UI server didn't answer `observe` within {}ms", limit.as_millis()));
@@ -350,7 +357,8 @@ fn a_retry_with_an_unreadable_tree_is_never_sent() {
     st.lock().expect("state").fail_reads = true;
     let r = go("tap", json!({"x": 1, "retry_if_no_change": true}), &st, nothing).expect("tap");
     assert_eq!(gestures(&st), ["send 1"]);
-    assert_eq!(r["retry"], json!({"judged": "unavailable", "retried": false}));
+    assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("unavailable"), &json!(false)));
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("not_booted")), "{r}");
 }
 
 #[test]
@@ -813,7 +821,9 @@ fn a_judging_read_that_runs_out_is_no_retry_never_a_failed_tap() {
     for wait in [false, true] {
         let st = state();
         let r = tapped(wait, &st, |st| st.read_cost = 15_000).expect("the tap was sent: the call doesn't fail");
-        assert_eq!(r["retry"], json!({"judged": "unavailable", "retried": false}), "wait {wait}");
+        assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("unavailable"), &json!(false)), "wait {wait}");
+        // The cut read stays in the answer, whether or not a wait was asked for.
+        assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("wasn't judged")), "{r}");
         assert_eq!(sent_at(&st), [0], "not tapped again: it is unclear whether the screen changed");
         assert_eq!(clock_now(&st), 300 + 1500, "the read costs its limit, not the 15 s");
         let limits = st.lock().expect("state").limits.clone();
@@ -871,4 +881,49 @@ fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
     let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)).expect("tap");
     assert!(r.get("retry").is_none());
     assert_eq!((log(&st), clock_now(&st)), (vec!["send 1".to_owned(), "observe".into(), "observe".into()], 350));
+}
+
+// ---- the wait after a cut judging read (#4657) ----------------------------------------------------------
+
+/// A tap with the retry and a wait of `timeout_ms` (a caller's, or `plan_run`'s up to 3 s).
+fn tapped_for(timeout_ms: u64, state: &Shared, effect: impl Fn(&mut State) + 'static) -> Result<Value, String> {
+    let p = json!({"x": 1, "retry_if_no_change": true, "wait_settled": {"timeout_ms": timeout_ms}});
+    let mut s = session(state);
+    run_on(&mut FakeClock(state.clone()), &mut s, "pixel", "tap", &p, &gesture(state, effect))
+}
+
+/// The judging read is slow (cut at 1.5 s), the server then answers at once on a screen that holds still.
+#[test]
+fn a_slow_judging_read_then_a_settled_screen_lets_the_wait_settle() {
+    let st = state();
+    let r = tapped_for(3000, &st, |st| st.slow_next = 1).expect("the tap was sent");
+    assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("unavailable"), &json!(false)));
+    // The cut read stays in the answer, though the wait went on.
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("wasn't judged")), "{r}");
+    assert_eq!(sent_at(&st), [0], "a cut read is not tapped again");
+    assert_eq!((r["settle"]["settled"].clone(), r["settle"].get("error").cloned()), (json!(true), None), "{r}");
+    assert!(clock_now(&st) <= 300 + 3000, "{}", clock_now(&st));
+    // The read before, the cut judging read, and the wait's two reads at what was left of 3 s.
+    let limits = st.lock().expect("state").limits.clone();
+    assert_eq!(limits, [15_000, 1500, 1500, 1350]);
+}
+
+#[test]
+fn a_hung_server_costs_a_wait_no_more_than_its_timeout() {
+    let st = state();
+    let r = tapped_for(2000, &st, |st| st.read_cost = 15_000).expect("tap");
+    assert!(clock_now(&st) <= 300 + 2000, "{}", clock_now(&st));
+    assert_eq!(r["retry"]["retried"], false);
+    assert!(r["settle"]["error"].as_str().is_some_and(|e| e.contains("didn't answer")), "{r}");
+}
+
+#[test]
+fn no_wait_asked_for_a_cut_read_ends_the_call_at_1_5_s() {
+    let st = state();
+    let p = json!({"x": 1, "retry_if_no_change": true});
+    let mut s = session(&st);
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, |st| st.read_cost = 15_000)).expect("tap");
+    assert_eq!(clock_now(&st), 300 + 1500);
+    assert!(r.get("settle").is_none());
+    assert!(r["retry"]["error"].as_str().is_some_and(|e| e.contains("wasn't judged")), "{r}");
 }
