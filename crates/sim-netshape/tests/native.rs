@@ -10,10 +10,18 @@ use std::process::{Command, Output};
 
 use simee_netshape::{Profile, Rule};
 
+/// This test's scratch directory. Cargo makes it when it builds the test, so one restored from a
+/// cache without it (#4350) has none: made here.
+fn tmp() -> &'static Path {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    dir
+}
+
 /// Builds `native/netshape_test.c` as `name` in this test's scratch directory.
 fn build(name: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/netshape_test.c");
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let out = tmp().join(name);
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let built = Command::new(&cc).args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-pthread", "-o"]).arg(&out).arg(&src).output();
     let built = built.unwrap_or_else(|e| panic!("{cc}: {e}"));
@@ -36,7 +44,7 @@ fn shaper_core_passes_its_tests_and_agrees_with_the_proxy() {
 }
 
 fn core_passes_its_tests(bin: &Path) {
-    let out = Command::new(bin).env("TMPDIR", env!("CARGO_TARGET_TMPDIR")).output().expect("run netshape_test");
+    let out = Command::new(bin).env("TMPDIR", tmp()).output().expect("run netshape_test");
     assert!(out.status.success(), "shaper_core_passes_its_tests: {}", text(&out));
     // The C test skips its IPv6 cases where the host has no IPv6; say so in this test's output.
     for line in text(&out).lines().filter(|l| l.starts_with("SKIPPED:")) {
@@ -60,7 +68,7 @@ fn agrees_with_the_proxy_on_each_hosts_profile(bin: &Path) {
         ],
         ..Profile::default()
     };
-    let conf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agree.conf");
+    let conf = tmp().join("agree.conf");
     std::fs::write(&conf, profile.to_conf()).expect("write profile");
     let hosts = [
         "10.1.2.3",
