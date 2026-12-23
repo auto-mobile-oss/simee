@@ -582,6 +582,7 @@ fn last_lines(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-#[cfg(test)]
+// Over a fake `dalvikvm64`, `gradlew` and `python3`, all shell scripts.
+#[cfg(all(test, unix))]
 #[path = "host_test_tests.rs"]
 mod tests;
