@@ -1,5 +1,6 @@
-load("@rules_java//java:defs.bzl", "java_binary", "java_import")
+load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_test")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/android:defs.bzl", "test_class_list")
 
 # How the on-device Android modules' unit tests run (docs/bazel.md "On-device Android"): each
 # module's tests in one JVM per shard, like Gradle's test task, started in the module's directory.
@@ -19,6 +20,38 @@ kt_jvm_library(
     deps = [
         "@maven//:org_junit_platform_junit_platform_engine",
         "@maven//:org_junit_platform_junit_platform_launcher",
+    ],
+)
+
+kt_jvm_library(
+    name = "runner_test_lib",
+    testonly = True,
+    srcs = [
+        "ModuleTestRunnerTest.kt",
+        "RunnerFixtures.kt",
+    ],
+    deps = [
+        "@maven//:junit_junit",
+        "@maven//:org_junit_jupiter_junit_jupiter_api",
+    ],
+)
+
+# As a module's `:tests` lists them: the nested ones too.
+test_class_list(
+    name = "runner_test_classes",
+    lib = ":runner_test_lib",
+)
+
+java_test(
+    name = "runner_test",
+    size = "small",
+    data = [":runner_test_classes"],
+    jvm_flags = ["-Dsimee.fixture.classes=$(rlocationpath :runner_test_classes)"],
+    main_class = "dev.simee.bazel.testing.ModuleTestRunnerTest",
+    use_testrunner = False,
+    runtime_deps = [
+        ":runner",
+        ":runner_test_lib",
     ],
 )
 

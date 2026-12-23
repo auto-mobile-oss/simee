@@ -153,8 +153,8 @@ def _robolectric_deps(name, sdks):
     )
     return ":" + name, labels
 
-def _test_class_list(name, lib):
-    """The top-level classes of the test library's jar, which the runner hands to JUnit."""
+def test_class_list(name, lib):
+    """The classes of the test library's jar: the runner hands JUnit the top-level ones."""
     native.genrule(
         name = name,
         testonly = True,
@@ -162,7 +162,7 @@ def _test_class_list(name, lib):
         outs = [name + ".txt"],
         cmd = " ".join([
             "for j in $(locations %s); do case $$j in *-sources.jar|*.srcjar) ;; *.jar)" % lib,
-            "unzip -Z1 $$j | grep '\\.class$$' | grep -v '\\$$' | grep -v '^META-INF/' | grep -v 'module-info'",
+            "unzip -Z1 $$j | grep '\\.class$$' | grep -v '^META-INF/' | grep -v 'module-info'",
             "| sed -e 's/\\.class$$//' -e 's#/#.#g' ;; esac; done | sort -u > $@",
         ]),
     )
@@ -231,7 +231,7 @@ def _unit_tests(
         # rules_kotlin refuses a module that is both an associate and a dependency.
         deps = [d for d in _uniq(deps + test_deps + (["//bazel/android:android_jar_neverlink"] if android else [])) if d not in associates],
     )
-    classes = _test_class_list("test_classes", ":test_lib")
+    classes = test_class_list("test_classes", ":test_lib")
 
     flags = _TEST_JVM_FLAGS + ["-Dsimee.test.classes=$(rlocationpath %s)" % classes] + jvm_flags
     data = [classes, "//:ondevice_test_data"] + native.glob(["**"], exclude = ["build/**", ".gradle/**", ".kotlin/**", "BUILD.bazel"]) + test_data
@@ -258,8 +258,9 @@ def _unit_tests(
             # Not test_deps (which :test_lib carries): Gradle's unit tests run against the main
             # variant's merged manifest, without the test libraries' (androidx.test's REORDER_TASKS).
             deps = _uniq([":test_lib", "//bazel/android/testing:runner", library] + deps),
-            # runtime_deps go on the classpath ahead of the SDK's stub android.jar.
-            runtime_deps = ["//bazel/android/testing:mockable_android" + ("_defaults" if return_default_values else "")],
+            # runtime_deps go on the classpath ahead of the SDK's stub android.jar. The tests come first,
+            # as in Gradle: one may define an android.* class of its own.
+            runtime_deps = [":test_lib", "//bazel/android/testing:mockable_android" + ("_defaults" if return_default_values else "")],
         )
     else:
         java_test(
