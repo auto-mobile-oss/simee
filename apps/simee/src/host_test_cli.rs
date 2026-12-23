@@ -184,8 +184,9 @@ mod tests {
         })
         .expect("params");
         assert_eq!(p["tests"], json!([cwd.join("t.jar")]));
-        // Windows puts the current drive before it.
-        assert_eq!(p["classpath"][1], json!(cwd.join("/abs/b.jar")));
+        // An absolute path stays as it is, but for the drive Windows puts before it.
+        let jar = p["classpath"][1].as_str().expect("a path");
+        assert!(jar.ends_with("/abs/b.jar") && !jar.contains(&*cwd.to_string_lossy()), "{jar}");
         assert_eq!(
             (p["filter"].as_str(), p["timeout_s"].as_u64(), p["jobs"].as_u64(), p["framework"].as_bool()),
             (Some("a.B#m"), Some(30), Some(2), Some(true))
