@@ -3,8 +3,9 @@
 //!
 //! - Native reads the device's observe frame (`keyboard` and `focus`, `sim_a11y::keyboard`)
 //!   through the device's UI reader, as `observe` does. Android hides with the reader's global
-//!   Back and performs the action with `act ime_enter` on the focused node (`ACTION_IME_ENTER`,
-//!   API 30+); iOS presses keys through simee's HID path.
+//!   Back and performs the action by clicking the keyboard's own action key, which sends the app the
+//!   field's action id (#4739); with no such key on screen (Gboard after a hardware key), with
+//!   the emulator's Enter key; iOS presses keys through simee's HID path.
 //! - Stock is Android's `adb shell dumpsys input_method` (`sim_core::soft_keyboard`) with `input
 //!   keyevent` Back and Enter. iOS has none: `simctl` can neither read nor drive the keyboard, so
 //!   `backend: stock` there is refused as `unsupported`.
@@ -141,7 +142,22 @@ impl Keys for IosKeys<'_> {
     }
 }
 
-/// What a native path runs with: the device's UI reader and, on iOS, its keys.
+/// Android's Enter, through the emulator's console.
+struct AndroidKeys<'a>(&'a sim_android::Device);
+
+impl Keys for AndroidKeys<'_> {
+    fn press(&mut self, _: &str, usage: u16) -> Result<(), String> {
+        self.0.press_key(u32::from(usage), sim_core::keys::PRESS_HOLD)
+    }
+    fn tap(&mut self, _: &str, _: f64, _: f64) -> Result<(), String> {
+        Err("only iOS taps its keyboard's key".into())
+    }
+    fn hardware_keyboard(&mut self, _: &str, _: bool) -> Result<(), String> {
+        Err("only iOS switches its hardware keyboard".into())
+    }
+}
+
+/// What a native path runs with: the device's UI reader and its keys (on Android, the emulator's Enter).
 struct Ctx<'a> {
     reader: &'a mut dyn Reader,
     keys: Option<&'a mut dyn Keys>,
@@ -178,7 +194,8 @@ pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, metho
                 // A hide answers the state it leaves: no keyboard, so no return key to read.
                 ask: !matches!(req, Request::State { hide: true, .. }),
             };
-            let mut ctx = Ctx { reader: &mut reader, keys: None };
+            let mut keys = AndroidKeys(&d);
+            let mut ctx = Ctx { reader: &mut reader, keys: Some(&mut keys) };
             crate::backend::run(
                 method,
                 Platform::Android,
@@ -320,7 +337,8 @@ fn wait_for<K>(
 #[derive(Debug)]
 struct Look {
     before: Keyboard,
-    focus: Option<(i64, String)>,
+    /// Android: the keyboard's own action key (window id and key), when the IME shows its keys.
+    action_key: Option<(i64, String)>,
     /// iOS: the center of the keyboard's return key, in screen pixels, when the frame shows it.
     return_key_at: Option<(f64, f64)>,
     /// A refusal from a read that worked (no keyboard, another return key, a disabled key): the
@@ -336,7 +354,7 @@ struct Look {
 
 impl Look {
     fn of(before: Keyboard) -> Look {
-        Look { before, focus: None, return_key_at: None, refusal: None, bring_up: false }
+        Look { before, action_key: None, return_key_at: None, refusal: None, bring_up: false }
     }
 
     fn refused(before: Keyboard, why: String) -> Look {
@@ -364,10 +382,10 @@ fn native_look(reader: &mut dyn Reader, platform: Platform, device: &str, req: R
     if before.return_key.is_none() {
         return Err("the keyboard doesn't name its return key (an IME that doesn't expose its keys, or a hardware keyboard in use), so the field's action can't be checked".into());
     }
-    let focus = frame.get("focus").filter(|f| !f.is_null()).ok_or("the keyboard is shown but no node has input focus")?;
-    let window = focus.get("window").and_then(Value::as_i64).ok_or("the frame's focus names no window")?;
-    let key = focus.get("node").and_then(Value::as_str).ok_or("the frame's focus names no node")?;
-    Ok(Look { focus: Some((window, key.to_owned())), ..Look::of(before) })
+    if frame.get("focus").is_none_or(Value::is_null) {
+        return Err("the keyboard is shown but no node has input focus".into());
+    }
+    Ok(Look { action_key: sim_a11y::keyboard::android_action_node(&frame), ..Look::of(before) })
 }
 
 /// iOS's look for an `ime_action` on a read whose keyboard is `before`: refused for another return
@@ -486,25 +504,38 @@ fn native_act_inner(
             None => Err("no key path for iOS".into()),
         },
         Request::Action(action) => {
-            let via = match (platform, keys, look.focus) {
-                (Platform::Android, _, Some((window, key))) => {
-                    let acted = reader.act(device, &Act::new(window, &key, "ime_enter", &Value::Null)?)?;
-                    if !acted.accepted {
-                        return Err(format!(
-                            "the focused field didn't accept ime_enter{}",
-                            if acted.offered == Some(false) { " (it doesn't offer it)" } else { "" }
-                        ));
+            let via = match (platform, keys) {
+                // The keyboard's key sends the field's own action id, as a person's press does. Gboard hides
+                // its keys once a hardware key was typed: a person presses Enter then. Not ACTION_IME_ENTER:
+                // a View's listener gets its custom label's id for it, 0 for every other field (#4739).
+                (Platform::Android, Some(keys)) => {
+                    if press_action_key(reader, device, look.action_key.as_ref())? {
+                        "act return key"
+                    } else {
+                        keys.press(device, soft::HID_RETURN)?;
+                        "key enter"
                     }
-                    "act ime_enter"
                 }
                 // Tapping the keyboard's own key leaves the software keyboard as it is; a HID Return
                 // (a keyboard with no return key on screen) is a hardware key, after which the
                 // simulator keeps the software keyboard down.
-                (Platform::Ios, Some(keys), _) => ios_return(keys, device, look.return_key_at)?,
-                _ => return Err("nothing to act on: the look found no focused node or key path".into()),
+                (Platform::Ios, Some(keys)) => ios_return(keys, device, look.return_key_at)?,
+                (_, None) => return Err("no key path for this device".into()),
             };
             Ok(action_json(action, &before, via))
         }
+    }
+}
+
+/// Android: clicks the keyboard's action key `at`, and whether it took the click. A key that is gone
+/// (the keyboard redrew its keys since the look) or refuses did nothing, so the caller may act
+/// another way; any other failure may have run and is the call's.
+fn press_action_key(reader: &mut dyn Reader, device: &str, at: Option<&(i64, String)>) -> Result<bool, String> {
+    let Some((window, key)) = at else { return Ok(false) };
+    match reader.act(device, &Act::new(*window, key, "click", &Value::Null)?) {
+        Ok(acted) => Ok(acted.accepted),
+        Err(e) if e.contains("(stale)") || e.starts_with(crate::observe::code::STALE) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
