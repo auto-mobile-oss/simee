@@ -1,6 +1,6 @@
 //! `simee host-test` end to end (#4486): the fixture Gradle project `tests/fixtures/host-test`
 //! (JUnit 3, JUnit 4 and Jupiter tests that pass, fail, error and are ignored, and classes that exit
-//! the process, hang, crash it, touch `android.*` and that D8 refuses) through both backends:
+//! the process, hang, crash it, touch `android.*`, don't load and that D8 refuses) through both backends:
 //! Gradle's unit test task (stock) and, dexed by `scripts/host-art/test-dex.py` or by the method
 //! itself, host ART (native). Skipped unless
 //! `SIMEE_E2E_HOST_TEST=1`. Needs Linux x86_64, a JDK, `gradle` on the PATH (or the fixture's own
@@ -179,7 +179,7 @@ fn a_project_and_a_module_run_on_host_art_with_no_dex_given() {
 
 #[test]
 #[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
-fn no_class_is_missing_when_d8_refuses_one_or_the_process_dies_before_it() {
+fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_first() {
     if !enabled() {
         return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
     }
@@ -189,10 +189,14 @@ fn no_class_is_missing_when_d8_refuses_one_or_the_process_dies_before_it() {
     assert!(refused["results"][0]["stack"].as_str().is_some_and(|s| s.contains("D8 refused it") && s.contains("odd,name")), "{refused}");
     assert!(!out.status.success());
 
-    // The first class kills the process: each of the others is an error, whether it was in the dex or not.
+    let (unloadable, _) = native(&["--filter", "fixture.UnloadableCase"]);
+    assert_eq!((counts(&unloadable), unloadable["status"].as_str()), ([1, 0, 0, 1, 0], Some("failed")), "{unloadable}");
+    assert!(unloadable["results"][0]["stack"].as_str().is_some_and(|s| s.contains("android/app/Activity")), "{unloadable}");
+
+    // The first class kills the process: each of the others is an error, whether it was in the dex or could load.
     let (dead, _) = native(&["--filter", "fixture.*Case", "--timeout-s", "20"]);
     assert_ne!(dead["status"], "passed", "{dead}");
-    for class in ["CrashCase", "ExitCase", "FrameworkCase", "HangCase", "UndexableCase"] {
+    for class in ["CrashCase", "ExitCase", "FrameworkCase", "HangCase", "UndexableCase", "UnloadableCase"] {
         let of = |r: &&Value| r["class"] == format!("fixture.{class}") && r["status"] == "error";
         assert!(dead["results"].as_array().expect("results").iter().any(|r| of(&r)), "{class} isn't reported: {dead}");
     }
