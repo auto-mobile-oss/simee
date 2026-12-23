@@ -644,7 +644,12 @@ impl Instance {
 /// name, when the renderer carries it and this host has the libraries it links; otherwise the table
 /// that keeps to SwiftShader, with a line naming what is missing when that is why.
 #[cfg(soft)]
-fn soft_gpu(flag: Option<&str>, config: Option<&str>, lib64: Option<&Path>) -> (emu_avd::gpu::GpuChoice, Option<String>) {
+fn soft_gpu(
+    flag: Option<&str>,
+    config: Option<&str>,
+    lib64: Option<&Path>,
+    missing: impl Fn(&Path) -> Vec<String>,
+) -> (emu_avd::gpu::GpuChoice, Option<String>) {
     let Some(lib64) = lib64.filter(|l| emu_sdk::fork::lavapipe_in(l).is_some()) else {
         return (emu_avd::gpu::resolve(flag, config), None);
     };
@@ -652,12 +657,17 @@ fn soft_gpu(flag: Option<&str>, config: Option<&str>, lib64: Option<&Path>) -> (
     if ours.backend != emu_avd::gpu::Backend::Lavapipe {
         return (ours, None);
     }
-    let missing = crate::software::missing_libraries(&lib64.join(emu_sdk::fork::LVP_LIBRARY));
+    let missing = missing(&lib64.join(emu_sdk::fork::LVP_LIBRARY));
     if missing.is_empty() {
         return (ours, None);
     }
-    let choice = emu_avd::gpu::resolve(flag, config);
-    let runs = if choice.backend == emu_avd::gpu::Backend::Lavapipe { "it won't load" } else { "running SwiftShader, which is slower" };
+    // The table's own notice is about Google's lavapipe, so it isn't said here.
+    let choice = emu_avd::gpu::GpuChoice { notice: None, ..emu_avd::gpu::resolve(flag, config) };
+    let runs = if choice.backend == emu_avd::gpu::Backend::Lavapipe {
+        "install them, or run -gpu swiftshader"
+    } else {
+        "running SwiftShader, which is slower"
+    };
     (
         choice,
         Some(format!("emu: lavapipe needs {}, which this host lacks; {runs} (docs/android.md, \"Rendering modes\")", missing.join(", "))),
@@ -705,7 +715,12 @@ impl Instance {
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
-        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref());
+        let missing = crate::software::missing_libraries;
+        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing);
+        // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
+        if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
+            bail!("{}", why.trim_start_matches("emu: "));
+        }
         if choice.guest_fallback {
             eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
         }
@@ -2568,7 +2583,8 @@ mod tests {
         }
         // This test's own executable is an ELF whose libraries are all here.
         std::fs::copy(std::env::current_exe().expect("exe"), lib64.join(emu_sdk::fork::LVP_LIBRARY)).expect("driver");
-        let backend = |flag| soft_gpu(flag, None, Some(&lib64)).0.backend;
+        let all_here = |_: &Path| Vec::new();
+        let backend = |flag| soft_gpu(flag, None, Some(&lib64), all_here).0.backend;
         assert_eq!(backend(None), SwiftShader, "no marker: not simee's lavapipe");
         let marker = emu_sdk::fork::Marker {
             release: "simee-1".into(),
@@ -2582,8 +2598,18 @@ mod tests {
             assert_eq!(backend(m), Lavapipe, "{m:?}");
         }
         assert_eq!(backend(Some("swiftshader")), SwiftShader);
-        assert_eq!(soft_gpu(None, Some("swiftshader"), Some(&lib64)).0.backend, SwiftShader);
-        assert_eq!(soft_gpu(None, None, None).0.backend, SwiftShader, "no renderer");
+        assert_eq!(soft_gpu(None, Some("swiftshader"), Some(&lib64), all_here).0.backend, SwiftShader);
+        assert_eq!(soft_gpu(None, None, None, all_here).0.backend, SwiftShader, "no renderer");
+        // A host without a library lavapipe links runs SwiftShader and names it, with nothing about Google's lavapipe.
+        let without = |flag| soft_gpu(flag, None, Some(&lib64), |_| vec!["libxshmfence.so.1".into()]);
+        for m in [None, Some("software"), Some("host")] {
+            let (choice, why) = without(m);
+            assert_eq!((choice.backend, choice.notice), (SwiftShader, None), "{m:?}");
+            assert!(why.is_some_and(|w| w.contains("libxshmfence.so.1") && w.contains("running SwiftShader")), "{m:?}");
+        }
+        let (choice, why) = without(Some("lavapipe"));
+        assert!(choice.backend == Lavapipe && why.is_some_and(|w| w.contains("-gpu swiftshader")), "by name: the boot stops there");
+        assert_eq!(without(Some("swiftshader")), (soft_gpu(Some("swiftshader"), None, Some(&lib64), all_here).0, None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

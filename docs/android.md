@@ -405,6 +405,10 @@ lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, w
 `emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
 `apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
 
+lavapipe trades memory for speed. Four API 35 or 36 phones at once on a 4-CPU GitHub runner (one run
+each, not a quiet host): emu used 1.3 to 1.5 GB for all four, against about 0.8 GB on SwiftShader.
+`-gpu swiftshader` goes back.
+
 With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
 `-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
 (#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
@@ -879,7 +883,7 @@ is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: by 
 `emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
 Plain `emu -provision` installs it only when the fork is the source in force. A failed fork
-install is a warning unless the fork is preferred: Google's still loads. A boot that loads the
+install is a warning while another renderer can load, and an error when none can or `SIMEE_RENDERER_SOURCE` names one. A boot that loads the
 fork, or passed a source over (`SIMEE_RENDERER_SOURCE=fork` with no fork installed boots on
 Google's), says so on stderr and in its plan line. `tooling_inventory`'s `renderer_source` names
 the source selected (`prebuilt`, `fork` or `override`), the preference, what was passed over and
@@ -976,9 +980,9 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   arm64 hosted runners have no `/dev/kvm` (probed in #56), so the arm64 KVM backend can't run
   natively there.
 
-- **Host:** x86_64 Linux with QEMU 11.1 or newer and the SDK's Linux renderer
+- **Host:** x86_64 Linux with QEMU 11.1 or newer and the Linux renderer
   (`emu -provision-renderer`); no GPU. The smallest host it has run on is 4 cores and 3.8 GiB (a
-  3.3 GiB cgroup limit), with a 1.5 GB guest (emu and QEMU at 2.3 GB PSS); the research host had 8 GiB.
+  3.3 GiB cgroup limit), with a 1.5 GB guest (emu and QEMU at 2.3 GB PSS on SwiftShader; lavapipe needs more); the research host had 8 GiB.
   QEMU's peak RSS is about 3 GB for a 2 GB guest, and emu's about 0.25 GB (measured under TCG).
 - **What runs where:** `emu_vmm::soft` builds QEMU's command line for stock's x86 board, serves
   every device but the disks, and supervises QEMU. QEMU resets the machine itself when the guest
@@ -1127,7 +1131,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   FallbackHome draw); the launcher once failed to make a bitmap at unlock (`DotRenderer`, null
   `Bitmap`); and under emulation apps can overrun Android's startup timeouts and show "isn't
   responding" dialogs.
-- **Rendering: gfxstream on SwiftShader**, both from the SDK's Linux `emulator` package
+- **Rendering, as first built: gfxstream on SwiftShader** (simee's lavapipe is the default now, "Rendering modes"), both from the SDK's Linux `emulator` package
   (`lib64` carries `libgfxstream_backend.so`, its lavapipe and SwiftShader; 238 MB without the Qt
   UI). gfxstream picks the driver itself (`ANDROID_EMU_VK_ICD`; it refuses the host's own
   lavapipe). The SDK's lavapipe (Mesa 26.2-devel, LLVM 21) crashes in a render thread minutes

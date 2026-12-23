@@ -345,7 +345,7 @@ scripts/bench/android-boot.sh --image system-images/android-36/default/x86_64 --
 Three of the twelve boots (emu cold in round 3, both warm boots in round 2) saw a 1-minute load
 just above the 4 CPUs at a sample (`starved=yes`); each is inside the other rounds' spread, and
 without them the medians are emu 29.1 s cold and 16.7 s warm, the SDK emulator 30.3 s and 19.3 s.
-Both use the renderer from the same emulator package. emu uses it on SwiftShader Vulkan. The SDK emulator's
+Both use the renderer from the same emulator package. emu used it on SwiftShader Vulkan, its default then (simee's lavapipe since #4160). The SDK emulator's
 default for `-no-window` on a host with no GPU is lavapipe Vulkan with SwANGLE GLES (`emuglConfig_init:
 vulkan_mode_selected:lavapipe gles_mode_selected:swangle` in its log). `cold` includes each one
 formatting its own userdata. The runner is a shared cloud
@@ -468,7 +468,7 @@ cargo run --release -p simee-emu-gfxstream --example renderer_caps -- -vulkan-on
 
 emu uses the SDK's: the two are equal here, and the SDK's is the same on every host. Rendering
 throughput, where they could differ, needs a booted guest. Booted, the SDK's lavapipe crashed in a
-render thread on every boot, so boots render on its SwiftShader (below).
+render thread on every boot, so the boots below render on its SwiftShader.
 
 ### Boot to `sys.boot_completed` with emu's devices
 
@@ -556,7 +556,7 @@ swipe and frame query failed. It then crashed with SIGSEGV when told `emu kill`.
 bench drives input and frames over emu's display socket, which the stock emulator doesn't have.
 
 The launcher draws at about 7 frames a second in software mode: every frame's guest-side work runs
-translated, and SwiftShader renders it on the same 4 cores. Taps and screenshots don't depend on
+translated, and SwiftShader (the default then) renders it on the same 4 cores. Taps and screenshots don't depend on
 the guest's speed. A tap is the API's 60 ms hold plus under 1 ms, and a screenshot reads the last
 frame emu already holds.
 
