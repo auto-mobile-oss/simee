@@ -132,7 +132,7 @@ off). `prepare_ms` says how long it took and `prepared_with` who did it, `bazel`
 **With Bazel** (#4732), for a module whose package has a `tests` target: `bazel build` of the `tests_dex`
 target beside it, and no Gradle, python3, JDK or SDK build tools. It is three jars, in classpath order: `tests.jar`,
 `project.jar` (the workspace's own code) and `libraries.jar`, made from the runtime classpath `tests` runs
-on, without the mockable `android.jar`, by `bazel/android/testing/HostArtDexer.kt` over the D8 that dexes the
+on, without its runner and the mockable `android.jar`, by `bazel/android/testing/HostArtDexer.kt` over the D8 that dexes the
 APKs. Each is an action of its own, so Bazel caches it, a remote cache shares it and an edit of a test dexes
 the test classes alone. The jars are read from that build's events and copied before they are used, so a
 file an earlier build left is never run. A build that fails is an error with what Bazel said; `auto`

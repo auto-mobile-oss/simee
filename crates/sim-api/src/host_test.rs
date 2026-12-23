@@ -489,8 +489,8 @@ impl Ctx<'_> {
         if let Some(module) = make {
             crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
             let made = self.make_dex(&module, &found.work.0)?;
+            // What the tests need may hold no class: a module's own code that is only resources.
             emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
-            emu_hostart::inputs::check(&made.classpath).map_err(|e| e.to_string())?;
             found.tests = vec![made.tests.clone()];
             found.classpath.splice(0..0, made.classpath.iter().cloned());
             found.made = Some(made);

@@ -12,11 +12,18 @@ def _host_art_dex_impl(ctx):
     if java_common.JavaRuntimeClasspathInfo in test:
         classpath = test[java_common.JavaRuntimeClasspathInfo].runtime_classpath
     else:
-        # android_local_test says only this, which has not the mockable android.jar it adds: host ART
-        # has a framework of its own.
+        # All android_local_test says.
         classpath = test[JavaInfo].transitive_runtime_jars
+
+    # What the test library needs and the test's own R classes. Not the runner and its JUnit engines, which
+    # change how JUnit 4 reports, nor the mockable android.jar: host ART has a runner and a framework.
+    # By owner: android_local_test builds its dependencies in a configuration of its own.
+    owners = {jar.owner: True for jar in ctx.attr.test_lib[JavaInfo].transitive_runtime_jars.to_list()}
+    owners[test.label] = True
     jars = {"tests": [], "project": [], "libraries": []}
     for jar in classpath.to_list():
+        if jar.owner not in owners:
+            continue
         if jar.owner == ctx.attr.test_lib.label:
             jars["tests"].append(jar)
         else:
