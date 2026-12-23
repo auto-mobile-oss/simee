@@ -378,14 +378,20 @@ mod tests {
         assert_eq!(c.what, "fold");
         let gone = Worker::start("test-control-gone", (), outbox.clone());
         let (release, gate) = mpsc::channel::<()>();
+        let (running, started) = mpsc::channel::<()>();
         assert!(gone.run_control("rotate", "pixel", move |()| {
+            running.send(()).ok();
             gate.recv().ok();
             Err("late".into())
         }));
+        // Dropped before the thread takes the job, the worker drops it unrun and `release` has no receiver.
+        started.recv_timeout(Duration::from_secs(5)).expect("the job runs");
         let pending = gone.pending.clone();
         drop(gone);
         release.send(()).expect("release");
+        let start = std::time::Instant::now();
         while pending.load(Ordering::Acquire) > 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "finished");
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(outbox.take_posted().is_empty(), "a dropped worker's control posts nothing");
