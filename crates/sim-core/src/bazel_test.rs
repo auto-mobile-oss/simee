@@ -74,6 +74,39 @@ pub fn args(label: &str, config: Option<&str>, filter: Option<&str>, timeout_s: 
     a
 }
 
+/// What [`dex_args`] builds, in the order host ART's classpath takes them: the test classes, the
+/// workspace's own code and the libraries (`bazel/android/testing/host_art_dex.bzl`).
+pub const DEX_JARS: [&str; 3] = ["tests.jar", "project.jar", "libraries.jar"];
+
+/// The target that makes the tests of `label` into dex: `//m:tests_dex` beside `//m:tests`.
+pub fn dex_label(label: &str) -> String {
+    format!("{label}_dex")
+}
+
+/// The arguments that build `label`, its files on this machine whatever the workspace says of a remote
+/// cache, with the build events that name them written to `events`.
+pub fn dex_args(label: &str, config: Option<&str>, events: &Path) -> Vec<String> {
+    let mut a = vec!["build".to_owned()];
+    a.extend(config.map(str::to_owned));
+    a.extend(["--remote_download_outputs=toplevel", "--color=no", "--curses=no", "--noshow_progress"].map(str::to_owned));
+    a.push("--nobuild_event_json_file_path_conversion".into());
+    a.push(format!("--build_event_json_file={}", events.display()));
+    a.push(label.to_owned());
+    a
+}
+
+/// The [`DEX_JARS`] a build of `label` made, from its events; an error names one that isn't there.
+pub fn dex_jars(events: &str, label: &str) -> Result<Vec<PathBuf>, String> {
+    let events = events.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok());
+    let sets = events.filter_map(|mut e| Some(e["namedSetOfFiles"]["files"].as_array_mut()?.split_off(0)));
+    let files: Vec<PathBuf> = sets.flatten().filter_map(|f| file_path(f["uri"].as_str()?, cfg!(windows))).collect();
+    let find = |name: &&str| {
+        let found = files.iter().find(|f| f.file_name().is_some_and(|n| n == *name));
+        found.cloned().ok_or_else(|| format!("Bazel built {label} and named no {name} on this machine"))
+    };
+    DEX_JARS.iter().map(find).collect()
+}
+
 /// The query for the tests `label` stands for, a `test_suite`'s included, as XML [`test_runs`] reads.
 pub fn query(label: &str) -> [String; 2] {
     ["--output=xml".to_owned(), format!("tests({label})")]
@@ -261,6 +294,26 @@ mod tests {
         assert!(!s[0].files.contains_key("test.xml"), "a file that isn't on this machine isn't named");
         assert_eq!(file_path("file:///o/a%20b/test.log", false), Some(PathBuf::from("/o/a b/test.log")));
         assert_eq!(file_path("file:///C:/o/t%", true), Some(PathBuf::from("C:/o/t%")));
+    }
+
+    #[test]
+    fn a_dex_builds_jars_come_from_its_events_in_classpath_order() {
+        assert_eq!(dex_label("//m:tests"), "//m:tests_dex");
+        let a = dex_args("//m:tests_dex", Some("--config=android"), Path::new("/t t/e.json"));
+        assert_eq!((a[0].as_str(), a[1].as_str(), a.last().map(String::as_str)), ("build", "--config=android", Some("//m:tests_dex")));
+        assert!(a.contains(&"--build_event_json_file=/t t/e.json".to_owned()), "{a:?}");
+        let events = |scheme: &str| {
+            format!(
+                r#"{{"id":{{"started":{{}}}},"started":{{"uuid":"x"}}}}
+{{"id":{{"namedSet":{{"id":"0"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/libraries.jar","uri":"file:///o%20o/libraries.jar"}},{{"name":"m/tests_dex/tests.jar","uri":"{scheme}:///o%20o/tests.jar"}}]}}}}
+{{"id":{{"namedSet":{{"id":"1"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/project.jar","uri":"file:///o%20o/project.jar"}}]}}}}
+{{"id":{{"targetComp"#
+            )
+        };
+        let jars = dex_jars(&events("file"), "//m:tests_dex").expect("all three");
+        assert_eq!(jars, ["/o o/tests.jar", "/o o/project.jar", "/o o/libraries.jar"].map(PathBuf::from));
+        let e = dex_jars(&events("bytestream"), "//m:tests_dex").expect_err("one is remote");
+        assert!(e.contains("//m:tests_dex") && e.contains("no tests.jar"), "{e}");
     }
 
     #[test]

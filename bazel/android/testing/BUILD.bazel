@@ -89,4 +89,20 @@ java_binary(
     for suffix in ["", "_defaults"]
 ]
 
+# Dexes a module's tests for host ART (host_art_dex.bzl), with the D8 that dexes the APKs.
+kt_jvm_library(
+    name = "host_art_dexer_lib",
+    srcs = ["HostArtDexer.kt"],
+    tags = ["manual"],
+    deps = ["@rules_android_maven//:com_android_tools_r8"],
+)
+
+java_binary(
+    name = "host_art_dexer",
+    main_class = "dev.simee.bazel.testing.HostArtDexer",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    runtime_deps = [":host_art_dexer_lib"],
+)
+
 exports_files(["in_module_dir.sh"])
