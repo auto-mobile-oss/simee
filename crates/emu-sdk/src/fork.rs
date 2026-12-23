@@ -9,8 +9,8 @@
 //! install holds the backend alone. Fork installs live beside, never inside, `<sdk>/simee/renderer`:
 //! that directory's names are SDK revisions and its `current` link follows them.
 //!
-//! Which one loads is [`Preference`]: Google's prebuilt unless `SIMEE_RENDERER_SOURCE=fork`,
-//! except on arm64 Linux and Windows, which default to the fork. A preferred source that isn't installed
+//! Which one loads is [`Preference`]: what `SIMEE_RENDERER_SOURCE` says, else the fork's on Linux and
+//! arm64 Windows and Google's elsewhere. A preferred source that isn't installed
 //! falls back to the other ([`crate::renderer::choose`]).
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -261,10 +261,11 @@ impl fmt::Display for Preference {
     }
 }
 
-/// What `host` loads when nothing says: Google's prebuilt, except on arm64 Linux and arm64
-/// Windows, where Google publishes none.
+/// What `host` loads when nothing says: the fork's on Linux, whose lavapipe draws much faster
+/// there than Google's SwiftShader (#4160), and on arm64 Windows, where Google publishes none;
+/// Google's prebuilt elsewhere.
 pub fn default_preference(host: Host) -> Preference {
-    if host.arch == "aarch64" && matches!(host.os, "linux" | "windows") { Preference::Fork } else { Preference::Prebuilt }
+    if host.os == "linux" || (host.os == "windows" && host.arch == "aarch64") { Preference::Fork } else { Preference::Prebuilt }
 }
 
 /// The preference named by `value` (the text of [`SOURCE_ENV`]) on `host`. An empty or invalid
@@ -339,6 +340,13 @@ impl FromStr for Marker {
         };
         Ok(Marker { release: get("Fork.Release")?, asset: get("Fork.Asset")?, sha256: get("Fork.Sha256")?, base: get("Base")?, lavapipe })
     }
+}
+
+/// The lavapipe simee laid into the overlay `lib64` belongs to; `None` for any other renderer
+/// (Google's own lavapipe crashes or draws black, #4158).
+pub fn lavapipe_in(lib64: &Path) -> Option<Lavapipe> {
+    let marker: Marker = std::fs::read_to_string(lib64.parent()?.join(MARKER)).ok()?.parse().ok()?;
+    marker.lavapipe.filter(|_| lib64.join(LVP_LIBRARY).is_file() && lib64.join(LVP_ICD).is_file())
 }
 
 /// A fork install under `<sdk>/simee/renderer-fork`.
@@ -743,9 +751,9 @@ mod tests {
     }
 
     #[test]
-    fn google_is_the_default_except_where_it_ships_nothing() {
+    fn the_fork_is_the_default_on_linux_and_where_google_ships_nothing() {
         assert_eq!(default_preference(MAC), Preference::Prebuilt);
-        assert_eq!(default_preference(LINUX_X64), Preference::Prebuilt);
+        assert_eq!(default_preference(LINUX_X64), Preference::Fork);
         assert_eq!(default_preference(LINUX_ARM64), Preference::Fork);
         assert_eq!(default_preference(MAC_X64), Preference::Prebuilt);
         assert_eq!(default_preference(WIN_X64), Preference::Prebuilt);

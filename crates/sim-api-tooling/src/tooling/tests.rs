@@ -179,9 +179,18 @@ fn renderer_and_sdk_emulator_say_which_emu_loads() {
     let v = inventory(&f.scan(false), None).expect("inventory");
     let src = &v["renderer_source"];
     assert_eq!(src["installed"]["fork"], serde_json::json!([pin]));
-    // The source in force loads: Google's here unless SIMEE_RENDERER_SOURCE=fork (or arm64 Linux).
+    // The source in force loads: the fork's on Linux, Google's elsewhere, unless SIMEE_RENDERER_SOURCE says.
     let prefer = emu_sdk::fork::preference().to_string();
     assert_eq!((&src["selected"], &src["preference"]), (&serde_json::json!(prefer), &serde_json::json!(prefer)), "{src}");
+    // Google's copy under the fork is the SDK package here, so simee's own isn't it.
+    assert!(item(&v, "renderer", "emulator;37.3.10")["under_fork"].is_null());
+    fs::rename(f.sdk.join("emulator"), f.sdk.join("emulator.off")).expect("mv");
+    let v = inventory(&f.scan(false), None).expect("inventory");
+    let r = item(&v, "renderer", "emulator;37.3.10");
+    let fork_loads = prefer == "fork";
+    assert_eq!((r["loaded"] == true, r["under_fork"] == true), (!fork_loads, fork_loads), "{r}");
+    assert!(super::policy::renderer_in_force(r), "checked and updated either way: {r}");
+    fs::rename(f.sdk.join("emulator.off"), f.sdk.join("emulator")).expect("mv");
     fs::remove_dir_all(emu_sdk::fork::root(&f.sdk)).expect("rm");
 
     // An older SDK package loses to simee's newer renderer, and says so.

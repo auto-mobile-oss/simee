@@ -25,6 +25,8 @@ sim-trace.workspace = true
 base64.workspace = true
 # `screenshot`: JPEG screenshots.
 jpeg-encoder.workspace = true
+# `dex_critical`: a dex file's SHA-1 signature.
+sha1_smol.workspace = true
 # `cert`.
 sha2.workspace = true
 # `highlight`: labels' 8x8 bitmap font.

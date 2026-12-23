@@ -451,6 +451,8 @@ const NEVER: &[&str] = &[
     "mem_artifacts",
     "mem_artifact",
     "mem_artifact_delete",
+    // A Gradle module's or dex files' tests, on this host (#4486).
+    "host_test",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:

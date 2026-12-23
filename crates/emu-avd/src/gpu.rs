@@ -98,8 +98,8 @@ impl System {
 
 /// Notice on Linux when a software mode other than lavapipe runs SwiftShader: the SDK's lavapipe
 /// crashes `emu` around the end of boot there (#4033), so only `lavapipe` itself runs it.
-pub const LINUX_SOFTWARE_NOTICE: &str = "emu: on Linux hosts this mode runs SwiftShader; only -gpu lavapipe (or \
-     hw.gpu.mode=lavapipe) runs lavapipe, which can crash late in boot (#4033)";
+pub const LINUX_SOFTWARE_NOTICE: &str = "emu: this mode runs SwiftShader with this renderer; only -gpu lavapipe (or \
+     hw.gpu.mode=lavapipe) runs its lavapipe, which can crash late in boot (#4033)";
 
 /// Notice on Linux for `host`: there is no host GPU backend there yet.
 pub const LINUX_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running SwiftShader \
@@ -111,28 +111,28 @@ fn linux_mode<'a>(flag: Option<&'a str>, config_mode: Option<&'a str>) -> Option
     flag.or_else(|| config_mode.filter(|m| !matches!(*m, "off" | "none") && choose(m).is_some()))
 }
 
-/// Notice on arm64 Linux for `host`: there is no host GPU backend there yet.
-pub const KVM_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on arm64 Linux yet; running lavapipe (software Vulkan)";
+/// Notice for `host` where simee's lavapipe draws: Linux has no host GPU backend yet.
+pub const LAVAPIPE_HOST_NOTICE: &str = "emu: -gpu host has no host GPU backend on Linux yet; running lavapipe (software Vulkan)";
 
 /// Notice on arm64 Linux when SwiftShader is asked for and the renderer comes without it.
 pub const KVM_NO_SWIFTSHADER_NOTICE: &str = "emu: this renderer has no SwiftShader (arm64 Linux gets lavapipe alone); running lavapipe";
 
-/// The driver for a KVM boot on arm64 Linux: lavapipe, the only one simee installs there, for the
-/// default and every mode, except SwiftShader where it is asked for by name and the renderer has it
-/// (`swiftshader_ships`). [`resolve`]'s Linux table is x86_64 software mode's, which defaults to
-/// SwiftShader.
-pub fn resolve_kvm(flag: Option<&str>, config_mode: Option<&str>, swiftshader_ships: bool) -> GpuChoice {
+/// The driver where the renderer carries simee's lavapipe (#4160): lavapipe for the default and
+/// every mode, except SwiftShader where it is asked for by name and the renderer has it
+/// (`swiftshader_ships`). arm64 Linux always goes by this table, x86_64 Linux when that lavapipe
+/// can load; otherwise [`resolve`]'s Linux table applies, which defaults to SwiftShader.
+pub fn resolve_lavapipe(flag: Option<&str>, config_mode: Option<&str>, swiftshader_ships: bool) -> GpuChoice {
     let asked = linux_mode(flag, config_mode).and_then(choose);
     let lavapipe = |notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback: asked.is_some_and(|c| c.guest_fallback), notice };
     match asked.map(|c| c.backend) {
         Some(Backend::SwiftShader) if swiftshader_ships => GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None },
         Some(Backend::SwiftShader) => lavapipe(Some(KVM_NO_SWIFTSHADER_NOTICE)),
-        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => lavapipe(Some(KVM_HOST_NOTICE)),
+        Some(Backend::Host) if linux_mode(flag, config_mode) == Some("host") => lavapipe(Some(LAVAPIPE_HOST_NOTICE)),
         _ => lavapipe(None),
     }
 }
 
-/// Linux's table: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
+/// Linux's table where simee's lavapipe isn't in the renderer: `lavapipe` runs lavapipe; `auto` and the default run SwiftShader; `host` and
 /// every other software mode do too, with a notice.
 fn linux(flag: Option<&str>, config_mode: Option<&str>) -> GpuChoice {
     let mode = linux_mode(flag, config_mode);
@@ -226,27 +226,27 @@ mod tests {
     }
 
     #[test]
-    fn kvm_runs_lavapipe_and_swiftshader_only_when_asked_and_present() {
+    fn simees_lavapipe_runs_every_mode_and_swiftshader_only_when_asked_and_present() {
         let lavapipe = |guest_fallback, notice| GpuChoice { backend: Backend::Lavapipe, guest_fallback, notice };
         for ships in [true, false] {
             for (f, c) in [(None, None), (Some("auto"), None), (None, Some("auto")), (None, Some("off")), (None, Some("mesa"))] {
-                assert_eq!(resolve_kvm(f, c, ships), lavapipe(false, None), "{f:?} {c:?}");
+                assert_eq!(resolve_lavapipe(f, c, ships), lavapipe(false, None), "{f:?} {c:?}");
             }
             for m in ["lavapipe", "swangle", "angle_indirect"] {
-                assert_eq!(resolve_kvm(Some(m), None, ships), lavapipe(false, None), "{m}");
+                assert_eq!(resolve_lavapipe(Some(m), None, ships), lavapipe(false, None), "{m}");
             }
             for m in ["software", "guest", "off", "none"] {
-                assert_eq!(resolve_kvm(Some(m), None, ships), lavapipe(true, None), "{m}: stock's in-guest notice");
+                assert_eq!(resolve_lavapipe(Some(m), None, ships), lavapipe(true, None), "{m}: stock's in-guest notice");
             }
-            assert_eq!(resolve_kvm(Some("host"), None, ships), lavapipe(false, Some(KVM_HOST_NOTICE)));
-            assert_eq!(resolve_kvm(None, Some("host"), ships), lavapipe(false, Some(KVM_HOST_NOTICE)));
-            assert_eq!(resolve_kvm(Some("lavapipe"), Some("swiftshader"), ships), lavapipe(false, None), "the flag wins");
+            assert_eq!(resolve_lavapipe(Some("host"), None, ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
+            assert_eq!(resolve_lavapipe(None, Some("host"), ships), lavapipe(false, Some(LAVAPIPE_HOST_NOTICE)));
+            assert_eq!(resolve_lavapipe(Some("lavapipe"), Some("swiftshader"), ships), lavapipe(false, None), "the flag wins");
         }
         for m in ["swiftshader", "swiftshader_indirect"] {
             let swift = GpuChoice { backend: Backend::SwiftShader, guest_fallback: false, notice: None };
-            assert_eq!(resolve_kvm(Some(m), None, true), swift, "{m}");
-            assert_eq!(resolve_kvm(None, Some(m), true), swift, "{m}");
-            assert_eq!(resolve_kvm(Some(m), None, false), lavapipe(false, Some(KVM_NO_SWIFTSHADER_NOTICE)), "{m}");
+            assert_eq!(resolve_lavapipe(Some(m), None, true), swift, "{m}");
+            assert_eq!(resolve_lavapipe(None, Some(m), true), swift, "{m}");
+            assert_eq!(resolve_lavapipe(Some(m), None, false), lavapipe(false, Some(KVM_NO_SWIFTSHADER_NOTICE)), "{m}");
         }
     }
 

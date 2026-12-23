@@ -1,0 +1,674 @@
+//! `host_test` (#4486): an Android module's JUnit tests run with no emulator and no KVM, and the
+//! answer in the shape of an instrumentation run (`sim_core::host_test`).
+//!
+//! Two paths behind one method (`backend: auto|native|stock`, `backend.rs`):
+//!
+//! - **native**: host ART (docs/research/host-art.md). The tests are dex, jar or APK files that
+//!   already exist (`tests` holds the test classes, `classpath` the app, its libraries and JUnit);
+//!   with only `project` and `module`, `emu_hostart::prepare` makes them first. `emu-hostart` starts
+//!   the pinned runtime over them as a child with a recorded PID, a timeout and bounded output. `framework: true` puts an API 35 system image's `android.*` on the boot
+//!   classpath, with layoutlib's natives. The runtime is fetched through `emu-sdk` on the first
+//!   call that says `install: true`, checked against its pin, and kept; Linux x86_64 only.
+//! - **stock**: the project's own Gradle unit test task (`project`, `module`, optionally `task`),
+//!   its JUnit XML reports read into the same records.
+//!
+//! `auto` runs native when the host and runtime allow it, and stock otherwise when `project` and
+//! `module` are given; the answer's `backend_used` says which ran and `fallback_reason` why not the
+//! first choice. Making the dex is part of native's check, so a module that doesn't build for it, or
+//! whose tests need Robolectric (#4692) or hold a class D8 refuses, goes to stock whole; so does one
+//! that reaches `android.os.Build`, found only by running it. A run whose tests fail answers with
+//! `passed: false` (and the `failure` the envelope carries); only a run that couldn't start is an
+//! error.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use emu_hostart::run::{self, Job};
+use emu_hostart::{launch, runtime::Runtime};
+use emu_sdk::hostart::{self as provision, Pinned};
+use serde_json::{Value, json};
+use sim_core::host_art;
+use sim_core::host_test::{self, Ending, Run, Status, Test};
+use sim_core::platform::Platform;
+use sim_core::{gradle_test, junit_xml};
+
+use crate::params::{opt_bool, opt_u64, str_param};
+
+pub(crate) const METHODS: &[&str] = &["host_test"];
+
+pub(crate) fn is_method(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// The most a run may take, whatever `timeout_s` says.
+const MAX_TIMEOUT_S: u64 = 4 * 3600;
+/// A run's default deadline, per process.
+const DEFAULT_TIMEOUT_S: u64 = 900;
+/// The most processes one run may start.
+const MAX_JOBS: u64 = 16;
+/// The bytes of a process's output kept while it runs, and the part of them the answer carries.
+const OUTPUT_KEPT: usize = 64 << 10;
+const OUTPUT_SHOWN: usize = 16 << 10;
+
+/// What the call asked for, checked.
+#[derive(Debug)]
+struct Request {
+    tests: Vec<PathBuf>,
+    classpath: Vec<PathBuf>,
+    filter: Option<String>,
+    timeout: Duration,
+    /// `None`: [`Request::jobs`] picks.
+    jobs: Option<usize>,
+    /// `None`: on for an Android module whose dex this makes, else off.
+    framework: Option<bool>,
+    api: u32,
+    system_image: Option<PathBuf>,
+    install: bool,
+    project: Option<PathBuf>,
+    module: Option<String>,
+    task: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
+/// A path list: one string, or an array of them.
+fn paths(p: &Value, key: &str) -> Result<Vec<PathBuf>, String> {
+    let one = |v: &Value| -> Result<PathBuf, String> {
+        let s = v.as_str().filter(|s| !s.is_empty()).ok_or_else(|| format!("`{key}` holds paths (strings), not {v}"))?;
+        std::path::absolute(s).map_err(|e| format!("{s}: {e}"))
+    };
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) => a.iter().map(one).collect(),
+        Some(v) => Ok(vec![one(v)?]),
+    }
+}
+
+fn optional_path(p: &Value, key: &str) -> Result<Option<PathBuf>, String> {
+    match str_param(p, key) {
+        None => Ok(None),
+        Some("") => Err(format!("`{key}` is empty")),
+        Some(s) => std::path::absolute(s).map(Some).map_err(|e| format!("{s}: {e}")),
+    }
+}
+
+impl Request {
+    fn parse(p: &Value) -> Result<Request, String> {
+        let timeout_s = match p.get("timeout_s").filter(|v| !v.is_null()) {
+            None => DEFAULT_TIMEOUT_S,
+            Some(v) => v
+                .as_u64()
+                .filter(|n| (1..=MAX_TIMEOUT_S).contains(n))
+                .ok_or_else(|| format!("`timeout_s` is whole seconds from 1 to {MAX_TIMEOUT_S}, not {v}"))?,
+        };
+        let jobs = match p.get("jobs").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .filter(|n| (1..=MAX_JOBS).contains(n))
+                    .ok_or_else(|| format!("`jobs` is a whole number from 1 to {MAX_JOBS}, not {v}"))? as usize,
+            ),
+        };
+        let api = match opt_u64(p, "api") {
+            None => host_art::FRAMEWORK_API,
+            Some(n) => u32::try_from(n).map_err(|_| format!("`api` {n} is not an API level"))?,
+        };
+        let filter = match str_param(p, "filter") {
+            None => None,
+            Some(f) => {
+                host_test::check_filter(f)?;
+                Some(f.to_owned())
+            }
+        };
+        let module = str_param(p, "module").map(str::to_owned);
+        if let Some(m) = &module {
+            gradle_test::module_path(m)?;
+        }
+        let task = str_param(p, "task").map(str::to_owned);
+        if let Some(t) = &task {
+            gradle_test::check_task(t)?;
+        }
+        Ok(Request {
+            tests: paths(p, "tests")?,
+            classpath: paths(p, "classpath")?,
+            filter,
+            timeout: Duration::from_secs(timeout_s),
+            jobs,
+            framework: opt_bool(p, "framework")?,
+            api,
+            system_image: optional_path(p, "system_image")?,
+            install: opt_bool(p, "install")?.unwrap_or(false),
+            project: optional_path(p, "project")?,
+            module,
+            task,
+            cwd: optional_path(p, "cwd")?,
+        })
+    }
+}
+
+impl Request {
+    /// The processes to use: the number asked for, one for a filter that names one class (nothing to
+    /// split, and no listing process to pay for), else the host's physical cores.
+    fn jobs(&self) -> usize {
+        let one_class = self.filter.as_deref().is_some_and(|f| !host_test::split_filter(f).0.contains('*'));
+        self.jobs.unwrap_or_else(|| if one_class { 1 } else { run::default_jobs().min(MAX_JOBS as usize) })
+    }
+}
+
+/// The numbers a call's defaults decide, as (the deadline in seconds, the API level):
+/// what `schema.rs` checks the advertised defaults against.
+#[cfg(test)]
+pub(crate) fn options(p: &Value) -> Result<(u64, u32), String> {
+    Request::parse(p).map(|r| (r.timeout.as_secs(), r.api))
+}
+
+/// Where things are on this host; a test points them at fakes.
+struct Host {
+    sdk_root: PathBuf,
+    runtime: Pinned,
+    layoutlib: Pinned,
+    /// The directory a run's scratch files go in.
+    work_root: PathBuf,
+    /// `python3`; found on the PATH unless a test names one.
+    python: Option<PathBuf>,
+    /// `os` and `arch` as host ART's gate sees them; real unless a test says otherwise.
+    gate: Option<(String, String)>,
+}
+
+impl Host {
+    fn real() -> Host {
+        Host {
+            sdk_root: emu_avd::Env::from_env().sdk_or_default(),
+            runtime: provision::RUNTIME,
+            layoutlib: provision::LAYOUTLIB,
+            work_root: std::env::temp_dir(),
+            python: None,
+            gate: None,
+        }
+    }
+
+    fn support(&self) -> Result<(), String> {
+        match &self.gate {
+            None => emu_hostart::support().map_err(|e| e.to_string()),
+            Some((os, arch)) => host_art::unsupported_on(os, arch).map_or(Ok(()), |why| Err(format!("unsupported: {why}"))),
+        }
+    }
+
+    fn sdk(&self) -> emu_sdk::Sdk {
+        self.quiet(emu_sdk::Sdk::at(&self.sdk_root))
+    }
+
+    /// The SDK to install into; its progress goes to the call, never to stdout.
+    fn install_into(&self) -> Result<emu_sdk::Sdk, String> {
+        emu_sdk::Sdk::new(&self.sdk_root).map(|s| self.quiet(s)).map_err(|e| e.to_string())
+    }
+
+    fn quiet(&self, mut sdk: emu_sdk::Sdk) -> emu_sdk::Sdk {
+        sdk.quiet = true;
+        sdk.hooks.progress = Some(std::sync::Arc::new(|m: &str| crate::progress::call_progress(m)));
+        sdk.hooks.canceled = Some(std::sync::Arc::new(crate::progress::call_canceled));
+        sdk
+    }
+}
+
+pub(crate) fn call(_s: &mut crate::methods::Session, method: &str, p: &Value) -> Result<Value, String> {
+    if method != "host_test" {
+        return Err(format!("`{method}` is not a host_test method"));
+    }
+    run_with(&Host::real(), p)
+}
+
+fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
+    let req = Request::parse(p)?;
+    if req.tests.is_empty() && req.project.is_none() {
+        return Err("host_test needs `project` and `module` (a Gradle project: either path) or `tests` (dex, jar or APK files holding the tests: the native path)".into());
+    }
+    let auto = matches!(str_param(p, "backend"), None | Some("auto"));
+    let mut ctx = Ctx { host, req: &req, stock_can: auto && req.project.is_some() && req.module.is_some() };
+    let mut go = |p: &Value| {
+        crate::backend::run(
+            "host_test",
+            Platform::Android,
+            p,
+            &mut ctx,
+            |_| None,
+            (|c: &mut Ctx| c.native_check(), |c: &mut Ctx, found| c.native_act(found)),
+            (|c: &mut Ctx| c.stock_check(), |c: &mut Ctx, found| c.stock_act(found)),
+        )
+    };
+    let mut first = go(p)?;
+    // What host ART can't do shows only once a test reaches it, and is no failure of the module's.
+    let Some(why) = no_build_class(&first).filter(|_| auto && req.project.is_some() && req.module.is_some()) else {
+        return Ok(first);
+    };
+    crate::progress::call_progress(&format!("running the tests again with Gradle: {why}"));
+    let mut stock = p.clone();
+    stock["backend"] = json!("stock");
+    match go(&stock) {
+        Ok(mut v) => {
+            v["fallback_reason"] = json!(why);
+            Ok(v)
+        }
+        Err(e) if crate::progress::call_canceled() => Err(e),
+        Err(e) => {
+            let mut notes = first["notes"].as_array().cloned().unwrap_or_default();
+            notes.push(json!(format!("{why}; Gradle couldn't run them instead: {e}")));
+            first["notes"] = json!(notes);
+            Ok(first)
+        }
+    }
+}
+
+/// Why a native run's errors are host ART's and not the tests': `android.os.Build` doesn't initialize
+/// on this framework (docs/host-test.md, "Not yet"), so whatever asks which Android it is on fails.
+fn no_build_class(v: &Value) -> Option<String> {
+    let hit = |t: &&Value| {
+        let stack = t["stack"].as_str().unwrap_or_default();
+        t["status"] == "error" && (stack.contains("at android.os.Build.<clinit>") || stack.contains("at android.os.Build$VERSION.<clinit>"))
+    };
+    let first = v["results"].as_array().filter(|_| v["backend_used"] == "native")?.iter().find(hit)?;
+    Some(format!(
+        "native: android.os.Build doesn't initialize on host ART, which {}#{} needs",
+        first["class"].as_str().unwrap_or_default(),
+        first["test"].as_str().unwrap_or_default()
+    ))
+}
+
+struct Ctx<'a> {
+    host: &'a Host,
+    req: &'a Request,
+    /// `auto` with a Gradle module named, so stock can run what host ART can't.
+    stock_can: bool,
+}
+
+/// What the native check found.
+struct NativeFound {
+    runtime: Option<PathBuf>,
+    image: Option<PathBuf>,
+    work: WorkDir,
+    tests: Vec<PathBuf>,
+    classpath: Vec<PathBuf>,
+    /// How long making the dex took, when this call made it.
+    prepared: Option<Duration>,
+}
+
+/// A scratch directory of one call, removed with everything in it when the call ends.
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn new(root: &Path) -> Result<WorkDir, String> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = root.join(format!("simee-host-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(WorkDir(dir))
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The Gradle module a call names, checked against the project.
+struct Module {
+    project: PathBuf,
+    path: String,
+    dir: PathBuf,
+    /// The unit test task: the one named, else its plugins' default.
+    task: String,
+    android: bool,
+}
+
+/// What the stock check found.
+struct StockFound {
+    module: Module,
+    gradle: PathBuf,
+}
+
+/// The first `system.img` of an installed API `api` x86_64 image, `default` before the others.
+fn find_image(sdk_root: &Path, api: u32) -> Option<PathBuf> {
+    let base = sdk_root.join(format!("system-images/android-{api}"));
+    let mut tags: Vec<String> = std::fs::read_dir(&base).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    tags.sort_by_key(|t| (t != "default", t.clone()));
+    tags.into_iter().map(|t| base.join(t).join("x86_64/system.img")).find(|p| p.is_file())
+}
+
+impl Ctx<'_> {
+    fn module(&self, backend: &str) -> Result<Module, String> {
+        let req = self.req;
+        let project = req.project.clone().ok_or_else(|| format!("{backend} needs `project`: the Gradle project's directory"))?;
+        let module = req
+            .module
+            .as_deref()
+            .ok_or_else(|| format!("{backend} needs `module`: the Gradle module's path (`:protocol`, `:playground:demos`)"))?;
+        if !project.is_dir() {
+            return Err(format!("project {} isn't a directory", project.display()));
+        }
+        let dir = project.join(gradle_test::module_dir(module));
+        if !dir.is_dir() {
+            return Err(format!("module {module} has no directory {} in the project", dir.display()));
+        }
+        let build = ["build.gradle.kts", "build.gradle"].iter().find_map(|f| std::fs::read_to_string(dir.join(f)).ok()).unwrap_or_default();
+        let default = gradle_test::default_task(&build);
+        Ok(Module {
+            path: gradle_test::module_path(module)?,
+            task: req.task.clone().unwrap_or_else(|| default.to_owned()),
+            android: default != "test",
+            project,
+            dir,
+        })
+    }
+
+    fn native_check(&mut self) -> Result<NativeFound, String> {
+        self.host.support()?;
+        let req = self.req;
+        // The dex is given, or made from the module below, once everything cheaper has been checked.
+        let make = if req.tests.is_empty() {
+            let python = self.host.python.clone().map_or_else(emu_hostart::prepare::find_python, Ok).map_err(|e| e.to_string())?;
+            Some((self.module("native, with no `tests`,")?, python))
+        } else {
+            emu_hostart::inputs::check(&req.tests).and_then(|()| emu_hostart::inputs::check(&req.classpath)).map_err(|e| e.to_string())?;
+            None
+        };
+        let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|(m, _)| m.android));
+        let sdk = self.host.sdk();
+        let runtime = sdk.installed_host_art(host_art::RELEASE);
+        if runtime.is_none() && !req.install {
+            return Err(format!(
+                "host ART isn't installed under {}: pass `install: true` to fetch the pinned runtime (a {} download, {} installed), checked against its pin",
+                self.host.sdk_root.display(),
+                emu_sdk::format_size(self.host.runtime.size),
+                "about 92 MB"
+            ));
+        }
+        let image = if framework {
+            let profile = host_art::api_profile(req.api)?;
+            if sdk.installed_layoutlib(profile.layoutlib).is_none() && !req.install {
+                return Err(format!(
+                    "layoutlib's native runtime isn't installed under {}: pass `install: true` to fetch it ({} download, checked against its pin)",
+                    self.host.sdk_root.display(),
+                    emu_sdk::format_size(self.host.layoutlib.size)
+                ));
+            }
+            Some(match &req.system_image {
+                Some(img) if img.is_file() => img.clone(),
+                Some(img) => return Err(format!("system_image {} isn't a file", img.display())),
+                None => find_image(&self.host.sdk_root, req.api).ok_or_else(|| {
+                    format!(
+                        "no API {} x86_64 system image under {}: install one (`emu -provision {} -tag default`) or name `system_image`",
+                        req.api,
+                        self.host.sdk_root.display(),
+                        req.api
+                    )
+                })?,
+            })
+        } else {
+            None
+        };
+        let work = WorkDir::new(&self.host.work_root)?;
+        let mut found = NativeFound { runtime, image, work, tests: req.tests.clone(), classpath: req.classpath.clone(), prepared: None };
+        if let Some((module, python)) = make {
+            crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
+            let made = emu_hostart::prepare::run(&emu_hostart::prepare::Prep {
+                python: &python,
+                project: &module.project,
+                module: if module.path.is_empty() { ":" } else { &module.path },
+                task: &module.task,
+                api: req.api,
+                sdk_root: &self.host.sdk_root,
+                cache: &self.host.sdk_root.join("simee/host-art/dex"),
+                out: &found.work.0.join("dex"),
+                timeout: req.timeout,
+                on_start: &|_| {},
+                canceled: &crate::progress::call_canceled,
+            })
+            .map_err(|e| e.to_string())?;
+            emu_hostart::inputs::check(&[made.tests.clone(), made.classpath.clone()]).map_err(|e| e.to_string())?;
+            found.tests = vec![made.tests];
+            found.classpath.insert(0, made.classpath);
+            found.prepared = Some(made.elapsed);
+        }
+        self.refuse_robolectric(&found.tests)?;
+        if self.stock_can {
+            self.leave_refused_to_stock(&found.tests)?;
+        }
+        Ok(found)
+    }
+
+    /// Test classes D8 refused run under Gradle, so a call that may use it does, whole; `native` runs
+    /// the others and reports each of these as an error.
+    fn leave_refused_to_stock(&self, tests: &[PathBuf]) -> Result<(), String> {
+        let filter = self.req.filter.as_deref();
+        let mut refused = emu_hostart::inputs::rejected(tests).map_err(|e| e.to_string())?;
+        refused.retain(|r| r.test && host_test::selects_class(filter, &r.class));
+        let Some(one) = refused.first() else { return Ok(()) };
+        Err(format!(
+            "D8 refused {} test class(es), such as {}: {}. `backend: native` runs the rest on host ART",
+            refused.len(),
+            one.class,
+            one.reason
+        ))
+    }
+
+    /// Host ART has no Robolectric (#4692): the tests this call would run that need it, named.
+    fn refuse_robolectric(&self, tests: &[PathBuf]) -> Result<(), String> {
+        let class = self.req.filter.as_deref().map(|f| host_test::split_filter(f).0);
+        let mut names = emu_hostart::inputs::robolectric(tests).map_err(|e| e.to_string())?;
+        names.retain(|n| class.is_none_or(|c| host_test::glob(c, n)));
+        if names.is_empty() {
+            return Ok(());
+        }
+        names.sort();
+        let shown = names.iter().take(10).map(String::as_str).collect::<Vec<_>>().join(", ");
+        Err(format!(
+            "{} test class(es) run under Robolectric, which host ART doesn't support yet (issue 4692): {shown}{}. Use `backend: stock`, or a `filter` that leaves them out",
+            names.len(),
+            if names.len() > 10 { ", ..." } else { "" }
+        ))
+    }
+
+    fn native_act(&mut self, found: NativeFound) -> Result<Value, String> {
+        let req = self.req;
+        let sdk = self.host.sdk();
+        let runtime_dir = match found.runtime {
+            Some(d) => d,
+            None => {
+                crate::progress::call_progress("installing the pinned host ART runtime");
+                self.host.install_into()?.install_host_art(&self.host.runtime, host_art::RELEASE).map_err(|e| e.to_string())?
+            }
+        };
+        let runtime = Runtime::at(runtime_dir).map_err(|e| e.to_string())?;
+        let framework = match &found.image {
+            Some(image) => {
+                let profile = host_art::api_profile(req.api)?;
+                let layoutlib = match sdk.installed_layoutlib(profile.layoutlib) {
+                    Some(d) => d,
+                    None => {
+                        crate::progress::call_progress("installing layoutlib's native runtime");
+                        self.host.install_into()?.install_layoutlib(&self.host.layoutlib, profile.layoutlib).map_err(|e| e.to_string())?
+                    }
+                };
+                crate::progress::call_progress("reading the framework out of the system image");
+                let cache = self.host.sdk_root.join("simee/host-art/framework");
+                std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+                Some(
+                    emu_hostart::framework::prepare(image, &layoutlib, &cache, profile, &crate::progress::call_canceled)
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+            None => None,
+        };
+        let rejected = emu_hostart::inputs::rejected(&found.tests).map_err(|e| e.to_string())?;
+        let cwd = req.cwd.clone().or_else(|| module_dir(req.project.as_deref(), req.module.as_deref()));
+        let jobs = req.jobs();
+        let pids = std::sync::Mutex::new(Vec::new());
+        crate::progress::call_progress("running the tests on host ART");
+        let report = run::run(&Job {
+            runtime: &runtime,
+            work: &found.work.0,
+            tests: &found.tests,
+            classpath: &found.classpath,
+            filter: req.filter.as_deref(),
+            timeout: req.timeout,
+            jobs,
+            framework: framework.as_ref(),
+            cwd: cwd.as_deref(),
+            output_limit: OUTPUT_KEPT,
+            on_start: &|pid| pids.lock().unwrap_or_else(|p| p.into_inner()).push(pid),
+            canceled: &crate::progress::call_canceled,
+        });
+        let report = report.map_err(|e| e.to_string())?;
+        if report.canceled {
+            return Err("canceled: host_test was canceled and its processes were killed".into());
+        }
+        let mut v = host_test::with_rejected(report.run, &rejected, req.filter.as_deref()).to_json();
+        if let Some(took) = found.prepared {
+            v["prepare_ms"] = json!(took.as_millis() as u64);
+        }
+        v["runtime"] = json!({
+            "release": host_art::RELEASE,
+            "profile": if framework.is_some() { "framework" } else { "jvm" },
+            "api": framework.as_ref().map(|f| f.profile.api),
+            "path": runtime.root().display().to_string(),
+        });
+        v["pids"] = json!(report.pids);
+        v["shards"] = json!(report.shards);
+        v["jobs"] = json!(jobs);
+        v["duration_ms"] = json!(report.elapsed.as_millis() as u64);
+        v["output"] = json!(tail_text(&report.output));
+        v["output_truncated"] = json!(report.output_truncated || report.output.len() > OUTPUT_SHOWN);
+        v["timeout_s"] = json!(req.timeout.as_secs());
+        Ok(v)
+    }
+
+    fn stock_check(&mut self) -> Result<StockFound, String> {
+        let module = self.module("stock")?;
+        let wrapper = module.project.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" });
+        let gradle = if wrapper.is_file() {
+            wrapper
+        } else {
+            sim_core::exe::find("gradle").ok_or_else(|| format!("no gradlew in {} and no gradle on the PATH", module.project.display()))?
+        };
+        Ok(StockFound { module, gradle })
+    }
+
+    fn stock_act(&mut self, found: StockFound) -> Result<Value, String> {
+        let req = self.req;
+        let Module { project, path, dir, task, .. } = found.module;
+        let args = gradle_test::args(&path, &task, req.filter.as_deref())?;
+        let results = dir.join(gradle_test::results_dir(&task));
+        // One run of a module at a time, from here until its reports are read: another would remove them,
+        // or read this one's. The lock is in the project's cache directory, which `clean` leaves alone.
+        let name: String = path.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+        let _lock = emu_hostart::lock::take(
+            &project.join(".gradle/simee").join(format!("host-test{name}.lock")),
+            req.timeout,
+            &|| crate::progress::call_progress(&format!("waiting for another host_test run of {path} in Gradle")),
+            &crate::progress::call_canceled,
+        )
+        .map_err(|e| e.to_string())?;
+        // Reports of an earlier run are not this run's, so none may be left: a class removed since,
+        // or a build that fails before its tests, would still show them.
+        match std::fs::remove_dir_all(&results) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: an earlier run's reports can't be removed, and would read as this run's: {e}", results.display()));
+            }
+            _ => {}
+        }
+        let mut command = std::process::Command::new(&found.gradle);
+        command.args(&args).current_dir(&project);
+        crate::progress::call_progress(&format!("running Gradle's {path}:{task}"));
+        let seen =
+            launch::supervise(&mut command, launch::Leftovers::Keep, req.timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
+                .map_err(|e| e.to_string())?;
+        if seen.canceled {
+            return Err("canceled: host_test was canceled and its processes were killed".into());
+        }
+        let mut tests = Vec::new();
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&results)
+            .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "xml")).collect())
+            .unwrap_or_default();
+        files.sort();
+        for f in &files {
+            match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| junit_xml::parse(&t)) {
+                Ok(t) => tests.extend(t),
+                Err(e) => tests.push(unreadable_report(f, &e)),
+            }
+        }
+        let output = tail_text(&seen.output);
+        // A filter that matches nothing fails Gradle's task; it is `no_tests` here, as it is on host ART.
+        let no_match = req.filter.is_some() && output.contains("No tests found for given includes");
+        if tests.is_empty() && !no_match && !matches!(seen.ending, Ending::Completed | Ending::TimedOut { .. }) {
+            return Err(format!(
+                "Gradle ({}) wrote no test reports under {} (exit {}): {}",
+                found.gradle.display(),
+                results.display(),
+                match &seen.ending {
+                    Ending::Exited { code } => code.to_string(),
+                    other => other.name().to_owned(),
+                },
+                last_lines(&output, 12)
+            ));
+        }
+        // Gradle exits 1 when a test fails, and then the reports are the answer. With no failed test
+        // in them, or with its test process dead, it failed for another reason and tests are missing.
+        let died = output.contains("finished with non-zero exit value") && output.contains("Gradle Test Executor");
+        let mut notes = Vec::new();
+        let ending = match seen.ending {
+            Ending::Completed => Ending::Completed,
+            Ending::Exited { .. } if no_match && tests.is_empty() => Ending::Completed,
+            Ending::Exited { code: 1 } if !died && tests.iter().any(|t| t.status.is_bad()) => Ending::Completed,
+            other => {
+                notes.push(format!("Gradle failed and not only because a test did, so tests may be missing: {}", last_lines(&output, 12)));
+                other
+            }
+        };
+        notes.push("stock: assumption failures are reported as ignored (Gradle writes both as skipped)".to_owned());
+        let run = Run::new(tests, ending, None, notes);
+        let mut v = run.to_json();
+        v["gradle"] = json!({
+            "command": format!("{} {}", found.gradle.display(), args.join(" ")),
+            "task": format!("{path}:{task}"),
+            "reports": files.len(),
+        });
+        v["duration_ms"] = json!(seen.elapsed.as_millis() as u64);
+        v["output"] = json!(output);
+        v["output_truncated"] = json!(seen.truncated || seen.output.len() > OUTPUT_SHOWN);
+        v["timeout_s"] = json!(req.timeout.as_secs());
+        Ok(v)
+    }
+}
+
+/// The module's directory in a project, when both are named.
+fn module_dir(project: Option<&Path>, module: Option<&str>) -> Option<PathBuf> {
+    Some(project?.join(gradle_test::module_dir(module?))).filter(|d| d.is_dir())
+}
+
+/// A report file Gradle wrote that can't be read, as an error of the class it is named for
+/// (`TEST-<class>.xml`): its tests ran and nothing says how.
+fn unreadable_report(file: &Path, why: &str) -> Test {
+    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Test {
+        class: stem.strip_prefix("TEST-").unwrap_or(&stem).to_owned(),
+        test: host_test::WHOLE_CLASS.to_owned(),
+        status: Status::Error,
+        duration_ms: 0,
+        stack: Some(format!("{}: this report can't be read: {why}", file.display())),
+    }
+}
+
+/// The last [`OUTPUT_SHOWN`] bytes of a process's output as text (the cut lands on a character).
+fn tail_text(bytes: &[u8]) -> String {
+    let from = bytes.len().saturating_sub(OUTPUT_SHOWN);
+    String::from_utf8_lossy(&bytes[from..]).trim_start_matches('\u{fffd}').to_owned()
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+// Over a fake `dalvikvm64`, `gradlew` and `python3`, all shell scripts.
+#[cfg(all(test, unix))]
+#[path = "host_test_tests.rs"]
+mod tests;

@@ -357,20 +357,38 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         Err(e) => return Err(e),
     }
     // `-provision-renderer` installs the pinned fork release beside Google's (a 2 MB overlay that
-    // changes nothing until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
-    // fork is the source in force. A failure is fatal only then: otherwise Google's still loads.
+    // changes nothing where Google's is the default until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
+    // fork is the source in force. A failure is fatal when nothing else loads, or the fork was asked for by name.
     if (update || fork_wanted)
         && let Err(e) = install_fork(sdk, opts)
     {
-        if fork_wanted {
+        let named = std::env::var(emu_sdk::fork::SOURCE_ENV).ok();
+        if fork_failure_is_fatal(fork_wanted, named.as_deref(), renderer::choose_lenient(sdk.root()).is_some()) {
             return Err(e);
         }
-        eprintln!("emu: the gfxstream fork release wasn't installed: {e:#}; Google's renderer, the default, is unaffected");
+        eprintln!("{}", fork_retry_warning(&format!("{e:#}"), fork_wanted));
     }
     if !opts.dry_run {
         warm_renderer(sdk.root());
     }
     Ok(())
+}
+
+/// Whether a fork release that couldn't be installed ends the provision: only when the fork is the
+/// source in force (`wanted`) and either nothing `usable` is installed or `named` (the text of
+/// `SIMEE_RENDERER_SOURCE`) asks for it. Otherwise the renderer that is there runs.
+fn fork_failure_is_fatal(wanted: bool, named: Option<&str>, usable: bool) -> bool {
+    wanted && (!usable || named.is_some_and(|n| !n.trim().is_empty()))
+}
+
+/// What a provision that goes on without the fork release says.
+fn fork_retry_warning(why: &str, wanted: bool) -> String {
+    let runs = if wanted {
+        "the renderer already installed runs instead (Google's draws with SwiftShader on Linux, which is slower); `emu -provision-renderer` tries again"
+    } else {
+        "Google's renderer, the default, is unaffected"
+    };
+    format!("emu: the gfxstream fork release wasn't installed: {why}; {runs}")
 }
 
 /// Initializes the renderer boots will use once, in a child process: its init compiles ANGLE's
@@ -613,6 +631,19 @@ mod tests {
         let hint = super::qemu_retry_warning(&"offline", image, &opts);
         assert!(hint.contains("-abi x86_64 -channel beta -no-renderer`"), "{hint}");
         assert!(!hint.contains("-provision-renderer"), "{hint}");
+    }
+
+    #[test]
+    fn a_fork_that_wont_install_ends_the_provision_only_without_another_renderer_or_when_named() {
+        use super::fork_failure_is_fatal as fatal;
+        // x86_64 Linux, offline: Google's is installed and runs.
+        assert!(!fatal(true, None, true) && !fatal(true, Some(""), true));
+        // arm64 Linux has no other, and SIMEE_RENDERER_SOURCE=fork asked for this one.
+        assert!(fatal(true, None, false) && fatal(true, Some("fork"), true));
+        // A Mac's default is Google's.
+        assert!(!fatal(false, None, true) && !fatal(false, None, false));
+        let w = super::fork_retry_warning("offline", true);
+        assert!(w.contains("offline") && w.contains("`emu -provision-renderer` tries again"), "{w}");
     }
 
     #[test]

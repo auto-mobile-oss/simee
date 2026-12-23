@@ -253,9 +253,41 @@ pub fn boot(
     crate::exit_after_stop(code, &mut crate::Shutdown { inst: &inst, held: &held, avd_dir: &avd.dir, display, verbose: opts.verbose })
 }
 
+/// The libraries (or library versions) `library` links that this host doesn't have, as glibc's
+/// `ldd` names them. Empty when it all resolves, and when `ldd` can't say: the driver is tried then.
+pub fn missing_libraries(library: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("ldd").arg(library).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
+    out.map(|o| unresolved(&format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))).unwrap_or_default()
+}
+
+/// What `ldd` prints as not found: `libX.so.1 => not found`, or ``version `GLIBC_2.38' not found``.
+fn unresolved(ldd: &str) -> Vec<String> {
+    let mut missing: Vec<String> = Vec::new();
+    for line in ldd.lines().filter(|l| l.contains("not found")) {
+        let name = match line.split_once("version `").and_then(|(_, rest)| rest.split_once('\'')) {
+            Some((version, _)) => version,
+            None => line.split_whitespace().next().unwrap_or_default(),
+        };
+        if !name.is_empty() && !missing.iter().any(|m| m == name) {
+            missing.push(name.to_owned());
+        }
+    }
+    missing
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ldd_names_the_missing_libraries_and_versions_once() {
+        let ldd = "\tlinux-vdso.so.1 (0x00007ffd)\n\tlibxshmfence.so.1 => not found\n\tlibc.so.6 => /lib/libc.so.6 (0x00007f)\n\
+                   /l/libvulkan_lvp.so: /lib/libc.so.6: version `GLIBC_2.38' not found (required by /l/libvulkan_lvp.so)\n\
+                   \tlibxshmfence.so.1 => not found\n";
+        assert_eq!(unresolved(ldd), ["libxshmfence.so.1", "GLIBC_2.38"]);
+        assert!(unresolved("\tstatically linked\n").is_empty());
+        assert!(missing_libraries(&std::env::current_exe().expect("exe")).is_empty(), "this test runs, so its libraries are here");
+    }
 
     #[test]
     fn accel_check_says_what_runs_the_guest_or_what_is_missing() {

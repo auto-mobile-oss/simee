@@ -118,7 +118,8 @@ upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`) has six archives, each pinn
 | windows-x86_64, windows-arm64 | `lib64/libgfxstream_backend.dll` | MinGW (MSYS2 g++ 16.2); Itanium-mangled exports, no leading underscore |
 
 Google ships no prebuilt for arm64 Linux or arm64 Windows, so there the fork is the default and
-the overlay holds the backend alone; elsewhere Google's prebuilt stays the default.
+the overlay holds the backend alone. It is the default on x86_64 Linux too, for its lavapipe (#4160);
+elsewhere Google's prebuilt stays the default.
 
 ## Recipe
 

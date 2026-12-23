@@ -35,7 +35,24 @@ const RULES: &[(&str, Rule)] = &[
     ("plan_run", plan_run),
     ("screenshot_compare", compare),
     ("screen_compare", compare),
+    ("host_test", host_test),
 ];
+
+/// `host_test`'s run didn't pass: the tests that failed, or how the process ended.
+fn host_test(_: &Value, r: &Value) -> Option<String> {
+    if r["passed"] != json!(false) {
+        return None;
+    }
+    let count = |k: &str| r[k].as_u64().unwrap_or(0);
+    Some(match r["status"].as_str().unwrap_or("failed") {
+        "failed" => format!("{} test(s) failed and {} errored of {} run", count("failures"), count("errors"), count("tests")),
+        "no_tests" => "no test ran: nothing in the files matched, or the filter matched none".to_owned(),
+        how => {
+            let during = r["ending"]["during"]["test"].as_str().map(|t| format!(" in `{t}`")).unwrap_or_default();
+            format!("the test run ended with {how}{during} instead of finishing")
+        }
+    })
+}
 
 /// The screen went still, but the input it waited to see drawn never produced a frame.
 fn wait_idle(_: &Value, r: &Value) -> Option<String> {
