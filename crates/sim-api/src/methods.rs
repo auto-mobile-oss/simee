@@ -1666,14 +1666,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unsupported and auto runs stock, adb's `pm`, `dumpsys package` and `appops`; every read comes from the same stores): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
          prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
          action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
-         doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
+         doesn't read as it should is an error. granted is true after a grant, and of a read when every state it lists is granted. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
          denied), reset through its reset call; read from the device's TCC.db access rows (auth_value) and locationd's \
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
          bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list. Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
