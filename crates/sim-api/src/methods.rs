@@ -1595,8 +1595,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, \
          `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
          `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
-         presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up \
-         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
+         presses Home, and both wait until the app has stopped; a start whose `LaunchState` isn't the kind asked for, or that `am` gave no \
+         `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
          ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with \
          `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` \
          (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content \

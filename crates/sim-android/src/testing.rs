@@ -1337,11 +1337,13 @@ case "$2" in
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
-    # `start.times` (beside the script), COLD and 812 where there are none.
+    # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
       n=$(( $(cat "$d/start.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/start.n"
       st=$(sed -n "${n}p" "$d/start.states" 2>/dev/null); tt=$(sed -n "${n}p" "$d/start.times" 2>/dev/null)
-      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\nTotalTime: %s\nWaitTime: %s\nComplete\n' "${st:-COLD}" "${tt:-812}" "$(( ${tt:-812} + 8 ))";;
+      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\n' "${st:-COLD}"
+      if [ "$tt" = none ]; then printf 'WaitTime: 8\nComplete\n'
+      else printf 'TotalTime: %s\nWaitTime: %s\nComplete\n' "${tt:-812}" "$(( ${tt:-812} + 8 ))"; fi;;
     "am force-stop com.example.hang") echo $$ > "${0%/*}/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints
