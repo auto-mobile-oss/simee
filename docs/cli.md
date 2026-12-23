@@ -141,14 +141,12 @@ simee boot Pixel --camera-back pattern:testcard --camera-front image:face.png
 simee shutdown Pixel
 ```
 
-JUnit tests with no emulator and no KVM ([host-test.md](host-test.md)): on host ART, over the dex
-files `scripts/host-art/test-dex.py` makes from a Gradle module, or through the project's own
-Gradle task. It prints each test that didn't pass and `am instrument`'s summary line, and exits
+JUnit tests with no emulator and no KVM ([host-test.md](host-test.md)): on host ART, which
+runs a Gradle module's tests as dex on a Linux x86_64 host, or through the project's own Gradle task. It prints each test that didn't pass and `am instrument`'s summary line, and exits
 non-zero unless every test ran and passed.
 
 ```bash
-python3 -I scripts/host-art/test-dex.py --project ondevice/android --module :playground:demos --out /tmp/demos
-simee host-test --install --tests /tmp/demos/tests.jar --classpath /tmp/demos/classpath.jar --cwd ondevice/android/playground/demos
+simee host-test --install --project ondevice/android --module :playground:demos   # host ART, else Gradle and why
 simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Test#parses*' --jobs 2
 simee host-test --project ondevice/android --module :protocol --backend stock
 ```

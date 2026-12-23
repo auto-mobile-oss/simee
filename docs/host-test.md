@@ -6,17 +6,19 @@ emulator ([research/host-art.md](research/host-art.md) section 6): the tests run
 Android's own runtime built for a plain Linux host, with the dex a build produced.
 
 ```bash
-# Dex the module's tests (Gradle builds them, D8 dexes them), then run them on host ART:
-python3 -I scripts/host-art/test-dex.py --project ondevice/android --module :playground:demos --out /tmp/demos
-simee host-test --install --tests /tmp/demos/tests.jar --classpath /tmp/demos/classpath.jar \
-    --cwd ondevice/android/playground/demos
-# The same module through Gradle's own unit test task:
-simee host-test --project ondevice/android --module :playground:demos
+# On Linux x86_64: build the module's tests, dex them and run them on host ART. Anywhere else, or
+# when they can't run there, the same command runs Gradle's own unit test task and says why.
+simee host-test --install --project ondevice/android --module :playground:demos
+# One class, one method, or a package:
+simee host-test --project ondevice/android --module :playground:demos --filter '*.PointerProbeFormatterTest'
+# Gradle's task, whatever the host:
+simee host-test --backend stock --project ondevice/android --module :playground:demos
 ```
 
-`--install` fetches the pinned runtime the first time (below); `simee host-test` exits non-zero
-unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`, and an
-MCP tool in the `host` toolset, a task there), Android only, and names no device.
+`--install` fetches the pinned runtime the first time (below). An Android module also needs an API 35
+x86_64 system image in the SDK (`emu -provision 35 -tag default -abi x86_64`). `simee host-test` exits
+non-zero unless every test ran and passed. The method is `host_test` (`simee call host_test '{...}'`,
+and an MCP tool in the `host` toolset, a task there), Android only, and names no device.
 
 ## Two backends
 
@@ -25,12 +27,14 @@ MCP tool in the `host` toolset, a task there), Android only, and names no device
 | | native | stock |
 |---|---|---|
 | Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | the project's Gradle unit test task |
-| Input | `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`, `task?` |
-| Needs | Linux x86_64 and the pinned runtime; nothing else, not a JDK | a JDK and the project's `gradlew` (else `gradle` on the PATH) |
+| Input | `project` and `module`, which it dexes itself, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`, `task?` |
+| Needs | Linux x86_64 and the pinned runtime; to make the dex, also python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | a JDK and the project's `gradlew` (else `gradle` on the PATH) |
 | Result | the runner's JSON lines | Gradle's JUnit XML reports |
 
-`auto` runs native when `tests` is given and the host and runtime allow it, else stock when `project`
-and `module` are given. The answer says `backend_used` and, after a fallback, `fallback_reason`.
+`auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
+given. The answer says `backend_used` and, after a fallback, `fallback_reason`. Making the dex is part
+of the check, so a module that doesn't build for host ART, or whose selected tests need Robolectric,
+goes to stock as a whole: one answer never mixes the two.
 A test runs the method both ways over one small fixture and checks the two answers agree
 (`apps/simee/tests/e2e_host_test.rs`, and a unit test over fakes in `host_test_tests.rs`). Stock
 reads an assumption failure as `ignored`: Gradle writes both as skipped.
@@ -66,23 +70,39 @@ test and a `finished` line after it, and a `done` line at the end. A file with a
 
 The test that was running becomes an `error` result saying how the process ended.
 
+**A class that didn't run is never missing.** Each of these is an `error` result that names the class,
+with `<class>` as its `test`: a class the process died before or in the middle of, a class ART can't
+load, a class D8 refused, a Jupiter class with no launcher to run it, and in stock a report Gradle left
+unreadable. A stock run where Gradle fails and no failed test explains it (its test process died, say)
+has `status` `exit`, not `passed`, and reports of an earlier run are deleted before Gradle starts.
+
 ## The native backend
 
 **Inputs.** ART loads dex, so `tests` and `classpath` are `.dex` files or jars and APKs holding
 `classes.dex`. A zip of Java class files is refused with the D8 command, since ART would find
-nothing in it. `scripts/host-art/test-dex.py` makes the two files from a Gradle module: it builds the
-test classes, prints the classpath Gradle's test task uses, dexes the test classes into `tests.jar`
-and everything else into `classpath.jar` (with the jars' resources and `META-INF/services` files
-merged beside the dex, which JUnit's engines are found through), and leaves out Gradle's mockable
-`android.jar`. It needs a JDK, Gradle and the Android SDK's build tools.
+nothing in it. With `project` and `module` and no `tests`, the method makes the two files itself:
+Gradle builds the test classes and prints the classpath its test task uses, D8 dexes the test classes
+into `tests.jar` and everything else into `classpath.jar` (with the jars' resources and
+`META-INF/services` files merged beside the dex, which JUnit's engines are found through). Gradle's
+mockable `android.jar` is left out, `assert` is on as in Gradle's test JVM, and `framework` is on when
+the module applies an Android plugin (`framework: false` turns it off). The dex of the libraries is
+kept by content under `<sdk>/simee/host-art/dex`, so the next call dexes only the project's own
+classes; `prepare_ms` says how long it took. `scripts/host-art/test-dex.py` is the same step by hand:
+
+```bash
+python3 -I scripts/host-art/test-dex.py --project ondevice/android --module :playground:demos --out /tmp/demos
+simee host-test --tests /tmp/demos/tests.jar --classpath /tmp/demos/classpath.jar --framework \
+    --cwd ondevice/android/playground/demos
+```
 
 D8 refuses a class with a name a dex can't hold: a Kotlin test called `` `invalid, unsorted and
-duplicate requires are rejected` `` has a comma. `test-dex.py` lists each class it leaves out
-(`protocol` of `ondevice/android`: 20 of 121 classes, 166 of 16,789 tests) and runs the rest.
+duplicate requires are rejected` `` has a comma. The rest of the module runs, and each refused test
+class is an error of the run with D8's reason (`protocol` of `ondevice/android` had 20 of 121 classes
+like that when it was measured). The list travels in `tests.jar` as `META-INF/simee/rejected.json`.
 
-**What runs.** JUnit 4 (through `JUnitCore`) and any JUnit Platform engine on the classpath
-(Jupiter, and the vintage engine for JUnit 4 when it is there). The runner is
-`crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 19 KB dex built by `runner/build.sh`
+**What runs.** JUnit 3 and 4 (through `JUnitCore`) and any JUnit Platform engine on the classpath
+(Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
+The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 24 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
 for tests that read `../../test/fixtures`.
@@ -115,27 +135,15 @@ only (this host is ...)`; the whole gate is `emu_hostart::support()`, and macOS 
 build ([research/host-art.md](research/host-art.md) section 10). The crate and every other piece
 build on macOS and Windows.
 
-## Measured
-
-A smoke run on one 4-vCPU cloud VM (Intel Xeon 2.2 GHz, 16 GB), 2026-12-20, no quiet-host gate, so
-these are not [benchmark](benchmarks.md) rows (the claim waits in
-[benchmarks-pending.md](benchmarks-pending.md)). Gradle: warm daemon, configuration cache on, compile
-up to date, `./gradlew <task> --rerun`, median of 3. Host ART: the dex already built, a fresh process
-each run, median of 3.
-
-| Module | Tests | Host ART ran | Passed | Gradle, warm | Host ART |
-|---|---|---|---|---|---|
-| `playground:demos` (JUnit 4, API 35 framework on the boot classpath) | 19 | 19 | 19 | 6 s | 1.6 s |
-| `protocol` (Jupiter, pure JVM, three classes of thousands of generated cases) | 16,789 | 16,623 | 16,602 | 76 s, two forks | 144 s in one process, 76 s with two |
-
-Host ART wins where a test needs the Android runtime and is small, and ties where it is CPU-bound:
-its per-process speed on `protocol` is HotSpot's (101 s in tests against 94 s in Gradle's report),
-with more startup and no AOT. The D8 step is extra and comes after the project's own compile (a
-minute for the 297 classpath jars of `playground:demos`, cold).
+No speed is claimed here: what was measured so far is one smoke run, in
+[research/host-art.md](research/host-art.md) section 11, and the comparison with Gradle waits in
+[benchmarks-pending.md](benchmarks-pending.md).
 
 ## Not yet
 
-- **Robolectric.** 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
+- **Robolectric** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692)). A selected class whose `@RunWith` is
+  Robolectric's runner, a subclass of it or `AndroidJUnit4` is refused before anything runs: `auto` runs
+  the whole call in stock and says so, and `backend: native` names the classes. 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
   Robolectric and are out of scope (they need a shadowed `Application`, resources and window
   system, none of which host ART has). What they call, by the files that import it: the Compose test
   rule (`createComposeRule`, 74 files: an Activity, a window, a Choreographer, Skia drawing),
@@ -150,6 +158,10 @@ minute for the 297 classpath jars of `playground:demos`, cold).
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead
   of Gradle's mockable `android.jar`; 5 files with 22 tests use mockk or Mockito, whose JVM agents
   host ART can't load.
+- What a Gradle test task sets up beyond its classpath: `systemProperty`, `jvmArgs`, `environment`,
+  tags and its own filters don't reach host ART.
+- When a process dies, the classes after the test that killed it are reported and not run again; `jobs`
+  puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
 - macOS and Windows hosts answer `unsupported`.
