@@ -83,6 +83,49 @@ internal class ViewHierarchyExtractorSemanticsTest : ViewHierarchyExtractorFixtu
     }
   }
 
+  /**
+   * simee #4625: a password node's text leaves the device as one bullet per character, on each of
+   * the three paths that send a node's text (the hierarchy, the focused element, the traversal
+   * order); any other node's text goes as it is.
+   */
+  @Test
+  fun `a password node's text is sent as bullets on every path`() {
+    val bullet = "\u2022"
+    for ((password, expected) in listOf(true to bullet.repeat(7), false to "hunter2")) {
+      val node = android.view.accessibility.AccessibilityNodeInfo.obtain()
+      node.className = "android.widget.EditText"
+      node.text = "hunter2"
+      node.isPassword = password
+      node.isVisibleToUser = true
+      node.isFocusable = true
+      node.isClickable = true
+      // The traversal order lists only nodes that take accessibility focus.
+      node.addAction(
+        android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+          .ACTION_ACCESSIBILITY_FOCUS
+      )
+      node.setBoundsInScreen(Rect(0, 0, 100, 100))
+      android.view.accessibility.AccessibilityNodeInfo::class
+        .java
+        .getMethod("setSealed", Boolean::class.javaPrimitiveType)
+        .invoke(node, true)
+
+      val tree =
+        extractor
+          .extractFromActiveWindow(
+            node,
+            options = HierarchyExtractionOptions(disableAllFiltering = true),
+          )!!
+          .hierarchy!!
+          .node as kotlinx.serialization.json.JsonObject
+      assertEquals(kotlinx.serialization.json.JsonPrimitive(expected), tree["text"])
+      assertEquals(expected, extractor.extractFocusedElementInfo(node)!!.text)
+      val order = extractor.extractTraversalOrderFromActiveWindow(node).elements
+      assertEquals(listOf(expected), order.map { it.text })
+      node.recycle()
+    }
+  }
+
   @Test
   fun `ElementBounds calculates width and height correctly`() {
     val bounds = ElementBounds(10, 20, 100, 80)
