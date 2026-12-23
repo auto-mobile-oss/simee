@@ -42,7 +42,7 @@ jobs:
       - name: Host
         run: |
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"; echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
-          uname -a; nproc; df -h / | tail -1; echo "sdk $ANDROID_HOME"; ls "$ANDROID_HOME" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"; gradle --version | head -5; python3 --version
+          mkdir -p out; uname -a; nproc; df -h / | tail -1; echo "sdk $ANDROID_HOME"; ls "$ANDROID_HOME" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"; gradle --version | head -5; python3 --version
           [ -d "$ANDROID_HOME/platforms/android-35" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
       - name: Runner dex rebuilds byte for byte
         run: crates/emu-hostart/runner/build.sh --check
@@ -59,7 +59,6 @@ jobs:
           echo "$out"; grep -q 'install: true' <<<"$out"
       - name: playground demos, native from project and module (auto)
         run: |
-          mkdir -p out
           target/debug/simee host-test --install --project ondevice/android --module :playground:demos --json > out/demos-native.json
           time target/debug/simee host-test --backend native --project ondevice/android --module :playground:demos
       - name: playground demos, stock
