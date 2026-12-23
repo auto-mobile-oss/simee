@@ -926,6 +926,8 @@ Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots 
 `ro.hw_timeout_multiplier=10`, so an app has 50 s instead of 5 to answer a touch before the "isn't responding"
 dialog covers the screen. `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are (1 to 100).
 A real hang takes as much longer to be reported.
+On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
+this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
 
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
