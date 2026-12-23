@@ -14,7 +14,7 @@
 //!   every read while the window lives, in every process: FNV-1a of the key, in 31 bits, the next
 //!   free id on a clash within the frame.
 //! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
-//!   each kind in the helper's order; `layer` is that position (higher on top), not the window
+//!   each kind front to back (`ios_ax::AppOrder`); `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
 //! - `screen_identity` is AutoMobile's iOS identity (`ios_identity`), read off the windows just built; `null` with no signal.

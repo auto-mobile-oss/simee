@@ -158,6 +158,15 @@ impl Helper {
         Shown { rotation, error, panel }
     }
 
+    /// Puts `o`, as the helper gave it, on the screen as `shown`: its apps front to back
+    /// ([`AppOrder`]), their windows and SpringBoard's where they are.
+    fn arrange(&self, o: &mut Observation, shown: &Shown) {
+        // An iPhone Duo's inner panel turns its windows itself (`Shown::place`).
+        let rotation = if shown.panel.is_some() { 0 } else { shown.rotation };
+        self.order.lock().unwrap_or_else(PoisonError::into_inner).apply(o, rotation);
+        shown.place(o);
+    }
+
     /// The helper's reader instance now.
     fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
@@ -167,9 +176,8 @@ impl Helper {
     /// to back ([`AppOrder`]). `server` is this helper's, locked.
     fn frame(&self, server: &AxServer, o: &Observation) -> Value {
         let mut o = o.clone();
-        self.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
         let shown = self.interface_rotation();
-        shown.place(&mut o);
+        self.arrange(&mut o, &shown);
         let o = &o;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = sim_hostclock::mono_ns();
@@ -354,7 +362,7 @@ impl IosReader {
 pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, String> {
     IosReader { set }.with(udid, Automation::Off, |h, server| {
         let mut o = server.observe().map_err(ios_error)?;
-        h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
+        h.arrange(&mut o, &h.interface_rotation());
         Ok(Ok(o))
     })
 }
@@ -537,12 +545,11 @@ impl Reader for IosReader {
                 return Ok(Err(e));
             }
             let mut o = server.observe().map_err(ios_error)?;
-            h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut o);
             // The interface's turn, read as `observe`'s frame reads it: the helper's boxes and
             // `input tap`'s pixels are both the turned display's.
             // A failed read keeps the last turn; the action's answer has no `errors` to say it in.
             let shown = h.interface_rotation();
-            shown.place(&mut o);
+            h.arrange(&mut o, &shown);
             let (rotation, screen) = (shown.rotation, shown.screen(server.screen()));
             let mut acted = match act_on(server, &o, act, screen, rotation) {
                 Ok(acted) => acted,
@@ -554,8 +561,7 @@ impl Reader for IosReader {
             if act.taps_when_refused() && !acted.accepted && acted.ax_error.is_some() {
                 acted.press = Some(match server.observe() {
                     Ok(mut again) => {
-                        h.order.lock().unwrap_or_else(PoisonError::into_inner).apply(&mut again);
-                        shown.place(&mut again);
+                        h.arrange(&mut again, &shown);
                         ios_act::fallback_point(&o, &again, act.window, act.press_key(acted.owner.as_ref()), screen, rotation)
                     }
                     Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),

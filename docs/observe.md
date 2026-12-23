@@ -694,8 +694,8 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   (SpringBoard's, through CoreSimulator) at every frame, so a rotation by anyone shows in the next
   one, and the display's `width` and `height` are the portrait screen's swapped when it is
   sideways (an iPhone 17 is 1206x2622 turned 0 or 2 and 2622x1206 turned 1 or 3). An app's window
-  bounds are already in that turned space; SpringBoard's root windows keep their portrait-sized
-  frames (see the gaps).
+  bounds are already in that turned space; SpringBoard gives its windows in the portrait screen's
+  at every turn, and simee turns them (home screen icons, the Dock, the status bar, prompts).
   Where the device can't be opened for that read, the frame keeps the last `rotation` read (0
   before any) and says why in `errors` (`pid` and `app` null), rather than turning to portrait.
 - iOS, an unfolded iPhone Duo (#2998): the display is the inner screen, 2853x2007 at `rotation` 1
@@ -1478,6 +1478,26 @@ is remembered per device by the process that keeps the helper (`simee serve`, `s
 `observe` and the feed; an app that leaves the screen is forgotten, so it is newest again when it
 comes back. A one-shot `observe` has no history and keeps the helper's order.
 
+On an iPad SpringBoard says which app is focused (#4451, `sim_a11y::ios_windows`): the menu bar names
+it, or, with the menu bar hidden, only its window has the window controls. That app is in front
+whatever came on screen last, so a tap on a window behind changes the order in the next read, and an
+app live beside it (Split View's other half) comes before the windows behind. The windows behind
+keep the order in which they were last seen focused.
+
+An iPad app in Windowed Apps, Split View or Stage Manager gives its tree from (0, 0) at its window's own
+size. SpringBoard's switcher has a card with each window's box on screen, and every box of the app is
+moved onto it (a window that isn't focused is drawn about 0.5% smaller, so its boxes are scaled too).
+What the focused window covers, by the center of each node, is left out of the windows behind it, as
+AutoMobile leaves it out: `act` there answers `stale`. Limits:
+
+- Two windows of one app with the same size can't be told apart: they are left out and `errors` says so.
+- What one background window covers of another stays in the frame.
+- An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
+  window.
+
+Checked on an iPad Air 11-inch (M4) simulator, iOS 27.2: floating windows at each of the four
+orientations, Split View and Stage Manager, with a press landing in each kind of window.
+
 Seen on iPhone 17 simulators, iOS 26.5 and 27.2, automation off: a static Settings screen made no read
 in 60 s; a tap through simee was a change; a tap and a home button press over HID
 with nothing poked were caught by 1001 and 1021 (automation off sends no 4002 for touches; with it on,
@@ -1863,9 +1883,7 @@ dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app
    the server started keeps its own code (#2173).
 6. iOS (#2180, #2430): an iPhone's interface stays in the orientation of its last landscape app
    when the device is turned upside down (SpringBoard keeps it), so `rotation` follows the screen's
-   own orientation, not the device's. SpringBoard's root windows (and their trees) keep their
-   portrait-sized frames when an app is in landscape: the helper reports them so, and they are not
-   rotated into the display's space (not verified against a SpringBoard element drawn sideways).
+   own orientation, not the device's.
    `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again

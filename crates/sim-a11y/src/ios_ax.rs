@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{A11yNode, Bounds, Role, finish, ios_dupes, mark_clipped};
+use super::{A11yNode, Bounds, Role, finish, ios_dupes, ios_windows, mark_clipped};
 
 /// The largest frame either side accepts, 64 MiB (a long web page's tree is a few megabytes).
 pub const MAX_FRAME: usize = 64 << 20;
@@ -586,7 +586,7 @@ pub fn upright_on(o: &mut Observation, panel: Panel) {
 }
 
 /// `b`, on a `w` x `h` panel, where it shows once the panel turns `turn` quarter turns clockwise.
-fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
+pub(crate) fn turn_bounds(b: Bounds, (w, h): (u32, u32), turn: u8) -> Bounds {
     let (w, h) = (i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX));
     let (x0, y0, x1, y1) = (b.x, b.y, b.x + b.width, b.y + b.height);
     match turn % 4 {
@@ -615,7 +615,7 @@ fn name_remote_apps(w: &mut Window, apps: &HashMap<i32, String>) {
     });
 }
 
-fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
+pub(crate) fn each_node(n: &mut A11yNode, f: &mut dyn FnMut(&mut A11yNode)) {
     f(n);
     for c in &mut n.children {
         each_node(c, f);
@@ -716,7 +716,9 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
 /// on screen last is taken to be in front. An app that leaves the screen is forgotten, so it is the
 /// newest again when it comes back. An app whose read failed (in [`Observation::errors`]) hasn't
 /// left: it keeps its rank, so it isn't the newest at its next good read. A one-shot read has no
-/// history: the helper's order stands.
+/// history: the helper's order stands. On an iPad SpringBoard names the focused app (`ios_windows`):
+/// that one is in front whatever came last, and is remembered so, and an app live beside it (Split
+/// View) comes before those behind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppOrder {
     /// The pids of the apps on screen at the last read, frontmost first.
@@ -727,8 +729,11 @@ impl AppOrder {
     /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
     /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
     /// then the others as they were. SpringBoard's windows keep their places. The focus is found
-    /// again when the order moved, so "the first app's window" is the frontmost app's.
-    pub fn apply(&mut self, o: &mut Observation) {
+    /// again when the order moved, so "the first app's window" is the frontmost app's. An iPad's app
+    /// windows are first put where they are on screen (`ios_windows::arrange`, for an interface turned
+    /// `rotation` clockwise quarter turns from portrait), so `o` is as the helper gave it.
+    pub fn apply(&mut self, o: &mut Observation, rotation: u8) {
+        let ranks = ios_windows::arrange(o, rotation);
         let mut apps: Vec<i32> = Vec::new();
         for w in &o.windows {
             if w.kind == WindowKind::Application && !apps.contains(&w.pid) {
@@ -738,13 +743,18 @@ impl AppOrder {
         let failed = |pid: &i32| o.errors.iter().any(|e| e.pid == *pid);
         let mut front: Vec<i32> = apps.iter().copied().filter(|p| !self.front.contains(p)).collect();
         front.extend(self.front.iter().copied().filter(|p| apps.contains(p) || failed(p)));
+        if let Some(i) = ranks.focused().and_then(|pid| front.iter().position(|&p| p == pid)) {
+            front[..=i].rotate_right(1);
+        }
         self.front = front;
-        let rank = |pid: i32| self.front.iter().position(|&p| p == pid);
+        let mut shown = self.front.clone();
+        shown.sort_by_key(|&pid| ranks.of(pid));
+        let rank = |pid: i32| shown.iter().position(|&p| p == pid);
         let slots: Vec<usize> = (0..o.windows.len()).filter(|&i| rank(o.windows[i].pid).is_some()).collect();
         let mut moved: Vec<(usize, usize)> = slots.iter().map(|&i| (rank(o.windows[i].pid).unwrap_or(usize::MAX), i)).collect();
         // Stable: a process's own windows keep their order.
         moved.sort_by_key(|&(r, _)| r);
-        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) {
+        if moved.iter().map(|&(_, i)| i).eq(slots.iter().copied()) && ranks.focused().is_none() {
             return;
         }
         let mut old: Vec<Option<Window>> = std::mem::take(&mut o.windows).into_iter().map(Some).collect();
