@@ -963,9 +963,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?(300), timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
+        "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
          set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
-        "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
+        "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
          iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \

@@ -424,7 +424,9 @@ fn wait_idle_returns_its_still_screen_as_an_image_and_takes_no_host_path() {
     let wait = tool(&tools, "wait_idle");
     assert_eq!(wait["inputSchema"]["properties"].get("path"), None);
     assert!(!wait["description"].as_str().expect("description").contains("path"));
-    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"]["default"], 300);
+    // The default is each platform's own, so the schema can't name one: the description does.
+    assert_eq!(wait["inputSchema"]["properties"]["quiet_ms"].get("default"), None);
+    assert!(wait["description"].as_str().expect("description").contains("200 on Android, 300 through its stock backend"));
     assert_eq!(wait["outputSchema"]["properties"].get("png"), None, "the PNG is an image block");
     let fake = Fake::default();
     let err = run_plain(&fake, "wait_idle", &json!({"device": "d", "screenshot": true, "path": "/home/me/.zshrc"})).expect_err("refused");
