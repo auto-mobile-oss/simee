@@ -357,7 +357,7 @@ fn renderer(sdk: &Sdk, opts: &Opts, update: bool) -> Result<()> {
         Err(e) => return Err(e),
     }
     // `-provision-renderer` installs the pinned fork release beside Google's (a 2 MB overlay that
-    // changes nothing until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
+    // changes nothing where Google's is the default until SIMEE_RENDERER_SOURCE=fork picks it); plain `-provision` only when the
     // fork is the source in force. A failure is fatal only then: otherwise Google's still loads.
     if (update || fork_wanted)
         && let Err(e) = install_fork(sdk, opts)

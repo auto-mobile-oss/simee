@@ -390,15 +390,24 @@ type for ColorBuffers" (6 of 6 boots on API 30 and 36, M3 Max, 2026-11-27, #397)
 swiftshader` (or `swiftshader_indirect`) is refused up front with "use -gpu lavapipe", and an AVD
 whose `hw.gpu.mode` says `swiftshader` runs lavapipe instead and prints a notice.
 
-On Linux hosts the flag and `hw.gpu.mode` resolve through the same table (`emu_avd::gpu::resolve`),
-but only the modes that name a software driver mean it:
+On Linux hosts the driver depends on the renderer that loads. With simee's own (the fork's release,
+which `emu -provision` and `emu -provision-renderer` install and Linux loads by default, #4160),
+drawing runs on its lavapipe:
 
-| Mode (flag or `hw.gpu.mode`) | Runs on, Linux | Notice |
+| Mode (flag or `hw.gpu.mode`) | Runs on, Linux with simee's renderer | Notice |
 |---|---|---|
-| `lavapipe` | the SDK's lavapipe | none (it can crash `emu` late in boot, #4033) |
-| `swiftshader`, `swiftshader_indirect`, `auto`, unset | SwiftShader | none |
-| `host` | SwiftShader: there is no host GPU backend on Linux yet | yes |
-| `software`, `swangle`, `angle_indirect`, `guest`, `off`, `none` | SwiftShader, not lavapipe, until #4033 is fixed | yes |
+| unset, `auto`, `lavapipe`, `swangle`, `angle_indirect` | simee's lavapipe | none |
+| `host` | simee's lavapipe: there is no host GPU backend on Linux yet | yes |
+| `software`, `guest`, `off`, `none` | simee's lavapipe | stock's in-guest notice (the flag; `off` and `none` in `config.ini` are ignored) |
+| `swiftshader`, `swiftshader_indirect` | SwiftShader (x86_64; the arm64 renderer has none and runs lavapipe) | on arm64 |
+
+lavapipe links the host's X11 and xcb libraries and `libxshmfence`. On x86_64, when `ldd` can't find one,
+`emu` names it and runs SwiftShader, which is slower. On Debian and Ubuntu:
+`apt-get install -y libx11-6 libx11-xcb1 libxcb1 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1`.
+
+With Google's renderer (`SIMEE_RENDERER_SOURCE=prebuilt`, or simee's not installed) on x86_64, only
+`-gpu lavapipe` or `hw.gpu.mode=lavapipe` runs lavapipe, Google's, which can crash `emu` late in boot
+(#4033). Every other mode runs SwiftShader, with a notice for `host` and for the other software modes.
 
 `emu -gpu-driver FILE` names any Vulkan driver by its loader manifest (for example
 `/usr/share/vulkan/icd.d/radeon_icd.json`). It is passed as `VK_DRIVER_FILES` and
@@ -784,8 +793,8 @@ reading it back to punch holes) on a Linux VM, against a 40 s floor for inflatin
 (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). `SDK_TEST_BASE_URL` (the variable sdkmanager honors) points provisioning at another repository,
 a mirror or a `file://` copy. `SIMEE_SDK_CACHE` names a directory of archives keyed by sha1 shared by several hosts (docs/farm-android.md "One download cache"). An API level a tag publishes only
 at extension levels (Automotive's API 34 and 35) resolves to the newest of them. Provisioning
-works on Linux too: on x86_64 `-provision` installs Google's renderer (software mode renders with
-it; 267 MB on disk from a 350 MB archive, 37.3.10), and on arm64, which Google has none for, the
+works on Linux too: on x86_64 `-provision` installs Google's renderer and simee's over it (software mode renders with
+that; 267 MB on disk from a 350 MB archive, 37.3.10), and on arm64, which Google has none for, the
 fork's with its lavapipe. Hosts that render no guests skip it; `-provision-renderer` installs it
 anyway.
 
@@ -835,9 +844,9 @@ and the ICDs keep coming from Google. It lives beside `simee/renderer/`, never i
 directory's names are SDK revisions, and a fork tag would be ignored or win by number. The
 newest two tags are kept; `Sdk::prune` removes older ones.
 
-Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else Google's prebuilt, except on arm64
-Linux and arm64 Windows (Google ships none for either; the overlay holds the backend alone), which
-default to the fork. A preferred source that isn't installed
+Which loads: `SIMEE_RENDERER_SOURCE=prebuilt|fork`, else the fork's on Linux (its lavapipe is
+much faster than SwiftShader, #4160) and on arm64 Windows, and Google's prebuilt elsewhere. Google
+ships none for arm64 Linux or arm64 Windows, so there the overlay holds the backend alone. A preferred source that isn't installed
 falls back to the other, and `Choice::skipped` says so; so does an invalid value (ignored for the default). Only the pinned tag loads as the fork, so pinning back to an older installed tag rolls a bad release back; `prune` keeps the pinned tag. `SIMEE_RENDERER` still wins over both.
 `SIMEE_GFXSTREAM_BASE_URL` points the download at a mirror (the pin still checks it).
 The Windows archives carry `lib64/libgfxstream_backend.dll` (MinGW/clang, Itanium-mangled C++
@@ -865,9 +874,7 @@ installed lavapipe. A lavapipe-only update replaces the overlay of the same rend
 retention still counts overlays (`KEEP`). The history records the renderer as
 `simee;renderer-fork` and lavapipe as `simee;lavapipe`; `SIMEE_GFXSTREAM_BASE_URL` serves both.
 The overlay (not a separate `VK_DRIVER_FILES` directory, which needs the driver choice of #4031)
-is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: with
-`SIMEE_RENDERER_SOURCE=fork` there, and by default on arm64 Linux. The default stays Google's
-prebuilt on x86_64 until #4160 changes it. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
+is how lavapipe reaches x86_64 installs, so it loads whenever the fork does: by default on Linux. gfxstream reads `lib64/vulkan/lvp_icd.json` of the
 `lib64` that loads when `ANDROID_EMU_VK_ICD=lavapipe`.
 `emu -provision-renderer` installs the pinned tag after Google's renderer (its base), and redoes
 it when Google's moves to a new revision under it; `-dry-run` prints its URL, size and SHA-256.
