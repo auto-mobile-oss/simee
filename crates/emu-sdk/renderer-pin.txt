@@ -10,12 +10,12 @@
 #   Each archive holds `lib64/libgfxstream_backend.{dylib,so,dll}`, LICENSE and BUILD-INFO.json.
 #   The values are the release's own SHA256SUMS, cross-checked against `sha256sum` and the size
 #   of each downloaded asset (`gh release download --repo auto-mobile-oss/gfxstream <release>`).
-release=simee-2026.12.21
-commit=4d4f63a2489b824668c8fee8653ca2e6b96f0700
+release=simee-2026.12.22
+commit=f0166cfac1e14bd73b6f4c6d01147455432a487c
 upstream=d5932aa77913e6cfddaf44ca27d6528536e6384a
-asset=macos-arm64 gfxstream-backend-simee-2026.12.21-macos-arm64.tar.gz 2278571 eba26178218d304ed38149641124a9e59210bba8555853c5dd0230fb27ba6dbc
-asset=macos-x86_64 gfxstream-backend-simee-2026.12.21-macos-x86_64.tar.gz 2497218 76c971587a9f4ded610714a86b552e71d0badcc3fd0baa5fd15faa9b791edc0e
-asset=linux-x86_64 gfxstream-backend-simee-2026.12.21-linux-x86_64.tar.gz 2417228 73469658a879cf52a73cb0a1c68809898543569fb54068349504851faf0044dd
-asset=linux-arm64 gfxstream-backend-simee-2026.12.21-linux-arm64.tar.gz 2344040 e789f0ae9be82c144d18e08516f4e48b20ef88e1ca0489cd0c968946ea427c60
-asset=windows-x86_64 gfxstream-backend-simee-2026.12.21-windows-x86_64.tar.gz 3184129 0ad04df1e4f731147cddd6f1668d9718ed6b90f86607d1585a6dbc9016f77f3e
-asset=windows-arm64 gfxstream-backend-simee-2026.12.21-windows-arm64.tar.gz 2236550 5bb4d2160b4d0d9afcb89c6454636b5712718872f2a89947c755b0d2b62d8481
+asset=macos-arm64 gfxstream-backend-simee-2026.12.22-macos-arm64.tar.gz 2279285 b3c9f403c5508594e9ace20f6278f77873ef8bad9b9632c3d47cac65c24fe210
+asset=macos-x86_64 gfxstream-backend-simee-2026.12.22-macos-x86_64.tar.gz 2497359 2e8bd38bf4e58876a88fc94defb621ac6a6aca1dbf6ed3e4d0a1cb7fa090845b
+asset=linux-x86_64 gfxstream-backend-simee-2026.12.22-linux-x86_64.tar.gz 2417164 bb23bc7d0bfed21b6f92a8bdca52f1cee02e8c6db2ce874e516faa6fc823d5b2
+asset=linux-arm64 gfxstream-backend-simee-2026.12.22-linux-arm64.tar.gz 2344202 8131de5a06831d16f6cced8de6627a962a2999e0fcccb1dc5184628cd4593a67
+asset=windows-x86_64 gfxstream-backend-simee-2026.12.22-windows-x86_64.tar.gz 3184382 b1fd0da83f539fbe73ba80cd7b6c181cdd7c6de31b69bdcd7b41bebca8a3b91a
+asset=windows-arm64 gfxstream-backend-simee-2026.12.22-windows-arm64.tar.gz 2236527 001dd542ceeafb97b09ca576b1e34a53bb06359f0489b22020b6669856631151
