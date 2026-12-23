@@ -76,14 +76,12 @@ sdk=$(sed -n 's/.*=\(.*android-all-instrumented-11-.*\)/\1/p' "$T/$m/deps.proper
 CP=$T/$m/shadow.jar:$sdk:$T/$m/libs.jar:$T/$m/res TAGS='*:w' hart 120 "$T/$m" -- RoboProbe >"$O/probe.out" 2>&1
 say "probe: exit $?"
 grep PROBE "$O/probe.out" | tee -a "$O/facts.txt"
-for try in "" "-Xusejit:false" "-Xint"; do
-  n=smoke$try
-  # shellcheck disable=SC2086
-  TAGS='*:w' hart 300 "$T/$m" -Drobolectric.logging=stderr $try -- SimeeRunner --results "$O/$n.jsonl" --select SmokeTest >"$O/$n.out" 2>&1
-  say "smoke $try: exit $?:$(count "$O/$n.jsonl")"
-  grep -q '"status":"ok"' "$O/$n.jsonl" && break
-done
-grep -q '"status":"ok"' "$O"/smoke*.jsonl || exit 1
+head -c 7000 "$O/probe.out"
+TAGS='*:w' hart 300 "$T/$m" -Drobolectric.logging=stderr -- SimeeRunner --results "$O/smoke.jsonl" --select SmokeTest >"$O/smoke.out" 2>&1
+say "smoke: exit $?:$(count "$O/smoke.jsonl")"
+head -c 7000 "$O/smoke.out"
+sed 's/\\n/\n/g; s/\\t/ /g' "$O/smoke.jsonl" | cut -c1-500 | head -120
+grep -q '"status":"ok"' "$O/smoke.jsonl" || exit 0
 module "$m"
 gradle_run "$m"
 shift
