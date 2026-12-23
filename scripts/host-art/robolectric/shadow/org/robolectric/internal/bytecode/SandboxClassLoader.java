@@ -4,11 +4,8 @@ import dalvik.system.PathClassLoader;
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.file.Paths;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Enumeration;
-import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.inject.Inject;
 import org.robolectric.internal.ClassTracker;
 
@@ -39,13 +36,16 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
   }
 
   private final class Dex extends PathClassLoader {
+    // ClassLoader.getClassLoadingLock, which Android has none of.
+    private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
+
     Dex(String path, ClassLoader parent) {
       super(path, parent);
     }
 
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-      synchronized (getClassLoadingLock(name)) {
+      synchronized (locks.computeIfAbsent(name, k -> new Object())) {
         Class<?> c = findLoadedClass(name);
         if (c != null) return c;
         return config.shouldAcquire(name) ? findClass(name) : getParent().loadClass(name);

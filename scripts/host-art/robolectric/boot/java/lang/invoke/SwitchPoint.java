@@ -14,7 +14,7 @@ public class SwitchPoint {
 
   private volatile boolean invalid;
 
-  private boolean valid() {
+  public boolean valid() {
     return !invalid;
   }
 
