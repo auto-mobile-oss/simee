@@ -3252,15 +3252,16 @@ routed call, so the wait isn't ported yet (#4465).
   nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
   is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
   reads on a screen that is already still.
-- `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap, then
-  judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
+- `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap (a plan's
+  `tapOn` uses the one its element was found in instead, #4649), then judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
   (the tree's fingerprint, text included), and when it didn't taps once more after 100 ms. A screen that
   changes later than that read is "unchanged", with `wait_settled` too. Answers `retry {judged:
   changed|unchanged|unavailable, retried, error?}`; a tree that can't be read, a read that runs out, a changed
   tree (a target that is gone included) and a cancel are never retried, and a cancel says the tap was sent.
   With `wait_settled` the wait runs after the last tap sent; when the tap isn't retried, the judging read is
   the wait's first, so the screen that changed is waited for as long as before, and `settle.waited_ms` counts
-  the pauses. An `act` is never sent twice (it may have run) and a swipe isn't safe to repeat, so both refuse it.
+  the pauses. A judging read that failed or ran out doesn't end that wait: it reads on inside its own
+  `timeout_ms`, which that read's time counts against, and `retry.error` says why the tap wasn't judged (#4657). An `act` is never sent twice (it may have run) and a swipe isn't safe to repeat, so both refuse it.
 - `system_alerts`: `off`, `report`, `allow`, `deny` or `allow_once` for this call, over the device's
   `system_alert_policy {device, mode?, match?}`, which applies without it (off until set; `mode: off` clears it;
   set whole: the `match` goes with the mode). A match entry `{text_contains?, button}` presses the button
