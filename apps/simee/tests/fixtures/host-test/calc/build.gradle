@@ -30,6 +30,6 @@ compileTestJava.doLast {
 
 test {
   useJUnitPlatform()
-  exclude '**/*Case.class'
+  exclude '**/*Case*.class'
   testLogging { events 'failed' }
 }

@@ -9,4 +9,10 @@ import org.junit.Test;
 public class UndexableCase {
   @Test
   public void odd_name() {}
+
+  /** In the dex without its outer class: reading it must not take the other classes with it. */
+  public static class Nested {
+    @Test
+    public void neverRunsEither() {}
+  }
 }

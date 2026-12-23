@@ -107,6 +107,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
     let jobs = job.jobs.max(1);
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut note = None;
+    let mut shards = Vec::new();
     if jobs == 1 {
         let mut args = Vec::new();
         scan(&mut args);
@@ -138,7 +139,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
         let class_part = job.filter.map(|f| host_test::split_filter(f).0);
         let mut classes: Vec<String> = events.classes.into_iter().filter(|c| class_part.is_none_or(|p| host_test::glob(p, c))).collect();
         classes.retain(|c| c != "SimeeRunner");
-        let shards = host_test::shard(&classes, jobs);
+        shards = host_test::shard(&classes, jobs);
         if shards.is_empty() {
             note = Some("no class of the test files matches the filter".to_owned());
         }
@@ -182,7 +183,12 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
             output.extend(format!("--- shard {} ---\n", i + 1).bytes());
         }
         output.extend(&o.output);
-        runs.push(host_test::build(host_test::parse(&o.results), o.ending.clone()));
+        let mut events = host_test::parse(&o.results);
+        // It died before it named the classes it was given.
+        if let Some(names) = shards.get(i).filter(|_| !events.announced && events.selected.is_empty()) {
+            events.selected.clone_from(names);
+        }
+        runs.push(host_test::build(events, o.ending.clone()));
     }
     let mut run = host_test::merge(runs);
     if let Some(n) = note {

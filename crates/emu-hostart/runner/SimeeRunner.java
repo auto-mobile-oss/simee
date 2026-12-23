@@ -152,6 +152,8 @@ public final class SimeeRunner {
     }
     if (select.isEmpty()) selected.addAll(candidates(scan, classPart));
     final String methodGlob = methodPart;
+    // Said before any of them is looked at: a process that dies while it reads them names them all.
+    for (String s : selected) event("selected", s);
 
     boolean vintage = present("org.junit.vintage.engine.VintageTestEngine");
     boolean launcher = present("org.junit.platform.launcher.core.LauncherFactory");
@@ -162,6 +164,8 @@ public final class SimeeRunner {
       // here: its tests don't run, and it says so.
       try {
         Class<?> c = Class.forName(name, false, SimeeRunner.class.getClassLoader());
+        // A class nested in one that isn't there (D8 refused it) loads, and then breaks whoever asks.
+        c.getEnclosingClass();
         String why = robolectric(c);
         if (why != null) {
           classError(name, why);
@@ -178,9 +182,10 @@ public final class SimeeRunner {
       }
     }
 
-    PlatformRun platformRun = platform.isEmpty() ? null : new PlatformRun(platform, methods, methodGlob);
+    PlatformRun platformRun = platform.isEmpty() ? null : discover(platform, methods, methodGlob);
     for (Class<?> c : junit4.keySet()) event("class", c.getName());
     if (platformRun != null) platformRun.announce();
+    write("{\"event\":\"announced\"}");
     List<String> engines = new ArrayList<>();
     for (Map.Entry<Class<?>, Runner> c : junit4.entrySet()) {
       String name = c.getKey().getName();
@@ -260,6 +265,27 @@ public final class SimeeRunner {
   private static void prepareMainLooper() throws Exception {
     Class<?> looper = Class.forName("android.os.Looper");
     if (looper.getMethod("getMainLooper").invoke(null) == null) looper.getMethod("prepareMainLooper").invoke(null);
+  }
+
+  /**
+   * Discovery of all the classes at once. One class an engine can't read fails it for every class, so
+   * then each is tried alone: those that fail are reported and the rest run. Null when none is left.
+   */
+  private static PlatformRun discover(List<Class<?>> classes, Map<String, String> methods, String methodGlob) {
+    try {
+      return new PlatformRun(classes, methods, methodGlob);
+    } catch (Throwable all) {
+      List<Class<?>> readable = new ArrayList<>();
+      for (Class<?> c : classes) {
+        try {
+          new PlatformRun(java.util.Collections.<Class<?>>singletonList(c), methods, methodGlob);
+          readable.add(c);
+        } catch (Throwable t) {
+          classError(c.getName(), stack(t));
+        }
+      }
+      return readable.isEmpty() ? null : new PlatformRun(readable, methods, methodGlob);
+    }
   }
 
   /** The classes the platform's engines run: discovered first, so what will run is known before it does. */

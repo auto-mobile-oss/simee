@@ -281,3 +281,30 @@ fn a_class_d8_refused_is_an_error_naming_it_and_never_a_pass() {
     assert!(with_rejected(ok(), &all, Some("x.A")).passed(), "a class the filter leaves out is not this run's");
     assert_eq!(with_rejected(ok(), &all, Some("x.*")).count(Status::Error), 1);
 }
+
+#[test]
+fn a_process_that_dies_reading_the_classes_names_them_all() {
+    let text = r#"{"event":"selected","name":"a.A"}
+{"event":"selected","name":"a.B"}
+{"event":"started","class":"a.A","test":"<class>"}
+{"event":"finished","class":"a.A","test":"<class>","status":"error","ms":0,"stack":"no"}"#;
+    let run = build(parse(text), Ending::Exited { code: 1 });
+    let got: Vec<_> = run.tests.iter().map(|t| (t.class.as_str(), t.status)).collect();
+    assert_eq!(got, [("a.A", Status::Error), ("a.B", Status::Error)]);
+    assert!(run.tests[1].stack.as_deref().is_some_and(|s| s.contains("holds tests")), "{:?}", run.tests[1]);
+    // Once the classes with tests are named, the others held none.
+    let run = build(parse(&format!("{text}\n{{\"event\":\"announced\"}}")), Ending::Exited { code: 1 });
+    assert_eq!(run.tests.len(), 1);
+}
+
+#[test]
+fn a_class_nested_in_a_refused_one_is_that_ones_error() {
+    let rejected = [Rejected { class: "a.R".into(), reason: "odd name".into(), test: true }];
+    let text = r#"{"event":"finished","class":"a.R$In","test":"<class>","status":"error","ms":0,"stack":"no a.R"}
+{"event":"done"}"#;
+    let classes = |filter| -> Vec<String> {
+        with_rejected(build(parse(text), Ending::Completed), &rejected, filter).tests.into_iter().map(|t| t.class).collect()
+    };
+    assert_eq!(classes(None), ["a.R"]);
+    assert_eq!(classes(Some("a.R$In")), ["a.R$In"], "asked for by its own name, it answers for itself");
+}

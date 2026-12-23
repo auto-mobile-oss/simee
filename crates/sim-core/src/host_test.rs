@@ -138,6 +138,12 @@ enum Line {
     ClassDone {
         name: String,
     },
+    /// A class the runner is about to read, before it knows whether the class holds tests.
+    Selected {
+        name: String,
+    },
+    /// Every class that holds tests has been named.
+    Announced,
 }
 
 /// What a results file holds.
@@ -155,6 +161,10 @@ pub struct Events {
     pub classes: Vec<String>,
     /// The classes that were run to their end.
     pub classes_done: BTreeSet<String>,
+    /// The classes the runner was still reading: empty once it has named those that hold tests.
+    pub selected: Vec<String>,
+    /// Whether it got that far.
+    pub announced: bool,
     /// Lines that weren't a record (a torn last line after a kill, or anything else).
     pub unreadable: usize,
 }
@@ -184,6 +194,11 @@ pub fn parse(text: &str) -> Events {
             Ok(Line::Class { name }) => e.classes.push(name),
             Ok(Line::ClassDone { name }) => {
                 e.classes_done.insert(name);
+            }
+            Ok(Line::Selected { name }) => e.selected.push(name),
+            Ok(Line::Announced) => {
+                e.announced = true;
+                e.selected.clear();
             }
             Err(_) => e.unreadable += 1,
         }
@@ -346,6 +361,15 @@ pub fn build(events: Events, ending: Ending) -> Run {
             lost.push(error(class, WHOLE_CLASS, ended.why(&format!("before {part}"))));
         }
     }
+    // It died while it read the classes, so which of them hold tests isn't known: each one it hadn't
+    // answered for is named, since its tests, if it has any, never ran.
+    if !events.done && !events.announced {
+        for class in events.selected.iter().filter(|c| !events.classes.contains(c)) {
+            if !tests.iter().any(|t| t.class == *class) && !events.unfinished.iter().any(|(c, _)| c == class) {
+                lost.push(error(class, WHOLE_CLASS, ended.why("before it could tell whether this class holds tests")));
+            }
+        }
+    }
     for (class, test) in &events.unfinished {
         lost.push(error(class, test, ended.why("while this test ran")));
     }
@@ -379,6 +403,9 @@ pub fn with_rejected(run: Run, rejected: &[Rejected], filter: Option<&str>) -> R
     let Run { mut tests, ending, during, mut notes } = run;
     let selected = |class: &str| filter.is_none_or(|f| glob(split_filter(f).0, class));
     let (own, needed): (Vec<&Rejected>, Vec<&Rejected>) = rejected.iter().partition(|r| r.test);
+    // A class nested in a refused one can't be read without it; the refused class's record says why.
+    let refused: BTreeSet<&str> = own.iter().map(|r| r.class.as_str()).filter(|c| selected(c)).collect();
+    tests.retain(|t| t.test != WHOLE_CLASS || !t.class.match_indices('$').any(|(i, _)| refused.contains(&t.class[..i])));
     for r in own.iter().filter(|r| selected(&r.class)) {
         // A refused class's own nested classes and lambdas go with it.
         if own.iter().any(|o| r.class.strip_prefix(&o.class).is_some_and(|rest| rest.starts_with('$'))) {
