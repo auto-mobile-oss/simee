@@ -296,6 +296,23 @@ pub struct Display {
     /// manager couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insets: Option<DisplayInsets>,
+    /// iOS: what a full-screen app keeps clear of on each edge (#4454); absent for a device type
+    /// whose insets aren't measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_area: Option<DisplaySafeArea>,
+}
+
+/// An iOS display's safe area as it is turned.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySafeArea {
+    /// `measured`: what iOS reported for this device type and orientation on a booted simulator,
+    /// not a read of this device now.
+    pub source: String,
+    /// In the display's pixels.
+    pub insets: EdgeInsets,
+    /// The sensor housing's box in the display's pixels, on a device with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout: Option<Bounds>,
 }
 
 /// The four edges of a display an inset takes, in the display's pixels as it shows.

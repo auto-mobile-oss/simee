@@ -648,7 +648,7 @@ Every observe frame is one envelope:
 | `source` | string | The reader: `uiautomation` (Android), `uiautomator` (Android's stock path) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
-| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `insets` where the native reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read. |
+| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `insets` where the native reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read; on iOS `safe_area` ([Safe area](#safe-area-ios)). |
 | `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read; so is an interface that kept turning while it was read (`rotation` is then null). `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
@@ -709,6 +709,16 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   windows (home screen, dock, switcher) are read in the stored panel's space and are turned to the
   display's, so every box on that screen is in the pixels `tap --display inner` takes. The outer
   screen's SpringBoard windows (1398x2034, dark while unfolded) are still listed as read.
+
+### Safe area (iOS)
+
+`displays[0].safe_area` is what a full-screen app keeps clear of, in the display's pixels as it is
+turned (#4454): `{source, insets: {top, bottom, left, right}, cutout?: {x, y, width, height}}`, the
+`cutout` being the notch or Dynamic Island. `source` is `measured`: the insets are what an app was
+given on a booted simulator of the same device type in that orientation (`sim_core::ios_display`), not
+read from this device, since only an app's own scene has them. They are the same numbers the `safe_area`
+method answers. An app in a smaller iPad window has insets of its own, which these are not. Left out
+for a device type with no measured row and for an iPhone Duo's inner screen.
 
 ### Display geometry (Android)
 

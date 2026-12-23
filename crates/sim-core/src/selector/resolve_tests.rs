@@ -973,6 +973,7 @@ fn twice_listed_settings() -> ObserveFrame {
         rotation: 0,
         rotation_error: None,
         turning: false,
+        safe_area: None,
     };
     ObserveFrame::from_value(&observe_frame(&o, screen, &read)).expect("typed")
 }

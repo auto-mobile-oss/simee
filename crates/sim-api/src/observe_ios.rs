@@ -75,6 +75,8 @@ pub(crate) struct Helper {
     /// The interface rotation the last orientation read that worked gave (`None` before one did):
     /// what a failed read keeps (#2824). The screen's, so a restart keeps it.
     rotation: Arc<Mutex<Option<u8>>>,
+    /// The device type's identifier, for its measured safe area (`None`: it couldn't be read).
+    device_type: Option<Arc<str>>,
 }
 
 /// What a default's assert gave way to on a helper (#2706).
@@ -101,6 +103,7 @@ impl Helper {
             order: Arc::new(Mutex::new(AppOrder::default())),
             yielded: Arc::new(Mutex::new(yielded)),
             rotation: Arc::new(Mutex::new(None)),
+            device_type: device_type(set, udid).map(Arc::from),
         }
     }
 
@@ -199,6 +202,10 @@ impl Helper {
             rotation: shown.rotation,
             rotation_error: shown.error.as_deref(),
             turning: shown.turning,
+            safe_area: self
+                .device_type
+                .as_deref()
+                .and_then(|t| sim_core::ios_display::wire_safe_area(t, (screen.width_px, screen.height_px), shown.rotation)),
         };
         ios_wire::observe_frame(o, screen, &read)
     }
@@ -268,6 +275,11 @@ fn watch_turns(set: Option<&str>, udid: &str) -> Option<ScreenWatch> {
     let of = udid.to_owned();
     let display = Context::open(set).and_then(|ctx| ctx.device(udid)).and_then(|d| d.display()).ok()?;
     display.watch_screen_with(move || pokes::poke(&of, Cause::Rotation)).ok()
+}
+
+/// `udid`'s device type identifier in the device set `set`.
+fn device_type(set: Option<&str>, udid: &str) -> Option<String> {
+    Some(Context::open(set).and_then(|ctx| ctx.device(udid)).ok()?.info().device_type_id)
 }
 
 /// The helpers `observe` and `watch` keep, one per device, while this process outlives each call.

@@ -54,6 +54,7 @@ fn ios(json: &str) -> ObserveFrame {
         rotation: 0,
         rotation_error: None,
         turning: false,
+        safe_area: None,
     };
     ObserveFrame::from_value(&ios_wire::observe_frame(&o, screen, &read)).expect("frame")
 }

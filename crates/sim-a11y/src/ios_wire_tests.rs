@@ -26,6 +26,7 @@ fn read(seq: u64) -> Read<'static> {
         rotation: 0,
         rotation_error: None,
         turning: false,
+        safe_area: None,
     }
 }
 
@@ -338,4 +339,15 @@ fn a_read_the_interface_turned_under_gives_no_rotation() {
     assert!(errors.iter().any(|e| e["pid"].is_null() && e["error"].as_str().is_some_and(|e| e.contains("turned while it was read"))));
     let typed = wire::Frame::new(&v).and_then(|f| f.observe()).expect("a frame");
     assert_eq!(typed.displays[0].rotation, None);
+}
+
+#[test]
+fn a_measured_safe_area_is_the_displays() {
+    let insets = wire::EdgeInsets { top: 186, bottom: 102, left: 0, right: 0 };
+    let area =
+        wire::DisplaySafeArea { source: "measured".into(), insets, cutout: Some(crate::Bounds { x: 415, y: 42, width: 375, height: 110 }) };
+    let v = observe_frame(&observe(KEYBOARD), IPHONE_17, &Read { safe_area: Some(area.clone()), ..read(1) });
+    assert_eq!(v["displays"][0]["safe_area"]["insets"], json!({"top": 186, "bottom": 102, "left": 0, "right": 0}));
+    let typed = wire::Frame::new(&v).and_then(|f| f.observe()).expect("a frame");
+    assert_eq!(typed.displays[0].safe_area, Some(area));
 }

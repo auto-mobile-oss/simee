@@ -58,6 +58,8 @@ pub struct Read<'a> {
     /// Whether the interface was still turning when the last read allowed ended (#4455): the frame
     /// then gives no `rotation`, and its `errors` say why.
     pub turning: bool,
+    /// What the display keeps clear, for a device type whose insets are measured (#4454).
+    pub safe_area: Option<wire::DisplaySafeArea>,
 }
 
 /// The rotation a frame sends from this frame's orientation read and the last one that worked
@@ -240,6 +242,9 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
     });
     if read.turning {
         frame["displays"][0]["rotation"] = Value::Null;
+    }
+    if let Some(area) = &read.safe_area {
+        frame["displays"][0]["safe_area"] = json!(area);
     }
     if let Some(on) = o.automation {
         frame["automation"] = json!(on);

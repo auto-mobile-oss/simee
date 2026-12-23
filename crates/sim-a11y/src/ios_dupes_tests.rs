@@ -229,6 +229,7 @@ fn the_frame_carries_the_mark_and_hit_test_skips_the_copy() {
         rotation: 0,
         rotation_error: None,
         turning: false,
+        safe_area: None,
     };
     let v = crate::ios_wire::observe_frame(&o, IPHONE_17, &read);
     let f = ObserveFrame::from_value(&v).expect("typed");
