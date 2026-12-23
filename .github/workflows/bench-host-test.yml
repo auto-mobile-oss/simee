@@ -22,8 +22,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-      - run: cargo clippy --locked -p simee-emu-hostart -p simee-api -p simee-core -p simee --no-default-features --all-targets -- -D warnings
+      - run: cargo clippy --locked -p simee-emu-sdk -p simee-emu-hostart -p simee-api -p simee-core -p simee --no-default-features --all-targets -- -D warnings
       - run: cargo test --locked -p simee-emu-hostart
+      - run: cargo test --locked -p simee-emu-sdk --lib hostart
   host-test:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -48,7 +49,7 @@ jobs:
       - run: cargo build --locked -p simee -p simee-emu
       - run: cargo clippy --locked -p simee-emu-hostart -p simee-api -p simee-core -p simee --all-targets -- -D warnings
       - name: Unit tests of the pieces, on Linux
-        run: cargo test --locked -p simee-emu-hostart && cargo test --locked -p simee-api --lib host_test
+        run: for _ in 1 2 3; do cargo test --locked -p simee-emu-hostart || exit 1; done; cargo test --locked -p simee-emu-sdk --lib hostart && cargo test --locked -p simee-api --lib host_test
       - name: API 35 image
         if: ${{ !cancelled() }}
         run: target/debug/emu -provision 35 -tag default -abi x86_64
@@ -81,6 +82,17 @@ jobs:
           target/debug/simee host-test --backend stock --project ondevice/android --module :playground:demos --filter '*.BenchFailTest' --json > out/fail-stock.json && exit 1
           python3 -I .github/host-test-bench/compare.py out/fail-native.json out/fail-stock.json --tests 2
           rm "$d/BenchCases.kt"
+      - name: A @Nested class D8 refuses, native and auto
+        if: ${{ !cancelled() }}
+        run: |
+          d=ondevice/android/protocol/src/test/kotlin
+          cp .github/host-test-bench/BenchNestedTest.kt "$d/"
+          t="target/debug/simee host-test --project ondevice/android --module :protocol --json"
+          $t --backend native --filter BenchNestedTest > out/nested-native.json && exit 1
+          $t --filter BenchNestedTest > out/nested-auto.json
+          $t --backend native --filter '*Intact' > out/nested-intact.json
+          python3 -I .github/host-test-bench/nested.py out/nested-native.json out/nested-auto.json out/nested-intact.json
+          rm "$d/BenchNestedTest.kt"
       - name: Robolectric tests go to stock whole
         if: ${{ !cancelled() }}
         run: |
