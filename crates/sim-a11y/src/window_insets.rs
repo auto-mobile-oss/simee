@@ -20,6 +20,9 @@
 //! What the host adds, because it reads the dump beside a frame and not in the process that took
 //! the frame ([`display_insets`]): the dump must be whole, and describe the screen the frame does
 //! (the same size and rotation), else the display has no `insets`.
+//!
+//! The same lines say where the software keyboard is ([`keyboard`], #4502): a `uiautomator dump`
+//! lists no input method window, and a tap must keep off it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -314,21 +317,40 @@ impl Window {
     }
 }
 
-/// The `insets` a stock frame's display gets: `window`'s, when the dump came whole from a device at
-/// [`API_FLOOR`] or above, has a section for display `id`, and that section's `DisplayFrames` says
+/// The section of `window`'s dump that describes the screen a frame read: display `id`'s, when the
+/// dump came whole from a device at [`API_FLOOR`] or above and the section's `DisplayFrames` says
 /// the display is the `size` and `rotation` the frame read. A display of another size or rotation
 /// is not the screen the frame describes (it turned between the dump and the read), and a section
-/// with no `DisplayFrames` can't be told to be: no `insets` either way, and never an error.
-pub fn display_insets(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<DisplayInsets> {
+/// with no `DisplayFrames` can't be told to be.
+fn section_of(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<Vec<&str>> {
     if window.api? < API_FLOOR {
         return None;
     }
-    let dump = window.dump.as_deref()?;
-    let all = sections(dump);
-    let section = all.get(&id)?;
-    if display_frames(section)? != (size.0, size.1, rotation) {
-        return None;
-    }
+    let section = sections(window.dump.as_deref()?).remove(&id)?;
+    (display_frames(&section)? == (size.0, size.1, rotation)).then_some(section)
+}
+
+/// Where the software keyboard is on display `id` ([`section_of`] says when the dump can tell): the
+/// box of its visible `ime` source, which is the part of the input method's window that covers the
+/// app (the window itself is as tall as the screen). `None` when it is hidden, on another display,
+/// or takes no room from the app (a floating keyboard's source is empty).
+pub fn keyboard(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<Bounds> {
+    let screen = Bounds { x: 0, y: 0, width: size.0, height: size.1 };
+    section_of(window, id, size, rotation)?.iter().map(|l| l.trim()).filter(|l| l.starts_with("InsetsSource")).find_map(|line| {
+        let kind = after(line, &["type=", "Type="]).and_then(token)?;
+        // `ime`, or older releases' `ITYPE_IME`.
+        if !matches!(kind.to_uppercase().as_str(), "IME" | "ITYPE_IME") || !after(line, &["visible=", "Visible="])?.starts_with("true") {
+            return None;
+        }
+        let [l, t, r, b] = after(line, &["frame=", "Frame="]).and_then(frame_numbers)?.map(|v| i32::try_from(v).unwrap_or(0));
+        crate::ios_act::intersect(Bounds::from_corners(l, t, r, b), screen).filter(|b| b.width > 0 && b.height > 0)
+    })
+}
+
+/// The `insets` a stock frame's display gets: those of the dump's section for the screen the frame
+/// read ([`section_of`]), else none, and never an error.
+pub fn display_insets(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<DisplayInsets> {
+    let section = &section_of(window, id, size, rotation)?;
     // The native reader's `Display.getCutout()`: null is no cutout (the dump's rects are all empty),
     // and a cutout it can't read is `unknown` (the section has no `mDisplayCutout=` line). A cutout
     // that is only a waterfall has no rects, so the host reads it as none where the framework

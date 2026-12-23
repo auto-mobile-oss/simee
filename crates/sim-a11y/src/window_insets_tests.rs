@@ -23,6 +23,9 @@ const NOMIRROR_PORTRAIT: &str =
     include_str!("../../sim-core/testdata/window-rotation/windowDumps/dumpsys-window-displays-nomirror-portrait.txt");
 /// `READ`'s output on the 720x1280 API 36 emulator the dumps above come from: Settings' search, with a 48 px view in the bar's band.
 const SEARCH: &str = include_str!("../testdata/a11y-uiautomator-read-api36-search.txt");
+/// `READ`'s whole output, window manager's lines included, on an API 36 google_apis AVD (720x1280)
+/// under simee's emulator: Settings' search for `wifi`, its results running under Gboard (0, 674, 720x606).
+const KEYBOARD: &str = include_str!("../testdata/a11y-uiautomator-read-api36-keyboard.txt");
 
 fn whole(api: u32, dump: &str) -> Window {
     Window { api: Some(api), dump: Some(dump.to_owned()) }
@@ -341,6 +344,58 @@ fn a_stock_tap_that_a_three_button_bar_covers_is_refused_and_a_gesture_bar_lets_
     assert_eq!(android_bars::resolve(insets, 1280, wholly, (360, 1260)), android_bars::Decision::Refuse(android_bars::Bar::Navigation));
     let insets = gesture.displays[0].insets.as_ref().expect("insets");
     assert_eq!(android_bars::resolve(insets, 1280, wholly, (360, 1260)), android_bars::Decision::Proceed((360, 1260)));
+}
+
+// ---- A stock tap over the keyboard (#4502) -----------------------------------------------------------
+
+/// The recorded read with the keyboard's source changed by `edit`. Edited from the recording.
+fn edited_ime(edit: impl Fn(&str) -> String) -> String {
+    KEYBOARD.lines().map(|l| if l.contains(" type=ime ") { edit(l) } else { l.to_owned() } + "\n").collect()
+}
+
+fn keyboards(read: &str) -> Vec<crate::Bounds> {
+    let frame = ObserveFrame::from_value(&frame_of(read, "")).expect("typed");
+    frame.windows.iter().filter(|w| w.kind == "keyboard").map(|w| w.bounds).collect()
+}
+
+#[test]
+fn a_stock_frame_lists_the_keyboard_on_top_where_the_window_manager_has_it() {
+    let shown = frame_of(KEYBOARD, "");
+    let keyboard = &shown["windows"][0];
+    assert_eq!((&keyboard["kind"], &keyboard["bounds"]), (&json!("keyboard"), &json!({"x": 0, "y": 674, "width": 720, "height": 606})));
+    assert_eq!((&keyboard["root"], &keyboard["active"], &keyboard["focused"]), (&Value::Null, &json!(false), &json!(false)));
+    // The app stays the window in use, and nothing else of the frame moves when the keyboard hides.
+    let hidden = frame_of(&edited_ime(|l| l.replace("visible=true", "visible=false")), "");
+    let mut without = shown.clone();
+    without["windows"].as_array_mut().expect("windows").remove(0);
+    assert_eq!(without, hidden);
+    assert_eq!(shown["focus"]["window"], shown["windows"][1]["id"]);
+    // Its id is its own and stays from one read to the next.
+    assert_ne!(keyboard["id"], shown["windows"][1]["id"]);
+    assert_eq!(keyboard["id"], frame_of(KEYBOARD, "")["windows"][0]["id"]);
+}
+
+#[test]
+fn no_keyboard_is_listed_when_it_is_hidden_takes_no_room_or_the_dump_cannot_say() {
+    assert_eq!(keyboards(KEYBOARD).len(), 1);
+    // API 30's name for the source.
+    assert_eq!(keyboards(&edited_ime(|l| l.replace("type=ime", "type=ITYPE_IME"))).len(), 1);
+    // Gboard floating on the same device: it is over the app, but its source is a line at the foot.
+    assert!(keyboards(&edited_ime(|l| l.replace("[0,674][720,1280]", "[0,1280][720,1280]"))).is_empty(), "floating");
+    assert!(keyboards(&edited_ime(|_| String::new())).is_empty(), "no source");
+    assert!(keyboards(&KEYBOARD.replace("sdk=36", "sdk=29")).is_empty(), "below the floor");
+    assert!(keyboards(&KEYBOARD.replace(END, "")).is_empty(), "cut short");
+    assert!(keyboards(&KEYBOARD.replace("DisplayFrames w=720 h=1280 r=0", "DisplayFrames w=1280 h=720 r=1")).is_empty(), "turned");
+}
+
+#[test]
+fn a_stock_tap_keeps_off_the_keyboard() {
+    // The list runs from 194 to the screen's foot: its middle (737) is a key, the part above the keyboard isn't.
+    assert_eq!(tap(KEYBOARD, "", "RecyclerView", (0, 194, 720, 1280)), Ok((360, 434)));
+    // A row wholly under it is refused by name, not typed on; one clear of it is tapped where it was.
+    let Err(Blocked::Covered(cover)) = tap(KEYBOARD, "", "LinearLayout", (0, 701, 720, 870)) else { panic!("a key would take the tap") };
+    assert_eq!(cover.kind, "keyboard");
+    assert_eq!(tap(KEYBOARD, "", "LinearLayout", (0, 363, 720, 532)), Ok((360, 447)));
 }
 
 /// `READ` run by a shell with the device's commands standing in (functions printing the recorded
