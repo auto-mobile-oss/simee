@@ -210,6 +210,7 @@ mod stream_host;
 #[cfg(test)]
 mod stream_tests;
 mod system_alert;
+mod system_alert_ios;
 mod system_alert_policy;
 mod tasks;
 /// What the Tear models (`tear/`) reach private code by.

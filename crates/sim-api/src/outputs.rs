@@ -1119,7 +1119,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("system_alert_policy", r#"{mode: "off"|"report"|"allow"|"deny"|"allow_once", match: [{text_contains?: string, button: string}]}"#),
     (
         "system_alert",
-        r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"other", title: string|null, message: string|null,
+        r#"{alert: null|{kind: "anr"|"crash"|"permission"|"location"|"paste"|"other", title: string|null, message: string|null,
             buttons: [{window: number, key: string, label: string|null, kind: "allow"|"allow_once"|"deny"|"other", id?: string,
             bounds: object|null}], window: number|null, process?: string, system_process: boolean},
             pressed?: {window: number, key: string, label: string|null, kind: string, id?: string, bounds: object|null}, via?: string,

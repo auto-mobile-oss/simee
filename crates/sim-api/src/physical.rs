@@ -632,6 +632,8 @@ pub(crate) const IOS_SUPPORTED: &[&str] = &[
     "wake_and_unlock",
     "keyboard",
     "ime_action",
+    "system_alert",
+    "system_alert_policy",
     "db_list",
     "db_tables",
     "db_query",

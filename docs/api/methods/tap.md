@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `input`
-- **Parameters:** `device, x, y, hold_ms?, display?(main|outer|inner|carplay|car); Android: backend?(auto|native|stock), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once), frame?; iOS: set?, panel?, repair?`
+- **Parameters:** `device, x, y, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?`
 
 Tap at pixels, held hold_ms (default: iOS 10, Android 8).

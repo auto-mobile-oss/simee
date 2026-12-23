@@ -3216,17 +3216,20 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
 
 ## System alerts (`system_alert`)
 
-`system_alert {device, press?, backend?}` (Android; iOS answers `unsupported` until #2449) reads the alert on top of the screen: an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
+`system_alert {device, press?, backend?}` reads the alert on top of the screen: on Android an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`; on iOS (#4560) a permission or paste prompt, or an app's own alert. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. iOS reads the accessibility helper's frame and presses as `act click` does (`via` is `ax`, or `hid` for the tap after a refused press); it has no stock path, since `simctl` neither reads nor presses an alert. A permission prompt there is an alert with a refusal button (`Don’t Allow`, `Ask App Not to Track`, and the system's own wording in other languages), AutoMobile's rule; beside one, `OK` or `Continue` is the button `accept` presses when no button says allow. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
 
 ## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`, `frame`)
 
-Android's `act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
+`act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
 server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`), and `tap` and `swipe` one more, `frame` (#4470, below). A call that names none of
 them, on a host where no device has a policy, sends the gesture and reads nothing, as before. Each
 answers in its own field and never fails a gesture that was sent: a read that fails is `error` in the
-field. iOS refuses them naming the parameter; its reader is the accessibility helper (which settles on the
-app's run loop and animations for `watch`), and its gestures run through HID or the helper rather than one
-routed call, so the wait isn't ported yet (#4465).
+field.
+
+iOS takes them too (#4560), over the accessibility helper's frames, and does what AutoMobile does there:
+the wait and the alert policy are the same as Android's, `retry_if_no_change` is taken but a tap is never
+repeated (AutoMobile's `IosTapStrategy`), and the answer says so in `retry {judged: skipped, retried: false,
+reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads no tree. `frame` is Android's.
 
 - `wait_settled` (`act` and `tap`; AutoMobile settles after taps, not after swipes): `true`, `false` or
   `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. After the gesture it pauses `lead_ms`

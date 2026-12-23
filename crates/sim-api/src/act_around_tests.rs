@@ -13,6 +13,9 @@ use sim_core::act_settle;
 use super::*;
 use crate::observe::{Reader, Stream, code, coded};
 
+const PIXEL: Target = Target { platform: Platform::Android, udid: "pixel" };
+const IPHONE: Target = Target { platform: Platform::Ios, udid: "00000000-0000-0000-0000-00000000000F" };
+
 const ANDROID: &str = include_str!("../../sim-a11y/testdata/a11y-observe-android-api36.jsonl");
 
 /// What the fake device shows and was asked, shared by its reader and the gesture.
@@ -21,6 +24,8 @@ pub(crate) struct State {
     pub log: Vec<String>,
     /// The location permission prompt is on top.
     pub alert_up: bool,
+    /// The device is an iPhone: its frames say so and its alert is SpringBoard's.
+    pub ios: bool,
     /// Rows of the app's list; a gesture that changes the screen adds one.
     pub rows: Vec<String>,
     /// The tree changes on every read (an animation that doesn't end).
@@ -78,7 +83,7 @@ fn node(key: &str, label: &str, children: Vec<Value>) -> Value {
 }
 
 fn frame_of(st: &State, epoch: &str) -> Value {
-    if st.alert_up {
+    if st.alert_up && !st.ios {
         return recorded(1);
     }
     let rows = match &st.change {
@@ -89,10 +94,28 @@ fn frame_of(st: &State, epoch: &str) -> Value {
     if st.drift {
         kids.push(node(&format!("drift{}", st.reads), "x", vec![]));
     }
-    json!({"wire": 1, "frame": "observe", "platform": "android", "epoch": epoch, "seq": st.reads, "device_uptime_ms": 1, "source": "uiautomation",
+    let platform = if st.ios { "ios" } else { "android" };
+    let mut frame = json!({"wire": 1, "frame": "observe", "platform": platform, "epoch": epoch, "seq": st.reads, "device_uptime_ms": 1, "source": "uiautomation",
            "read_ms": 1, "displays": [], "windows": [{"id": 1, "kind": "app", "app": "com.example", "title": null,
            "bounds": {"x": 0, "y": 0, "width": 720, "height": 1280}, "display": 0, "layer": 0, "active": true, "focused": true, "pip": false,
-           "hash": "h", "root": node("root", "", kids)}]})
+           "hash": "h", "root": node("root", "", kids)}]});
+    if st.alert_up {
+        let button = |label: &str| {
+            let mut n = node(label, label, vec![]);
+            n["role"] = json!("button");
+            n
+        };
+        let prompt = vec![node("t", "Allow “Maps” to use your location?", vec![]), button("Allow While Using App"), button("Don’t Allow")];
+        let mut window = frame["windows"][0].clone();
+        window["id"] = json!(9);
+        window["kind"] = json!("alert");
+        window["app"] = json!("com.apple.springboard");
+        window["root"] = node("alert", "", prompt);
+        if let Some(windows) = frame["windows"].as_array_mut() {
+            windows.insert(0, window);
+        }
+    }
+    frame
 }
 
 impl Reader for FakeReader {
@@ -210,7 +233,7 @@ fn fast() -> Value {
 
 fn go(method: &str, p: Value, state: &Shared, effect: impl Fn(&mut State) + 'static) -> Result<Value, String> {
     let mut s = session(state);
-    run(&mut s, "pixel", method, &p, &gesture(state, effect))
+    run(&mut s, PIXEL, method, &p, &gesture(state, effect))
 }
 
 #[test]
@@ -231,14 +254,8 @@ fn the_parameters_are_taken_off_the_call_the_gesture_receives() {
         *seen2.lock().expect("seen") = p.clone();
         Ok(json!({}))
     };
-    run(
-        &mut s,
-        "pixel",
-        "tap",
-        &json!({"x": 1, "y": 2, "wait_settled": fast(), "retry_if_no_change": false, "system_alerts": "off"}),
-        &send,
-    )
-    .expect("tap");
+    run(&mut s, PIXEL, "tap", &json!({"x": 1, "y": 2, "wait_settled": fast(), "retry_if_no_change": false, "system_alerts": "off"}), &send)
+        .expect("tap");
     assert_eq!(*seen.lock().expect("seen"), json!({"x": 1, "y": 2}));
 }
 
@@ -306,7 +323,7 @@ fn a_gesture_that_fails_is_its_error_and_nothing_waits() {
     let st = state();
     let mut s = session(&st);
     let send = |_: &mut Session, _: &Value| Err::<Value, String>("tap refused".into());
-    let e = run(&mut s, "pixel", "tap", &json!({"x": 1, "wait_settled": fast()}), &send).expect_err("refused");
+    let e = run(&mut s, PIXEL, "tap", &json!({"x": 1, "wait_settled": fast()}), &send).expect_err("refused");
     assert_eq!(e, "tap refused");
     assert!(log(&st).is_empty(), "no read after a gesture that wasn't sent");
 }
@@ -451,7 +468,7 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
     let st = state();
     st.lock().expect("state").alert_up = true;
     let mut s = session(&st);
-    let r = run(&mut s, udid, "tap", &json!({"x": 1}), &gesture(&st, nothing)).expect("tap");
+    let r = run(&mut s, Target { platform: Platform::Android, udid }, "tap", &json!({"x": 1}), &gesture(&st, nothing)).expect("tap");
     assert_eq!(r["system_alerts"]["mode"], "deny");
     assert_eq!(gestures(&st)[0], "act 27 ffffffff00000018 click", "the match entry (Only this time) beats the deny mode");
 
@@ -459,7 +476,9 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
     let st = state();
     st.lock().expect("state").alert_up = true;
     let mut s = session(&st);
-    let r = run(&mut s, udid, "tap", &json!({"x": 1, "system_alerts": "off"}), &gesture(&st, nothing)).expect("tap");
+    let r =
+        run(&mut s, Target { platform: Platform::Android, udid }, "tap", &json!({"x": 1, "system_alerts": "off"}), &gesture(&st, nothing))
+            .expect("tap");
     assert!(r.get("system_alerts").is_none());
     assert_eq!(log(&st), ["send 1"]);
 
@@ -467,7 +486,8 @@ fn a_devices_policy_applies_without_the_parameter_and_a_call_overrides_it() {
     let st = state();
     st.lock().expect("state").alert_up = true;
     let mut s = session(&st);
-    run(&mut s, udid, "tap", &json!({"x": 1, "system_alerts": "allow"}), &gesture(&st, nothing)).expect("tap");
+    run(&mut s, Target { platform: Platform::Android, udid }, "tap", &json!({"x": 1, "system_alerts": "allow"}), &gesture(&st, nothing))
+        .expect("tap");
     assert_eq!(gestures(&st)[0], "act 27 ffffffff00000018 click");
     crate::system_alert_policy::call(udid, &json!({"mode": "off"})).expect("clear");
 }
@@ -484,11 +504,66 @@ fn only_act_tap_and_swipe_on_the_main_display_are_wrapped() {
     assert!(wanted("tap", &json!({"wait_settled": true, "display": "main"})));
 }
 
+// ---- iOS (#4560) ------------------------------------------------------------------------------------
+
+fn iphone() -> Shared {
+    Arc::new(Mutex::new(State { rows: vec!["a".into()], ios: true, ..State::default() }))
+}
+
+fn on_iphone(method: &str, p: Value, state: &Shared, effect: impl Fn(&mut State) + 'static) -> Result<Value, String> {
+    let mut s = Session::default();
+    s.observe.ios = Box::new(FakeReader(state.clone()));
+    run(&mut s, IPHONE, method, &p, &gesture(state, effect))
+}
+
 #[test]
-fn ios_is_refused_with_the_parameter_named() {
-    let e = refuse_off_android(&json!({"wait_settled": true}), Platform::Ios).expect_err("iOS");
-    assert!(e.contains("`wait_settled` is Android's") && e.contains("iOS"), "{e}");
-    assert!(refuse_off_android(&json!({"x": 1}), Platform::Ios).is_ok());
+fn ios_waits_for_a_settled_tree_after_the_gesture() {
+    for method in ["tap", "act"] {
+        let st = iphone();
+        let r = on_iphone(method, json!({"wait_settled": fast()}), &st, |st| st.rows.push("b".into())).expect("sent");
+        assert_eq!(log(&st), ["send act", "observe", "observe"], "{method}");
+        assert_eq!((&r["settle"]["settled"], &r["settle"]["via"]), (&json!(true), &json!("reader")), "{r}");
+    }
+    let st = iphone();
+    st.lock().expect("state").drift = true;
+    let r = on_iphone("tap", json!({"wait_settled": fast()}), &st, nothing).expect("sent");
+    assert_eq!(r["settle"]["settled"], false, "{r}");
+    let st = iphone();
+    st.lock().expect("state").fail_reads = true;
+    let r = on_iphone("tap", json!({"wait_settled": fast()}), &st, nothing).expect("a gesture that was sent isn't failed by a read");
+    assert!(r["settle"]["error"].is_string(), "{r}");
+}
+
+/// AutoMobile's `IosTapStrategy` never repeats a tap: the parameter is taken, nothing is read for it
+/// and the result says so.
+#[test]
+fn ios_never_repeats_a_tap_and_says_so() {
+    let st = iphone();
+    let r = on_iphone("tap", json!({"x": 1, "retry_if_no_change": true}), &st, nothing).expect("tap");
+    assert_eq!(log(&st), ["send 1"]);
+    assert_eq!((&r["retry"]["judged"], &r["retry"]["retried"]), (&json!("skipped"), &json!(false)), "{r}");
+    let r = on_iphone("tap", json!({"x": 1, "retry_if_no_change": true, "wait_settled": fast()}), &st, nothing).expect("tap");
+    assert!(r["retry"]["judged"] == "skipped" && r["settle"]["settled"] == true, "{r}");
+    assert!(on_iphone("act", json!({"retry_if_no_change": true}), &st, nothing).is_err(), "still a tap's parameter");
+}
+
+#[test]
+fn ios_reads_its_alerts_before_and_after_the_gesture() {
+    let st = iphone();
+    let r = on_iphone("swipe", json!({"x": 1, "system_alerts": "report"}), &st, |st| st.alert_up = true).expect("swipe");
+    assert_eq!(log(&st), ["observe", "send 1", "observe"]);
+    assert_eq!(r["system_alerts"]["before"]["warnings"], json!([]));
+    let left = r["system_alerts"]["after"]["warnings"][0].as_str().expect("the alert is reported");
+    assert!(left.contains("location") && left.contains("Allow While Using App") && left.contains("report policy"), "{left}");
+}
+
+/// `simctl` reads no tree: the gesture refuses `stock` itself, and no alert is read or pressed first.
+#[test]
+fn ios_leaves_a_stock_call_to_the_gestures_own_refusal() {
+    let st = iphone();
+    st.lock().expect("state").alert_up = true;
+    on_iphone("act", json!({"backend": "stock", "wait_settled": true, "system_alerts": "allow"}), &st, nothing).expect("the fake takes it");
+    assert_eq!(log(&st), ["send act"]);
 }
 
 // ---- The frame a gesture names (#4470) ----------------------------------------------------------------
@@ -632,7 +707,9 @@ fn a_frame_is_checked_on_any_display_and_never_on_ios() {
     let e = go("tap", json!({"x": 1, "frame": frame, "display": "car", "wait_settled": true}), &st, nothing).expect_err("stale");
     assert_eq!(e, STALE);
     assert!(!log(&st).iter().any(|l| l == "observe"), "the main display's wait is left out: {:?}", log(&st));
-    let e = refuse_off_android(&json!({"x": 1, "frame": frame}), Platform::Ios).expect_err("iOS");
+    let ios = iphone();
+    let e = on_iphone("tap", json!({"x": 1, "frame": frame}), &ios, nothing).expect_err("iOS");
+    assert!(log(&ios).is_empty(), "nothing is sent");
     assert!(e.contains("`frame` is Android's") && e.contains("iOS"), "{e}");
 }
 
@@ -728,7 +805,7 @@ fn a_cancel_after_the_first_tap_skips_the_retry() {
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(json!({"backend_used": "native"}))
         };
-        run(&mut s, "pixel", "tap", &json!({"x": 1, "retry_if_no_change": true}), &tap)
+        run(&mut s, PIXEL, "tap", &json!({"x": 1, "retry_if_no_change": true}), &tap)
     })
     .expect("the first tap's answer");
     assert_eq!(gestures(&st), ["send 1"], "no second tap");
@@ -746,7 +823,7 @@ fn tapped(wait: bool, state: &Shared, effect: impl Fn(&mut State) + 'static) -> 
         p["wait_settled"] = act_settle::Options::embedded_settings(None).expect("settings").expect("on");
     }
     let mut s = session(state);
-    run_on(&mut FakeClock(state.clone()), &mut s, "pixel", "tap", &p, &gesture(state, effect))
+    run_on(&mut FakeClock(state.clone()), &mut s, PIXEL, "tap", &p, &gesture(state, effect))
 }
 
 /// The row "next" shows `ms` after the gesture (once: a second gesture doesn't move it).
@@ -860,7 +937,7 @@ fn a_cancel_before_the_retry_sends_nothing_more_and_says_a_tap_was_sent() {
 fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
     let st = state();
     let mut s = session(&st);
-    let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &json!({"x": 1, "y": 2}), &gesture(&st, nothing)).expect("tap");
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &json!({"x": 1, "y": 2}), &gesture(&st, nothing)).expect("tap");
     assert_eq!(r, json!({"backend_used": "native"}));
     assert_eq!(log(&st), ["send 1"]);
     assert_eq!(clock_now(&st), 0, "no time added");
@@ -868,7 +945,7 @@ fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
     let st = state();
     let mut s = session(&st);
     let p = json!({"x": 1, "wait_settled": act_settle::Options::embedded_settings(None).expect("settings").expect("on")});
-    let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)).expect("tap");
+    let r = run_on(&mut FakeClock(st.clone()), &mut s, PIXEL, "tap", &p, &gesture(&st, nothing)).expect("tap");
     assert!(r.get("retry").is_none());
     assert_eq!((log(&st), clock_now(&st)), (vec!["send 1".to_owned(), "observe".into(), "observe".into()], 350));
 }

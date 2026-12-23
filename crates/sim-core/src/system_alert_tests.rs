@@ -206,7 +206,13 @@ fn system_alert_ios_permission_forms() {
 
     let a = detect(&ios_alert(&["Don’t Allow", "OK"], "“App” Would Like to Access the Camera")).expect("alert");
     assert_eq!(a.kind, Kind::Permission);
-    assert!(pick(&a, &Press::Accept).expect_err("OK is not a known allow").contains("accept"));
+    assert_eq!(pick(&a, &Press::Accept).expect("OK grants beside a refusal").label.as_deref(), Some("OK"));
+    let a = detect(&ios_alert(&["Ask App Not to Track", "Allow"], "Allow “App” to track your activity?")).expect("tracking");
+    assert_eq!((a.kind, pick(&a, &Press::Deny).expect("deny").key.as_str()), (Kind::Permission, "b0"));
+    // An app's own alert has no refusal: nothing on it is a grant to a policy.
+    for own in [["OK", "Cancel"], ["Allow", "Later"], ["Continue", "Back"]] {
+        assert_eq!(detect(&ios_alert(&own, "Sync now?")).expect("alert").kind, Kind::Other, "{own:?}");
+    }
     let a = detect(&ios_alert(&["Nicht erlauben", "Erlauben"], "Zugriff")).expect("alert");
     assert_eq!(pick(&a, &Press::Accept).expect("accept").key, "b1");
 
@@ -214,6 +220,23 @@ fn system_alert_ios_permission_forms() {
     assert_eq!(a.kind, Kind::Other);
     assert!(pick(&a, &Press::Accept).is_err());
     assert_eq!(pick(&a, &Press::parse("Delete")).expect("label").key, "b1");
+}
+
+/// iOS 27.2's contacts prompt gives each button twice, one inside the other, and its accept button
+/// says "Continue" (seen on Maps).
+#[test]
+fn system_alert_ios_staged_prompt_lists_each_button_once() {
+    let mut f = ios_alert(&["Don’t Allow", "Continue"], "Allow “Maps” to access your contacts?");
+    let root = f.windows[0].root.as_mut().expect("root");
+    for (x, b) in root.children.iter_mut().skip(1).enumerate() {
+        b.bounds = serde_json::from_value(json!({"x": x * 500, "y": 1646, "width": 420, "height": 144})).expect("bounds");
+        let mut inner = b.clone();
+        inner.key = format!("{}/button", b.key);
+        b.children = vec![inner];
+    }
+    let a = detect(&f).expect("alert");
+    let keys: Vec<_> = a.buttons.iter().map(|b| (b.key.as_str(), b.kind)).collect();
+    assert_eq!((a.kind, keys), (Kind::Permission, vec![("b0", ButtonKind::Deny), ("b1", ButtonKind::Allow)]));
 }
 
 #[test]

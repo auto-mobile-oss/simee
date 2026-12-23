@@ -1154,7 +1154,7 @@ fn bad_around_settings_are_refused_before_the_run_starts() {
 }
 
 #[test]
-fn an_ios_step_is_not_asked_to_wait() {
+fn an_ios_step_is_asked_what_an_android_one_is() {
     struct Ios(Fake);
     impl Dispatch for Ios {
         fn call(&mut self, method: &str, args: &Value) -> Result<Value, String> {
@@ -1169,7 +1169,9 @@ fn an_ios_step_is_not_asked_to_wait() {
     let req = parse_request(&json!({"plan": ACTING, "run": "settle_ios", "system_alerts": "allow"})).expect("request");
     execute(&mut f, d.path(), None, "A1", &json!({"device": "A1"}), None, req).expect("run");
     let tap = &calls_of(&f.0, "tap")[0];
-    assert!(tap.get("wait_settled").is_none() && tap.get("system_alerts").is_none(), "{tap}");
+    assert_eq!((&tap["wait_settled"]["timeout_ms"], &tap["system_alerts"]), (&json!(1000), &json!("allow")), "{tap}");
+    let swipe = &calls_of(&f.0, "swipe")[0];
+    assert!(swipe.get("wait_settled").is_none() && swipe["system_alerts"] == "allow", "{swipe}");
 }
 
 // ---- A double tap is one gesture ---------------------------------------------------------------------
