@@ -106,11 +106,13 @@ pub enum Leftovers {
 #[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(30);
 
-/// Asks the child to end with SIGTERM and says whether it did, and was reaped. Windows has no such request.
+/// Asks the child's process group to end with SIGTERM and says whether the child did, and was reaped.
+/// The group, since `bazel` may be Bazelisk or its npm wrapper, which don't pass the signal on to the
+/// client they started; the server has a group of its own. Windows has no such request.
 fn stop(child: &mut Child) -> bool {
     #[cfg(unix)]
     if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
-        && rustix::process::kill_process(pid, rustix::process::Signal::TERM).is_ok()
+        && rustix::process::kill_process_group(pid, rustix::process::Signal::TERM).is_ok()
     {
         let until = Instant::now() + STOP_GRACE;
         while Instant::now() < until {
@@ -470,11 +472,13 @@ echo hello from a test
     fn a_build_servers_client_is_asked_to_end_so_the_server_ends_the_tests() {
         let dir = sim_core::scratch::Scratch::new("emu-hostart-server");
         let mut c = Command::new("sh");
+        // A wrapper that keeps the signal to itself, as Bazelisk does, over the client that must hear it.
         // The shell waits for its child, not the signal, so the trap runs once `sleep` ends.
-        c.args(["-c", "trap 'echo told > told; exit 8' TERM\ntouch ready\nwhile :; do sleep 0.1; done"]).current_dir(&*dir);
+        let client = "trap 'echo told > told; exit 8' TERM; touch ready; while :; do sleep 0.1; done";
+        c.args(["-c", "trap : TERM\nsh -c \"$1\" &\nwhile [ ! -f told ]; do wait; done", "sh", client]).current_dir(&*dir);
         let ready = dir.join("ready");
         let seen = supervise(&mut c, Leftovers::KeepServer, Duration::from_secs(20), 1024, &|_| {}, &|| ready.exists()).expect("runs");
-        assert!(seen.canceled && dir.join("told").is_file(), "{seen:?}");
+        assert!(seen.canceled && seen.elapsed < Duration::from_secs(15) && dir.join("told").is_file(), "{seen:?}");
     }
 
     #[test]
