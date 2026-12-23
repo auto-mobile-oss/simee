@@ -330,7 +330,7 @@ fn section_of(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Optio
     (display_frames(&section)? == (size.0, size.1, rotation)).then_some(section)
 }
 
-/// Where the software keyboard is on display `id` ([`section_of`] says when the dump can tell): the
+/// Where the software keyboard is on display `id` (`section_of` says when the dump can tell): the
 /// box of its visible `ime` source, which is the part of the input method's window that covers the
 /// app (the window itself is as tall as the screen). `None` when it is hidden, on another display,
 /// or takes no room from the app (a floating keyboard's source is empty).
@@ -348,7 +348,7 @@ pub fn keyboard(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Opt
 }
 
 /// The `insets` a stock frame's display gets: those of the dump's section for the screen the frame
-/// read ([`section_of`]), else none, and never an error.
+/// read (`section_of`), else none, and never an error.
 pub fn display_insets(window: &Window, id: i64, size: (i32, i32), rotation: u8) -> Option<DisplayInsets> {
     let section = &section_of(window, id, size, rotation)?;
     // The native reader's `Display.getCutout()`: null is no cutout (the dump's rects are all empty),
