@@ -76,15 +76,13 @@ pub fn run(prep: &Prep<'_>) -> Result<Prepared> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
     fn go(body: &str) -> (Result<Prepared>, sim_core::scratch::Scratch) {
         let dir = sim_core::scratch::Scratch::new("emu-hostart-prepare");
         let python = dir.join("python3");
-        std::fs::write(&python, format!("#!/bin/sh\n{body}\n")).expect("script");
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        sim_core::script::write_script(&python, &format!("{body}\n"));
         let made = run(&Prep {
             python: &python,
             project: &dir,

@@ -311,7 +311,9 @@ mod tests {
         std::fs::write(&jar, bytes).expect("jar");
         let size = std::fs::metadata(&jar).expect("meta").len();
         let sha: &'static str = Box::leak(crate::tracing::sha256_file(&jar).expect("sha").into_boxed_str());
-        let url: &'static str = Box::leak(format!("file://{}", jar.display()).into_boxed_str());
+        // `file:///C:/dir/ll.jar` on Windows.
+        let (slash, path) = (if cfg!(windows) { "/" } else { "" }, jar.display().to_string().replace('\\', "/"));
+        let url: &'static str = Box::leak(format!("file://{slash}{path}").into_boxed_str());
         let mut sdk = Sdk::new(work.join("sdk")).expect("sdk");
         sdk.quiet = true;
         let dir = sdk.install_layoutlib(&Pinned { url, size, sha256: sha }, "15.0.1").expect("installs");

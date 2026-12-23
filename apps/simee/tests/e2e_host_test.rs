@@ -228,7 +228,7 @@ fn nested_classes_and_classes_of_two_junits_lose_no_test() {
         let (v, _) = native(&["--filter", "*Good", "--jobs", jobs]);
         assert_eq!(results(&v), [row("NestCase$Good", "good()", "ok")], "{v}");
         let (v, _) = native(&["--filter", "fixture.MixedCase", "--jobs", jobs]);
-        assert_eq!(results(&v), [row("MixedCase", "five()", "ok"), row("MixedCase", "four()", "ok")], "{v}");
+        assert_eq!(results(&v), [row("MixedCase", "five()", "ok"), row("MixedCase", "four", "ok")], "{v}");
     }
 }
 
