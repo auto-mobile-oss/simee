@@ -90,7 +90,36 @@ fn drain(mut stream: impl Read + Send + 'static, tail: Arc<Mutex<Tail>>) -> std:
     })
 }
 
+/// What becomes of the processes a command started and left in its group when it ends by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leftovers {
+    /// Killed: nothing a test started outlives its run.
+    Kill,
+    /// Left alone: Gradle keeps a daemon for the next build.
+    Keep,
+}
+
+/// The child's exit status once it ended. With [`Leftovers::Kill`] its group is killed before the
+/// child is reaped: until then its PID, which is the group's ID, can't be another process's.
+fn ended(child: &mut Child, leftovers: Leftovers) -> std::io::Result<Option<ExitStatus>> {
+    #[cfg(unix)]
+    if leftovers == Leftovers::Kill
+        && let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw)
+    {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
+        if waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT)?.is_none() {
+            return Ok(None);
+        }
+        // An error is an empty group: the child left nothing.
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        return child.wait().map(Some);
+    }
+    let _ = leftovers;
+    child.try_wait()
+}
+
 /// Kills the child's whole process group on unix (the child leads its own); the child alone elsewhere.
+/// The child must not have been reaped.
 fn kill(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -147,10 +176,12 @@ pub struct Supervised {
 
 /// Starts `command` in a process group of its own (stdin closed, stdout and stderr piped), reports
 /// its PID, and waits until it ends, `timeout` passes or `canceled` says so; the last two kill the
-/// child and what it started, nothing else. Output is read as it comes and only the last
+/// child and what it started, nothing else; `leftovers` says what happens to those when the child
+/// ends by itself. Output is read as it comes and only the last
 /// `output_limit` bytes are kept. The runner and a stock tool (Gradle) both go through this.
 pub fn supervise(
     command: &mut Command,
+    leftovers: Leftovers,
     timeout: Duration,
     output_limit: usize,
     on_start: &(dyn Fn(u32) + Sync),
@@ -173,7 +204,7 @@ pub fn supervise(
     let mut timed_out = false;
     let mut was_canceled = false;
     let status = loop {
-        match child.try_wait() {
+        match ended(&mut child, leftovers) {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {}
             Err(e) => return Err(Error::Io { path: program, source: e }),
@@ -237,7 +268,7 @@ pub fn run(req: &Request<'_>) -> Result<Outcome> {
     if let Some(cwd) = req.cwd {
         command.current_dir(cwd);
     }
-    let seen = supervise(&mut command, req.timeout, req.output_limit, req.on_start, req.canceled)?;
+    let seen = supervise(&mut command, Leftovers::Kill, req.timeout, req.output_limit, req.on_start, req.canceled)?;
     Ok(Outcome {
         ending: seen.ending,
         results: read_results(&results)?,
@@ -311,6 +342,26 @@ echo '{"event":"done","engines":["platform"]}' >> $R
 echo hello from a test
 "#;
 
+    /// Whether a process runs. A killed one that nobody has reaped yet (init or a subreaper takes its
+    /// time) is a zombie, which `kill -0` still finds.
+    fn alive(pid: &str) -> bool {
+        let out = Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().expect("ps");
+        let state = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
+    /// Whether a process that was killed is gone, given a few seconds to go.
+    fn gone(pid: &str) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(pid) {
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+        true
+    }
+
     #[test]
     fn a_run_that_finishes_leaves_its_results_and_output() {
         let (rt, dir) = runtime_running(PASSING);
@@ -366,13 +417,28 @@ echo hello from a test
         let run = host_test::build(host_test::parse(&out.results), out.ending.clone());
         assert_eq!(run.status(), "timeout");
         assert_eq!(run.tests[0].test, "spins");
-        let grandchild: u32 = std::fs::read_to_string(dir.join("work/grandchild")).expect("pid").trim().parse().expect("number");
-        // `kill -0` says whether the process exists; the grandchild is gone and the bystander is not.
-        let alive = |pid: u32| Command::new("kill").arg("-0").arg(pid.to_string()).stderr(Stdio::null()).status().expect("kill").success();
-        assert!(!alive(grandchild), "the child's own subprocess was killed with it");
-        assert!(alive(bystander.id()), "an unrelated process was not");
+        let grandchild = std::fs::read_to_string(dir.join("work/grandchild")).expect("pid");
+        assert!(gone(&grandchild), "the child's own subprocess was killed with it");
+        assert!(alive(&bystander.id().to_string()), "an unrelated process was not");
         let _ = bystander.kill();
         let _ = bystander.wait();
+    }
+
+    #[test]
+    fn what_a_test_left_running_ends_with_the_run_and_a_build_tools_daemon_does_not() {
+        let pid = |dir: &Path| std::fs::read_to_string(dir.join("left")).expect("pid");
+        for end in ["exit 0", "exit 3", "kill -KILL $$"] {
+            let (rt, dir) = runtime_running(&format!("sleep 60 > /dev/null 2>&1 &\necho $! > \"$(dirname \"$R\")/left\"\n{end}"));
+            go(&rt, &dir, Duration::from_secs(20), 1024);
+            assert!(gone(&pid(&dir.join("work"))), "{end}");
+        }
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-daemon");
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 60 > /dev/null 2>&1 &\necho $! > left"]).current_dir(&*dir);
+        let seen = supervise(&mut c, Leftovers::Keep, Duration::from_secs(20), 1024, &|_| {}, &|| false).expect("runs");
+        assert_eq!(seen.ending, Ending::Completed);
+        assert!(alive(&pid(&dir)));
+        let _ = Command::new("kill").arg(pid(&dir).trim()).status();
     }
 
     #[test]

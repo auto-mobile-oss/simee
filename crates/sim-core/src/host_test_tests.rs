@@ -308,3 +308,20 @@ fn a_class_nested_in_a_refused_one_is_that_ones_error() {
     assert_eq!(classes(None), ["a.R"]);
     assert_eq!(classes(Some("a.R$In")), ["a.R$In"], "asked for by its own name, it answers for itself");
 }
+
+#[test]
+fn a_refused_nested_class_counts_when_the_filter_names_its_outer_class() {
+    let rejected = [Rejected { class: "f.NestTest$Bad".into(), reason: "odd name".into(), test: true }];
+    let text = r#"{"event":"finished","class":"f.NestTest","test":"outer","status":"ok","ms":0}
+{"event":"done"}"#;
+    let run = |filter| with_rejected(build(parse(text), Ending::Completed), &rejected, filter);
+    for filter in [None, Some("f.NestTest"), Some("f.NestTest#outer"), Some("*Test"), Some("f.NestTest$Bad")] {
+        assert!(!run(filter).passed() && run(filter).tests.iter().any(|t| t.class == "f.NestTest$Bad"), "{filter:?}");
+    }
+    assert!(run(Some("f.Other")).passed());
+    assert!(!selects_class(Some("f.Nest"), "f.NestTest$Bad"), "a prefix that isn't a class");
+    // The nested class asked for alone is said though its outer one was refused too.
+    let both = ["f.NestTest", "f.NestTest$Bad"].map(|c| Rejected { class: c.into(), reason: "odd".into(), test: true });
+    let one = with_rejected(build(parse("{\"event\":\"done\"}"), Ending::Completed), &both, Some("*Bad"));
+    assert_eq!(one.tests.iter().map(|t| t.class.as_str()).collect::<Vec<_>>(), ["f.NestTest$Bad"]);
+}

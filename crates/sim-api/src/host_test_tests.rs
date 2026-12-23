@@ -566,3 +566,59 @@ fn the_processes_default_to_the_hosts_cores_and_one_class_is_one_process() {
     assert_eq!(jobs(json!({"tests": "/a", "filter": "a.B#t*"})), 1);
     assert_eq!(jobs(json!({"tests": "/a", "filter": "a.B", "jobs": 3})), 3);
 }
+
+#[test]
+fn auto_leaves_a_refused_nested_class_to_stock_when_the_filter_names_its_outer_one() {
+    let d = dir("nested");
+    installed_runtime(&d, FOUR);
+    let project = gradle_project(&d, "exit 1");
+    let mut h = host(&d);
+    preparing(&mut h, &d, &tests_jar(&d, &empty_dex(), r#"[{"class": "f.NestTest$Bad", "reason": "a,b", "test": true}]"#));
+    let ask = |backend: &str| call(&h, json!({"project": project, "module": "m", "filter": "f.NestTest", "backend": backend}));
+    let v = ask("auto").expect("falls back");
+    assert_eq!(v["backend_used"], "stock", "{v}");
+    assert!(v["fallback_reason"].as_str().is_some_and(|r| r.contains("f.NestTest$Bad: a,b")), "{v}");
+    let v = ask("native").expect("runs");
+    assert!(v["results"].as_array().is_some_and(|r| r.iter().any(|t| t["class"] == "f.NestTest$Bad" && t["status"] == "error")), "{v}");
+}
+
+/// The hooks belong to the calling thread, and the shards run on others.
+#[test]
+fn a_cancel_stops_a_run_of_two_processes() {
+    let d = dir("cancel2");
+    installed_runtime(&d, "sleep 60");
+    let bin = d.join("sdk/simee/host-art").join(host_art::RELEASE).join("bin/dalvikvm64");
+    executable(
+        &bin,
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case \"$1\" in --results) R=$2;; --list) L=1;; esac; shift; done\n\
+         if [ -n \"$L\" ]; then printf '%s\\n' '{\"event\":\"class\",\"name\":\"a.A\"}' '{\"event\":\"class\",\"name\":\"a.B\"}' '{\"event\":\"done\"}' >> $R; exit 0; fi\n\
+         touch \"$(dirname \"$R\")/../../../up$(basename \"$(dirname \"$R\")\")\"\nsleep 60\n",
+    );
+    let (one, two) = (d.join("upshard-1"), d.join("upshard-2"));
+    let hooks = crate::progress::CallHooks { progress: Box::new(|_| {}), canceled: Box::new(move || one.exists() && two.exists()) };
+    let started = std::time::Instant::now();
+    let e = crate::progress::with_call_hooks(hooks, || {
+        call(&host(&d), json!({"tests": dex(&d), "backend": "native", "jobs": 2, "timeout_s": 30}))
+    })
+    .expect_err("canceled");
+    assert!(e.contains("canceled") && started.elapsed() < Duration::from_secs(20), "{e} after {:?}", started.elapsed());
+}
+
+#[test]
+fn two_stock_runs_of_a_module_take_turns_and_each_reads_its_own_reports() {
+    let d = dir("turns");
+    // Each run writes one report, named for its filter, and is slow to end.
+    let project = scripted_project(
+        &d,
+        "for o; do :; done\nmkdir -p $X\nprintf '%s' \"<testsuite name=\\\"$o\\\"><testcase name=\\\"t\\\" classname=\\\"$o\\\" time=\\\"0\\\"/></testsuite>\" > $X/TEST-$o.xml\nsleep 1",
+    );
+    std::thread::scope(|s| {
+        for class in ["fx.A", "fx.B", "fx.C"] {
+            let (h, project) = (host(&d), &project);
+            s.spawn(move || {
+                let v = call(&h, json!({"project": project, "module": "m", "backend": "stock", "filter": class})).expect("runs");
+                assert_eq!((v["tests"].as_u64(), v["results"][0]["class"].as_str()), (Some(1), Some(class)), "{v}");
+            });
+        }
+    });
+}

@@ -203,6 +203,36 @@ fn no_class_is_missing_when_it_is_refused_or_does_not_load_or_the_process_dies_f
 }
 
 #[test]
+#[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK and the network"]
+fn nested_classes_and_classes_of_two_junits_lose_no_test() {
+    if !enabled() {
+        return eprintln!("skipped: set SIMEE_E2E_HOST_TEST=1");
+    }
+    let results = |v: &Value| -> Vec<(String, String, String)> {
+        let text = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_owned();
+        let mut all: Vec<_> = v["results"]
+            .as_array()
+            .expect("results")
+            .iter()
+            .map(|r| (text(r, "class").replace("fixture.", ""), text(r, "test"), text(r, "status")))
+            .collect();
+        all.sort();
+        all
+    };
+    let row = |c: &str, t: &str, s: &str| (c.to_owned(), t.to_owned(), s.to_owned());
+    for jobs in ["1", "2"] {
+        // The outer class's own test runs; the refused class and what Jupiter passed over for it are errors.
+        let (v, _) = native(&["--filter", "fixture.NestCase", "--jobs", jobs]);
+        let want = [row("NestCase", "<class>", "error"), row("NestCase", "outer()", "ok"), row("NestCase$Bad", "<class>", "error")];
+        assert_eq!(results(&v), want, "{v}");
+        let (v, _) = native(&["--filter", "*Good", "--jobs", jobs]);
+        assert_eq!(results(&v), [row("NestCase$Good", "good()", "ok")], "{v}");
+        let (v, _) = native(&["--filter", "fixture.MixedCase", "--jobs", jobs]);
+        assert_eq!(results(&v), [row("MixedCase", "five()", "ok"), row("MixedCase", "four()", "ok")], "{v}");
+    }
+}
+
+#[test]
 #[ignore = "needs SIMEE_E2E_HOST_TEST=1, a JDK, Gradle, an Android SDK with an API 35 x86_64 image and the network"]
 fn tests_that_touch_the_framework_run_with_the_system_image() {
     if !enabled() {

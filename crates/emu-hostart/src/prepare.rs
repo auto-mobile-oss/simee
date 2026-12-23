@@ -61,7 +61,7 @@ pub fn run(prep: &Prep<'_>) -> Result<Prepared> {
     command.arg("-I").arg(&script).arg("--project").arg(prep.project).args(["--module", prep.module, "--task", prep.task]);
     command.args(["--api", &prep.api.to_string()]).arg("--cache").arg(prep.cache).arg("--out").arg(prep.out);
     command.env("ANDROID_HOME", prep.sdk_root).current_dir(prep.project);
-    let seen = launch::supervise(&mut command, prep.timeout, OUTPUT_KEPT, prep.on_start, prep.canceled)?;
+    let seen = launch::supervise(&mut command, launch::Leftovers::Keep, prep.timeout, OUTPUT_KEPT, prep.on_start, prep.canceled)?;
     let what = format!("making the dex of {}'s tests", prep.module);
     match seen.ending {
         _ if seen.canceled => return Err(Error::Setup(format!("canceled: {what} was stopped"))),
@@ -117,5 +117,25 @@ mod tests {
         let (made, _dir) = go("echo 'test-dex: gradle failed:' >&2; echo 'Unresolved reference: foo' >&2; exit 1");
         let e = made.expect_err("fails").to_string();
         assert!(e.contains(":a:b") && e.contains("Unresolved reference: foo"), "{e}");
+    }
+
+    #[test]
+    fn parts_a_killed_run_left_are_swept_and_one_in_the_making_is_not() {
+        let Ok(python) = find_python() else { return eprintln!("skipped: no python3") };
+        let dir = sim_core::scratch::Scratch::new("emu-hostart-sweep");
+        std::fs::write(dir.join("test_dex.py"), SCRIPT).expect("script");
+        for f in [".part-1.jar", ".part-2.jar", "libraries-a.jar"] {
+            std::fs::write(dir.join(f), "x").expect("file");
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
+        for f in [".part-1.jar", "libraries-a.jar"] {
+            std::fs::File::options().write(true).open(dir.join(f)).expect("open").set_modified(old).expect("age");
+        }
+        let code =
+            "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import test_dex; test_dex.sweep(sys.argv[1])";
+        let out = Command::new(python).args(["-I", "-c", code]).arg(&*dir).output().expect("python3");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let left = |f: &str| dir.join(f).exists();
+        assert_eq!([left(".part-1.jar"), left(".part-2.jar"), left("libraries-a.jar")], [false, true, true]);
     }
 }
