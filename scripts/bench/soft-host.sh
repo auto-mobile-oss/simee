@@ -336,7 +336,7 @@ if [ "$boot_ok" = 1 ]; then
     fi
   fi
 fi
-if [ "$boot_ok" = 1 ] && [ ! -d "$ANDROID_HOME/simee/renderer" ]; then
+if [ "$boot_ok" = 1 ] && { [ ! -d "$ANDROID_HOME/simee/renderer" ] || [ ! -d "$ANDROID_HOME/simee/renderer-fork" ]; }; then
   "$BENCH_EMU" -provision-renderer >"$BENCH_WORK/renderer.log" 2>&1 || {
     tail -5 "$BENCH_WORK/renderer.log" >&2
     note "provisioning the renderer failed: the boot phase did not run"

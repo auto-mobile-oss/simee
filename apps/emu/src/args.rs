@@ -29,8 +29,9 @@ provisioning (no Java or sdkmanager; SDK at $ANDROID_HOME, default ~/Library/And
   -provision-renderer
                     install or update just the renderer: lib64 of the emulator package, into
                     $ANDROID_HOME/simee/renderer/<revision>, and the pinned gfxstream fork
-                    release over it, into simee/renderer-fork/<tag> (SHA-256 checked); Google's
-                    loads unless SIMEE_RENDERER_SOURCE=fork; both then initialize the renderer
+                    release over it, into simee/renderer-fork/<tag> (SHA-256 checked); the
+                    fork's loads on Linux and Google's elsewhere, unless
+                    SIMEE_RENDERER_SOURCE=prebuilt or fork says; both then initialize the renderer
                     once, so its Metal shaders are cached before the first boot
   -provision-dhu    install Google's Android Auto Desktop Head Unit (extras;google;auto) into
                     $ANDROID_HOME/extras/google/auto, only when asked; it is under the SDK license,
@@ -136,9 +137,9 @@ options:
                                      copied on the GPU (experimental, macOS; issue #356)
                     An AVD's hw.gpu.mode (guest, software, lavapipe, ...) applies when -gpu
                     isn't given; the flag wins.
-                    On Linux hosts only lavapipe runs lavapipe (the SDK's crashes late in boot,
-                    #4033): auto and host run SwiftShader, and so do the other software modes,
-                    with a notice.
+                    On Linux hosts every mode but swiftshader runs simee's lavapipe, where its
+                    renderer is installed (-provision-renderer) and the host has the X11
+                    libraries it links; otherwise SwiftShader.
   -gpu-driver FILE  x86_64 Linux: the Vulkan driver gfxstream loads, by its manifest (for example
                     /usr/share/vulkan/icd.d/radeon_icd.json), instead of the mode's;
                     ANDROID_EMU_VK_SELECT_GPU picks a device on it

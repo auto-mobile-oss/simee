@@ -1250,6 +1250,8 @@ fn renderer_source(sdk: &Path) -> Value {
 /// mapped (it doesn't yet record which `lib64` it loaded), so all count as in use while one runs.
 fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item> {
     let simee: Vec<String> = running.iter().filter(|r| r.simee).map(Running::serial).collect();
+    let fork = emu_sdk::renderer::choose_lenient(sdk).is_some_and(|c| c.source == emu_sdk::renderer::Source::Fork);
+    let fork_base = fork.then(|| emu_sdk::fork::overlay_base(sdk));
     emu_sdk::renderer::installed(sdk)
         .into_iter()
         .map(|r| {
@@ -1266,6 +1268,10 @@ fn renderers(sdk: &Path, loaded: Option<&Path>, running: &[Running]) -> Vec<Item
                 ..Item::default()
             };
             item.extra.insert("loaded".into(), json!(is_loaded));
+            // Its libraries load through simee's own renderer, which is laid over them.
+            if fork_base.as_deref() == Some(format!("simee r{}", r.marker.revision).as_str()) {
+                item.extra.insert("under_fork".into(), json!(true));
+            }
             if !is_loaded {
                 item.note = Some(match emu_sdk::renderer::choose_from_env(sdk) {
                     // An invalid `SIMEE_RENDERER` stops emu at startup: say so here too (#2373).
