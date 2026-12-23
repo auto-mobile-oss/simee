@@ -107,7 +107,7 @@ way.
 
 ## Released targets
 
-The fork's release `simee-2026.12.21` (fork commit `4d4f63a2489b824668c8fee8653ca2e6b96f0700`, on
+The fork's release `simee-2026.12.22` (fork commit `f0166cfac1e14bd73b6f4c6d01147455432a487c`, on
 upstream `d5932aa77913e6cfddaf44ca27d6528536e6384a`) has six archives, each pinned in
 `crates/emu-sdk/renderer-pin.txt` by size and SHA-256:
 
