@@ -113,6 +113,10 @@ pub enum Error {
     Io(#[from] std::io::Error),
     #[error("vhost-user: {0}")]
     Protocol(String),
+    /// The device is being stopped, so the frontend may be waiting for that and not for requests.
+    /// `sent`: the request went out, and the frontend carries it out once it reads it.
+    #[error("vhost-user: the device is stopping")]
+    Stopping { sent: bool },
 }
 
 fn protocol(msg: impl Into<String>) -> Error {
@@ -346,11 +350,15 @@ impl Session {
         self.rings.get_mut(index as usize).ok_or_else(|| protocol(format!("ring {index} of {n}")))
     }
 
-    /// Stops the device (rings stopped, the frontend's reset, or it went away).
+    /// Stops the device (rings stopped, the frontend's reset, or it went away). The frontend waits
+    /// for this and may not read the backend channel until it is done, so a worker waiting there
+    /// for an answer is interrupted first: the reset joins it.
     fn deactivate(&mut self) {
         if let Some(mut a) = self.active.take() {
+            self.backend.set_stopping(true);
             a.stop();
             self.device().reset();
+            self.backend.set_stopping(false);
         }
     }
 
@@ -494,7 +502,7 @@ impl Session {
             }
             req::SET_BACKEND_REQ_FD => {
                 let fd = m.fds.pop().ok_or_else(|| protocol("SET_BACKEND_REQ_FD without an fd"))?;
-                self.backend.attach(UnixStream::from(fd), self.protocol & proto::REPLY_ACK != 0);
+                self.backend.attach(UnixStream::from(fd), self.protocol & proto::REPLY_ACK != 0)?;
                 Ok(None)
             }
             req::GET_SHMEM_CONFIG => {
@@ -651,11 +659,80 @@ fn forward_kicks(dev: &Mutex<Box<dyn VirtioDevice>>, kicks: &[(usize, OwnedFd)],
 /// The backend-to-frontend channel (`SET_BACKEND_REQ_FD`), shared with what sends on it (the
 /// GPU's [`ShmemWindow`]), which exists before a frontend connects.
 #[derive(Clone, Default)]
-pub struct BackendChannel(Arc<Mutex<Option<(UnixStream, bool)>>>);
+pub struct BackendChannel(Arc<Channel>);
+
+#[derive(Default)]
+struct Channel {
+    /// Held while a request waits for its answer.
+    conn: Mutex<Option<Connection>>,
+    /// The connection's [`Connection::stopping`], reachable while `conn` is held.
+    stopping: Mutex<Option<Arc<OwnedFd>>>,
+}
+
+struct Connection {
+    sock: UnixStream,
+    /// The frontend answers every request (`REPLY_ACK`).
+    ack: bool,
+    /// Answers not read yet. A stop leaves some behind, and the next request reads past them.
+    owed: usize,
+    /// An eventfd, readable while the device is being stopped.
+    stopping: Arc<OwnedFd>,
+}
+
+impl Connection {
+    fn is_stopping(&self) -> bool {
+        let mut fds = [PollFd::new(&*self.stopping, PollFlags::IN)];
+        let now = rustix::time::Timespec { tv_sec: 0, tv_nsec: 0 };
+        matches!(poll(&mut fds, Some(&now)), Ok(n) if n > 0)
+    }
+
+    fn send(&mut self, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>) -> Result<()> {
+        send_request(&mut self.sock, self.ack, request, payload, fd)?;
+        self.owed += usize::from(self.ack);
+        Ok(())
+    }
+
+    /// The status in the frontend's next answer, or [`Error::Stopping`] when a stop comes first.
+    fn read_status(&mut self) -> Result<u64> {
+        loop {
+            let mut fds = [PollFd::new(&self.sock, PollFlags::IN), PollFd::new(&*self.stopping, PollFlags::IN)];
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(std::io::Error::from(e).into()),
+            }
+            let (answered, stopping) = (!fds[0].revents().is_empty(), !fds[1].revents().is_empty());
+            if answered {
+                break;
+            }
+            if stopping {
+                return Err(Error::Stopping { sent: true });
+            }
+        }
+        let mut reply = [0u8; HEADER + 8];
+        self.sock.read_exact(&mut reply)?;
+        self.owed -= 1;
+        Ok(u64::from_le_bytes(reply[HEADER..].try_into().unwrap_or_default()))
+    }
+}
 
 impl BackendChannel {
-    fn attach(&self, sock: UnixStream, ack: bool) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((sock, ack));
+    fn attach(&self, sock: UnixStream, ack: bool) -> Result<()> {
+        let stopping = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).map_err(std::io::Error::from)?);
+        *self.0.conn.lock().unwrap_or_else(PoisonError::into_inner) = Some(Connection { sock, ack, owed: 0, stopping: stopping.clone() });
+        *self.0.stopping.lock().unwrap_or_else(PoisonError::into_inner) = Some(stopping);
+        Ok(())
+    }
+
+    /// While `on`, no request is sent or waits for an answer: they fail with [`Error::Stopping`].
+    fn set_stopping(&self, on: bool) {
+        if let Some(fd) = &*self.0.stopping.lock().unwrap_or_else(PoisonError::into_inner) {
+            if on {
+                let _ = rustix::io::write(&**fd, &1u64.to_ne_bytes());
+            } else {
+                let _ = rustix::io::read(&**fd, &mut [0u8; 8]);
+            }
+        }
     }
 
     /// Sends `request` with `payload` and `fd`, and waits for the frontend's answer when it gives
@@ -675,19 +752,26 @@ impl BackendChannel {
     }
 
     fn exchange(&self, request: u32, payload: &[u8], fd: Option<BorrowedFd<'_>>, applied: bool) -> Result<()> {
-        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (sock, ack) = guard.as_mut().ok_or_else(|| protocol("no backend channel (the frontend didn't send SET_BACKEND_REQ_FD)"))?;
-        send_request(sock, *ack, request, payload, fd)?;
-        if !*ack {
+        let mut guard = self.0.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        let c = guard.as_mut().ok_or_else(|| protocol("no backend channel (the frontend didn't send SET_BACKEND_REQ_FD)"))?;
+        if c.is_stopping() {
+            return Err(Error::Stopping { sent: false });
+        }
+        let stale = c.owed;
+        c.send(request, payload, fd)?;
+        if !c.ack {
             return Ok(());
         }
         if applied {
-            send_request(sock, true, backend_req::SHARED_OBJECT_REMOVE, &[0; 16], None)?;
+            c.send(backend_req::SHARED_OBJECT_REMOVE, &[0; 16], None)?;
         }
-        let status = read_status(sock)?;
+        for _ in 0..stale {
+            c.read_status()?;
+        }
+        let status = c.read_status()?;
         if applied {
             // Refused, since there is no such object: only when it comes matters.
-            read_status(sock)?;
+            c.read_status()?;
         }
         if status != 0 {
             return Err(protocol(format!("backend request {request}: the frontend answered {status}")));
@@ -714,13 +798,6 @@ fn send_request(sock: &mut UnixStream, ack: bool, request: u32, payload: &[u8], 
         sock.write_all(&msg[sent..])?;
     }
     Ok(())
-}
-
-/// The status in the frontend's next answer on the backend channel.
-fn read_status(sock: &mut UnixStream) -> Result<u64> {
-    let mut reply = [0u8; HEADER + 8];
-    sock.read_exact(&mut reply)?;
-    Ok(u64::from_le_bytes(reply[HEADER..].try_into().unwrap_or_default()))
 }
 
 /// Exports a blob's memory as an fd (the renderer's `export_blob`).
@@ -763,10 +840,21 @@ impl ShmemWindow {
     fn send_deferred(&self) {
         let pending = std::mem::take(&mut *self.deferred.lock().unwrap_or_else(PoisonError::into_inner));
         for (offset, len) in pending {
-            if let Err(e) = self.chan.request(backend_req::SHMEM_UNMAP, &self.mmap_msg(offset, len, false), None) {
-                eprintln!("emu: vhost-user gpu: unmapping +{offset:#x}: {e}");
-            }
+            self.send_unmap(offset, len);
         }
+    }
+
+    /// Asks the frontend to unmap, or defers it when the device is being stopped.
+    fn send_unmap(&self, offset: u64, len: u64) {
+        match self.chan.request(backend_req::SHMEM_UNMAP, &self.mmap_msg(offset, len, false), None) {
+            Ok(()) | Err(Error::Stopping { sent: true }) => {}
+            Err(Error::Stopping { sent: false }) => self.defer_unmap(offset, len),
+            Err(e) => eprintln!("emu: vhost-user gpu: unmapping +{offset:#x}: {e}"),
+        }
+    }
+
+    fn defer_unmap(&self, offset: u64, len: u64) {
+        self.deferred.lock().unwrap_or_else(PoisonError::into_inner).push((offset, len));
     }
 }
 
@@ -793,17 +881,20 @@ impl crate::virtio::gpu::ShmWindow for ShmemWindow {
             std::collections::hash_map::Entry::Vacant(e) => e.insert((self.export)(id)?),
         };
         let msg = self.mmap_msg(offset, len as u64, true);
-        self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd.as_fd())).map_err(|e| e.to_string())
+        let mapped = self.chan.request_applied(backend_req::SHMEM_MAP, &msg, Some(fd.as_fd()));
+        if matches!(mapped, Err(Error::Stopping { sent: true })) {
+            // The frontend still maps it when it gets to the request, and no one else will undo that.
+            self.defer_unmap(offset, len as u64);
+        }
+        mapped.map_err(|e| e.to_string())
     }
 
     fn unmap(&self, offset: u64, len: usize) {
-        if let Err(e) = self.chan.request(backend_req::SHMEM_UNMAP, &self.mmap_msg(offset, len as u64, false), None) {
-            eprintln!("emu: vhost-user gpu: unmapping +{offset:#x}: {e}");
-        }
+        self.send_unmap(offset, len as u64);
     }
 
     fn unmap_stopping(&self, offset: u64, len: usize) {
-        self.deferred.lock().unwrap_or_else(PoisonError::into_inner).push((offset, len as u64));
+        self.defer_unmap(offset, len as u64);
     }
 
     fn forget(&self, id: u32) {
@@ -1102,7 +1193,7 @@ mod tests {
         use crate::virtio::gpu::ShmWindow;
         let (fe, be) = UnixStream::pair().expect("pair");
         let chan = BackendChannel::default();
-        chan.attach(be, true);
+        chan.attach(be, true).expect("attach");
         let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         let window = Arc::new(ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string()))));
         window.unmap_stopping(0x1_0000, 0x4000);
@@ -1129,7 +1220,7 @@ mod tests {
         use crate::virtio::gpu::ShmWindow;
         let (mut fe, be) = UnixStream::pair().expect("pair");
         let chan = BackendChannel::default();
-        chan.attach(be, true);
+        chan.attach(be, true).expect("attach");
         let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
         let window = ShmemWindow::with_exporter(chan, 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1148,6 +1239,93 @@ mod tests {
         assert_eq!(answer(&mut fe, 1).0, backend_req::SHARED_OBJECT_REMOVE);
         assert!(rx.recv().expect("second map").is_err());
         guest.join().expect("join");
+    }
+
+    /// A device that maps blob 7 as soon as it runs, as the GPU's worker does, and whose reset waits
+    /// for that to finish.
+    struct Mapper {
+        window: Arc<ShmemWindow>,
+        /// The offsets the next runs map at.
+        offsets: std::vec::IntoIter<u64>,
+        mapped: std::sync::mpsc::Sender<std::result::Result<(), String>>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl VirtioDevice for Mapper {
+        fn device_id(&self) -> u32 {
+            16
+        }
+        fn features(&self) -> u64 {
+            0
+        }
+        fn num_queues(&self) -> usize {
+            1
+        }
+        fn read_config(&self, _offset: u64, _data: &mut [u8]) {}
+        fn activate(&mut self, _act: Activation) -> std::result::Result<(), String> {
+            use crate::virtio::gpu::ShmWindow;
+            let (window, mapped) = (self.window.clone(), self.mapped.clone());
+            let offset = self.offsets.next().ok_or("no more runs")?;
+            self.worker = Some(std::thread::spawn(move || {
+                let _ = mapped.send(window.map(7, None, offset, 0x4000));
+            }));
+            Ok(())
+        }
+        fn notify(&mut self, _queue: u16) {}
+        fn reset(&mut self) {
+            if let Some(t) = self.worker.take() {
+                t.join().expect("join");
+            }
+        }
+        fn shm_region(&self, id: u8) -> Option<(u64, u64)> {
+            (id == 1).then_some((0, 0x10_0000))
+        }
+    }
+
+    /// QEMU stops the GPU (`GET_VRING_BASE`) before it reads the map the GPU is waiting on: the
+    /// stop is answered anyway, and the next run's map reads its own answer, not the ones still
+    /// owed to the interrupted one (#4706).
+    #[test]
+    fn a_stop_interrupts_a_map_the_frontend_has_not_answered() {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let (mut fe, be) = Frontend::new();
+        fe.sock.set_read_timeout(Some(WAIT)).expect("timeout");
+        let blob = rustix::fs::memfd_create("blob", rustix::fs::MemfdFlags::CLOEXEC).expect("memfd");
+        let chan = BackendChannel::default();
+        let window = ShmemWindow::with_exporter(chan.clone(), 1, Box::new(move |_| blob.try_clone().map_err(|e| e.to_string())));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let offsets = vec![0x2_0000, 0x3_0000].into_iter();
+        let dev: Box<dyn VirtioDevice> = Box::new(Mapper { window: Arc::new(window), offsets, mapped: tx, worker: None });
+        let t = std::thread::spawn(move || serve_connection_with(be, Arc::new(Mutex::new(dev)), chan));
+        let (mut requests, theirs) = UnixStream::pair().expect("pair");
+        requests.set_read_timeout(Some(WAIT)).expect("timeout");
+        fe.u64_req(req::SET_PROTOCOL_FEATURES, proto::REPLY_ACK | SHMEM_PROTOCOL);
+        fe.send(req::SET_BACKEND_REQ_FD, 0, &[], &[&OwnedFd::from(theirs)]);
+        fe.u64_req(req::SET_FEATURES, F_VERSION_1);
+        fe.mem_table();
+        let d = Driver::at(0x10_0000, 8);
+        let (kick, call) = (eventfd(0, EventfdFlags::CLOEXEC).expect("kick"), eventfd(0, EventfdFlags::CLOEXEC).expect("call"));
+        fe.ring(&d, &kick, &call);
+        fe.state(req::SET_VRING_ENABLE, 0, 1);
+
+        // The map is sent; the frontend stops the ring without reading it.
+        let mut pending = [PollFd::new(&requests, PollFlags::IN)];
+        assert_eq!(poll(&mut pending, Some(&rustix::time::Timespec { tv_sec: 10, tv_nsec: 0 })), Ok(1), "a map is waiting");
+        fe.state(req::GET_VRING_BASE, 0, 0);
+        fe.reply(req::GET_VRING_BASE);
+        assert!(rx.recv_timeout(WAIT).expect("first map").is_err(), "an interrupted map isn't reported as mapped");
+
+        // Only now does it get to the old requests, and maps the blob. The next run takes it out
+        // again before its own map, which this frontend refuses.
+        assert_eq!(answer(&mut requests, 0), (backend_req::SHMEM_MAP, 0x2_0000, 1));
+        assert_eq!(answer(&mut requests, 0).0, backend_req::SHARED_OBJECT_REMOVE);
+        fe.ring(&d, &kick, &call);
+        assert_eq!(answer(&mut requests, 0), (backend_req::SHMEM_UNMAP, 0x2_0000, 0));
+        assert_eq!(answer(&mut requests, 1), (backend_req::SHMEM_MAP, 0x3_0000, 1));
+        assert_eq!(answer(&mut requests, 0).0, backend_req::SHARED_OBJECT_REMOVE);
+        assert!(rx.recv_timeout(WAIT).expect("second map").is_err(), "the refusal is the second map's own answer");
+        drop(fe);
+        t.join().expect("join").expect("clean end");
     }
 
     /// Reads one backend request and answers `status`, as QEMU does with `REPLY_ACK`: its number,
