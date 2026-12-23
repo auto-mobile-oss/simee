@@ -414,3 +414,50 @@ stage 1; and for the JIT, `MAP_JIT` pages with `pthread_jit_write_protect_np`.
 (yearly, plus QPRs when the framework needs them), built on the owner's Mac runner and on Linux,
 with `host-art-tests.sh` as the gate on both. Fetching the source needs `android.googlesource.com`
 in the cloud environment's allowed hosts; building and testing the macOS stages needs a Mac.
+
+## 11. M2 results: `host_test` (#4486)
+
+`host_test` ([host-test.md](../host-test.md)) is the method this plan's M2 describes: the runner in
+dex, results in instrumentation's shape, the pinned runtime fetched through `emu-sdk`, Linux x86_64
+only. Before it was built, the plan's own question was measured by hand on 2026-12-20 (a 4-vCPU Xeon
+2.2 GHz cloud VM, 16 GB, no quiet-host gate: smoke numbers, not benchmark rows; the claim waits in
+[benchmarks-pending.md](../benchmarks-pending.md)). Everything here is **[verified]**.
+
+Two modules of `ondevice/android`, their test classes compiled by Gradle as usual and the whole
+test runtime classpath through D8 (R8 9.6.3, `--min-api 35`), run on R8's host ART 15 by a JUnit
+runner of the method's own. Gradle: a warm daemon, configuration cache on, compile up to date,
+`./gradlew <task> --rerun`, median of 3; host ART a fresh process each run, median of 3.
+
+| Module | Tests | Ran on host ART | Passed | Failed | Gradle, Xeon VM | Host ART, Xeon VM |
+|---|---|---|---|---|---|---|
+| `playground:demos` (Android library, JUnit 4, API 35 framework and layoutlib on the boot classpath) | 19 | 19 | 19 | 0 | 6 s | 1.6 s |
+| `protocol` (pure JVM, Jupiter, 121 classes) | 16,789 | 16,623 | 16,602 (+1 assumption failure) | 0 | 76 s (two forks) | 144 s (one process), 76 s (two) |
+
+The same `protocol` tests on another machine, GitHub's hosted 4-vCPU runner (2 physical cores),
+2026-12-23, also not quiet-gated ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51363586515)).
+The two machines' times are not comparable with each other:
+
+| `protocol` on the GitHub runner | Time |
+|---|---|
+| Host ART, one process | 22-23 s |
+| Host ART, two processes | 13-14 s |
+| Host ART, three processes | 14-15 s |
+| Host ART, four processes | 15 s |
+| Gradle, warm | 26-28 s |
+
+A process past the physical cores gained nothing there, so `host_test`'s `jobs` defaults to them.
+
+- **What didn't run, and why.** 166 of `protocol`'s tests (20 classes) never ran: D8 refuses a
+  class holding a method named for a backtick test with a comma in it. No test failed on the
+  runtime itself.
+- **Faster where it is for.** A small test of the Android runtime starts and finishes in a
+  process of 1.6 s with no daemon and no emulator; the same class through Gradle's warm task is
+  6 s, and cold costs minutes more. For the CPU-bound `protocol` it depends on the machine: on the
+  VM two processes tie Gradle's two forks (76 s each) and one is slower (144 s); on the GitHub
+  runner one process and two are both quicker than the warm task, whose time includes Gradle's own.
+- **Not for Robolectric's tests.** 333 of the 969 test files (2,879 of 7,683 tests) of
+  `ondevice/android` run under Robolectric; what they call is listed in
+  [host-test.md](../host-test.md#not-yet).
+- **A dex is not a class file.** ART loads dex, so a JUnit engine finds its services only if the
+  jars' `META-INF/services` files travel with the dex (D8 drops them); `test-dex.py` merges them.
+

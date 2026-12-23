@@ -232,6 +232,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "demo_list" => Read,
         // Writes the video at `out`; reads the clip and draws on the host's CPU (#3605).
         "demo_render" => Act,
+        // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
+        "host_test" => Danger,
         "pool_run" => Act,
         // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
         "pool_set" => Set,
@@ -696,6 +698,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "pools"
         | "demo_list"
         | "demo_render"
+        | "host_test"
         | "pool_run"
         | "pool_set"
         | "pool_delete"

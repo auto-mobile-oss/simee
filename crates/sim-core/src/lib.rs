@@ -110,6 +110,8 @@ pub mod devtools_actions;
 pub mod devtools_elements;
 #[cfg(not(target_family = "wasm"))]
 pub mod devtools_store;
+pub mod dex_classes;
+pub mod dex_critical;
 pub mod diff;
 pub mod display_inventory;
 pub mod display_profile;
@@ -125,8 +127,10 @@ pub mod emu_flags;
 pub mod emu_help;
 pub mod failure_feed;
 pub mod failure_group;
+pub mod host_art;
 pub mod host_config;
 pub mod host_service;
+pub mod host_test;
 pub mod living_world;
 pub mod stock_store;
 // Not on wasm (the website builds sim-core there; the browser has no OS entropy to give).
@@ -158,6 +162,7 @@ pub mod getevent;
 pub mod getevent_pen;
 pub mod getprop;
 pub mod goldfish;
+pub mod gradle_test;
 pub mod hang;
 pub mod haptics;
 pub mod hid;
@@ -186,6 +191,7 @@ pub mod ios_memory;
 pub mod ios_screen;
 pub mod ivf;
 pub mod journal;
+pub mod junit_xml;
 #[cfg(not(target_family = "wasm"))]
 pub mod kernel;
 pub mod keyboard_layout;

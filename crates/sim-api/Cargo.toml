@@ -69,6 +69,8 @@ sim-prototype.workspace = true
 # packages and simee's renderer.
 emu-avd.workspace = true
 emu-sdk.workspace = true
+# `host_test` (#4486): the launcher for Android's runtime on the host (Linux x86_64 runs it; the crate builds everywhere).
+emu-hostart.workspace = true
 # `tooling_cleanup`'s compaction: zero runs of an image punched out (no hypervisor crate).
 emu-sparse.workspace = true
 # `import` reads a bundle's manifest to route it to its platform; iOS export and import.
@@ -100,6 +102,8 @@ sim-winpipe = { workspace = true, features = ["pipe"] }
 sim-winpipe = { workspace = true, features = ["testing"] }
 
 [dev-dependencies]
+# `dex_classes::FIXTURE`, the dex `host_test`'s tests read.
+sim-core = { workspace = true, features = ["testing"] }
 sim-api-core = { workspace = true, features = ["testing"] }
 sim-prefs-links = { workspace = true, features = ["testing"] }
 sim-api-camera = { workspace = true, features = ["testing"] }
