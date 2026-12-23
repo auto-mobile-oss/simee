@@ -795,7 +795,7 @@ fn run_bazel(bazel: &Path, target: &BazelTarget, args: &[&str], timeout: Duratio
     let seen =
         launch::supervise(&mut command, launch::Leftovers::KeepServer, timeout, OUTPUT_KEPT, &|_| {}, &crate::progress::call_canceled)
             .map_err(|e| e.to_string())?;
-    if seen.canceled { Err("canceled: host_test was canceled and its processes were ended".into()) } else { Ok(seen) }
+    if seen.canceled { Err("canceled: host_test was canceled, and Bazel ends its test within seconds".into()) } else { Ok(seen) }
 }
 
 /// One shard's results: its runner's records, or the JUnit XML of a target with another runner.

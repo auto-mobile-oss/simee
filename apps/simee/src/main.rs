@@ -4744,7 +4744,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Certs { command } => certs(command, &mut call, out, err)?,
         Cmd::Golden { command } => golden(command, &mut call, out, err)?,
         Cmd::Demo { command } => demo(command, &mut call, out)?,
-        Cmd::HostTest(a) => host_test_cli::run(a, &mut call, out)?,
+        Cmd::HostTest(a) => {
+            // The test processes are in groups of their own, which a Ctrl-C doesn't reach: the call runs
+            // here, sees the signal and ends them.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,
         Cmd::Tooling { command } => tooling_cli::run(command, &mut call, out, &mut ask_a_person)?,

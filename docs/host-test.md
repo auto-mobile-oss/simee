@@ -106,8 +106,8 @@ Bazel build that fails is an error, never a reason to try Gradle.
 - **`timeout_s`** is each test process's (`--test_timeout`); the build before it gets as long again.
 - **`jobs: N`** forces N shards. Without it the target's own count holds (one JVM unless its BUILD
   file says `shards`); each JVM takes up to 1 GB of heap.
-- A cancel asks Bazel's client to stop, which ends the test and its processes in a few seconds. On
-  Windows the client is killed and Bazel's server ends the test when it is done.
+- A cancel, or a Ctrl-C of `simee host-test`, asks Bazel's client to stop, and the test and its processes
+  end within a few seconds. On Windows the client is killed and Bazel's server lets the test finish.
 - A `bazel test` of the same target started by hand while this runs can replace the files it reads.
 
 Why `bazel test` and not a JVM that `simee` starts: the test process is the same JVM on the same
