@@ -1322,7 +1322,10 @@ impl BootPlan {
             }
             None => None,
         };
-        let timeouts = emu_avd::slow_guest::archive(&initrd, self.timeout_multiplier);
+        let timeouts = emu_avd::slow_guest::archive(&initrd, self.timeout_multiplier).unwrap_or_else(|why| {
+            eprintln!("emu: Android's timeouts stay as the image has them: {why}");
+            None
+        });
         match &self.debug_boot {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1434,6 +1437,9 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "balloon   {} from {}{release}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
+        }
+        if self.timeout_multiplier > 1 {
+            writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -2909,7 +2915,7 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         let mut slow = BootPlan::new(&avd, &Opts::default(), None);
         slow.timeout_multiplier = 10;
         let slow = slow.initrd().expect("initrd");
-        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("archive");
+        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("read").expect("archive");
         assert_eq!(slow.len(), normal.initrd().expect("initrd").len() + timeouts.len());
         assert!(slow[ramdisk.len()..].starts_with(&timeouts));
 

@@ -835,7 +835,7 @@ says what an agent needs to choose and call it. The rest is here.
   and the `device_incident` record of an emulator's loss, which stay open on #2469.
 - `hang_watch` (#184) watches an app for hangs on both platforms. Android (owner decision 2026-12-08: no root, no tracing): `start`
   reads logcat's `ActivityManager` tag every 2 s for `ANR in <package>` (with its `PID:` and `Reason:` lines; ANRs already in
-  the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event. Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
+  the buffer when the watch starts are not events), so it sees the system's own ANR, about 5 s for an input event (times the guest's `ro.hw_timeout_multiplier`, 10 where emu emulates the CPU). Then it looks for the main thread's stack for up to 20 s: first in the newest `/data/anr` file (the shell
   user can read it on a rooted image only; the file must be a dump of the ANR's pid), else in the DropBox `*_anr` entry, which
   is also the report `crash_reports` and `failures_watch` list. The event is `{seq, kind: "hang", source: "anr", pid,
   bundle_id, component, reason, summary, stack, stack_from: "trace"|"dropbox", dropbox: {tag, time}, error}`; when neither

@@ -1,15 +1,17 @@
 //! Android's own allowance for slow hardware, for a guest whose CPU is emulated (software mode
-//! without KVM, #4490). `ro.hw_timeout_multiplier` stretches the framework's timeouts: input
-//! dispatch (5 s, then the "isn't responding" dialog), app starts, broadcasts, the system
-//! server's watchdog, UiAutomation's connect. Under QEMU's TCG healthy apps overrun them.
+//! without KVM, #4490). `ro.hw_timeout_multiplier` stretches the framework's timeouts: service
+//! and app starts, broadcasts, input dispatch, the system server's watchdog. Under QEMU's TCG
+//! healthy apps overrun them, System UI's services above all, and each gets an "isn't responding"
+//! dialog. UiAutomation's connect timeout is fixed and doesn't follow it.
 //!
 //! The property is read-only and no bootconfig entry maps to it, but init (Android 12 and later)
 //! loads the ramdisk's own `build.prop` before anything reads a property, so the boot appends an
-//! archive holding one after the image's ramdisk. An older init ignores the file.
+//! archive holding one after the image's ramdisk. An older init ignores the file. An image may ship
+//! one (API 35's names the boot image's build): the archive's file replaces it, so it keeps its lines.
 
-use sim_core::initramfs::{FILE_0644, TRAILER, entry};
+use sim_core::initramfs::{FILE_0644, TRAILER, entries, entry, file};
 
-use crate::debug_boot::lz4_legacy;
+use crate::debug_boot::{lz4_legacy, unlz4_legacy};
 
 /// Overrides [`TIMEOUT_MULTIPLIER`]; 1 leaves the image as it is.
 pub const MULTIPLIER_ENV: &str = "EMU_TIMEOUT_MULTIPLIER";
@@ -34,12 +36,20 @@ pub fn multiplier(var: Option<&str>) -> Result<u32, String> {
 }
 
 /// What a boot appends after the image's ramdisk `ramdisk` (the file as shipped) to stretch
-/// Android's timeouts `multiplier` times. None when there is nothing to stretch, or when the
-/// ramdisk isn't in the LZ4 frame the archive is written in (images older than the file's reader).
-pub fn archive(ramdisk: &[u8], multiplier: u32) -> Option<Vec<u8>> {
-    if multiplier <= 1 || !ramdisk.starts_with(&lz4_legacy(&[])) {
-        return None;
+/// Android's timeouts `multiplier` times. `Ok(None)` when there is nothing to stretch; an error when
+/// the ramdisk can't be read (images older than the file's reader use another compression).
+pub fn archive(ramdisk: &[u8], multiplier: u32) -> Result<Option<Vec<u8>>, String> {
+    if multiplier <= 1 {
+        return Ok(None);
     }
+    let unpacked = unlz4_legacy(ramdisk).map_err(|e| format!("the image's ramdisk is {e}"))?;
+    let es = entries(&unpacked).map_err(|e| format!("the image's ramdisk: {e}"))?;
+    let mut props = file(&es, RAMDISK_PROPS).unwrap_or_default().to_vec();
+    if props.last().is_some_and(|b| *b != b'\n') {
+        props.push(b'\n');
+    }
+    // Of two lines for one property in a file, init takes the last.
+    props.extend_from_slice(format!("ro.hw_timeout_multiplier={multiplier}\n").as_bytes());
     let mut cpio = Vec::new();
     // The kernel creates no parent directories; one the image already has stays as it is.
     let dirs = RAMDISK_PROPS.match_indices('/').map(|(at, _)| &RAMDISK_PROPS[..at]);
@@ -48,21 +58,18 @@ pub fn archive(ramdisk: &[u8], multiplier: u32) -> Option<Vec<u8>> {
         ino += 1;
         entry(&mut cpio, ino, dir, DIR_0755, &[]);
     }
-    let props = format!("ro.hw_timeout_multiplier={multiplier}\n");
-    entry(&mut cpio, ino + 1, RAMDISK_PROPS, FILE_0644, props.as_bytes());
+    entry(&mut cpio, ino + 1, RAMDISK_PROPS, FILE_0644, &props);
     entry(&mut cpio, 0, TRAILER, 0, &[]);
-    Some(lz4_legacy(&cpio))
+    Ok(Some(lz4_legacy(&cpio)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::debug_boot::unlz4_legacy;
-
     #[test]
     fn the_archive_holds_the_property_file_and_its_directories() {
-        let image = lz4_legacy(b"an image's ramdisk");
-        let cpio = unlz4_legacy(&archive(&image, 10).expect("archive")).expect("unpacked");
+        let image = crate::testing::ramdisk("virtio_mmio.ko\n", "");
+        let cpio = unlz4_legacy(&archive(&image, 10).expect("read").expect("archive")).expect("unpacked");
         let es = sim_core::initramfs::entries(&cpio).expect("entries");
         let names: Vec<_> = es.iter().map(|e| (e.name, e.mode)).collect();
         assert_eq!(names, [("system", DIR_0755), ("system/etc", DIR_0755), ("system/etc/ramdisk", DIR_0755), (RAMDISK_PROPS, FILE_0644)]);
@@ -70,9 +77,21 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_added_for_1_or_to_a_ramdisk_in_another_format() {
-        assert_eq!(archive(&lz4_legacy(b"x"), 1), None);
-        assert_eq!(archive(b"\x1f\x8b gzip", 10), None);
+    fn the_images_own_properties_stay() {
+        let own = b"ro.bootimage.build.id=AE3A\nro.bootimage.build.type=userdebug";
+        let image = lz4_legacy(&sim_core::initramfs::archive(&[("init", b"\x7fELF"), (RAMDISK_PROPS, own)]));
+        let mut unpacked = unlz4_legacy(&image).expect("image");
+        unpacked.extend(unlz4_legacy(&archive(&image, 10).expect("read").expect("archive")).expect("added"));
+        let es = entries(&unpacked).expect("entries");
+        // As the kernel unpacks them: the later file wins.
+        let now = es.iter().rev().find(|e| e.name == RAMDISK_PROPS).expect("props").data;
+        assert_eq!(now, b"ro.bootimage.build.id=AE3A\nro.bootimage.build.type=userdebug\nro.hw_timeout_multiplier=10\n");
+    }
+
+    #[test]
+    fn nothing_is_added_for_1_and_a_ramdisk_in_another_format_is_an_error() {
+        assert_eq!(archive(b"anything", 1), Ok(None));
+        assert!(archive(b"\x1f\x8b gzip", 10).expect_err("gzip").contains("LZ4"));
     }
 
     #[test]
