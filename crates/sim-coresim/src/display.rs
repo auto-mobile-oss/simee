@@ -244,6 +244,12 @@ impl Display {
     /// from [`Display::surface`]. A runtime without the calls is `Error::Unavailable`: keep
     /// [`Display::watch_frames`] and the timed looks there.
     pub fn watch_screen(&self) -> Result<ScreenWatch> {
+        self.watch_screen_with(|| ())
+    }
+
+    /// [`Display::watch_screen`], with `on_properties` run at each property change (a rotation) on
+    /// the callbacks' queue: keep it to a flag and a wakeup.
+    pub fn watch_screen_with(&self, on_properties: impl Fn() + Send + Sync + 'static) -> Result<ScreenWatch> {
         let register = sel!(registerScreenCallbacksWithUUID:callbackQueue:frameCallback:surfacesChangedCallback:propertiesChangedCallback:);
         let unregister = sel!(unregisterScreenCallbacksWithUUID:);
         rt::require(&self.descriptor, register)?;
@@ -256,7 +262,10 @@ impl Display {
         let surfaces = RcBlock::with_encoding::<_, _, _, rt::ObjObjBlock>(move |surface: *mut AnyObject, masked: *mut AnyObject| {
             on_surfaces.surfaces_changed(!surface.is_null(), !masked.is_null());
         });
-        let props = RcBlock::with_encoding::<_, _, _, rt::ObjBlock>(move |_properties: *mut AnyObject| on_props.properties_changed());
+        let props = RcBlock::with_encoding::<_, _, _, rt::ObjBlock>(move |_properties: *mut AnyObject| {
+            on_props.properties_changed();
+            on_properties();
+        });
         let queue = serial_queue();
         type RegisterFn = unsafe extern "C" fn(
             *const AnyObject,
@@ -396,6 +405,12 @@ pub struct ScreenWatch {
     events: Arc<ScreenEvents>,
     _blocks: ScreenBlocks,
 }
+
+// SAFETY: the watch only holds its registration: the descriptor is a remote proxy, which any thread
+// may message, the UUID is immutable, and the blocks' captures are `Send + Sync`
+// (`watch_screen_with`'s bound, `Arc<ScreenEvents>`). Dropping it on another thread unregisters it
+// there.
+unsafe impl Send for ScreenWatch {}
 
 impl ScreenWatch {
     /// What the callbacks recorded; drain it with [`ScreenEvents::take`].

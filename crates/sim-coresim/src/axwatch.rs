@@ -232,9 +232,12 @@ impl Watch {
         // is a change too: an assert (or a runner's session ending) shows on the next diff, not
         // only once a tree changes.
         let automation_moved = observation.automation.is_some() && observation.automation != self.current.automation;
+        // So is an interface turned over (landscape left to right): a full-screen app's boxes stay
+        // the same, and the frame's rotation doesn't.
+        let turned = observation.turn.is_some() && self.current.turn.is_some() && observation.turn != self.current.turn;
         let structural = match outcome {
             Outcome::Changed { structural } => structural,
-            Outcome::Same if automation_moved => false,
+            Outcome::Same if automation_moved || turned => false,
             Outcome::Same => return Ok(None),
         };
         self.current = observation.clone();
@@ -256,6 +259,8 @@ fn lock(server: &Mutex<AxServer>) -> MutexGuard<'_, AxServer> {
 
 #[cfg(test)]
 mod tests {
+    use sim_core::a11y::ios_ax::Turn;
+
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -456,6 +461,7 @@ mod tests {
                     Cause::Simee { method } => method.clone(),
                     Cause::Accessibility { notification, .. } => notification.to_string(),
                     Cause::Retry => "retry".into(),
+                    Cause::Rotation => "rotation".into(),
                 };
                 (name, c.count)
             })
@@ -535,6 +541,43 @@ mod tests {
         pokes::poke("axwatch-test-automation", Cause::simee("watch"));
         assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
         assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+    }
+
+    /// `server` with these turns, one per look; the last one stays.
+    fn with_turns(mut server: AxServer, turns: &[Option<u8>]) -> AxServer {
+        let mut turns = turns.to_vec();
+        server.read_turns_with(Box::new(move || if turns.len() > 1 { turns.remove(0) } else { turns[0] }));
+        server
+    }
+
+    #[test]
+    fn a_read_the_interface_turned_under_is_made_again() {
+        let (server, device, _triggers) = stand_in("axserver-test-turn");
+        let mut server = with_turns(server, &[Some(0), Some(1), Some(1)]);
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Steady(1)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 2, "the first read's looks differed");
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Steady(1)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 3);
+        // One that never holds still is given after three, and says so.
+        let mut server = with_turns(server, &[Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(server.observe().expect("read").turn, Some(Turn::Turning(3)));
+        assert_eq!(device.observes.load(Ordering::SeqCst), 6);
+        // A look that failed says nothing of the read, and costs no other.
+        let mut server = with_turns(server, &[Some(0), None]);
+        assert_eq!(server.observe().expect("read").turn, None);
+        assert_eq!(device.observes.load(Ordering::SeqCst), 7);
+    }
+
+    #[test]
+    fn a_read_that_finds_only_the_interface_turned_over_yields_a_change() {
+        let (server, _device, _triggers) = stand_in("axwatch-test-turn");
+        // The base read is landscape left; every later one landscape right, with the same boxes.
+        let mut watch = Watch::over(with_turns(server, &[Some(3), Some(3), Some(1)]), fast()).expect("watch");
+        pokes::poke("axwatch-test-turn", Cause::simee("rotate"));
+        let change = watch.next(Instant::now() + Duration::from_secs(5)).expect("next").expect("a change");
+        assert_eq!((change.observation.turn, change.structural), (Some(Turn::Steady(1)), false));
+        pokes::poke("axwatch-test-turn", Cause::simee("rotate"));
+        assert!(watch.next(Instant::now() + Duration::from_millis(300)).expect("next").is_none());
     }
 
     #[test]

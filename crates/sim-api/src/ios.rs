@@ -7177,6 +7177,7 @@ mod tests {
             enabled_app_accessibility: false,
             automation: None,
             helper_ms: 0.0,
+            turn: None,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");

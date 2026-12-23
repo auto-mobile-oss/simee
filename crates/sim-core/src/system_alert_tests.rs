@@ -45,8 +45,16 @@ fn aerr_frame(title: &str, with_wait: bool) -> ObserveFrame {
 fn ios(json: &str) -> ObserveFrame {
     let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
     let Reply::Observation(o) = parse(json.as_bytes(), screen).expect("parses") else { panic!("not an observation") };
-    let read =
-        Read { device: "U", epoch: "00000000000000aa", seq: 1, captured_ns: 1, device_uptime_ms: 1, rotation: 0, rotation_error: None };
+    let read = Read {
+        device: "U",
+        epoch: "00000000000000aa",
+        seq: 1,
+        captured_ns: 1,
+        device_uptime_ms: 1,
+        rotation: 0,
+        rotation_error: None,
+        turning: false,
+    };
     ObserveFrame::from_value(&ios_wire::observe_frame(&o, screen, &read)).expect("frame")
 }
 

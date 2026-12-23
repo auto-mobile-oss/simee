@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sim_a11y::ios_act::{self, IosAct, Plan};
-use sim_a11y::ios_ax::{self, AppOrder, Observation, Panel, Screen};
+use sim_a11y::ios_ax::{self, AppOrder, Observation, Panel, Screen, Turn};
 use sim_a11y::ios_wire::{self, Read};
 use sim_a11y::watch::pokes;
 use sim_a11y::watch::{Cause, HeldCauses};
@@ -50,7 +50,8 @@ use sim_a11y::wire::Frame;
 use sim_core::device::DeviceState;
 use sim_core::ui_events::UiEvent;
 use sim_coresim::{
-    AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, Watch, axserver,
+    AXSERVER_ENTITLEMENTS, AXSERVER_SOURCE, AutomationMode, AxServer, Context, Device, Error, Prefs, PrefsError, ScreenWatch, Watch,
+    axserver,
 };
 
 use crate::observe::{Automation, Change, Conns, IosActed, Reader, Stream, code, coded};
@@ -147,15 +148,20 @@ impl Helper {
     /// device can't be opened, the last rotation read (0 before any, `ios_wire::kept_rotation`),
     /// with why (#2824): the frame's `errors` say it rather than a silent portrait. On an iPhone
     /// Duo showing its inner screen, that screen's panel and its turn instead (#2998).
-    fn interface_rotation(&self) -> Shown {
-        let read = read_rotation(self.set.as_deref(), &self.udid);
+    ///
+    /// `o`'s own turn goes before the one now: its boxes are in that one's space (#4455).
+    fn interface_rotation(&self, o: &Observation) -> Shown {
+        let read = read_rotation(self.set.as_deref(), &self.udid).map(|(rotation, panel)| {
+            let rotation = o.turn.map_or(rotation, Turn::now);
+            (rotation, panel.map(|p| Panel { turn: rotation, ..p }))
+        });
         let panel = read.as_ref().ok().and_then(|&(_, panel)| panel);
         let mut last = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
         let (rotation, error) = ios_wire::kept_rotation(read.map(|(rotation, _)| rotation), *last);
         if error.is_none() {
             *last = Some(rotation);
         }
-        Shown { rotation, error, panel }
+        Shown { rotation, error, panel, turning: matches!(o.turn, Some(Turn::Turning(_))) }
     }
 
     /// Puts `o`, as the helper gave it, on the screen as `shown`: its apps front to back
@@ -176,12 +182,13 @@ impl Helper {
     /// to back ([`AppOrder`]). `server` is this helper's, locked.
     fn frame(&self, server: &AxServer, o: &Observation) -> Value {
         let mut o = o.clone();
-        let shown = self.interface_rotation();
+        let shown = self.interface_rotation(&o);
         self.arrange(&mut o, &shown);
         let o = &o;
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = sim_hostclock::mono_ns();
         let epoch = format!("{:016x}", self.epoch());
+        let screen = shown.screen(server.screen());
         // A simulator's uptime is the host's: its processes read the host's mach clock.
         let read = Read {
             device: &self.udid,
@@ -191,8 +198,9 @@ impl Helper {
             device_uptime_ms: now / 1_000_000,
             rotation: shown.rotation,
             rotation_error: shown.error.as_deref(),
+            turning: shown.turning,
         };
-        ios_wire::observe_frame(o, shown.screen(server.screen()), &read)
+        ios_wire::observe_frame(o, screen, &read)
     }
 
     /// Replaces the helper in place, for every holder: the old one stops first (an assert's
@@ -221,6 +229,8 @@ struct Shown {
     /// Why the rotation couldn't be read now (it is then the last one read).
     error: Option<String>,
     panel: Option<Panel>,
+    /// Whether the interface still turned under the read.
+    turning: bool,
 }
 
 impl Shown {
@@ -250,6 +260,14 @@ fn read_rotation(set: Option<&str>, udid: &str) -> Result<(u8, Option<Panel>), S
         return Ok((panel.turn, Some(panel)));
     }
     Ok((crate::ios::interface_orientation(&device).wire_rotation(), None))
+}
+
+/// Pokes `udid`'s watchers at each rotation of its main screen until the answer drops. `None` where
+/// the screen can't be followed: a rotation is then seen when the app posts a notification.
+fn watch_turns(set: Option<&str>, udid: &str) -> Option<ScreenWatch> {
+    let of = udid.to_owned();
+    let display = Context::open(set).and_then(|ctx| ctx.device(udid)).and_then(|d| d.display()).ok()?;
+    display.watch_screen_with(move || pokes::poke(&of, Cause::Rotation)).ok()
 }
 
 /// The helpers `observe` and `watch` keep, one per device, while this process outlives each call.
@@ -322,6 +340,8 @@ impl IosReader {
         let program = program(&device)?;
         let mode = if automation == Automation::Assert { AutomationMode::Assert } else { AutomationMode::Report };
         let mut server = AxServer::start_with(&device, &program, mode).map_err(ios_error)?;
+        let (set, of) = (self.set.clone(), udid.to_owned());
+        server.read_turns_with(Box::new(move || read_rotation(set.as_deref(), &of).ok().map(|(turn, _)| turn)));
         if automation != Automation::Default {
             return Ok((server, Yield::No));
         }
@@ -362,7 +382,8 @@ impl IosReader {
 pub(crate) fn on_screen(set: Option<String>, udid: &str) -> Result<Observation, String> {
     IosReader { set }.with(udid, Automation::Off, |h, server| {
         let mut o = server.observe().map_err(ios_error)?;
-        h.arrange(&mut o, &h.interface_rotation());
+        let shown = h.interface_rotation(&o);
+        h.arrange(&mut o, &shown);
         Ok(Ok(o))
     })
 }
@@ -548,7 +569,10 @@ impl Reader for IosReader {
             // The interface's turn, read as `observe`'s frame reads it: the helper's boxes and
             // `input tap`'s pixels are both the turned display's.
             // A failed read keeps the last turn; the action's answer has no `errors` to say it in.
-            let shown = h.interface_rotation();
+            let shown = h.interface_rotation(&o);
+            if shown.turning {
+                return Ok(Err(coded(code::STALE, "the interface turned while it was read; nothing was sent: observe again")));
+            }
             h.arrange(&mut o, &shown);
             let (rotation, screen) = (shown.rotation, shown.screen(server.screen()));
             let mut acted = match act_on(server, &o, act, screen, rotation) {
@@ -654,6 +678,8 @@ struct IosStream {
     next_retake: Instant,
     /// The transient UI events taken from the watch and not yet answered, oldest first.
     events: VecDeque<UiEvent>,
+    /// Pokes the watch when the interface turns; `None` where the screen has no such callback.
+    _turns: Option<ScreenWatch>,
 }
 
 impl IosStream {
@@ -662,6 +688,7 @@ impl IosStream {
         // Read before the watch starts: a restart after it moves the epoch, and the next call
         // starts again.
         let epoch = helper.epoch();
+        let turns = watch_turns(helper.set.as_deref(), &helper.udid);
         let watch = Watch::shared(helper.server.clone(), Default::default()).map_err(ios_error)?;
         let frame = {
             let server = helper.lock();
@@ -669,7 +696,17 @@ impl IosStream {
         };
         let automation = watch.current().automation;
         let next_retake = Instant::now() + RETAKE_EVERY;
-        Ok(IosStream { watch, helper, frame, automation, epoch, held: HeldCauses::default(), next_retake, events: VecDeque::new() })
+        Ok(IosStream {
+            watch,
+            helper,
+            frame,
+            automation,
+            epoch,
+            held: HeldCauses::default(),
+            next_retake,
+            events: VecDeque::new(),
+            _turns: turns,
+        })
     }
 
     /// Whether the helper was restarted since the watch started.

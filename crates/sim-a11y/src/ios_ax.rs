@@ -398,6 +398,36 @@ pub struct Observation {
     pub automation: Option<bool>,
     /// How long the helper took, in milliseconds.
     pub helper_ms: f64,
+    /// The interface's turn over the read, from who made it (`turn_over_read`); `None` when it
+    /// wasn't asked for or couldn't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Turn>,
+}
+
+/// The interface's clockwise quarter turns from portrait while the windows were read (#4455).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// The same before and after: the boxes are in that interface's space.
+    Steady(u8),
+    /// It turned meanwhile, to this: the boxes may be in either's.
+    Turning(u8),
+}
+
+impl Turn {
+    /// The turn after the read.
+    pub fn now(self) -> u8 {
+        match self {
+            Turn::Steady(turn) | Turn::Turning(turn) => turn,
+        }
+    }
+}
+
+/// The turn of a read made between two looks at the interface's (`None`: that look failed, and so
+/// nothing is known of the read's).
+pub fn turn_over_read(before: Option<u8>, after: Option<u8>) -> Option<Turn> {
+    let (before, after) = (before?, after?);
+    Some(if before == after { Turn::Steady(after) } else { Turn::Turning(after) })
 }
 
 impl Observation {
@@ -475,6 +505,7 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
         enabled_app_accessibility: answer.enabled_app_accessibility,
         automation: answer.automation,
         helper_ms: answer.ms,
+        turn: None,
     }
 }
 

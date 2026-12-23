@@ -22,6 +22,7 @@ fn ios_frame(capture: &str) -> Value {
         device_uptime_ms: 1,
         rotation: 0,
         rotation_error: None,
+        turning: false,
     };
     observe_frame(&o, IPHONE_17, &read)
 }

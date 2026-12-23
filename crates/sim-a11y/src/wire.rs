@@ -288,8 +288,8 @@ pub struct Display {
     /// Pixels per point: Android's density in dpi over 160.
     pub scale: f64,
     /// Clockwise quarter turns of the content from the display's natural orientation, 0 to 3. Absent
-    /// (null) on Android when the display changed during the read, so the rotation can't be vouched
-    /// for (#4473, AutoMobile's `RotationProvenanceTracker`).
+    /// (null) when the display changed during the read (iOS: during each of three), so the rotation
+    /// can't be vouched for (#4473, AutoMobile's `RotationProvenanceTracker`; #4455).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<u8>,
     /// Android, API 30+: the system bars, cutout and gesture areas (#4464); absent where the window

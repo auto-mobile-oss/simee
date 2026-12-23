@@ -1042,6 +1042,7 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         enabled_app_accessibility: false,
         automation: None,
         helper_ms: 1.0,
+        turn: None,
     }
 }
 
@@ -1059,6 +1060,7 @@ fn observe_frame_bench() {
         device_uptime_ms: 1,
         rotation: 0,
         rotation_error: None,
+        turning: false,
     };
     let ms = median_ms(200, || {
         std::hint::black_box(crate::ios_wire::observe_frame(&o, screen, &read));
