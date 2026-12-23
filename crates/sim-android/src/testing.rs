@@ -362,7 +362,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Ok(()) => "OK".to_owned(),
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
-                        ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["power" | "gsm" | "sensor" | "rotate", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
                         ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
@@ -624,6 +624,13 @@ impl Hardware {
             },
             ["sensor", "status"] => "acceleration: enabled.\r\nlight: enabled.\r\nOK".to_owned(),
             ["sensor", "get", "acceleration"] => format!("acceleration = {}\r\nOK", self.acceleration),
+            // A quarter turn clockwise, as the emulator's virtual accelerometer takes it.
+            ["rotate"] => {
+                let mut v = self.acceleration.split(':').map(|n| n.parse::<f64>().unwrap_or_default());
+                let (x, y) = (v.next().unwrap_or_default(), v.next().unwrap_or_default());
+                self.acceleration = format!("{}:{x}:0", -y);
+                ok
+            }
             ["sensor", "get", "light"] => "light = 400\r\nOK".to_owned(),
             ["sensor", "set", "acceleration", v] => {
                 self.acceleration = (*v).to_owned();
