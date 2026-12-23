@@ -7,7 +7,10 @@
 //!   2.5 s: `sim_core::act_settle::wait`, AutoMobile's `SettleObserve`. The result says
 //!   `settle {settled, waited_ms, polls, via, ...}`. A direct call asks with `wait_settled: true` (or
 //!   an object: `timeout_ms`, `poll_ms`, `stable_reads`, `lead_ms`, `tick_extension_ms`); `false` is
-//!   no wait. `plan_run` and `plan_suite` ask it of their `tap` steps by default with AutoMobile's
+//!   no wait. After an `act` through the reader, the reader itself holds the answer until the action's
+//!   events stop (up to `lead_ms`, 200, for the first; then 50 ms quiet, 500 ms at most: AutoMobile's CtrlProxy,
+//!   #4559), and `settle.reader {ms, changed, quiet}` says so; any other gesture is followed by a pause
+//!   of `lead_ms`. `plan_run` and `plan_suite` ask it of their `tap` steps by default with AutoMobile's
 //!   embedded gate instead (1 s, half a second more while only text ticks, at most 3 s raised;
 //!   `plan_run.rs`).
 //! - `retry_if_no_change` (#4465, #4639, `tap` only): read the tree before the tap, and judge on one
@@ -49,7 +52,7 @@ use sim_core::frame_stamp::{Stamp, stale_message};
 use sim_core::platform::Platform;
 
 use crate::methods::Session;
-use crate::observe::{Automation, Reader, code, coded};
+use crate::observe::{Automation, HELD, Reader, code, coded};
 use crate::params::str_param;
 
 /// The methods that take the parameters.
@@ -360,7 +363,14 @@ pub(crate) fn run_on(
             if pressed.is_empty() { String::new() } else { format!(" (the alert check had already pressed {})", pressed.join(", ")) };
         return Err(format!("{}: canceled before the gesture{also}", sim_android::ui::NOT_SENT));
     }
+    // A node action goes through the device's reader, which sees its events: it holds the answer
+    // until the screen has gone quiet, and the wait below needs no pause of its own (#4559).
+    if method == "act" && want.settle.is_some() {
+        inner["wait_settled"] = p["wait_settled"].clone();
+    }
     let mut result = send(s, &inner)?;
+    let held = result.as_object_mut().and_then(|o| o.remove(HELD));
+    let held_ms = held.as_ref().and_then(|h| h.get("ms")).and_then(Value::as_u64);
 
     // The time spent after the gesture, waiting: what the result reports.
     let mut waited = Duration::ZERO;
@@ -376,7 +386,9 @@ pub(crate) fn run_on(
         settled = done.settled.take();
         retry = Some(done.to_json());
     } else if let Some(options) = want.settle {
-        let o = settle_now(s, udid, &mut reads, options, clock);
+        let options = held_ms.map_or(options, |ms| options.after_held(ms));
+        let mut o = settle_now(s, udid, &mut reads, options, clock);
+        o.waited_ms += held_ms.unwrap_or(0);
         waited += Duration::from_millis(o.waited_ms);
         settled = Some(o);
     }
@@ -394,6 +406,9 @@ pub(crate) fn run_on(
         // What the wait cost the caller, a retry's pauses included.
         if want.retry {
             j["waited_ms"] = json!(waited.as_millis() as u64);
+        }
+        if let Some(held) = held {
+            j["reader"] = held;
         }
         put(&mut result, "settle", j);
     }

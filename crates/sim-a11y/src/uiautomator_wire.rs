@@ -411,7 +411,7 @@ impl StockInput {
     /// What `act` answers once the lines ran: `accepted` says the input was delivered (the stock
     /// tools can't say whether the app took it).
     pub fn acted(&self) -> Acted {
-        Acted { accepted: true, offered: Some(self.offered) }
+        Acted { accepted: true, offered: Some(self.offered), held: None }
     }
 }
 

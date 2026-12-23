@@ -511,7 +511,7 @@ impl Reader for Handing {
     fn act_stock(&mut self, _: &str, _: &Act) -> Result<Acted, String> {
         released(&self.serial, &SharedServer(self), || {
             self.server.lock().expect("lock").push("input");
-            Ok(Acted { accepted: true, offered: Some(false) })
+            Ok(Acted { accepted: true, offered: Some(false), held: None })
         })
     }
 }
