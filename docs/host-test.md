@@ -34,7 +34,8 @@ and an MCP tool in the `host` toolset, a task there), Android only, and names no
 `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
 given. The answer says `backend_used` and, after a fallback, `fallback_reason`. Making the dex is part
 of the check, so a module that doesn't build for host ART, or whose selected tests need Robolectric,
-goes to stock as a whole: one answer never mixes the two.
+goes to stock as a whole: one answer never mixes the two. `task` defaults to `testDebugUnitTest` for an
+Android module and `test` for others; a module with product flavors names its own (`testBaseDebugUnitTest`).
 A test runs the method both ways over one small fixture and checks the two answers agree
 (`apps/simee/tests/e2e_host_test.rs`, and a unit test over fakes in `host_test_tests.rs`). Stock
 reads an assumption failure as `ignored`: Gradle writes both as skipped.
@@ -103,6 +104,8 @@ like that when it was measured). The list travels in `tests.jar` as `META-INF/si
 
 **What runs.** JUnit 3 and 4 (through `JUnitCore`) and any JUnit Platform engine on the classpath
 (Jupiter, and the vintage engine for JUnit 3 and 4 when it is there), static nested classes included.
+JUnit 3 and 4 classes run even with no vintage engine, where Gradle's `useJUnitPlatform()` passes over them
+and says nothing: `protocol` has 6 such classes with 16 tests, which only native reports.
 The runner is `crates/emu-hostart/runner/SimeeRunner.java`, checked in as a 24 KB dex built by `runner/build.sh`
 (a test fails while the two disagree). `filter` is `Class`, `Class#method` or `pkg.*`, with `*` for
 any run of characters. `cwd` is where the tests run: a module's own directory, as Gradle runs them,
@@ -155,8 +158,13 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   resources, so `framework-res.apk` and the asset natives), `Intent` (34), `Looper` (28: a paused,
   steppable main looper), `View` and `ViewGroup` (19 and 13: inflation and a window), `Uri` (20) and
   `Bundle` (18) (these two work), `AccessibilityNodeInfo` and `AccessibilityWindowInfo` (11 and 15),
-  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10). The follow-up is the in-process
+  `Settings` (11: a content provider), `Bitmap` (11), `Build` (10: see below). The follow-up is the in-process
   fake services of research section 6.
+- **`android.os.Build` doesn't initialize** with `framework: true`, so a test that reaches it (or
+  `Build.VERSION`) is an `error`, and so is what it uses that asks which Android it is on: OkHttp does,
+  and every one of `prototype-saved`'s tests that runs on host ART errors for it, where Gradle passes them.
+  Layoutlib's library works out `ro.product.cpu.abilist64` while it loads, before a property can be set,
+  finds nothing and keeps the empty value, which `Build` indexes. Use `backend: stock` for such a module.
 - The other 636 files, 4,804 tests: 574 files with 4,279 tests import nothing from `android.*` and
   run on the `jvm` profile; 57 files with 503 tests use `android.*` (mostly `InputType` constants,
   `Log`, accessibility classes) and need `framework: true`, where they see the real framework instead
