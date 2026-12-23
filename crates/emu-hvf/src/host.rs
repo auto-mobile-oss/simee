@@ -1,6 +1,19 @@
 //! Host thread and process operations that std and rustix don't wrap. Hole punching lives in
 //! `emu-sparse`.
 
+/// Whether the peer of a Unix stream socket has received every byte sent on it so far.
+#[cfg(target_os = "linux")]
+pub fn socket_drained(sock: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let mut unread: libc::c_int = 0;
+    // SAFETY: `SIOCOUTQ` (the same number as `TIOCOUTQ`) writes one int, to `unread`.
+    if unsafe { libc::ioctl(sock.as_raw_fd(), libc::TIOCOUTQ, &raw mut unread) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // For a Unix socket this counts the memory of what is unread, not its bytes: only 0 has a meaning.
+    Ok(unread == 0)
+}
+
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
 /// every thread at that parent's QoS, which keeps it on efficiency cores.
@@ -781,6 +794,22 @@ mod watch_imp {
 mod tests {
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_is_drained_once_the_peer_has_read_it_all() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsFd;
+        let (mut a, mut b) = std::os::unix::net::UnixStream::pair().expect("pair");
+        let drained = |s: &std::os::unix::net::UnixStream| socket_drained(s.as_fd()).expect("ioctl");
+        assert!(drained(&a));
+        a.write_all(b"xy").expect("write");
+        assert!(!drained(&a));
+        b.read_exact(&mut [0u8; 1]).expect("read");
+        assert!(!drained(&a), "a byte is left");
+        b.read_exact(&mut [0u8; 1]).expect("read");
+        assert!(drained(&a));
+    }
 
     #[test]
     fn foreground_role_applies_and_reads_back() {
