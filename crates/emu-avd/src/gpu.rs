@@ -170,13 +170,13 @@ pub fn resolve_on(flag: Option<&str>, config_mode: Option<&str>, system: System)
 /// Why a boot can't reach `sys.boot_completed` for want of the host renderer (Android's
 /// hwcomposer needs it, #2270), as the one line emu exits with, naming the fix; `None` when
 /// nothing here stops it. `host_gl_missing`: the guest draws with the host's GL (its GLES isn't
-/// ANGLE) and the host's renderer has none, as on arm64 Linux with KVM (#2239). `sdk_root` is
+/// ANGLE) and the host's renderer runs without it, as on Linux (#2239). `sdk_root` is
 /// the SDK the renderer was looked for in. Every `-gpu` mode needs the renderer: `off` and
 /// `none` render on its lavapipe. `-no-renderer` boots anyway, for a boot that stops short.
 pub fn renderer_gap(has_renderer: bool, host_gl_missing: bool, sdk_root: Option<&std::path::Path>) -> Option<String> {
     if host_gl_missing {
         return Some(format!(
-            "this image draws with the host's GL, which the arm64 Linux renderer doesn't have (#2239), and Android stops \
+            "this image draws with the host's GL, which simee has none of on Linux (#2239), and Android stops \
              short of sys.boot_completed without graphics (#2270): use an image whose GLES is ANGLE, as phone images are from \
              API 35 (emu -provision 36); {BOOT_ANYWAY}"
         ));
