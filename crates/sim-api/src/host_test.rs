@@ -446,7 +446,9 @@ impl Ctx<'_> {
         let make = if req.tests.is_empty() {
             Some(self.module("native, with no `tests`,")?)
         } else {
-            emu_hostart::inputs::check(&req.tests).and_then(|()| emu_hostart::inputs::check(&req.classpath)).map_err(|e| e.to_string())?;
+            emu_hostart::inputs::check(&req.tests)
+                .and_then(|()| emu_hostart::inputs::check_classpath(&req.classpath))
+                .map_err(|e| e.to_string())?;
             None
         };
         let framework = req.framework.unwrap_or(make.as_ref().is_some_and(|m| m.android));
@@ -489,7 +491,6 @@ impl Ctx<'_> {
         if let Some(module) = make {
             crate::progress::call_progress(&format!("building and dexing {}'s unit tests", module.path));
             let made = self.make_dex(&module, &found.work.0)?;
-            // What the tests need may hold no class: a module's own code that is only resources.
             emu_hostart::inputs::check(std::slice::from_ref(&made.tests)).map_err(|e| e.to_string())?;
             found.tests = vec![made.tests.clone()];
             found.classpath.splice(0..0, made.classpath.iter().cloned());
