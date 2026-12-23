@@ -922,6 +922,14 @@ instead of 10 (an idle guest read 44 % of a core). A `cpu_pct` you pass stands. 
 names the busiest process of its last window. The 60 and 120 s are first estimates from that report, not
 yet measured on a guest; they go to `docs/benchmarks-pending.md` until they are.
 
+Android's own timeouts are stretched too (#4490): on an emulated CPU, emu boots API 31 and later with
+`ro.hw_timeout_multiplier=10`, so System UI's services, the phone app and others that start slowly during boot no longer
+time out, which put an "isn't responding" dialog over the screen. Every framework timeout that follows the property stretches with
+them: an app has 50 s instead of 5 to answer a touch. `EMU_TIMEOUT_MULTIPLIER=1` leaves the image's timeouts as they are (1 to 100).
+A real hang takes as much longer to be reported.
+On a GitHub runner the dialog had stopped every scroll of Settings before (9 of 9 boots, 2 to 6 ANRs each); with
+this no boot logged one, first boots included, and Settings scrolled ([run](https://github.com/auto-mobile-oss/simee/actions/runs/51319001790)).
+
 ```bash
 emu -provision 36 -tag default -abi x86_64 -create-avd phone
 emu -provision-renderer

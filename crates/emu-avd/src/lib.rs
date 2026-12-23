@@ -20,6 +20,7 @@ pub mod gpu;
 mod ini;
 pub mod private;
 pub mod sdk_device;
+pub mod slow_guest;
 pub mod stock_scan;
 pub mod system_ca;
 #[cfg(any(test, feature = "testing"))]

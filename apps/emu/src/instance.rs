@@ -663,7 +663,7 @@ impl Instance {
         accel: emu_vmm::soft::Accel,
         child_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     ) -> Result<emu_vmm::soft::Config> {
-        let plan = self.plan(opts);
+        let mut plan = self.plan(opts);
         if !plan.x86 {
             bail!(
                 "{}: software mode runs x86_64 images on stock's x86 board; this AVD's image is arm64 (create one from an x86_64 image)",
@@ -672,6 +672,11 @@ impl Instance {
         }
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
+        }
+        // A KVM boot that falls back to TCG early keeps the initrd made here, so Android's own timeouts.
+        if accel == emu_vmm::soft::Accel::Tcg {
+            let var = std::env::var(emu_avd::slow_guest::MULTIPLIER_ENV).ok();
+            plan.timeout_multiplier = emu_avd::slow_guest::multiplier(var.as_deref()).map_err(anyhow::Error::msg)?;
         }
         let initrd = plan.initrd()?;
         let log = self.console_log.try_clone().context("console.log")?;
@@ -1114,6 +1119,9 @@ pub struct BootPlan {
     /// first-stage init loads from an archive after the ramdisk, or why there is none (the boot
     /// goes on; only a root shell can load it then). None without `-balloon` or in software mode.
     pub balloon_driver: Option<std::result::Result<emu_avd::balloon_driver::Driver, String>>,
+    /// How many times longer Android's timeouts are for this boot (`emu_avd::slow_guest`): 1
+    /// unless QEMU emulates the guest's CPU.
+    pub timeout_multiplier: u32,
 }
 
 impl BootPlan {
@@ -1205,6 +1213,7 @@ impl BootPlan {
             // Software mode (x86_64, QEMU's TCG) has no balloon device to drive.
             balloon_driver: (opts.balloon && !avd.is_x86_64())
                 .then(|| emu_avd::balloon_driver::find(&avd.sysdir).map_err(|e| e.to_string())),
+            timeout_multiplier: 1,
         };
         if let Some(order) = plan.balloon_driver.as_ref().and_then(|d| d.as_ref().ok()).and_then(|d| d.reporting_order()) {
             // Free page reporting in blocks of the host's 16 KiB page from the start (#997): the
@@ -1292,7 +1301,8 @@ impl BootPlan {
     }
 
     /// What the kernel is given as its initrd: the image's ramdisk, then `-debug-boot`'s archive,
-    /// then `-balloon`'s driver archive, then the bootconfig block (which must come last). A driver
+    /// then `-balloon`'s driver archive, then a slow guest's timeouts, then the bootconfig block
+    /// (which must come last). A driver
     /// that can't go in is said on stderr and the boot goes on without it.
     #[cfg_attr(not(boots), allow(dead_code))] // only the boots run it; its tests run everywhere
     pub fn initrd(&self) -> anyhow::Result<Vec<u8>> {
@@ -1312,6 +1322,10 @@ impl BootPlan {
             }
             None => None,
         };
+        let timeouts = emu_avd::slow_guest::archive(&initrd, self.timeout_multiplier).unwrap_or_else(|why| {
+            eprintln!("emu: Android's timeouts stay as the image has them: {why}");
+            None
+        });
         match &self.debug_boot {
             None => {}
             Some(Err(why)) => anyhow::bail!("{why}"),
@@ -1324,6 +1338,7 @@ impl BootPlan {
             }
         }
         initrd.extend(balloon.unwrap_or_default());
+        initrd.extend(timeouts.unwrap_or_default());
         if !self.bootconfig.entries().is_empty() {
             initrd.extend_from_slice(&self.bootconfig.encode());
         }
@@ -1422,6 +1437,9 @@ impl std::fmt::Display for BootPlan {
                 writeln!(f, "balloon   {} from {}{release}, loaded at first stage (+ ramdisk archive)", names.join(", "), d.partition)?
             }
             Some(Err(why)) => writeln!(f, "balloon   no driver at boot: {why}")?,
+        }
+        if self.timeout_multiplier > 1 {
+            writeln!(f, "timeouts  Android's stretched {} times (+ ramdisk archive)", self.timeout_multiplier)?;
         }
         writeln!(f, "cmdline   {}", self.cmdline)?;
         match &self.renderer {
@@ -2893,6 +2911,13 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(normal.balloon_driver.is_none());
         assert!(!normal.cmdline.contains("page_reporting"), "{}", normal.cmdline);
         assert!(normal.initrd().expect("initrd").starts_with(&ramdisk));
+        // A guest on an emulated CPU gets longer timeouts, right before the bootconfig.
+        let mut slow = BootPlan::new(&avd, &Opts::default(), None);
+        slow.timeout_multiplier = 10;
+        let slow = slow.initrd().expect("initrd");
+        let timeouts = emu_avd::slow_guest::archive(&ramdisk, 10).expect("read").expect("archive");
+        assert_eq!(slow.len(), normal.initrd().expect("initrd").len() + timeouts.len());
+        assert!(slow[ramdisk.len()..].starts_with(&timeouts));
 
         let plan = BootPlan::new(&avd, &Opts { balloon: true, ..Opts::default() }, None);
         assert!(plan.cmdline.contains(" page_reporting.page_reporting_order=2"), "{}", plan.cmdline);
