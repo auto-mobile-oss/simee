@@ -29,8 +29,8 @@ hart() { # hart LIMIT DIR JVMFLAGS... -- MAIN ARGS...
   mkdir -p "$T/data"
   ANDROID_DATA=$T/data ANDROID_ROOT=$art ANDROID_ART_ROOT=$art/com.android.art ANDROID_I18N_ROOT=$art/com.android.i18n \
     ANDROID_TZDATA_ROOT=$art/com.android.tzdata ANDROID_LOG_TAGS=${TAGS:-*:e} LD_LIBRARY_PATH=$art/lib64 \
-    timeout "$limit" "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate -Ximage:"$art/apex/art_boot_images/javalib/boot.art" \
-    -Xbootclasspath:"$bcp$d/boot.jar" -Xbootclasspath-locations:"$loc$d/boot.jar" -XjdwpProvider:none -Xmx3g \
+    timeout -s QUIT -k 20 "$limit" "$art/bin/dalvikvm64" -XXlib:libart.so -Xnorelocate -Ximage:"$art/apex/art_boot_images/javalib/boot.art" \
+    -Xbootclasspath:"$bcp$d/boot.jar" -Xbootclasspath-locations:"$loc$d/boot.jar" -XjdwpProvider:none -Xmx"${HEAP:-512m}" \
     -Djava.io.tmpdir=/tmp -Duser.home="$HOME" -Drobolectric-deps.properties="$d/deps.properties" "${fl[@]}" \
     -cp "${CP:-$repo/crates/emu-hostart/runner/SimeeRunner.dex:$d/shadow.jar:$d/tests.jar:$d/libs.jar:$d/stubs.jar:$d/res}" "$@"
 }
@@ -48,6 +48,7 @@ module() { # module NAME [select-file]
   rm -f "$r"
   (cd "$repo/ondevice/android/$1" && hart 1500 "$d" -- SimeeRunner --results "$r" --select-file "${2:-$d/classes.txt}") >"$O/art-$1.out" 2>&1
   say "$1 on ART: exit $? in $((SECONDS - t0)) s:$(count "$r")"
+  tail -c 3000 "$O/art-$1.out"
 }
 gradle_run() { # gradle_run NAME: the same classes under Gradle
   local t0=$SECONDS
@@ -57,22 +58,35 @@ gradle_run() { # gradle_run NAME: the same classes under Gradle
   head -60 "$O/compare-$1.txt" | cut -c1-400 | tee -a "$O/facts.txt"
 }
 
+pick_heap() { # the largest heap ART can place in its low 4 GB (a region space takes twice the heap)
+  for h in 1500m 1200m 1g 768m 512m; do
+    HEAP=$h
+    CP=$1/shadow.jar hart 60 "$1" -- simee.Rt >"$O/heap-$h.out" 2>&1
+    grep -q "Check failed" "$O/heap-$h.out" || break
+  done
+  say "heap: $HEAP"
+}
+
 say "$(nproc) CPUs: $(lscpu | sed -n 's/^Model name: *//p')"
-case $stage in
-  first)
-    prep "$1" || exit 1
-    # The probe runs in one loader, so the SDK's jar joins its class path.
-    fw=$(sed -n 's/.*11-robolectric.*=//p' "$T/$1/deps.properties")
-    CP=$T/$1/shadow.jar:$fw:$T/$1/libs.jar:$T/$1/res TAGS='*:w' hart 120 "$T/$1" -- RoboProbe >"$O/probe.out" 2>&1
-    say "probe: exit $?"
-    grep PROBE "$O/probe.out" | tee -a "$O/facts.txt"
-    head -c 6000 "$O/probe.out"
-    rm -f "$O/smoke.jsonl"
-    TAGS='*:w' hart 300 "$T/$1" -Drobolectric.logging=stderr -- SimeeRunner --results "$O/smoke.jsonl" --select SmokeTest >"$O/smoke.out" 2>&1
-    say "smoke: exit $?:$(count "$O/smoke.jsonl")"
-    head -c 9000 "$O/smoke.out"
-    cut -c1-6000 "$O/smoke.jsonl"
-    module "$1"
-    gradle_run "$1"
-    ;;
-esac
+m=$1
+prep "$m" || exit 1
+pick_heap "$T/$m"
+# The probe runs in one loader, so the SDK's jar joins its class path.
+sdk=$(sed -n 's/.*=\(.*android-all-instrumented-11-.*\)/\1/p' "$T/$m/deps.properties")
+CP=$T/$m/shadow.jar:$sdk:$T/$m/libs.jar:$T/$m/res TAGS='*:w' hart 120 "$T/$m" -- RoboProbe >"$O/probe.out" 2>&1
+say "probe: exit $?"
+grep PROBE "$O/probe.out" | tee -a "$O/facts.txt"
+for try in "" "-Xusejit:false" "-Xint"; do
+  n=smoke$try
+  # shellcheck disable=SC2086
+  TAGS='*:w' hart 300 "$T/$m" -Drobolectric.logging=stderr $try -- SimeeRunner --results "$O/$n.jsonl" --select SmokeTest >"$O/$n.out" 2>&1
+  say "smoke $try: exit $?:$(count "$O/$n.jsonl")"
+  grep -q '"status":"ok"' "$O/$n.jsonl" && break
+done
+grep -q '"status":"ok"' "$O"/smoke*.jsonl || exit 1
+module "$m"
+gradle_run "$m"
+shift
+for m in "$@"; do
+  prep "$m" && module "$m" && gradle_run "$m"
+done

@@ -209,10 +209,61 @@ with open(os.path.join(out, "deps.properties"), "w") as o:
         print(f"{os.path.basename(dst)}: {s:.0f} s, {os.path.getsize(dst) >> 20} MB", flush=True)
         o.write(k + "=" + dst + "\n")
 
+def quiet(b):
+    """AWT's initIDs() natives and loadLibraries() bodies emptied: the pure Java of java.awt then needs no library."""
+    k, p, i, pool = struct.unpack_from(">H", b, 8)[0], 10, 1, {}
+    while i < k:
+        t = b[p]
+        if t == 1:
+            l = struct.unpack_from(">H", b, p + 1)[0]
+            pool[i] = b[p + 3:p + 3 + l]
+            p += 3 + l
+        else:
+            p += 1 + SIZE[t]
+            i += t in (5, 6)
+        i += 1
+    names = {v: n for n, v in pool.items()}
+    if b"initIDs" not in names and b"loadLibraries" not in names:
+        return b
+    p += 6
+    p += 2 + 2 * struct.unpack_from(">H", b, p)[0]
+    o = None
+    for kind in range(2):
+        c = struct.unpack_from(">H", b, p)[0]
+        p += 2
+        if kind == 1:
+            o = bytearray(b[:p])
+        for _ in range(c):
+            q = p
+            acc, nm, ds, a = struct.unpack_from(">4H", b, p)
+            p += 8
+            for _ in range(a):
+                p += 6 + struct.unpack_from(">I", b, p + 2)[0]
+            if kind == 1:
+                if pool[nm] in (b"initIDs", b"loadLibraries") and pool[ds] == b"()V" and b"Code" in names:
+                    code = struct.pack(">HHI", 0, 1, 1) + b"\xb1" + struct.pack(">HH", 0, 0)
+                    o += struct.pack(">4H", acc & ~0x100, nm, ds, 1) + struct.pack(">HI", names[b"Code"], len(code)) + code
+                else:
+                    o += b[q:p]
+    return bytes(o) + b[p:]
+
+
+def awt():
+    """The JDK's own java.awt geometry, colours and in-memory images, which Android has none of."""
+    x = os.path.join(fw, "awt-x")
+    home = os.environ["JAVA_HOME"]
+    if not os.path.isdir(x):
+        subprocess.run([home + "/bin/jmod", "extract", "--dir", x, home + "/jmods/java.desktop.jmod"], check=True)
+    want = re.compile(r"(java/awt/(geom|image|color)/[^/]+|sun/awt/geom/[^/]+|sun/awt/image/(\w*Raster|\w*BandedRaster|BytePackedRaster|SunWritableRaster\S*)"
+                      r"|java/awt/(Shape|Rectangle|Point|Dimension|Color|Paint|PaintContext|ColorPaintContext|Transparency|Image\S*|Graphics|Graphics2D|RenderingHints\S*|Insets|Composite|Stroke)|sun/java2d/StateTrack\S*)\.class")
+    c = {n: quiet(f()) for n, f in entries(os.path.join(x, "classes")) if want.fullmatch(n)}
+    c.update(javac(sources("awt"), os.path.join(out, "c-awt"), "--patch-module", "java.desktop=" + os.path.join(here, "awt")))
+    return c
+
+
 boot = javac(sources("boot"), os.path.join(out, "c-boot"), "--patch-module", "java.base=" + os.path.join(here, "boot"))
-extra = {}
-if os.path.isdir(os.path.join(fw, "awt")):
-    extra = {n: f() for n, f in entries(os.path.join(fw, "awt"))}
+extra = awt()
+print(f"{len(extra)} java.awt classes")
 dex({**extra, **boot}, "boot.jar")
 robo = [p for p in jars if p.endswith(".jar")]
 fw0 = props[0].split("=", 1)[1]

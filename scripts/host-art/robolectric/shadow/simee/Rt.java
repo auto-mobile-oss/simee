@@ -16,6 +16,8 @@ public final class Rt {
     return new Version();
   }
 
+  public static void main(String[] a) {}
+
   public static Runtime getRuntime() {
     return Runtime.getRuntime();
   }
