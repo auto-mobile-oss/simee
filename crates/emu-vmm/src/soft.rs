@@ -785,6 +785,26 @@ mod tests {
         }
         assert_eq!(overlays(&disks), ["system"], "not an empty patch, nor userdata, which keeps its writes");
         write_overlays(&dir, &disks).expect("written");
+        let line = joined(&qemu_args(&Board {
+            cpus: 4,
+            ram_mb: 2048,
+            kernel: Path::new("/i/kernel-ranchu"),
+            initrd: Path::new("/r/initrd"),
+            cmdline: "console=ttyS0",
+            disks: &disks,
+            disk_fsync: false,
+            dir: &dir,
+            served: &[],
+            acpi_table: None,
+            accel: Accel::Tcg,
+            data_dir: None,
+        }));
+        let at = |f: &str| dir.join(f).display().to_string();
+        let system = format!("file={},if=none,id=system,format=qcow2,cache=unsafe,aio=threads,snapshot=on", at("system.qcow2"));
+        assert!(line.contains(&system), "{line}");
+        for raw in ["userdata", "vendor"] {
+            assert!(line.contains(&format!("file={},if=none,id={raw},format=raw", at(&format!("{raw}.img")))), "{raw}: {line}");
+        }
         assert!(std::fs::read(dir.join("system.qcow2")).expect("overlay").starts_with(b"QFI\xfb"));
         assert_eq!(std::fs::read(dir.join("system.img")).expect("image"), vec![0; 1 << 20], "the image is only read");
         disks[0].patch = Some(Arc::new(vec![(1 << 20, vec![1])]));

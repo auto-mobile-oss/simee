@@ -146,7 +146,8 @@ const X86_CAVE_AFTER: [u8; 27] = [
     0xe9, 0x8a, 0xdb, 0xff, 0xff, // jmp 0x48e5             the instruction after the original store
 ];
 
-/// API 35 `default` x86_64 (build AE3A.240806.019, 12368160): YV12 buffers get the `YV12` fourcc, for
+/// API 35 `default` and `google_apis` x86_64 (the same file in both; `default` is build
+/// AE3A.240806.019, 12368160): YV12 buffers get the `YV12` fourcc, for
 /// software mode's guests (#4723).
 pub const ALLOCATOR_YV12_API35_X86: VendorFix = VendorFix {
     api: 35,

@@ -983,8 +983,9 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   plays from API 36, and on API 35 images whose allocator emu knows how to fix
   (`sim_core::vendor_fix`): the fix is a few bytes over the vendor partition, given to QEMU as a small
   qcow2 overlay in the boot's temporary directory with the SDK's image as its backing file
-  (`emu_vmm::qcow2`, #4723). On any other API 35 image the renderer's YUV cache stays off and the
-  image's decoder crashes, since with it on the whole display would restart.
+  (`emu_vmm::qcow2`, #4723). That covers `default` and `google_apis`. On any other API 35 image,
+  `google_apis_playstore` included (its vendor partition isn't ext4), the renderer's YUV cache stays
+  off and the image's decoder crashes, since with it on the whole display would restart.
 
 - **CPU: QEMU's TCG, 11.1 or newer, one translator thread per vCPU.** It is the fastest
   translator available and is multi-threaded; a translator library (Unicorn) runs one thread
