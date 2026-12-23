@@ -141,9 +141,22 @@ def store(o, name, data):
     o.writestr(zi, data)
 
 
+FD = b"\0java/io/FileDescriptor\0", b"\0java/io/FileDescriptox\0"  # see boot/java/io/FileDescriptox.java
+
+
 def framework(src):
     dst = os.path.join(fw, os.path.basename(src))
     if os.path.exists(dst):
+        z = zipfile.ZipFile(dst)  # an SDK 35 jar carries its own native library
+        if any(n.endswith(".so") and FD[0] in z.read(n) for n in z.namelist()):
+            with zipfile.ZipFile(dst + ".part", "w") as o:
+                for i in z.infolist():
+                    b = z.read(i)
+                    if i.filename.endswith(".dex"):
+                        store(o, i.filename, b)
+                    else:
+                        o.writestr(zipfile.ZipInfo(i.filename), b.replace(*FD) if i.filename.endswith(".so") else b, compress_type=i.compress_type)
+            os.rename(dst + ".part", dst)
         return dst, 0
     t, z, tmp = time.time(), zipfile.ZipFile(src), dst + ".in.jar"
     names = set(z.namelist())
@@ -164,7 +177,7 @@ def framework(src):
     os.remove(tmp)
     os.remove(dst + ".dex.jar")
     os.rename(dst + ".part", dst)
-    return dst, time.time() - t
+    return framework(src)[0], time.time() - t
 
 
 def entries(p):
@@ -309,7 +322,7 @@ rdir = os.path.join(out, "res")
 shutil.rmtree(rdir, ignore_errors=True)
 for n, b in [(n, f()) for n, f in res.items()] + [(n, b"\n".join(v) + b"\n") for n, v in services.items()]:
     if n.endswith("librobolectric-nativeruntime.so"):
-        b = b.replace(b"\0java/io/FileDescriptor\0", b"\0java/io/FileDescriptox\0")
+        b = b.replace(*FD)
     q = os.path.join(rdir, n)
     os.makedirs(os.path.dirname(q), exist_ok=True)
     try:

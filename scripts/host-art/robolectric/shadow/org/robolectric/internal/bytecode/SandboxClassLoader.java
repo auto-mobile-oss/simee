@@ -1,9 +1,14 @@
 package org.robolectric.internal.bytecode;
 
+import dalvik.system.BaseDexClassLoader;
 import dalvik.system.PathClassLoader;
 import java.io.IOException;
+import java.lang.reflect.Array;
+import java.lang.reflect.Field;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.inject.Inject;
@@ -32,7 +37,10 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
     if (resourceProvider instanceof URLClassLoader) {
       for (URL u : ((URLClassLoader) resourceProvider).getURLs()) path.append(u.getPath()).append(':');
     }
-    this.dex = new Dex(path + System.getProperty("java.class.path"), parent);
+    String all = path + System.getProperty("java.class.path");
+    boolean oat = Boolean.getBoolean("simee.oat");
+    this.dex = new Dex(oat ? "" : all, parent);
+    if (oat) dex.take(all.split(":"));
   }
 
   /**
@@ -51,6 +59,26 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
 
     Dex(String path, ClassLoader parent) {
       super(path, parent);
+    }
+
+    /**
+     * ART only takes compiled code for a file that one of its own loader classes opens, so each is
+     * opened by a plain PathClassLoader that never loads anything and its element moved here.
+     */
+    void take(String[] files) {
+      try {
+        Field list = BaseDexClassLoader.class.getDeclaredField("pathList");
+        list.setAccessible(true);
+        Field elements = list.getType().getDeclaredField("dexElements");
+        elements.setAccessible(true);
+        ArrayList<Object> all = new ArrayList<>();
+        for (String f : files) {
+          if (!f.isEmpty()) Collections.addAll(all, (Object[]) elements.get(list.get(new PathClassLoader(f, null))));
+        }
+        elements.set(list.get(this), all.toArray((Object[]) Array.newInstance(elements.getType().getComponentType(), 0)));
+      } catch (ReflectiveOperationException e) {
+        throw new AssertionError(e);
+      }
     }
 
     @Override

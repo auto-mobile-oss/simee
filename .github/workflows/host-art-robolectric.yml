@@ -12,6 +12,10 @@ jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        modules: [auto-mobile-sdk, prototype-compose protoviewer, control-proxy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,12 +23,12 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/simee
-          key: host-art-robo-${{ hashFiles('scripts/host-art/lib.sh') }}-${{ github.run_id }}
+          key: host-art-robo-${{ hashFiles('scripts/host-art/lib.sh') }}-${{ github.run_id }}-${{ strategy.job-index }}
           restore-keys: host-art-robo-${{ hashFiles('scripts/host-art/lib.sh') }}-
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches
-          key: host-art-robo-gradle-${{ github.run_id }}
+          key: host-art-robo-gradle-${{ github.run_id }}-${{ strategy.job-index }}
           restore-keys: host-art-robo-gradle-
       - name: SDK packages
         run: |
@@ -32,11 +36,11 @@ jobs:
       - name: Run
         run: |
           export JAVA_HOME=$JAVA_HOME_21_X64 PATH=$JAVA_HOME_21_X64/bin:$PATH
-          bash scripts/host-art/robolectric/run.sh $(sed "s/ / out /" scripts/host-art/robolectric/stage)
+          bash scripts/host-art/robolectric/run.sh first out ${{ matrix.modules }}
       - if: always()
         run: cat out/facts.txt >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: out
+          name: out-${{ strategy.job-index }}
           path: out/
