@@ -88,6 +88,13 @@ jobs:
           echo "$out" | tail -5; grep -q 'issue 4692' <<<"$out"
           target/debug/simee host-test --project ondevice/android --module :prototype-app-shell --task testBaseDebugUnitTest --json > out/robolectric-auto.json || true
           python3 -I -c 'import json; v=json.load(open("out/robolectric-auto.json")); print(v["backend_used"], v["summary"], v["fallback_reason"]); assert v["backend_used"]=="stock" and "Robolectric" in v["fallback_reason"]'
+      - name: auto leaves what host ART can't run to Gradle
+        if: ${{ !cancelled() }}
+        run: |
+          target/debug/simee host-test --project ondevice/android --module :prototype-saved --filter dev.jasonpearson.automobile.ctrlproxy.prototype.PrototypeEgressPolicyTest --json > out/build-auto.json
+          python3 -I -c 'import json; v=json.load(open("out/build-auto.json")); print(v["backend_used"], v["summary"], v["fallback_reason"]); assert v["backend_used"]=="stock" and v["passed"] and "android.os.Build" in v["fallback_reason"]'
+          target/debug/simee host-test --project ondevice/android --module :prototype-saved --json > out/saved-auto.json
+          python3 -I -c 'import json; v=json.load(open("out/saved-auto.json")); print(v["backend_used"], v["summary"], v["fallback_reason"]); assert v["backend_used"]=="stock" and v["passed"] and "D8 refused" in v["fallback_reason"]'
       - name: prototype-saved, JUnit 4 over OkHttp both ways (for information)
         if: ${{ !cancelled() }}
         continue-on-error: true
