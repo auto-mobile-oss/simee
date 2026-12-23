@@ -1,0 +1,96 @@
+package org.robolectric.internal.bytecode;
+
+import dalvik.system.PathClassLoader;
+import java.io.IOException;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
+import javax.inject.Inject;
+import org.robolectric.internal.ClassTracker;
+
+/**
+ * Robolectric's sandbox loader for ART. The same choice of what the sandbox loads for itself
+ * (InstrumentationConfiguration.shouldAcquire), but the classes come already instrumented from
+ * dex: the SDK's jar (its classes dexed beside its resources), then the app's class path.
+ */
+public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
+  private final InstrumentationConfiguration config;
+  private final ResourceProvider resourceProvider;
+  private final Dex dex;
+
+  @Inject
+  public SandboxClassLoader(InstrumentationConfiguration config, ResourceProvider resourceProvider, ClassInstrumentor unused) {
+    this(Thread.currentThread().getContextClassLoader(), config, resourceProvider, unused);
+  }
+
+  public SandboxClassLoader(ClassLoader parent, InstrumentationConfiguration config, ResourceProvider resourceProvider, ClassInstrumentor unused) {
+    super(new URL[0], parent);
+    this.config = config;
+    this.resourceProvider = resourceProvider;
+    StringBuilder path = new StringBuilder();
+    if (resourceProvider instanceof URLClassLoader) {
+      for (URL u : ((URLClassLoader) resourceProvider).getURLs()) path.append(u.getPath()).append(':');
+    }
+    this.dex = new Dex(path + System.getProperty("java.class.path"), parent);
+  }
+
+  private final class Dex extends PathClassLoader {
+    Dex(String path, ClassLoader parent) {
+      super(path, parent);
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+      synchronized (getClassLoadingLock(name)) {
+        Class<?> c = findLoadedClass(name);
+        if (c != null) return c;
+        return config.shouldAcquire(name) ? findClass(name) : getParent().loadClass(name);
+      }
+    }
+
+    boolean loaded(String name) {
+      return findLoadedClass(name) != null;
+    }
+
+    @Override
+    public URL getResource(String name) {
+      return SandboxClassLoader.this.getResource(name);
+    }
+
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+      return SandboxClassLoader.this.getResources(name);
+    }
+  }
+
+  @Override
+  protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+    return dex.loadClass(name, resolve);
+  }
+
+  @Override
+  public Class<?> loadClass(String name) throws ClassNotFoundException {
+    return dex.loadClass(name, false);
+  }
+
+  @Override
+  public boolean isClassLoaded(String name) {
+    return name != null && dex.loaded(name);
+  }
+
+  @Override
+  public URL getResource(String name) {
+    if (config.shouldAcquireResource(name)) return resourceProvider.getResource(name);
+    URL u = getParent().getResource(name);
+    return u != null ? u : resourceProvider.getResource(name);
+  }
+
+  @Override
+  public Enumeration<URL> getResources(String name) throws IOException {
+    return getParent().getResources(name);
+  }
+}

@@ -1,0 +1,13 @@
+allprojects { p ->
+  p.tasks.register("simeeCp") {
+    def t = p.tasks.findByName("testDebugUnitTest") ?: p.tasks.findByName("test")
+    dependsOn t.classpath, t.testClassesDirs, p.tasks.findByName("writeRobolectricDeps")
+    doLast {
+      def o = new File(System.getenv("SIMEE_CP_OUT")); o.mkdirs()
+      new File(o, "cp.txt").text = t.classpath.files.collect { it.absolutePath }.join("\n") + "\n"
+      new File(o, "tests.txt").text = t.testClassesDirs.files.collect { it.absolutePath }.join("\n") + "\n"
+      new File(o, "props.txt").text = t.systemProperties.collect { k, v -> "$k=$v" }.join("\n") + "\n"
+      new File(o, "deps.txt").text = new File(p.buildDir, "robolectric/robolectric-deps.properties").text
+    }
+  }
+}
