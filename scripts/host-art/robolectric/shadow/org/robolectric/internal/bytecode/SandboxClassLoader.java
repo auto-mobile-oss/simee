@@ -35,7 +35,17 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
     this.dex = new Dex(path + System.getProperty("java.class.path"), parent);
   }
 
-  private final class Dex extends PathClassLoader {
+  /**
+   * The configuration's choice, and for a class D8 made of a lambda, its outer class's: on the JVM
+   * a lambda's class lives in the loader of the class that holds it.
+   */
+  private boolean acquire(String name) {
+    if (config.shouldAcquire(name)) return true;
+    int d = name.indexOf('$');
+    return d > 0 && InstrumentationConfiguration.CLASSES_TO_ALWAYS_ACQUIRE.contains(name.substring(0, d));
+  }
+
+  private final class Dex extends PathClassLoader implements ClassTracker {
     // ClassLoader.getClassLoadingLock, which Android has none of.
     private final ConcurrentHashMap<String, Object> locks = new ConcurrentHashMap<>();
 
@@ -48,12 +58,13 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
       synchronized (locks.computeIfAbsent(name, k -> new Object())) {
         Class<?> c = findLoadedClass(name);
         if (c != null) return c;
-        return config.shouldAcquire(name) ? findClass(name) : getParent().loadClass(name);
+        return acquire(name) ? findClass(name) : getParent().loadClass(name);
       }
     }
 
-    boolean loaded(String name) {
-      return findLoadedClass(name) != null;
+    @Override
+    public boolean isClassLoaded(String name) {
+      return name != null && findLoadedClass(name) != null;
     }
 
     @Override
@@ -79,7 +90,7 @@ public class SandboxClassLoader extends URLClassLoader implements ClassTracker {
 
   @Override
   public boolean isClassLoaded(String name) {
-    return name != null && dex.loaded(name);
+    return dex.isClassLoaded(name);
   }
 
   @Override
