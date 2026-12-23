@@ -695,7 +695,7 @@ impl Instance {
             width: w,
             height: h,
             display: display.clone(),
-            image_features: software_renderer_features(&self.avd),
+            image_features: software_renderer_features(&self.avd, software_vendor_fixed(&plan)),
             verbose: opts.verbose,
         });
         let started = std::time::Instant::now();
@@ -1633,8 +1633,8 @@ fn bootconfig(avd: &Avd, opts: &Opts, graphics: bool) -> BootConfig {
 
 /// The CAs simee declared for the AVD's image (`<avd>/simee/system-ca/`, #713) as this boot's
 /// patch over the system disk, or why the boot goes without them; None when none is declared.
-/// Software mode hands QEMU the image itself, so it can't take a patch yet. `image` is the system
-/// image this boot reads.
+/// Software mode takes none yet (`emu_avd::system_ca::for_image`). `image` is the system image this
+/// boot reads.
 fn system_ca(avd: &Avd, image: &Path) -> Option<std::result::Result<emu_avd::system_ca::Patch, String>> {
     let (certs, problems) = emu_avd::system_ca::declared(&avd.dir);
     if certs.is_empty() {
@@ -2194,18 +2194,25 @@ fn image_renderer_features(avd: &Avd) -> Vec<&'static str> {
     sim_core::image_features::renderer_features_for(&avd.image_tags(), |name| avd.image_feature(name) == Some(true))
 }
 
-/// [`image_renderer_features`] for software mode's x86 board. Images before API 36 go without the YUV
-/// cache there: their allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so
-/// SurfaceFlinger aborts and the display restarts, where without the cache only the decoder crashes.
-/// The other boards fix that allocator in memory (`sim_core::vendor_fix`), which QEMU, reading the
-/// image itself, doesn't see (#4723).
+/// [`image_renderer_features`] for software mode's x86 board. An image before API 36 goes without the
+/// YUV cache unless this boot fixes its allocator (`fixed`, `sim_core::vendor_fix`): unfixed, the
+/// allocator gives a decoded frame's YV12 buffer no format ANGLE can import, so SurfaceFlinger aborts
+/// and the display restarts, where without the cache only the decoder crashes (#4723).
 #[cfg_attr(not(soft), allow(dead_code))]
-fn software_renderer_features(avd: &Avd) -> Vec<&'static str> {
+fn software_renderer_features(avd: &Avd, fixed: bool) -> Vec<&'static str> {
     let mut features = image_renderer_features(avd);
-    if avd.api_level().is_some_and(|api| api < 36) {
+    if !fixed && avd.api_level().is_some_and(|api| api < 36) {
         features.retain(|&f| f != "YuvCache");
     }
     features
+}
+
+/// Whether software mode's boot of `plan` lays a vendor fix over the system disk: QEMU takes a
+/// patch only for a disk whose guest writes are discarded.
+#[cfg_attr(not(soft), allow(dead_code))]
+fn software_vendor_fixed(plan: &BootPlan) -> bool {
+    let ephemeral = plan.disks.iter().any(|d| d.serial == "system" && d.mode == emu_vmm::disk::DiskMode::Ephemeral);
+    ephemeral && matches!(&plan.vendor_fix, Some(Ok(p)) if !p.is_empty())
 }
 
 /// What the stock host hands `qemu-props` at boot, then `-prop`'s (`extra`): one of those
@@ -2330,13 +2337,22 @@ mod tests {
     }
 
     #[test]
-    fn software_mode_keeps_the_yuv_cache_off_before_api_36() {
+    fn software_mode_keeps_the_yuv_cache_off_before_api_36_unless_the_allocator_is_fixed() {
         let s = sdk("yuvsoft");
         add_image(&s, "new", 36, "YUVCache = on\n");
         add_image(&s, "old", 35, "YUVCache = on\nYUV420888toNV21 = on\n");
-        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"));
+        let of = |name: &str| software_renderer_features(&s.env.load(name).expect("load"), false);
         assert_eq!(of("new"), ["YuvCache"]);
         assert_eq!(of("old"), ["Yuv420888ToNv21"]);
+        assert_eq!(software_renderer_features(&s.env.load("old").expect("load"), true), ["YuvCache", "Yuv420888ToNv21"]);
+
+        let mut p = plan(&s, "old");
+        assert!(!software_vendor_fixed(&p));
+        p.vendor_fix = Some(Ok(emu_avd::vendor_fix::Patch { writes: vec![(9, vec![9])], fixed: vec!["fix"] }));
+        assert!(software_vendor_fixed(&p));
+        let system = p.disks.iter_mut().find(|d| d.serial == "system").expect("system");
+        system.mode = emu_vmm::disk::DiskMode::Persistent;
+        assert!(!software_vendor_fixed(&p), "-writable-system's own copy takes no overlay");
     }
 
     #[test]
