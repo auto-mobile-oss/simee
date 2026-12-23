@@ -1,13 +1,17 @@
-load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_library")
+load("@rules_java//java:defs.bzl", "java_binary", "java_import", "java_test")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library")
+load("//bazel/android:defs.bzl", "test_class_list")
 
 # How the on-device Android modules' unit tests run (docs/bazel.md "On-device Android"): each
 # module's tests in one JVM per shard, like Gradle's test task, started in the module's directory.
 
-# Kotlin/JVM modules: the JUnit Platform (JUnit 4 through the vintage engine, and Jupiter).
-java_library(
+# The runner of every module (JUnit 3 and 4 through the vintage engine, and Jupiter). Its Kotlin
+# standard library is the toolchain's, which the modules and their tests compile against too, so a
+# test JVM has one version of it.
+kt_jvm_library(
     name = "runner",
     testonly = True,
-    srcs = ["ShardedTestRunner.java"],
+    srcs = ["ModuleTestRunner.kt"],
     visibility = ["//visibility:public"],
     runtime_deps = [
         "@maven//:org_junit_jupiter_junit_jupiter_engine",
@@ -19,14 +23,36 @@ java_library(
     ],
 )
 
-# Android modules: one JUnit 4 suite of the module's test classes for Bazel's own test runner,
-# which android_local_test requires (Robolectric's resources and SDK jars come with it).
-java_library(
-    name = "module_suite",
+kt_jvm_library(
+    name = "runner_test_lib",
     testonly = True,
-    srcs = ["ModuleSuite.java"],
-    visibility = ["//visibility:public"],
-    deps = ["@maven//:junit_junit"],
+    srcs = [
+        "ModuleTestRunnerTest.kt",
+        "RunnerFixtures.kt",
+    ],
+    deps = [
+        "@maven//:junit_junit",
+        "@maven//:org_junit_jupiter_junit_jupiter_api",
+    ],
+)
+
+# As a module's `:tests` lists them: the nested ones too.
+test_class_list(
+    name = "runner_test_classes",
+    lib = ":runner_test_lib",
+)
+
+java_test(
+    name = "runner_test",
+    size = "small",
+    data = [":runner_test_classes"],
+    jvm_flags = ["-Dsimee.fixture.classes=$(rlocationpath :runner_test_classes)"],
+    main_class = "dev.simee.bazel.testing.ModuleTestRunnerTest",
+    use_testrunner = False,
+    runtime_deps = [
+        ":runner",
+        ":runner_test_lib",
+    ],
 )
 
 # The android.jar a module's plain JVM tests (not Robolectric's) run against: AGP's mockable jar,

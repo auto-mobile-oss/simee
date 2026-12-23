@@ -190,10 +190,11 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
   version from `Cargo.toml`, as `ondevice-build.sh` passes Gradle.
 - **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
-  since they read files beside it by relative path. JVM modules run on the JUnit Platform
-  (`bazel/android/testing/ShardedTestRunner.java`); Android modules run under Robolectric on the SDKs
-  their tests ask for. The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
-  `manual`. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
+  since they read files beside it by relative path. One runner on the JUnit Platform runs them all
+  (`bazel/android/testing/ModuleTestRunner.kt`), Android modules under Robolectric on the SDKs
+  their tests ask for; `--test_filter` is a regular expression over `package.Class#method`. `simee
+  host-test` runs the same targets ([host-test.md](host-test.md) "Bazel, and Robolectric"). The nine modules CI's Gradle job tested run in CI; the others' `:tests` are
+  `manual`. The runner's own test, `//bazel/android/testing:runner_test`, runs with them. `bazel/android/testing/in_module_dir.sh` changes to the module's directory, gives the
   test a short temporary directory (a Unix socket path must fit in 104 bytes) and, for Robolectric,
   rewrites its `test_config.properties` to absolute paths. Plain unit tests run against a mockable
   `android.jar` made as the Android Gradle plugin makes it (`bazel/android/testing/MockableJar.java`:

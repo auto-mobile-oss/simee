@@ -1345,9 +1345,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts the `api` (35) system image's android.* on the boot \
          classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, \
          about 92 MB of a 979 MB archive) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. \
-         Stock is the project's own Gradle unit test task: `project` (its directory), `module` (`:protocol`, `:playground:demos`), `task` (default `testDebugUnitTest` for an Android module, else `test`); it runs \
+         Stock is the project's own build tool: `project` (its directory) and `module` (`:protocol`, `:playground:demos`). A module whose directory is a Bazel package runs `bazel test` on its `:tests` target, on a plain JVM \
+         with Robolectric (`bazel`: {command, target, test_ms}; `jobs` forces that many shards, else the target's own). Any other module, or a call with a `task`, runs its Gradle unit test task (`gradle`: {command, task, reports}; `task` is by default `testDebugUnitTest` for an Android module, else `test`): it runs \
          `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when the host and runtime allow it, \
-         else stock when `project` and `module` are given; tests that run under Robolectric (#4692) send the whole call to stock, and explicit native refuses them by name. `backend_used` and `fallback_reason` say which ran and why. Runs the code in the files it is given: not a read. Needs no device. Long-running",
+         else stock when `project` and `module` are given; tests that need Robolectric (#4692) send the whole call to stock, and explicit native refuses them by name. `backend_used` and `fallback_reason` say which ran and why. Runs the code in the files it is given: not a read. Needs no device. Long-running",
     ),
     (
         "pools",
@@ -3878,7 +3879,7 @@ const ALL_PLATFORMS: &[&str] = &[
 ];
 /// Methods only Android devices have.
 const ANDROID_ONLY: &[&str] = &[
-    // A module's JUnit tests on host ART or Gradle, no device (`host_test.rs`, #4486).
+    // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
     // The system alert on top of the screen, and pressing its button (#3433), and the policy that does it around actions (#4471).
     "system_alert",
@@ -9804,7 +9805,7 @@ pub(crate) mod tests {
         ("erase", "refuses a running device, and reads no parameters"),
         (
             "host_test",
-            "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime and a fake gradlew",
+            "names no device and runs the files it is given; host_test_tests.rs drives its parameters on a fake runtime, a fake bazel and a fake gradlew",
         ),
         (
             "touch_latency",

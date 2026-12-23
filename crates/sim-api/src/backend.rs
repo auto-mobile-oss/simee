@@ -108,7 +108,8 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `pm install-existing`. iOS has one path.
     ("install", Platform::Android, Support::All, Support::All),
     // `host_test` (#4486), no device. Native: host ART (Android's runtime as a process on a Linux x86_64 host, the pinned prebuilt
-    // runtime and a JUnit runner over the dex files given). Stock: the project's Gradle unit test task and its JUnit XML reports.
+    // runtime and a JUnit runner over the dex files given). Stock: the module's `:tests` target in the project's Bazel build,
+    // on a JVM with Robolectric, or the project's Gradle unit test task and its JUnit XML reports.
     ("host_test", Platform::Android, Support::All, Support::All),
     // `car_prepare` (#3354) installs the splits it picked through `install`'s two paths.
     ("car_prepare", Platform::Android, Support::All, Support::All),
@@ -417,6 +418,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
             "pids",
             "shards",
             "jobs",
+            "bazel",
             "gradle",
             "notes",
             "timeout_s",

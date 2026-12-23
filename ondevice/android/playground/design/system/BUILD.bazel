@@ -7,6 +7,7 @@ android_lib_module(
     robolectric_sdks = [24],
     # CI ran this module's tests under Gradle neither; `bazel test` runs them only by name.
     tests_manual = True,
+    test_data = ["//ondevice/android/playground/design/assets:font_files"],
     test_deps = ["@maven//:junit_junit"],
     deps = [
         "//ondevice/android/playground/design/assets",

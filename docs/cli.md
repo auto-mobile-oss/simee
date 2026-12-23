@@ -146,9 +146,9 @@ runs a Gradle module's tests as dex on a Linux x86_64 host, or through the proje
 non-zero unless every test ran and passed.
 
 ```bash
-simee host-test --install --project ondevice/android --module :playground:demos   # host ART, else Gradle and why
+simee host-test --install --project ondevice/android --module :playground:demos   # host ART, else the project's build tool and why
 simee host-test --tests t.jar --classpath c.jar --framework --filter 'dev.x.*Test#parses*' --jobs 2
-simee host-test --project ondevice/android --module :protocol --backend stock
+simee host-test --project ondevice/android --module :protoviewer --jobs 2   # Robolectric tests, through Bazel
 ```
 
 Camera links are saved with the device and passed to emu on every boot, so they survive a reboot

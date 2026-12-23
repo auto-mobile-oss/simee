@@ -3,16 +3,17 @@
 `host_test` (#4486) runs a module's JUnit tests without booting a device and without KVM, and answers
 in the shape of an instrumentation run. It is the test tier between JVM unit tests and a booted
 emulator ([research/host-art.md](research/host-art.md) section 6): the tests run on **host ART**,
-Android's own runtime built for a plain Linux host, with the dex a build produced.
+Android's own runtime built for a plain Linux host, with the dex a build produced. Tests that need
+**Robolectric** run on a plain JVM instead, through the project's Bazel build.
 
 ```bash
 # On Linux x86_64: build the module's tests, dex them and run them on host ART. Anywhere else, or
-# when they can't run there, the same command runs Gradle's own unit test task and says why.
+# when they can't run there, the same command runs the project's own build tool and says why.
 simee host-test --install --project ondevice/android --module :playground:demos
 # One class, one method, or a package:
 simee host-test --project ondevice/android --module :playground:demos --filter '*.PointerProbeFormatterTest'
-# Gradle's task, whatever the host:
-simee host-test --backend stock --project ondevice/android --module :playground:demos
+# Robolectric tests, on any host with Bazel; no Gradle:
+simee host-test --project ondevice/android --module :protoviewer --jobs 2
 ```
 
 `--install` fetches the pinned runtime the first time (below). An Android module also needs an API 35
@@ -26,13 +27,14 @@ and an MCP tool in the `host` toolset, a task there), Android only, and names no
 
 | | native | stock |
 |---|---|---|
-| Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | the project's Gradle unit test task |
-| Input | `project` and `module`, which it dexes itself, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`, `task?` |
-| Needs | Linux x86_64 and the pinned runtime; to make the dex, also python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | a JDK and the project's `gradlew` (else `gradle` on the PATH) |
-| Result | the runner's JSON lines | Gradle's JUnit XML reports |
+| Runs | host ART: `dalvikvm64` over a JUnit runner and the dex you give it | `bazel test` of the module's `:tests` target, or the project's Gradle unit test task |
+| Input | `project` and `module`, which it dexes itself, or `tests` (dex, jar or APK files holding the test classes) and `classpath` (what they need) | `project`, `module`; `task?` (Gradle's) |
+| Needs | Linux x86_64 and the pinned runtime; to make the dex, also python3, a JDK, the project's `gradlew` and the SDK's build tools and `platforms;android-35` | `bazel` or `bazelisk`; for Gradle a JDK and the project's `gradlew` (else `gradle` on the PATH) |
+| Result | the runner's JSON lines | the same from Bazel's runner, or JUnit XML reports |
 
 `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are
-given. The answer says `backend_used` and, after a fallback, `fallback_reason`. Making the dex is part
+given. The answer says `backend_used` and, after a fallback, `fallback_reason`; a stock answer has a
+`bazel` or a `gradle` object with the command that ran. Making the dex is part
 of the check, so a module that doesn't build for host ART, or whose selected tests need Robolectric,
 goes to stock as a whole: one answer never mixes the two. `task` defaults to `testDebugUnitTest` for an
 Android module and `test` for others; a module with product flavors names its own (`testBaseDebugUnitTest`).
@@ -79,6 +81,45 @@ unreadable. A refused class nested in another counts when `filter` names the out
 of that class's `@Nested` classes, the intact ones included, and the outer class has an error that says so. A stock run where Gradle fails and no failed test explains it (its test process died, say)
 has `status` `exit`, not `passed`, and reports of an earlier run are deleted before Gradle starts. Two calls for one module take turns, by a
 lock file in the project's `.gradle/simee`; a Gradle run started by hand doesn't take it.
+
+## Bazel, and Robolectric
+
+Stock is Bazel for a module whose directory is a Bazel package (a `BUILD.bazel` in a workspace) with a
+`tests` target, as every tested module of `ondevice/android` is ([bazel.md](bazel.md) "On-device
+Android"). `host_test` runs `bazel test` on it, so the classpath and its order, the Robolectric SDK jars
+and `test_config.properties`, the pinned JDK 21 and the module's directory as working directory are
+Bazel's, and an edit rebuilds only what it reaches. No Gradle runs. It passes `--config=android` when the
+workspace's `.bazelrc` defines that configuration. Gradle runs a module with no Bazel package or
+`tests` target, a call that names a Gradle `task`, and a host with no `bazel` (`notes` says so); a
+Bazel build that fails is an error, never a reason to try Gradle.
+
+- **Routing.** `auto` reads the module's test sources first: when a class the call selects is in a
+  file that uses Robolectric, or extends a class of one, the call goes to Bazel before any dex is made.
+  A `filter` that leaves those out keeps host ART.
+- **The runner** is `bazel/android/testing/ModuleTestRunner.kt`, one for JVM and Android modules and
+  for `bazel test` by hand: JUnit 3, 4 and Jupiter on the JUnit Platform. It is compiled with the
+  Kotlin the modules are, so a test JVM has one Kotlin standard library. It writes host ART's records
+  to `simee-results.jsonl` in the test's undeclared outputs as well as Bazel's `test.xml`, so
+  a `System.exit`, a hang and a class that never ran are reported as above. A target with another runner
+  answers from its `test.xml`, which can't say those.
+- **`filter`** becomes `--test_filter`, a regular expression over `package.Class#method`. One that
+  matches nothing is `no_tests` here; by hand the target stays green and its log says `NO TESTS RAN`.
+- **A failure is never a pass.** A target that failed counts as its tests' failure only when a test in its
+  results is bad; else the run is `exit` with its exit code. A module with no test class, or whose
+  classes hold no test when nothing was filtered out, fails its target. A `tests` that is a
+  `test_suite` answers with every target's results.
+- **`timeout_s`** is each test process's (`--test_timeout`). The whole run is given up on after `timeout_s`
+  for the build, `timeout_s` + 15 s for each test process that may have to wait its turn (every shard of
+  every target, three times for one marked `flaky`), and 60 s more.
+- **`jobs: N`** forces N shards. Without it the target's own count holds (one JVM unless its BUILD
+  file says `shards`); each JVM takes up to 1 GB of heap.
+- A cancel, or a Ctrl-C of `simee host-test`, asks Bazel's client to stop, and the test and its processes
+  end within a few seconds. On Windows the client is killed and Bazel's server lets the test finish.
+- A `bazel test` of the same target started by hand while this runs can replace the files it reads.
+
+Why `bazel test` and not a JVM that `simee` starts: the test process is the same JVM on the same
+classpath, and Bazel already does the sharding, the deadline and the cleanup. What it adds to a warm run
+is to be measured ([benchmarks-pending.md](benchmarks-pending.md)).
 
 ## The native backend
 
@@ -155,7 +196,7 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
 
 - **Robolectric** ([#4692](https://github.com/auto-mobile-oss/simee/issues/4692)). A selected class whose `@RunWith` is
   Robolectric's runner, a subclass of it or `AndroidJUnit4` is refused before anything runs: `auto` runs
-  the whole call in stock and says so, and `backend: native` names the classes. 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
+  the whole call in stock (above) and says so, and `backend: native` names the classes. 333 of `ondevice/android`'s 969 test files, 2,879 of its 7,683 tests, run under
   Robolectric and are out of scope (they need a shadowed `Application`, resources and window
   system, none of which host ART has). What they call, by the files that import it: the Compose test
   rule (`createComposeRule`, 74 files: an Activity, a window, a Choreographer, Skia drawing),
@@ -182,5 +223,6 @@ No speed is claimed here: what was measured so far is smoke runs on two kinds of
   puts them in other processes.
 - API 36 and later: needs a host ART built from an Android 16 branch.
 - A test whose NDK libraries need bionic: host ART links glibc.
-- macOS and Windows hosts answer `unsupported` for `native`. In stock on Windows, a timeout or a cancel ends
+- Native still builds the module's classes with Gradle before it dexes them.
+- macOS and Windows hosts answer `unsupported` for `native`. In stock with Gradle on Windows, a timeout or a cancel ends
   `gradlew.bat` and not the Java processes it started: Gradle's daemon, and the tests it runs, go on until they end.

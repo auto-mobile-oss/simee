@@ -1323,7 +1323,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             results: [{class: string, test: string, status: "ok"|"failure"|"error"|"ignored"|"assumption_failure", code: number, current: number,
             duration_ms: number, stack?: string}], notes?: [string], prepare_ms?: number, output: string, output_truncated: boolean, timeout_s: number,
             runtime?: {release: string, profile: "jvm"|"framework", api: number|null, path: string}, pids?: [number], shards?: number, jobs?: number,
-            gradle?: {command: string, task: string, reports: number}, backend_used: "native"|"stock", fallback_reason?: string}"#,
+            bazel?: {command: string, target: string, test_ms: number|null}, gradle?: {command: string, task: string, reports: number}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
         "demo_render",

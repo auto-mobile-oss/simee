@@ -188,7 +188,9 @@ server's HID client outlives the command). The output is byte for byte the same.
   `network_inspect`, `network_clear` (the shaping proxy is a thread of the process that starts it),
   `audio_capture_start`, `audio_capture_stop`, `audio_mute` and `audio_state` (a capture or mute is
   a helper process its caller owns), and `storage`, `reclaim`, `tooling_cleanup`, `tooling_check`, `tooling_setup_plan` and `tooling_setup` (a project's
-  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake.
+  `.simee/tooling.toml` pins are read from the caller's working directory, not a server's). These always run in the caller, and need no handshake. Two commands run here though their
+  methods may be forwarded, since a Ctrl-C must reach what they started: `simee host-test`, and `simee record start` in the foreground for a
+  take it owns. `SIMEE_REQUIRE_SERVER=1` doesn't stop them.
 
 **Stopping a server** (#388). On SIGINT (Ctrl-C) or SIGTERM, `simee serve` shuts down in order.
 A call in flight stops at its next safe point and gets up to 10 s. Every call after the signal,
