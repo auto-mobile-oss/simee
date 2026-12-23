@@ -1,0 +1,110 @@
+name: Host test (throwaway)
+# Runs host_test both ways on Linux x86_64 (#4486). Lives on bench/host-test only.
+on:
+  push:
+    branches: [bench/host-test]
+concurrency:
+  group: host-test-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - run: cargo clippy --locked -p simee-emu-hostart -p simee-api -p simee-core -p simee --no-default-features --all-targets -- -D warnings
+      - run: cargo test --locked -p simee-emu-hostart
+  host-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: host-test
+      - name: Host
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"; echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          uname -a; nproc; df -h / | tail -1; echo "sdk $ANDROID_HOME"; ls "$ANDROID_HOME" "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"; gradle --version | head -5; python3 --version
+          [ -d "$ANDROID_HOME/platforms/android-35" ] || yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
+      - name: Runner dex rebuilds byte for byte
+        run: crates/emu-hostart/runner/build.sh --check
+      - run: cargo build --locked -p simee -p simee-emu
+      - run: cargo clippy --locked -p simee-emu-hostart -p simee-api -p simee-core -p simee --all-targets -- -D warnings
+      - name: Unit tests of the pieces, on Linux
+        run: cargo test --locked -p simee-emu-hostart && cargo test --locked -p simee-api --lib host_test
+      - name: API 35 image
+        if: ${{ !cancelled() }}
+        run: target/debug/emu -provision 35 -tag default -abi x86_64
+      - name: Native without install says what it needs
+        run: |
+          out=$(target/debug/simee host-test --backend native --project ondevice/android --module :playground:demos --json 2>&1) && exit 1
+          echo "$out"; grep -q 'install: true' <<<"$out"
+      - name: playground demos, native from project and module (auto)
+        run: |
+          mkdir -p out
+          target/debug/simee host-test --install --project ondevice/android --module :playground:demos --json > out/demos-native.json
+          time target/debug/simee host-test --backend native --project ondevice/android --module :playground:demos
+      - name: playground demos, stock
+        run: target/debug/simee host-test --backend stock --project ondevice/android --module :playground:demos --json > out/demos-stock.json
+      - name: demos agree test by test (19)
+        run: python3 -I .github/host-test-bench/compare.py out/demos-native.json out/demos-stock.json --tests 19
+      - name: The permanent end-to-end test
+        if: ${{ !cancelled() }}
+        env:
+          SIMEE_E2E_HOST_TEST: "1"
+        run: cargo test --locked -p simee --test e2e_host_test -- --ignored --test-threads=1
+      - name: A failing test, a class D8 refuses and a crash
+        if: ${{ !cancelled() }}
+        run: |
+          d=$(dirname "$(find ondevice/android/playground/demos/src/test -name PointerProbeFormatterTest.kt)")
+          cp .github/host-test-bench/BenchCases.kt "$d/"
+          target/debug/simee host-test --backend native --project ondevice/android --module :playground:demos --json > out/cases-native.json && exit 1
+          python3 -I .github/host-test-bench/cases.py out/cases-native.json
+          target/debug/simee host-test --backend native --project ondevice/android --module :playground:demos --filter '*.BenchFailTest' --json > out/fail-native.json && exit 1
+          target/debug/simee host-test --backend stock --project ondevice/android --module :playground:demos --filter '*.BenchFailTest' --json > out/fail-stock.json && exit 1
+          python3 -I .github/host-test-bench/compare.py out/fail-native.json out/fail-stock.json --tests 2
+          rm "$d/BenchCases.kt"
+      - name: Robolectric tests go to stock whole
+        if: ${{ !cancelled() }}
+        run: |
+          out=$(target/debug/simee host-test --backend native --project ondevice/android --module :prototype-app-shell --task testBaseDebugUnitTest --json 2>&1) && exit 1
+          echo "$out" | tail -5; grep -q 'issue 4692' <<<"$out"
+          target/debug/simee host-test --project ondevice/android --module :prototype-app-shell --task testBaseDebugUnitTest --json > out/robolectric-auto.json || true
+          python3 -I -c 'import json; v=json.load(open("out/robolectric-auto.json")); print(v["backend_used"], v["summary"], v["fallback_reason"]); assert v["backend_used"]=="stock" and "Robolectric" in v["fallback_reason"]'
+      - name: prototype-saved, JUnit 4 over OkHttp both ways (for information)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          target/debug/simee host-test --backend native --project ondevice/android --module :prototype-saved --json > out/saved-native.json || true
+          target/debug/simee host-test --backend stock --project ondevice/android --module :prototype-saved --json > out/saved-stock.json || true
+          python3 -I .github/host-test-bench/compare.py out/saved-native.json out/saved-stock.json --allow-refused
+      - name: protocol, thousands of Jupiter tests both ways
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          target/debug/simee host-test --backend native --project ondevice/android --module :protocol --json > out/protocol-native.json || true
+          target/debug/simee host-test --backend stock --project ondevice/android --module :protocol --json > out/protocol-stock.json || true
+          python3 -I .github/host-test-bench/compare.py out/protocol-native.json out/protocol-stock.json --allow-refused
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-test
+          path: out/
+          if-no-files-found: ignore
