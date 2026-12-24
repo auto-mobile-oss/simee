@@ -10,6 +10,10 @@
 //! device (not running, no adb, a device it refuses), the answer is what emu wrote to the AVD's
 //! state directory: the console's critical lines and the logcat file, the last boot's too.
 //!
+//! A running device whose emu writes no such file (one started by hand, or by another tool, without
+//! `-logcat-output`; the stock emulator) is asked for its own log instead, as `backend` asks it
+//! (#4754): what the file holds, if there is one, is another boot's.
+//!
 //! With a filter (`bundle_id`, `tag`, or a `min_level` other than info) a running device answers
 //! from one `logcat -d` over adb, filtered in the guest: an app by its uid (`--uid`) from API 31,
 //! on API 30 (whose logcat has no `--uid`) by the uid column of `-v uid` here, by its running
@@ -158,8 +162,33 @@ pub(crate) fn logs(android: &Android, d: &sim_android::Device, p: &Value) -> Res
     if routed(p)? {
         return device_read(android, d, p, re.as_ref());
     }
+    let asked = options(p)?;
+    if !asked.stream && !asked.filters.any() && d.running.as_ref().is_some_and(|r| !writes_file(android, d, r)) {
+        // The file has no window either: without `last`, the newest lines however old they are.
+        let mut from = p.clone();
+        if p.get("last").is_none_or(Value::is_null) {
+            from["since"] = json!(1);
+        }
+        return device_read(android, d, &from, re.as_ref());
+    }
     let (lines, backend) = unrouted(android, d, p, re.as_ref())?;
     Ok(unrouted_result(lines, backend))
+}
+
+/// Whether the emulator `r` that runs `d` writes the guest's logcat to the file `logs` reads: its
+/// command line says so (`Device::boot` passes `-logcat-output`). An emu that advertises no command
+/// line is taken at its file.
+fn writes_file(android: &Android, d: &sim_android::Device, r: &emu_avd::Running) -> bool {
+    let Some(file) = d.avd.as_ref().map(|a| emu_avd::state_dir(&a.dir).join(sim_android::LOGCAT_FILE)) else { return false };
+    let named = |words: &[String]| {
+        let given = words.iter().position(|w| w.trim_start_matches('-') == "logcat-output").and_then(|i| words.get(i + 1));
+        given.is_some_and(|g| std::path::Path::new(g) == file)
+    };
+    match android.instance_command_line(r) {
+        _ if !r.simee => false,
+        Some((words, sim_core::relaunch::Source::Advertised)) => named(&words),
+        _ => file.exists(),
+    }
 }
 
 /// The routed read's shape for a call that named no backend: the lines, the default buffers it

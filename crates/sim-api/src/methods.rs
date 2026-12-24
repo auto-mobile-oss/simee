@@ -10084,7 +10084,8 @@ pub(crate) mod tests {
         android.create("sweep-watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
         android.create("sweep-car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
         // The app methods run adb: the fake one, so the probe never reaches a host's.
-        sim_android::testing::fake_adb(&android);
+        // `logs` reads the guest's logcat: no fake emulator here writes a file of it (#4754).
+        sim_android::testing::fake_adb(&android).guest_logcat(&[]);
         // The tooling methods read the SDK's repository manifests: fresh ones in the download cache
         // keep them off the network (curl would run for each method otherwise).
         let sdk_handle = emu_sdk::Sdk::new(root.join("sdk")).expect("sdk");

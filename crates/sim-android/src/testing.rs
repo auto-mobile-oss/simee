@@ -948,6 +948,19 @@ impl FakeAdb {
         }
     }
 
+    /// What the guest's own `logcat -d` prints, whatever it is asked for; its arguments are in
+    /// [`FakeAdb::guest_logcat_args`].
+    pub fn guest_logcat(&self, lines: &[&str]) {
+        let shims = self.log.with_file_name("shims");
+        std::fs::write(shims.join("logcat.lines"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).expect("logcat lines");
+        write_script(&shims.join("logcat"), "#!/bin/sh\necho \"$*\" >\"${0%/*}/logcat.args\"\ncat \"${0%/*}/logcat.lines\"\n");
+    }
+
+    /// The arguments of the guest's last `logcat`.
+    pub fn guest_logcat_args(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("shims").join("logcat.args")).ok()
+    }
+
     /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
     pub fn logcat_pid(&self, serial: &str) -> Option<u32> {
         std::fs::read_to_string(self.log.with_file_name(format!("logcat.pid.{serial}"))).ok()?.trim().parse().ok()
