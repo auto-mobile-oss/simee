@@ -90,6 +90,9 @@ mod lab {
     const LINK_ID: usize = 0x100;
     const RANGE_LOW: usize = 0x180;
     const RANGE_LEN: usize = 0x188;
+    const RANGE_HOST: usize = 0x190;
+    /// Eight pointers to code, for the jumps that go through one.
+    const SLOTS: usize = 0x1c0;
     const TLB: usize = 0x1000;
     /// Of an entry: the read tag is at 0, the write tag at 8.
     const HOST_OF: usize = 16;
@@ -309,6 +312,13 @@ mod lab {
                     "mov r8, rdx\n sub r8, gs:[{lo}]\n cmp r8, gs:[{len}]\n ja 9f\n mov rdx, [r10 + r8]\n",
                     lo = const RANGE_LOW, len = const RANGE_LEN),
             );
+            t.add(
+                "load latency",
+                on("one range for the kernel's direct map, in GS"),
+                chase!(p, 0u64, 0u64,
+                    "mov r8, rdx\n sub r8, gs:[{lo}]\n cmp r8, gs:[{len}]\n ja 9f\n add r8, gs:[{host}]\n mov rdx, [r8]\n",
+                    lo = const RANGE_LOW, len = const RANGE_LEN, host = const RANGE_HOST),
+            );
             if pages <= 256 {
                 lab.fill_tlb(256, pages);
                 t.add("load latency", on("TLB of 256, in GS"), tlb_chase!(lab, p, "0x1fe0"));
@@ -365,6 +375,14 @@ mod lab {
                 "xor r8, gs:[r9 + {tlb}]\n cmp r8, 4088\n ja 9f\n",
                 "mov r9, gs:[r9 + {host}]\n add rax, [r8 + r9]\n .endr"),
                 tlb = const TLB, host = const TLB + HOST_OF);
+            let saved = stream!(pages, at, 0u64, concat!(
+                ".irp d,0,8,16,24,32,40,48,56\n",
+                "mov gs:[{rax}], rax\n lahf\n seto al\n mov gs:[{flags}], rax\n",
+                "lea r8, [rsi + \\d]\n mov r9, r8\n shr r9, 7\n and r9d, 0x1fe0\n",
+                "xor r8, gs:[r9 + {tlb}]\n cmp r8, 4088\n ja 9f\n",
+                "mov r9, gs:[r9 + {host}]\n",
+                "mov rax, gs:[{flags}]\n add al, 0x7f\n sahf\n mov rax, gs:[{rax}]\n add rax, [r8 + r9]\n .endr"),
+                tlb = const TLB, host = const TLB + HOST_OF, rax = const SAVE_RAX, flags = const SAVE_FLAGS);
             // One check for the eight: `r9` becomes host minus guest for the page `rsi` points into.
             let once = stream!(pages, at, 0u64, concat!(
                 "mov r8, rsi\n mov r9, rsi\n shr r9, 7\n and r9d, 0x1fe0\n",
@@ -372,10 +390,14 @@ mod lab {
                 "mov r9, gs:[r9 + {host}]\n add r9, r8\n sub r9, rsi\n",
                 ".irp d,0,8,16,24,32,40,48,56\n add rax, [rsi + r9 + \\d]\n .endr"),
                 tlb = const TLB, host = const TLB + HOST_OF);
-            assert!(native.1 == mapped.1 && native.1 == each.1 && native.1 == once.1, "the arms read different bytes");
+            assert!(
+                native.1 == mapped.1 && native.1 == each.1 && native.1 == saved.1 && native.1 == once.1,
+                "the arms read different bytes"
+            );
             t.add("8 loads from a line, per load", on("native"), native.0);
             t.add("8 loads from a line, per load", on("mapped, base register"), mapped.0);
             t.add("8 loads from a line, per load", on("TLB, a check each"), each.0);
+            t.add("8 loads from a line, per load", on("TLB, a check each, flags saved"), saved.0);
             t.add("8 loads from a line, per load", on("TLB, one check for the line"), once.0);
         }
     }
@@ -666,11 +688,12 @@ mod lab {
     /// A loop of eight blocks, each an add, a mask and `$exit` to the next; per block. In block n,
     /// `rdx` is n: the target an indirect jump there compares.
     macro_rules! blocks {
-        ($exit:expr $(, $name:ident = const $v:expr)*) => {{
+        ($exit:expr $(, before = $before:expr)? $(, $name:ident = const $v:expr)*) => {{
             let t = Instant::now();
             // SAFETY: registers, the area, and jumps between the labels below.
             unsafe {
                 asm!(
+                    $($before,)?
                     "2:",
                     ".irp n,0,1,2,3,4,5,6,7",
                     "add rax, 1", "mov edx, eax", "and edx, 7",
@@ -680,7 +703,7 @@ mod lab {
                     "9:", "mov rax, 0",
                     "8:",
                     $($name = const $v,)*
-                    inout("rcx") BLOCKS / 8 => _, inout("rax") u64::MAX => _, out("rdx") _,
+                    inout("rcx") BLOCKS / 8 => _, inout("rax") u64::MAX => _, out("rdx") _, out("r8") _,
                 );
             }
             t.elapsed().as_nanos() as f64 / BLOCKS as f64
@@ -693,6 +716,14 @@ mod lab {
         const NEXT: &str = "next block, per block";
         t.add(NEXT, "no jump (fall through)", blocks!(""));
         t.add(NEXT, "direct jump", blocks!("jmp 7f\n .byte 0x0f, 0x0b\n 7:"));
+        t.add(
+            NEXT,
+            "jump through a pointer in memory",
+            blocks!(
+            "jmp gs:[{slots} + 8 * \\n]\n .byte 0x0f, 0x0b\n 60\\n\\():",
+            before = ".irp n,0,1,2,3,4,5,6,7\n lea r8, [rip + 60\\n\\()f]\n mov gs:[{slots} + 8 * \\n], r8\n .endr",
+            slots = const SLOTS),
+        );
         t.add(
             NEXT,
             "direct jump, page checked",
@@ -837,6 +868,8 @@ mod lab {
             let from = rdtsc();
             word.store(ASK, SeqCst);
             polled += wait(&seen, from);
+        }
+        for _ in 0..n {
             let from = rdtsc();
             // SAFETY: signals this process's own thread, which has a handler for it.
             let r = unsafe { syscall(SYS_TGKILL, syscall(SYS_GETPID), c_long::from(tid.load(SeqCst)), c_long::from(SIGUSR1)) };
@@ -884,6 +917,7 @@ mod lab {
         let lab = Lab::new();
         lab.put(RANGE_LOW, GVA);
         lab.put(RANGE_LEN, (RAM_PAGES * PAGE) as u64);
+        lab.put(RANGE_HOST, lab.window as u64);
         handle(SIGSEGV, on_segv);
         handle(SIGUSR1, on_usr1);
         let mut tables = Tables::new();
