@@ -1851,7 +1851,8 @@ How simee reaches the Android reader: `crates/sim-android/native/SimeeUi.java` (
 hash and the receiver). The frames on this socket are the v1 frames above; only the transport and the
 reader's own replies are internal.
 
-- Transport: the abstract socket `simee-ui`, reached by `adb forward tcp:0 localabstract:simee-ui`.
+- Transport: the abstract socket `simee-ui`, reached over simee's own adb client on a device simee's emu
+  runs, else by `adb forward tcp:0 localabstract:simee-ui`.
   A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, both ways; a client
   refuses a frame over 64 MiB.
 - Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`, and the actions
