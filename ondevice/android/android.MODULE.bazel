@@ -1,6 +1,6 @@
 # The on-device Android build (docs/bazel.md "On-device Android"): rules_android, rules_kotlin
 # with Kotlin 2.5.0 compiled incrementally in persistent workers, the Android SDK and Robolectric.
-# The Maven artifacts are in maven.MODULE.bazel (generated). Included by the root MODULE.bazel.
+# The Maven artifacts are in maven.MODULE.bazel. Included by the root MODULE.bazel.
 
 bazel_dep(name = "rules_java", version = "10.0.0")
 bazel_dep(name = "rules_jvm_external", version = "7.3")

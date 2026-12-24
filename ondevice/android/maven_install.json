@@ -21,8 +21,6 @@
 
     ["androidx.arch.core:core-runtime:2.2.0@aar","a1be5e0caa2b07623862af6ae21b3ab0718123245184d0e30dea81b53f990a47",1639142407,{"requests":[{"force_version":true}]}],
 
-    ["androidx.asynclayoutinflater:asynclayoutinflater:1.0.0@aar","f7eab60c57addd94bb06275832fe7600611beaaae1a1ec597c231956faf96c8b",360111920,{"requests":[{"force_version":true}]}],
-
     ["androidx.autofill:autofill:1.0.0@aar","c9468f56e05006ea151a426c54957cd0799b8b83a579d2846dd22061f33e5ecd",1461349995,{"requests":[{"force_version":true}]}],
 
     ["androidx.car.app:app-automotive:1.7.0@aar","874cd9b95282c1b808dffa21ddc6783605750a1abf5816aa69e256e73282a5bd",677570593,{"requests":[{"force_version":true}]}],
@@ -183,8 +181,6 @@
 
     ["androidx.customview:customview:1.2.0@aar","40e98bb388cdf5c53a52699b1f78a5abdcf22de1e7c1be43b2c12fd6eadc6f9d",1914321815,{"requests":[{"force_version":true}]}],
 
-    ["androidx.documentfile:documentfile:1.0.0@aar","865a061ef2fad16522f8433536b8d47208c46ff7c7745197dfa1eeb481869487",797838321,{"requests":[{"force_version":true}]}],
-
     ["androidx.drawerlayout:drawerlayout:1.1.1@aar","2c5f0dca378eb78ca2c4403f9889c77daa3059302260f26a07fe9f63c08926fe",1193873588,{"requests":[{"force_version":true}]}],
 
     ["androidx.dynamicanimation:dynamicanimation:1.1.0@aar","9062cc6637136a49ad17f8603c72519052ff9a569e617fc1b6db7086304da88f",-1559754138,{"requests":[{"force_version":true}]}],
@@ -208,10 +204,6 @@
     ["androidx.leanback:leanback-grid:1.0.0@aar","ab01e9e476d9f8f1232ac632330c2489a6f1f97673affd84813f9359de6fa505",129954514,{"requests":[{"force_version":true}]}],
 
     ["androidx.leanback:leanback:1.2.0@aar","49c7b50c7d7efd96cab7bc26331c0a781913d9bd262be41a070a67354d76ebbc",797675491,{"requests":[{"force_version":true}]}],
-
-    ["androidx.legacy:legacy-support-core-ui:1.0.0@aar","0d1260c6e7e6a337f875df71b516931e703f716e90889817cd3a20fa5ac3d947",-1602890709,{"requests":[{"force_version":true}]}],
-
-    ["androidx.legacy:legacy-support-core-utils:1.0.0@aar","a7edcf01d5b52b3034073027bc4775b78a4764bb6202bb91d61c829add8dd1c7",-334958022,{"requests":[{"force_version":true}]}],
 
     ["androidx.lifecycle:lifecycle-common-java8:2.11.0","895e71679cd319db8140664d650af6695b0530f5896be9b8ecccd24cc4f6674f",-1833574719,{"requests":[{"force_version":true}]}],
 
@@ -239,7 +231,7 @@
 
     ["androidx.lifecycle:lifecycle-runtime:2.11.0@aar","9c6ca66c29dff2da8dd60556de19614f9734020394ff994e5acbecddfa89bd85",644245454,{"requests":[{"force_version":true}]}],
 
-    ["androidx.lifecycle:lifecycle-service:2.6.2@aar","8ace99313f0ae6af47194bcafe28f344e363f4d293f84b2b97b481735b04ded2",1350466952,{"requests":[{"force_version":true}]}],
+    ["androidx.lifecycle:lifecycle-service:2.11.0@aar","262c24e5218c19610c12a07465cf34e2e45b9cf63eb10471013f6ba01ff18522",243911231,{"requests":[{"force_version":true}]}],
 
     ["androidx.lifecycle:lifecycle-viewmodel-android:2.11.0@aar","509aa5c0711e61a1571024b4f8431dc9aa20960d23cbadb01f21a33fd864352a",1619385496,{"requests":[{"force_version":true}]}],
 
@@ -258,8 +250,6 @@
     ["androidx.lifecycle:lifecycle-viewmodel:2.11.0@aar","4b809cf9eb7323d200504e95921feb777ff080215cadb8237742d5ed0ba5b792",1457767960,{"requests":[{"force_version":true}]}],
 
     ["androidx.loader:loader:1.0.0@aar","11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025",-917376589,{"requests":[{"force_version":true}]}],
-
-    ["androidx.localbroadcastmanager:localbroadcastmanager:1.0.0@aar","e71c328ceef5c4a7d76f2d86df1b65d65fe2acf868b1a4efd84a3f34336186d8",-1572351329,{"requests":[{"force_version":true}]}],
 
     ["androidx.media3:media3-common-ktx:1.11.1@aar","47a61032648022856a5ba9c7fa4b29126495a43c504dfb28b3ab065eefc82fbf",-334079834,{"requests":[{"force_version":true}]}],
 
@@ -301,8 +291,6 @@
 
     ["androidx.preference:preference:1.1.0@aar","6cf1a099b03b3254041b04701841865b2708c0b546b9036c8b0dada0aa59de57",-2026612285,{"requests":[{"force_version":true}]}],
 
-    ["androidx.print:print:1.0.0@aar","1d5c7f3135a1bba661fc373fd72e11eb0a4adbb3396787826dd8e4190d5d9edd",1349066435,{"requests":[{"force_version":true}]}],
-
     ["androidx.profileinstaller:profileinstaller:1.4.1@aar","b519f9317ded1e2c1c2993038c0692e30da326ca99097d9331ff2d3a5861a428",-1066161968,{"requests":[{"force_version":true}]}],
 
     ["androidx.recyclerview:recyclerview:1.3.2@aar","005cf51510493a24fa48baae1a455a5258515391351a71717dd33cba95211966",-304622850,{"requests":[{"force_version":true}]}],
@@ -327,8 +315,6 @@
 
     ["androidx.savedstate:savedstate:1.5.0@aar","db3817020ee9fd7e36b36c1c56bca232d3019a5e4cb21c4adaeb20c27f57605d",-850322480,{"requests":[{"force_version":true}]}],
 
-    ["androidx.slidingpanelayout:slidingpanelayout:1.0.0@aar","76bffb7cefbf780794d8817002dad1562f3e27c0a9f746d62401c8edb30aeede",-762390512,{"requests":[{"force_version":true}]}],
-
     ["androidx.sqlite:sqlite-android:2.5.0@aar","2b02be3aed8d2994021afe072185af94e29422ffe8066df88868efaca1161ef0",-1137783971,{"requests":[{"force_version":true}]}],
 
     ["androidx.sqlite:sqlite-framework-android:2.5.0@aar","850de703d95b91f504774981a90fa829799cdfc9eab203692d24a0c40d7e71e7",-1774848961,{"requests":[{"force_version":true}]}],
@@ -339,8 +325,6 @@
 
     ["androidx.startup:startup-runtime:1.2.0@aar","f51d361d17b30b09cfb9e2aebf301d113f99437cbf462a066092795fb60eddd2",-1587931558,{"requests":[{"force_version":true}]}],
 
-    ["androidx.swiperefreshlayout:swiperefreshlayout:1.0.0@aar","9761b3a809c9b093fd06a3c4bbc645756dec0e95b5c9da419bc9f2a3f3026e8d",839263377,{"requests":[{"force_version":true}]}],
-
     ["androidx.test.espresso:espresso-core:3.7.0@aar","5dd90e366838bf044cb52eae06474debd285df18a7a77c40441ac8e8951bb00f",-494292858,{"requests":[{"force_version":true}]}],
 
     ["androidx.test.espresso:espresso-idling-resource:3.7.0@aar","5ff62326b49c308c1d060466ae3cf4aa0e3deaf9295f077a6886048dda3e9b14",1859865634,{"requests":[{"force_version":true}]}],
@@ -348,8 +332,6 @@
     ["androidx.test.ext:junit:1.1.5@aar","4307c0e60f5d701db9c59bcd9115af705113c36a9132fa3dbad58db1294e9bfd",1632955575,{"requests":[{"force_version":true}]}],
 
     ["androidx.test.services:storage:1.6.0@aar","f97e3cf6aaf4e3fb97ef219d37a9c0a0720183c1f6db87b37642521e26fb6d30",1889118163,{"requests":[{"force_version":true}]}],
-
-    ["androidx.test:annotation:1.0.1@aar","c0754928effe1968c3a9a7b55d1dfc7ceb1e1e7c9f3f09f98afd42431f712492",-328297792,{"requests":[{"force_version":true}]}],
 
     ["androidx.test:core:1.7.0@aar","f4dacd8edceeec48e0c76ecf28339b28f4b4f6b74f8e34e9e59b472c27d9eb81",-1230450891,{"requests":[{"force_version":true}]}],
 
@@ -373,7 +355,7 @@
 
     ["androidx.versionedparcelable:versionedparcelable:1.1.1@aar","57e8d93260d18d5b9007c9eed3c64ad159de90c8609ebfc74a347cbd514535a4",-1123365398,{"requests":[{"force_version":true}]}],
 
-    ["androidx.viewpager2:viewpager2:1.0.0@aar","e95c0031d4cc247cd48196c6287e58d2cee54d9c79b85afea7c90920330275af",-865551906,{"requests":[{"force_version":true}]}],
+    ["androidx.viewpager2:viewpager2:1.1.0-beta02@aar","bafac3ca991ed68a2c7ca6ff352966d200b12e66a342d10f497cb8168f59054a",-1111777684,{"requests":[{"force_version":true}]}],
 
     ["androidx.viewpager:viewpager:1.0.0@aar","147af4e14a1984010d8f155e5e19d781f03c1d70dfed02a8e0d18428b8fc8682",604210921,{"requests":[{"force_version":true}]}],
 
@@ -723,8 +705,6 @@
 
     ["org.bouncycastle:bcprov-jdk18on:1.86","2af190b300cbb0b35e248ccf5f4a06b6072030aeb3da7a98ec73abe5b4cb371f",1659607143,{"requests":[{"force_version":true}]}],
 
-    ["org.checkerframework:checker-qual:3.12.0","ff10785ac2a357ec5de9c293cb982a2cbb605c0309ea4cc1cb9b9bc6dbe7f3cb",-1113862318,{"requests":[{"force_version":true}]}],
-
     ["org.conscrypt:conscrypt-openjdk-uber:2.8.0","4022024808c54211275c7d58ed81e4e13ed8ba170351588cba19f6b947478668",1790376331,{"requests":[{"force_version":true}]}],
 
     ["org.hamcrest:hamcrest-core:1.3","66fdef91e9739348df7a096aa384a5685f4e875584cce89386a7a47251c4d8e9",991917274,{"requests":[{"force_version":true}]}],
@@ -824,10 +804,6 @@
     ["org.jetbrains.kotlin:kotlin-reflect:2.5.0","ab765c9368e133d98b6de21f90c629248733b1a844147d0631321e4a79d8ca75",278321549,{"requests":[{"force_version":true}]}],
 
     ["org.jetbrains.kotlin:kotlin-stdlib-common:2.5.0@pom","5c115eace44cb28b2299a5391c880563ceedf0a24f40a7513083bda00771eba9",1170029773,{"requests":[{"force_version":true}]}],
-
-    ["org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.5.0","4095127543765c779f2b73cfc1db3c03c3aa82c6dd300f4b49b5079edd6a6c69",1100533282,{"requests":[{"force_version":true}]}],
-
-    ["org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.5.0","5888f9397d15cae80fb7b94cc7486c434a76b73beae7629b383b1cd0d1f1a30d",-654262405,{"requests":[{"force_version":true}]}],
 
     ["org.jetbrains.kotlin:kotlin-stdlib:2.5.0","6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7",1102847915,{"requests":[{"force_version":true}]}],
 
@@ -1033,10 +1009,6 @@
     "androidx.arch.core:core-runtime:aar": [
       "androidx.annotation:annotation",
       "androidx.arch.core:core-common"
-    ],
-    "androidx.asynclayoutinflater:asynclayoutinflater:aar": [
-      "androidx.annotation:annotation",
-      "androidx.core:core:aar"
     ],
     "androidx.autofill:autofill:aar": [
       "androidx.core:core:aar"
@@ -1674,9 +1646,6 @@
       "androidx.core:core:aar",
       "org.jspecify:jspecify"
     ],
-    "androidx.documentfile:documentfile:aar": [
-      "androidx.annotation:annotation"
-    ],
     "androidx.drawerlayout:drawerlayout:aar": [
       "androidx.annotation:annotation",
       "androidx.core:core:aar",
@@ -1760,28 +1729,6 @@
       "androidx.recyclerview:recyclerview:aar",
       "androidx.vectordrawable:vectordrawable-animated:aar",
       "org.jspecify:jspecify"
-    ],
-    "androidx.legacy:legacy-support-core-ui:aar": [
-      "androidx.annotation:annotation",
-      "androidx.asynclayoutinflater:asynclayoutinflater:aar",
-      "androidx.coordinatorlayout:coordinatorlayout:aar",
-      "androidx.core:core:aar",
-      "androidx.cursoradapter:cursoradapter:aar",
-      "androidx.customview:customview:aar",
-      "androidx.drawerlayout:drawerlayout:aar",
-      "androidx.interpolator:interpolator:aar",
-      "androidx.legacy:legacy-support-core-utils:aar",
-      "androidx.slidingpanelayout:slidingpanelayout:aar",
-      "androidx.swiperefreshlayout:swiperefreshlayout:aar",
-      "androidx.viewpager:viewpager:aar"
-    ],
-    "androidx.legacy:legacy-support-core-utils:aar": [
-      "androidx.annotation:annotation",
-      "androidx.core:core:aar",
-      "androidx.documentfile:documentfile:aar",
-      "androidx.loader:loader:aar",
-      "androidx.localbroadcastmanager:localbroadcastmanager:aar",
-      "androidx.print:print:aar"
     ],
     "androidx.lifecycle:lifecycle-common": [
       "androidx.annotation:annotation",
@@ -1963,9 +1910,6 @@
       "androidx.lifecycle:lifecycle-livedata:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar"
     ],
-    "androidx.localbroadcastmanager:localbroadcastmanager:aar": [
-      "androidx.annotation:annotation"
-    ],
     "androidx.media3:media3-common-ktx:aar": [
       "androidx.core:core:aar",
       "androidx.media3:media3-common:aar",
@@ -2120,9 +2064,6 @@
       "androidx.fragment:fragment:aar",
       "androidx.recyclerview:recyclerview:aar"
     ],
-    "androidx.print:print:aar": [
-      "androidx.annotation:annotation"
-    ],
     "androidx.profileinstaller:profileinstaller:aar": [
       "androidx.annotation:annotation",
       "androidx.concurrent:concurrent-futures",
@@ -2209,11 +2150,6 @@
       "org.jetbrains.kotlinx:kotlinx-coroutines-core",
       "org.jetbrains.kotlinx:kotlinx-serialization-core"
     ],
-    "androidx.slidingpanelayout:slidingpanelayout:aar": [
-      "androidx.annotation:annotation",
-      "androidx.core:core:aar",
-      "androidx.customview:customview:aar"
-    ],
     "androidx.sqlite:sqlite-android:aar": [
       "androidx.annotation:annotation-jvm",
       "org.jetbrains.kotlin:kotlin-stdlib"
@@ -2237,11 +2173,6 @@
     "androidx.startup:startup-runtime:aar": [
       "androidx.annotation:annotation",
       "androidx.tracing:tracing:aar"
-    ],
-    "androidx.swiperefreshlayout:swiperefreshlayout:aar": [
-      "androidx.annotation:annotation",
-      "androidx.core:core:aar",
-      "androidx.interpolator:interpolator:aar"
     ],
     "androidx.test.espresso:espresso-core:aar": [
       "androidx.annotation:annotation",
@@ -2269,10 +2200,6 @@
     "androidx.test.services:storage:aar": [
       "androidx.annotation:annotation",
       "androidx.test:monitor:aar"
-    ],
-    "androidx.test:annotation:aar": [
-      "androidx.annotation:annotation",
-      "androidx.annotation:annotation-experimental:aar"
     ],
     "androidx.test:core:aar": [
       "androidx.annotation:annotation",
@@ -2348,6 +2275,7 @@
     ],
     "androidx.viewpager2:viewpager2:aar": [
       "androidx.annotation:annotation",
+      "androidx.annotation:annotation-experimental:aar",
       "androidx.collection:collection",
       "androidx.core:core:aar",
       "androidx.fragment:fragment:aar",
@@ -3807,13 +3735,6 @@
     "org.jetbrains.kotlin:kotlin-stdlib": [
       "org.jetbrains:annotations"
     ],
-    "org.jetbrains.kotlin:kotlin-stdlib-jdk7": [
-      "org.jetbrains.kotlin:kotlin-stdlib"
-    ],
-    "org.jetbrains.kotlin:kotlin-stdlib-jdk8": [
-      "org.jetbrains.kotlin:kotlin-stdlib",
-      "org.jetbrains.kotlin:kotlin-stdlib-jdk7"
-    ],
     "org.jetbrains.kotlin:kotlin-test": [
       "org.jetbrains.kotlin:kotlin-stdlib"
     ],
@@ -4065,7 +3986,6 @@
       "androidx.appcompat:appcompat:aar",
       "androidx.arch.core:core-common",
       "androidx.arch.core:core-runtime:aar",
-      "androidx.asynclayoutinflater:asynclayoutinflater:aar",
       "androidx.autofill:autofill:aar",
       "androidx.car.app:app-automotive:aar",
       "androidx.car.app:app-testing:aar",
@@ -4146,7 +4066,6 @@
       "androidx.cursoradapter:cursoradapter:aar",
       "androidx.customview:customview-poolingcontainer:aar",
       "androidx.customview:customview:aar",
-      "androidx.documentfile:documentfile:aar",
       "androidx.drawerlayout:drawerlayout:aar",
       "androidx.dynamicanimation:dynamicanimation:aar",
       "androidx.emoji2:emoji2-views-helper:aar",
@@ -4159,8 +4078,6 @@
       "androidx.interpolator:interpolator:aar",
       "androidx.leanback:leanback-grid:aar",
       "androidx.leanback:leanback:aar",
-      "androidx.legacy:legacy-support-core-ui:aar",
-      "androidx.legacy:legacy-support-core-utils:aar",
       "androidx.lifecycle:lifecycle-common",
       "androidx.lifecycle:lifecycle-common-java8",
       "androidx.lifecycle:lifecycle-common-jvm",
@@ -4184,7 +4101,6 @@
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
-      "androidx.localbroadcastmanager:localbroadcastmanager:aar",
       "androidx.media3:media3-common-ktx:aar",
       "androidx.media3:media3-common:aar",
       "androidx.media3:media3-container:aar",
@@ -4205,7 +4121,6 @@
       "androidx.navigationevent:navigationevent-compose:aar",
       "androidx.navigationevent:navigationevent:aar",
       "androidx.preference:preference:aar",
-      "androidx.print:print:aar",
       "androidx.profileinstaller:profileinstaller:aar",
       "androidx.recyclerview:recyclerview:aar",
       "androidx.resourceinspection:resourceinspection-annotation",
@@ -4218,18 +4133,15 @@
       "androidx.savedstate:savedstate-compose:aar",
       "androidx.savedstate:savedstate-ktx:aar",
       "androidx.savedstate:savedstate:aar",
-      "androidx.slidingpanelayout:slidingpanelayout:aar",
       "androidx.sqlite:sqlite-android:aar",
       "androidx.sqlite:sqlite-framework-android:aar",
       "androidx.sqlite:sqlite-framework:aar",
       "androidx.sqlite:sqlite:aar",
       "androidx.startup:startup-runtime:aar",
-      "androidx.swiperefreshlayout:swiperefreshlayout:aar",
       "androidx.test.espresso:espresso-core:aar",
       "androidx.test.espresso:espresso-idling-resource:aar",
       "androidx.test.ext:junit:aar",
       "androidx.test.services:storage:aar",
-      "androidx.test:annotation:aar",
       "androidx.test:core:aar",
       "androidx.test:monitor:aar",
       "androidx.test:runner:aar",
@@ -4416,7 +4328,6 @@
       "net.thauvin.erik.urlencoder:urlencoder-lib-jvm",
       "org.apiguardian:apiguardian-api",
       "org.bouncycastle:bcprov-jdk18on",
-      "org.checkerframework:checker-qual",
       "org.conscrypt:conscrypt-openjdk-uber",
       "org.hamcrest:hamcrest-core",
       "org.hamcrest:hamcrest-library",
@@ -4468,8 +4379,6 @@
       "org.jetbrains.kotlin:kotlin-reflect",
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlin:kotlin-stdlib-common:pom",
-      "org.jetbrains.kotlin:kotlin-stdlib-jdk7",
-      "org.jetbrains.kotlin:kotlin-stdlib-jdk8",
       "org.jetbrains.kotlin:kotlin-test",
       "org.jetbrains.kotlin:kotlin-test-junit",
       "org.jetbrains.kotlin:kotlin-test-junit5",
@@ -4541,7 +4450,6 @@
       "androidx.appcompat:appcompat:aar",
       "androidx.arch.core:core-common",
       "androidx.arch.core:core-runtime:aar",
-      "androidx.asynclayoutinflater:asynclayoutinflater:aar",
       "androidx.autofill:autofill:aar",
       "androidx.car.app:app-automotive:aar",
       "androidx.car.app:app-testing:aar",
@@ -4622,7 +4530,6 @@
       "androidx.cursoradapter:cursoradapter:aar",
       "androidx.customview:customview-poolingcontainer:aar",
       "androidx.customview:customview:aar",
-      "androidx.documentfile:documentfile:aar",
       "androidx.drawerlayout:drawerlayout:aar",
       "androidx.dynamicanimation:dynamicanimation:aar",
       "androidx.emoji2:emoji2-views-helper:aar",
@@ -4635,8 +4542,6 @@
       "androidx.interpolator:interpolator:aar",
       "androidx.leanback:leanback-grid:aar",
       "androidx.leanback:leanback:aar",
-      "androidx.legacy:legacy-support-core-ui:aar",
-      "androidx.legacy:legacy-support-core-utils:aar",
       "androidx.lifecycle:lifecycle-common",
       "androidx.lifecycle:lifecycle-common-java8",
       "androidx.lifecycle:lifecycle-common-jvm",
@@ -4660,7 +4565,6 @@
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
-      "androidx.localbroadcastmanager:localbroadcastmanager:aar",
       "androidx.media3:media3-common-ktx:aar",
       "androidx.media3:media3-common:aar",
       "androidx.media3:media3-container:aar",
@@ -4681,7 +4585,6 @@
       "androidx.navigationevent:navigationevent-compose:aar",
       "androidx.navigationevent:navigationevent:aar",
       "androidx.preference:preference:aar",
-      "androidx.print:print:aar",
       "androidx.profileinstaller:profileinstaller:aar",
       "androidx.recyclerview:recyclerview:aar",
       "androidx.resourceinspection:resourceinspection-annotation",
@@ -4694,18 +4597,15 @@
       "androidx.savedstate:savedstate-compose:aar",
       "androidx.savedstate:savedstate-ktx:aar",
       "androidx.savedstate:savedstate:aar",
-      "androidx.slidingpanelayout:slidingpanelayout:aar",
       "androidx.sqlite:sqlite-android:aar",
       "androidx.sqlite:sqlite-framework-android:aar",
       "androidx.sqlite:sqlite-framework:aar",
       "androidx.sqlite:sqlite:aar",
       "androidx.startup:startup-runtime:aar",
-      "androidx.swiperefreshlayout:swiperefreshlayout:aar",
       "androidx.test.espresso:espresso-core:aar",
       "androidx.test.espresso:espresso-idling-resource:aar",
       "androidx.test.ext:junit:aar",
       "androidx.test.services:storage:aar",
-      "androidx.test:annotation:aar",
       "androidx.test:core:aar",
       "androidx.test:monitor:aar",
       "androidx.test:runner:aar",
@@ -4892,7 +4792,6 @@
       "net.thauvin.erik.urlencoder:urlencoder-lib-jvm",
       "org.apiguardian:apiguardian-api",
       "org.bouncycastle:bcprov-jdk18on",
-      "org.checkerframework:checker-qual",
       "org.conscrypt:conscrypt-openjdk-uber",
       "org.hamcrest:hamcrest-core",
       "org.hamcrest:hamcrest-library",
@@ -4944,8 +4843,6 @@
       "org.jetbrains.kotlin:kotlin-reflect",
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jetbrains.kotlin:kotlin-stdlib-common:pom",
-      "org.jetbrains.kotlin:kotlin-stdlib-jdk7",
-      "org.jetbrains.kotlin:kotlin-stdlib-jdk8",
       "org.jetbrains.kotlin:kotlin-test",
       "org.jetbrains.kotlin:kotlin-test-junit",
       "org.jetbrains.kotlin:kotlin-test-junit5",

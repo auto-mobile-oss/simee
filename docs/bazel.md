@@ -158,7 +158,8 @@ and CI's `ondevice-android` job uses it. Gradle stays the build for Android Stud
 bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
 bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
 scripts/ondevice-build.sh --bazel --test android     # CI's job: the APKs, copied with Gradle's names, and the tests
-scripts/ondevice-bazel-pin.py                        # after a dependency change in Gradle: re-pin Maven
+scripts/ondevice-bazel-pin.py com.squareup.okhttp3:okhttp:5.5.1   # bump (or add) a Maven artifact and re-pin
+scripts/ondevice-bazel-pin.py --check                # the pins, their lock, the BUILD files and Gradle's catalog agree
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
@@ -179,12 +180,23 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
   only what Kotlin's incremental compiler says changed.
-- **Maven from Gradle.** `scripts/ondevice-bazel-pin.py` runs Gradle with
-  `ondevice/android/bazel/resolved-deps.init.gradle`, takes the highest version of each artifact
-  any module's debug or unit-test classpath resolves, and writes `ondevice/android/maven.MODULE.bazel`;
-  `maven_install.json` is the lock. Kotlin Multiplatform roots point at their `-android` variant
-  (their `-jvm` one for test libraries such as MockK), since Bazel reads POMs, not Gradle's module
-  metadata. `--check` fails when Gradle's versions moved.
+- **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
+  BUILD files name and every one those need, each at one version for the whole build.
+  `maven_install.json` is its lock. To bump one, or every one a BOM names, run
+  `scripts/ondevice-bazel-pin.py GROUP:ARTIFACT:VERSION...` (`androidx.compose:compose-bom:VERSION`).
+  It starts no Gradle: it reads the artifacts' own module files and POMs, raises each artifact to the
+  highest version anything asks for, as Gradle does, adds what a new version needs, drops what
+  nothing reaches, says who asked for each change, and has Bazel write the lock (about 7 minutes:
+  Coursier is slow on a graph this size). To add an artifact, name it in the BUILD file and in
+  the command. A version edited by hand misses what the new version needs. Kotlin Multiplatform
+  roots point at their `-android` variant (their `-jvm` one for test libraries such as MockK), since
+  Bazel reads POMs. `--check` is offline and part of CI's script tests
+  (`scripts/test-ondevice-bazel-pin.sh`): it fails when the lock, a BUILD file or, while the Gradle
+  build is here, `gradle/libs.versions.toml` disagrees with the list; a bump rewrites the catalog too.
+  Checked against Gradle's own resolution (2026-12-23), for today's versions and for a trial bump of
+  Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
+  ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
+  their siblings; Gradle resolves each module alone, where they don't meet, at 2.6.2 and 1.0.0.
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
   A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
