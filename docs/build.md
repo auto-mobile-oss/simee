@@ -348,7 +348,12 @@ one commit old). Two causes:
 
 The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
 save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
-what it replaced, so the total stays under the 10 GB cap: 6.3 GB on 2026-12-24, plus about 2.5 GB while a run saves.
+what it replaced. The entries add up to 7.6 GB (2026-12-24, after a run), and about 2.2 GB more while a run on main
+saves, just under the 10 GB cap: a new entry of more than a few hundred MB needs room made for it. Two that didn't
+earn theirs went that day: a second copy of the Windows desktop's build (1.2 GB, `demo-render.yml`), and the Lean
+proofs' packages (2.9 GB), which `verify.yml`'s nightly run saved every night and never found the next (5 of 5
+runs, 2026-12-20 to 2026-12-24). The nightly now downloads everything, which is what it is there to check, pull
+requests only restore that entry, and only a push to main that touches the proofs saves it.
 `mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
 desktop's crates never replaces one that has them.
 
