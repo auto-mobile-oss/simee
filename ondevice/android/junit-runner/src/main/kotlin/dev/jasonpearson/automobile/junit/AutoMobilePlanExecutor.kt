@@ -1,27 +1,31 @@
 package dev.jasonpearson.automobile.junit
 
-import java.io.File
-
 /** Stateless plan preparation, response parsing, and refusal classification shared by executors. */
 internal object AutoMobilePlanExecutor {
 
-  internal fun resolvePlanPath(planPath: String): String {
-    // Try to find the plan in test resources first
-    val classLoader = Thread.currentThread().contextClassLoader
-    val resource = classLoader.getResource(planPath)
+  /**
+   * The strings to scrub from what a run of [rawPlan] says: the values of the plan's own
+   * `secretParameters` and the options' keys, as they land in the plan. Key names come from the RAW
+   * plan (placeholder-tolerant, immune to substitution truncation), with any `${...}` in them
+   * resolved.
+   */
+  internal fun secretKeys(
+    rawPlan: String,
+    parameters: Map<String, Any>,
+    options: AutoMobilePlanExecutionOptions,
+  ): Set<String> =
+    (options.secretParameterKeys + SecretRedactor.parsePlanSecretKeys(rawPlan))
+      .map { substituteParameters(it, parameters) }
+      .toSet()
 
-    if (resource != null) {
-      return File(resource.toURI()).path
-    }
-
-    // If not found in resources, try as absolute path
-    val file = File(planPath)
-    if (file.exists()) {
-      return file.absolutePath
-    }
-
-    throw IllegalArgumentException("YAML plan not found: $planPath")
-  }
+  internal fun secretValues(
+    rawPlan: String,
+    parameters: Map<String, Any>,
+    options: AutoMobilePlanExecutionOptions,
+  ): List<String> =
+    SecretRedactor.secretValues(
+      resolveSecretConcreteValues(secretKeys(rawPlan, parameters, options), parameters),
+    )
 
   internal fun loadAndProcessPlan(planContent: String, parameters: Map<String, Any>): String {
     // Substituted on the parsed YAML tree, not the source text, so a value cannot alter the plan
