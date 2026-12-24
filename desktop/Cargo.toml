@@ -201,6 +201,8 @@ opt-level = 0
 opt-level = 0
 [profile.ci.package.simee-emu-proto]
 opt-level = 0
+[profile.ci.package.simee-emu-rammap]
+opt-level = 0
 [profile.ci.package.simee-emu-hostart]
 opt-level = 0
 [profile.ci.package.simee-emu-sdk]

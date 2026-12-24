@@ -2590,7 +2590,7 @@ case "$2" in
     "pm path --user 10 com.work.app") echo "package:/data/app/~~Ab==/com.work.app-Cd==/base.apk";;
     # `com.brace.app` too, for the user whose name is `a}b` (`users.list` names it).
     "pm path --user 10 com.brace.app") echo "package:/data/app/~~Ab==/com.brace.app-Cd==/base.apk";;
-    "pm path com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
+    "pm path com.example.app"|"pm path --user 0 com.example.app") [ -e "$d/base.apk" ] && echo "package:/data/app/~~Ab==/com.example.app-Cd==/base.apk"; true;;
     "pm grant 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")
       echo "$2" >> "$d/notif.log"; echo true > "$d/perm.post"; rm -f "$d/uidops.POST_NOTIFICATION";;
     "pm revoke 'com.example.app' 'android.permission.POST_NOTIFICATIONS'")

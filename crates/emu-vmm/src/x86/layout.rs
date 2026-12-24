@@ -26,14 +26,14 @@ pub const fn pci_intx_gsi(slot: u8, pin: u8) -> u32 {
 
 /// Each PCI slot's BARs sit in its own window of the PCI hole, from its start: a virtio-pci
 /// function's MSI-X BAR at the window's base, its virtio structures `0x4000` in. The guest keeps
-/// them (the VMM assigns them before boot, as on arm64).
-pub const PCI_SLOT_WINDOW: u64 = 0x1_0000;
-pub const PCI_SLOT_CFG_OFFSET: u64 = 0x4000;
-
+/// them (the VMM assigns them before boot, as on arm64). [`emu_pciaddr::slot_bars`] places them.
+///
 /// Where slot `slot`'s virtio-pci BARs go: (MSI-X BAR, virtio structures BAR).
 pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
-    let base = PCI_MEM_START + slot as u64 * PCI_SLOT_WINDOW;
-    (base, base + PCI_SLOT_CFG_OFFSET)
+    match emu_pciaddr::slot_bars(PCI_MEM_START, slot) {
+        Some(b) => (b.msix, b.cfg),
+        None => panic!("no such PCI slot"),
+    }
 }
 
 /// The goldfish pipe's registers, between the HPET and the local APIC, and its interrupt, past the
@@ -73,7 +73,7 @@ pub const SLP_TYP_S5: u8 = 5;
 pub const PM_TMR_HZ: u32 = 3_579_545;
 
 /// Guest page size, and the 2 MiB large page the identity map uses.
-pub const PAGE: u64 = 0x1000;
+pub const PAGE: u64 = emu_rammap::PAGE;
 pub const LARGE_PAGE: u64 = 0x20_0000;
 
 /// The GDT the kernel is entered with (a handful of descriptors).
@@ -88,21 +88,21 @@ pub const PAGE_TABLES_ADDR: u64 = 0x9000;
 pub const CMDLINE_ADDR: u64 = 0x2_0000;
 /// The legacy video and BIOS window, [`LEGACY_HOLE`] to 1 MiB: not RAM to the kernel, but backed
 /// by memory here so the VMM can put the ACPI tables in it.
-pub const LEGACY_HOLE: u64 = 0xa_0000;
+pub const LEGACY_HOLE: u64 = emu_rammap::LEGACY_HOLE;
 /// The RSDP, 16-aligned in the BIOS area a kernel without `acpi_rsdp_addr` scans (0xe0000–0xfffff),
 /// and the ACPI tables after it.
-pub const ACPI_ADDR: u64 = 0xe_0000;
+pub const ACPI_ADDR: u64 = emu_rammap::ACPI_ADDR;
 /// The first byte of the kernel's default load address (a non-relocatable kernel's
 /// `code32_start`, and the floor for any).
-pub const KERNEL_MIN_ADDR: u64 = 0x10_0000;
+pub const KERNEL_MIN_ADDR: u64 = emu_rammap::KERNEL_MIN_ADDR;
 /// The end of RAM below the PCI and APIC windows. Everything from here to 4 GiB is a hole: the
 /// IOAPIC, HPET and local APIC windows sit in it, and PCI BARs go there. Emu's choice (a guest
 /// reads the e820 map, not this constant), not stock's.
-pub const LOW_RAM_END: u64 = 0x8000_0000;
+pub const LOW_RAM_END: u64 = emu_rammap::LOW_RAM_END;
 /// The least RAM a machine takes: the kernel, its initrd and the boot structures need it.
-pub const MIN_RAM: u64 = 0x100_0000;
+pub const MIN_RAM: u64 = emu_rammap::MIN_RAM;
 /// 4 GiB: where RAM above the hole starts.
-pub const HIGH_RAM_START: u64 = 0x1_0000_0000;
+pub const HIGH_RAM_START: u64 = emu_rammap::HIGH_RAM_START;
 
 /// The GPU's host-visible memory (its shared memory BAR) and the goldfish address space's area:
 /// what they take on arm64.
@@ -226,6 +226,8 @@ mod tests {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
         const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };
+        // What the proof that slots' BARs stay in the window leaves to the layout.
+        const { assert!(PCI_MEM_START + 32 * emu_pciaddr::SLOT_WINDOW <= PCI_MEM_END) };
         const { assert!(HPET_BASE + 0x1000 <= GOLDFISH_PIPE_BASE) };
         const { assert!(GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE <= LAPIC_BASE) };
         const { assert!(GOLDFISH_PIPE_GSI < IOAPIC_GSIS) };
