@@ -143,16 +143,21 @@ use >"$BENCH_OUT/use.steps.log" 2>&1
   adb_shell "dmesg | grep -iE 'invalid opcode|trap' | head"
 } >>"$BENCH_OUT/facts.txt" 2>&1
 
-if [ "$static" = 1 ]; then
-  # The image's own files, read back from the guest: ART, bionic, the framework's libraries and boot code.
-  files="$BENCH_WORK/files"
-  mkdir -p "$files"
-  # shellcheck disable=SC2016 # expanded in the guest
-  "$BENCH_ADB" -s "$serial" exec-out 'cd / && tar -ch system/lib64 vendor/lib64 system/framework/x86_64 $(ls -d apex/*/lib64 apex/*/javalib/x86_64 | grep -v @) 2>/dev/null' |
-    tar -xf - -C "$files" --no-same-owner --no-same-permissions 2>/dev/null
-fi
 finish use
 if [ "$static" = 1 ]; then
+  # The image's own files, read back from the guest: ART, bionic, the framework's libraries and boot
+  # code. In a boot of its own, without the log, so that the reading isn't in the counts.
+  files="$BENCH_WORK/files"
+  mkdir -p "$files"
+  android_boot "emu:EMU_QEMU=$qemu" "$avd" "$port" "$BENCH_OUT/files.log" -accel off || bench_die "files: the guest didn't boot"
+  for dir in /system/lib64 /vendor/lib64 /system/framework/x86_64 \
+    $(adb_shell 'ls -d /apex/*/lib64 /apex/*/javalib/x86_64 2>/dev/null' | tr -d '\r' | grep -v @); do
+    mkdir -p "$files$(dirname "$dir")"
+    timeout -k 5 1800 "$BENCH_ADB" -s "$serial" pull "$dir" "$files$dir" </dev/null 2>&1 | tail -1
+  done >"$BENCH_OUT/files.steps.log"
+  android_stop "$BOOT_PID" "$port"
+  # The same library behind two paths (a link into an apex) counts once.
+  find "$files" -type f -print0 | xargs -0 sha256sum | sort | awk 'seen[$1]++ { print substr($0, 67) }' | tr '\n' '\0' | xargs -0 rm -f
   # A bzImage's payload, by the offsets its setup header gives (Documentation: the x86 boot protocol).
   python3 -I - "$IMAGE_DIR/kernel-ranchu" "$files/vmlinux" <<'PY' || bench_log "no static count of the kernel"
 import struct, subprocess, sys
@@ -163,7 +168,7 @@ tool = {b"\x1f\x8b": ["gzip", "-dc"], b"\x02\x21": ["lz4", "-dc"], b"\x28\xb5": 
 open(sys.argv[2], "wb").write(subprocess.run(tool, input=payload, stdout=subprocess.PIPE).stdout)
 PY
   find "$files" -type f \( -name '*.so' -o -name '*.oat' -o -name vmlinux \) -print0 | sort -z |
-    (cd "$files" && xargs -0 -n 100000 "$coverage" static) | sed "s|$files/||" >"$BENCH_OUT/static.tsv"
+    (cd "$files" && xargs -0 -s 1000000 "$coverage" static) | sed "s|$files/||" >"$BENCH_OUT/static.tsv"
   rm -rf "$files"
 fi
 bench_log "results in $BENCH_OUT"

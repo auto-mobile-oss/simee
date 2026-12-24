@@ -52,6 +52,8 @@ pub struct Run {
     features: BTreeMap<String, String>,
     notes: Vec<(String, u64)>,
     differ: BTreeMap<String, u64>,
+    /// Where QEMU's disassembler and ours part, and what neither mode decodes, by instructions executed.
+    odd: BTreeMap<String, u64>,
 }
 
 /// Reads the log and counts.
@@ -213,6 +215,7 @@ impl Run {
                 }
                 if !agree {
                     misplaced += n * runs;
+                    *self.odd.entry(format!("split differently at\t{}", parting(&list, &b.starts))).or_default() += n * runs;
                 }
                 let place = match pc {
                     _ if b.early => Place::Loader,
@@ -223,10 +226,14 @@ impl Run {
                 };
                 let mut at = 0;
                 for one in list {
-                    let Ok(i) = one else {
-                        undecoded += runs;
-                        at += 1;
-                        continue;
+                    let i = match one {
+                        Ok(i) => i,
+                        Err(e) => {
+                            undecoded += runs;
+                            *self.odd.entry(format!("not decoded\t{place:?} {mode:?} {e:?}")).or_default() += runs;
+                            at += 1;
+                            continue;
+                        }
                     };
                     let bytes = &b.bytes[at..at + i.len()];
                     at += i.len();
@@ -273,6 +280,20 @@ impl Run {
     }
 }
 
+/// The form of the first instruction QEMU's disassembler ends elsewhere than we do.
+fn parting(list: &[Result<Insn, Fault>], theirs: &[u16]) -> String {
+    let mut at = 0;
+    for (n, one) in list.iter().enumerate() {
+        let Ok(i) = one else { return "not decoded".into() };
+        at += i.len();
+        if n + 1 < list.len() && theirs.get(n + 1).map(|s| usize::from(*s)) != Some(at) || n + 1 == list.len() && theirs.len() != list.len()
+        {
+            return form_name(i);
+        }
+    }
+    "the same places".into()
+}
+
 /// The form, with the prefixes that make it another operation.
 pub fn form_name(i: &Insn) -> String {
     let prefix = match (i.lock(), i.rep(), i.repne()) {
@@ -291,6 +312,9 @@ impl fmt::Display for Run {
         }
         for (what, n) in &self.differ {
             writeln!(f, "# decoder difference\t{n}\t{what}")?;
+        }
+        for (what, n) in &self.odd {
+            writeln!(f, "# {what}\t{n}")?;
         }
         writeln!(f, "form\tfeature\tplace\texecuted\tdistinct")?;
         for ((form, place), (executed, distinct)) in &self.forms {

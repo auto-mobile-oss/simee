@@ -7,29 +7,41 @@ use std::collections::{BTreeMap, HashSet};
 use second::{Verdict, compare};
 use simee_emu_x86dec::{Mode, Model, decode};
 
+/// The forms Android guests executed (docs/research/x86-coverage.md).
+const EXECUTED: &str = include_str!("../../../docs/research/x86-coverage/executed.tsv");
+
 #[test]
 fn agrees_with_a_second_decoder() {
-    let mut differ: BTreeMap<String, (usize, Vec<u8>, String)> = BTreeMap::new();
-    let mut n = 0u64;
+    // By what differs: how many encodings, and one of them.
+    let mut differ: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut seen = HashSet::new();
     for mode in [Mode::Bits64, Mode::Bits32] {
         encodings(mode, |bytes| {
-            n += 1;
-            if let Ok(i) = decode(&Model::ANDROID, mode, bytes, 0x1000) {
+            if let Ok(i) = decode(&Model::EVERY, mode, bytes, 0x1000) {
                 seen.insert(i.form());
             }
             if let Verdict::Differ(why) = compare(&Model::ANDROID, mode, bytes, 0x1000) {
-                let key = why.split(" [").next().unwrap_or(&why).to_string();
-                let e = differ.entry(format!("{mode:?} {key}")).or_insert((0, bytes.to_vec(), why.clone()));
-                e.0 += 1;
+                let kind = why.split(" [").next().unwrap_or(&why);
+                differ.entry(format!("{mode:?} {kind}")).or_insert((0, format!("{why} {bytes:02x?}"))).0 += 1;
             }
         });
     }
-    eprintln!("{n} encodings, {} forms", seen.len());
-    for (n, b, k) in differ.values() {
-        eprintln!("{n:6} {k}  {b:02x?}");
-    }
-    assert!(differ.is_empty());
+    assert!(differ.is_empty(), "{differ:#?}");
+
+    let seen: HashSet<String> = seen.into_iter().map(|f| format!("{f:?}")).collect();
+    let missed: Vec<&str> = EXECUTED
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .skip(1)
+        .filter_map(|l| {
+            let mut fields = l.split('\t');
+            let (form, places) = (fields.next()?, fields.nth(1)?);
+            // The other vCPUs' real-mode start; src/tests.rs decodes 16-bit code.
+            (places != "Trampoline").then(|| form.rsplit(' ').next().unwrap_or(form))
+        })
+        .filter(|form| !seen.contains(*form))
+        .collect();
+    assert!(missed.is_empty(), "executed by a guest and not compared here: {missed:?}");
 }
 
 /// Every opcode of the four maps under each prefix set, with every addressing form.
