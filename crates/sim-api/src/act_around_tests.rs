@@ -168,10 +168,10 @@ impl FakeReader {
         let mut st = self.0.lock().expect("state");
         st.log.push(format!("{via} {} {} {}", act.window, act.key, act.action));
         if st.press_refused {
-            return Ok(Acted { accepted: false, offered: Some(true) });
+            return Ok(Acted { accepted: false, offered: Some(true), held: None });
         }
         st.alert_up = false;
-        Ok(Acted { accepted: true, offered: Some(true) })
+        Ok(Acted { accepted: true, offered: Some(true), held: None })
     }
 }
 
@@ -882,6 +882,34 @@ fn a_tap_without_the_parameter_sends_and_reads_exactly_what_it_did() {
     let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "tap", &p, &gesture(&st, nothing)).expect("tap");
     assert!(r.get("retry").is_none());
     assert_eq!((log(&st), clock_now(&st)), (vec!["send 1".to_owned(), "observe".into(), "observe".into()], 350));
+}
+
+/// #4559: an `act` whose reader held the answer is followed by reads at once, with what is left of
+/// the time; the hold is part of `waited_ms` and said in `settle.reader`. One the reader didn't hold
+/// (`uiautomator`, an action not accepted) still pauses for the lead.
+#[test]
+fn a_held_act_needs_no_lead_of_its_own() {
+    for (held, first_read, waited) in [(Some(80), 0, 80 + 150), (None, 200, 200 + 150)] {
+        let st = state();
+        let (state2, asked) = (st.clone(), Arc::new(Mutex::new(Value::Null)));
+        let asked2 = asked.clone();
+        let send = move |_: &mut Session, p: &Value| {
+            *asked2.lock().expect("asked") = p.clone();
+            state2.lock().expect("state").log.push("send".into());
+            Ok(match held {
+                Some(ms) => json!({"accepted": true, HELD: {"ms": ms, "changed": true, "quiet": true}}),
+                None => json!({"accepted": true}),
+            })
+        };
+        let mut s = session(&st);
+        let p = json!({"window": 1, "key": "a", "action": "click", "wait_settled": true});
+        let r = run_on(&mut FakeClock(st.clone()), &mut s, "pixel", "act", &p, &send).expect("act");
+        assert_eq!(asked.lock().expect("asked")["wait_settled"], true, "the reader is asked to hold");
+        assert!(r.get(HELD).is_none(), "{r}");
+        assert_eq!((&r["settle"]["settled"], &r["settle"]["waited_ms"]), (&json!(true), &json!(waited)), "{r}");
+        assert_eq!(r["settle"].get("reader").is_some(), held.is_some(), "{r}");
+        assert_eq!(st.lock().expect("state").now, first_read + 150, "the pauses this side");
+    }
 }
 
 // ---- the wait after a cut judging read (#4657) ----------------------------------------------------------

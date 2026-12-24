@@ -270,8 +270,12 @@ public final class SimeeUi {
         }
     }
 
+    /** When the last of `CHANGES` came, by `Watch.uptime`. */
+    static volatile long changedAt;
+
     /** A content change was seen: every frame read so far is stale. */
     static void noteChange() {
+        changedAt = Watch.uptime.getAsLong();
         CHANGES.incrementAndGet();
         raise(STALE_UPTO, SEQ.get());
     }
@@ -3164,8 +3168,45 @@ public final class SimeeUi {
             return id == null ? -1 : id;
         }
 
+        /** Sleeps between looks at the event count (replaced by a test, with `Watch.uptime`). */
+        static java.util.function.LongConsumer sleeper = SystemClock::sleep;
+
+        /**
+         * Holds an accepted action's answer until the screen has gone quiet, as AutoMobile's CtrlProxy
+         * does (`HierarchyDebouncer.extractAfterQuiescence`): up to `first_ms` for the first event that
+         * changes the screen, then until none has come for `quiet_ms`, `cap_ms` in all. `before` is
+         * the event count before the action, so an event that came while it ran counts. Answers the `held` member.
+         */
+        static String hold(JSONObject quiet, long before) {
+            return hold(quiet.optLong("first_ms", 200), quiet.optLong("quiet_ms", 50), quiet.optLong("cap_ms", 500), before);
+        }
+
+        static String hold(long firstMs, long quietMs, long capMs, long before) {
+            long start = Watch.uptime.getAsLong();
+            long elapsed = 0;
+            boolean quiet = false;
+            while (true) {
+                boolean changed = CHANGES.get() != before;
+                if (changed ? Watch.uptime.getAsLong() - changedAt >= quietMs : elapsed >= firstMs) {
+                    quiet = true;
+                }
+                if (quiet || elapsed >= capMs) {
+                    return ",\"held\":{\"ms\":" + elapsed + ",\"changed\":" + changed + ",\"quiet\":" + quiet + "}";
+                }
+                sleeper.accept(HOLD_POLL_MS);
+                elapsed = Watch.uptime.getAsLong() - start;
+            }
+        }
+
+        /** How often `hold` looks at the event count (AutoMobile's 10 ms). */
+        static final long HOLD_POLL_MS = 10;
+
         static String acted(boolean accepted, Boolean offered) {
-            return "{\"t\":\"acted\",\"accepted\":" + accepted + (offered == null ? "" : ",\"offered\":" + offered) + "}";
+            return acted(accepted, offered, "");
+        }
+
+        static String acted(boolean accepted, Boolean offered, String held) {
+            return "{\"t\":\"acted\",\"accepted\":" + accepted + (offered == null ? "" : ",\"offered\":" + offered) + held + "}";
         }
 
         static String global(JSONObject request) {
@@ -3257,7 +3298,10 @@ public final class SimeeUi {
                 }
             }
             try {
-                return acted(target.performAction(id, bundle), offered);
+                JSONObject quiet = request.optJSONObject("quiet");
+                long before = CHANGES.get();
+                boolean accepted = target.performAction(id, bundle);
+                return acted(accepted, offered, accepted && quiet != null ? hold(quiet, before) : "");
             } catch (RuntimeException e) {
                 return error("extract", "performAction(" + action + ") threw " + describe(e));
             }

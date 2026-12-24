@@ -267,9 +267,25 @@ const ANDROID_ACTIONS: [(&str, &str); 8] = [
     ("done", "done"),
 ];
 
-/// The IME's action key: Gboard's `key_pos_ime_action`. Its kind from the English label.
+/// The IME's action key: Gboard's `key_pos_ime_action`.
+fn android_action_key<'a>(nodes: &[&'a Map<String, Value>]) -> Option<&'a Map<String, Value>> {
+    nodes.iter().copied().find(|n| text(n, "identifier").is_some_and(|id| id.ends_with(":id/key_pos_ime_action")))
+}
+
+/// The node an Android frame's shown keyboard gives as its action key, as `(window, key)` for `act`:
+/// clicking it does what a person's press does, so the app gets the field's own action id (#4739).
+/// `None` when the IME doesn't expose its keys.
+pub fn android_action_node(frame: &Value) -> Option<(i64, String)> {
+    let window = frame.get("windows")?.as_array()?.iter().find(|w| w.get("kind").and_then(Value::as_str) == Some("keyboard"))?;
+    let mut nodes = Vec::new();
+    collect(window.get("root")?, &mut nodes);
+    let key = android_action_key(&nodes)?;
+    Some((window.get("id")?.as_i64()?, text(key, "key")?.to_owned()))
+}
+
+/// The action key's kind, from its English label, and the label.
 fn android_return_key(nodes: &[&Map<String, Value>]) -> Option<(Option<String>, Option<String>)> {
-    let key = nodes.iter().find(|n| text(n, "identifier").is_some_and(|id| id.ends_with(":id/key_pos_ime_action")))?;
+    let key = android_action_key(nodes)?;
     let label = text(key, "label");
     let kind =
         label.and_then(|l| ANDROID_ACTIONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(l))).map(|(_, kind)| (*kind).to_owned());

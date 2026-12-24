@@ -1836,3 +1836,62 @@ fn emu_keeps_running_while_apps_are_force_stopped_and_launched() {
         }
     }
 }
+
+/// CtrlProxy on the device (#2456, #2457): `ctrlproxy` installs, enables, reads and removes the
+/// APK the same way through both backends, and simee's own client reads the screen and acts
+/// through the service it enabled.
+///
+/// `SIMEE_E2E_CTRLPROXY_APK=<control-proxy-debug.apk>` is `scripts/ondevice-build.sh android`'s:
+/// `SIMEE_E2E_AVD=<avd> SIMEE_E2E_CTRLPROXY_APK=<apk> cargo nextest run -p simee --test e2e_android --run-ignored all ctrlproxy_installs`
+#[test]
+#[ignore = "needs a running AVD and the CtrlProxy APK; removes CtrlProxy from the device"]
+fn ctrlproxy_installs_answers_and_goes_through_both_backends() {
+    use sim_android::ctrlproxy::{Client, Timeouts};
+    use sim_core::ctrlproxy::Request;
+    use std::time::{Duration, Instant};
+    let Some(avd) = avd() else { return };
+    let apk = std::env::var("SIMEE_E2E_CTRLPROXY_APK").expect("SIMEE_E2E_CTRLPROXY_APK names the APK");
+    let mut session = sim_api::Session::default();
+    let mut call = |backend: &str, action: &str| {
+        let p = serde_json::json!({"device": avd, "backend": backend, "action": action, "apk": (action == "install").then_some(&apk)});
+        sim_api::call_method(&mut session, "ctrlproxy", &p).unwrap_or_else(|e| panic!("{backend} {action}: {e}"))
+    };
+    // Bound and answering takes the service a moment after `enable`.
+    let answering = |call: &mut dyn FnMut(&str, &str) -> serde_json::Value, backend: &str| {
+        let begun = Instant::now();
+        loop {
+            let status = call(backend, "status");
+            if status["answering"] == true || begun.elapsed() > Duration::from_secs(20) {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    let mut seen = Vec::new();
+    for backend in ["native", "stock"] {
+        call(backend, "install");
+        assert_eq!(call(backend, "enable")["changed"], true, "{backend}");
+        assert_eq!(call(backend, "enable")["changed"], false, "{backend}: twice changes nothing");
+        let status = answering(&mut call, backend);
+        assert_eq!(status["backend_used"], backend);
+        seen.push(["state", "installed", "version_name", "enabled", "bound", "answering", "services"].map(|k| status[k].clone()));
+        if backend == "stock" {
+            let android = sim_android::Android::from_env();
+            let adb = android.device(&avd).and_then(|d| d.adb_stock(&android)).expect("adb");
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).expect("a free port").port();
+            let mut client = Client::connect_forwarded(&adb, port, None, Timeouts::default()).expect("connects");
+            let mut ask =
+                |kind: &str, fields| client.call(Request::new(kind, fields).expect("valid")).unwrap_or_else(|e| panic!("{kind}: {e}"));
+            let tree = ask("request_hierarchy", serde_json::json!({}));
+            assert!(tree.body.values().any(|v| v.to_string().contains("com.")), "a screen: {tree:?}");
+            ask("request_global_action", serde_json::json!({"action": "home"}));
+            drop(client);
+            let removed = Command::new("adb").args(["-s", &adb.serial, "forward", "--remove", &format!("tcp:{port}")]).status();
+            assert!(removed.is_ok_and(|s| s.success()), "the forward is removed");
+        }
+        assert_eq!(call(backend, "remove")["uninstalled"], true, "{backend}");
+        assert_eq!(call(backend, "status")["installed"], false, "{backend}");
+    }
+    assert_eq!(seen[0], seen[1], "both backends read the same status");
+    assert_eq!(seen[0][5], true, "the service answers: {seen:?}");
+}

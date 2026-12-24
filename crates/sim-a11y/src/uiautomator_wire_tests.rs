@@ -216,7 +216,7 @@ fn a_click_taps_the_nodes_center_and_a_long_click_holds_it() {
     let key = key_of(&f, "com.android.settings:id/search_action_bar");
     let click = plan(&f, &act(&f, &key, "click", Value::Null)).expect("plan");
     assert_eq!(click, StockInput { lines: vec!["input tap 360 136".into()], offered: true });
-    assert_eq!(click.acted(), Acted { accepted: true, offered: Some(true) });
+    assert_eq!(click.acted(), Acted { accepted: true, offered: Some(true), held: None });
     let long = plan(&f, &act(&f, &key, "long_click", Value::Null)).expect("plan");
     assert_eq!(
         long,
