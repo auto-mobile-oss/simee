@@ -498,6 +498,37 @@ fn an_irqfd_sends_the_message_its_route_has() {
     assert_eq!(g.next(), (1, Event::Took(0x42)));
 }
 
+/// What one interrupt costs the thread that raises it, as a message (`KVM_SIGNAL_MSI`, what a virtio
+/// queue's vector does) and through an irqfd, and how long until the halted vCPU's handler ran.
+/// Medians, the two taking turns so a noisy host hits both.
+/// `cargo test --release -p simee-emu-kvm interrupt_cost -- --ignored --nocapture`
+#[test]
+#[ignore = "needs /dev/kvm (x86_64); benchmark"]
+fn interrupt_cost() {
+    const N: usize = 10_000;
+    let g = Interrupts::start();
+    let line = g.vm.msi_line().expect("line");
+    g.vm.route_msi(&line, Some(msi(0x42, 1))).expect("route");
+    let mut took = [const { (Vec::new(), Vec::new()) }; 2];
+    for i in 0..2 * N {
+        let t = Instant::now();
+        if i % 2 == 0 {
+            g.send(msi(0x41, 1));
+        } else {
+            line.notifier().signal().expect("signal");
+        }
+        let sent = t.elapsed();
+        assert_eq!(g.next(), (1, Event::Took(0x41 + (i % 2) as u8)));
+        took[i % 2].0.push(sent.as_nanos());
+        took[i % 2].1.push(t.elapsed().as_nanos());
+    }
+    for (way, (mut sent, mut handled)) in ["message", "irqfd"].into_iter().zip(took) {
+        sent.sort_unstable();
+        handled.sort_unstable();
+        println!("interrupt_cost: {way}: {} ns to raise, {} ns until handled (medians of {N})", sent[N / 2], handled[N / 2]);
+    }
+}
+
 /// What the IOAPIC does with a line that stays raised: send again after each EOI.
 #[test]
 #[ignore = "needs /dev/kvm (x86_64)"]

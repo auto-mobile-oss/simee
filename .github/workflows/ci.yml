@@ -569,7 +569,7 @@ jobs:
         if: (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - uses: ./.github/actions/enable-kvm
         if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
-      - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+      - run: cargo nextest run --locked -p simee-emu-kvm --cargo-profile ci --hide-progress-bar --run-ignored only -E 'not test(/_cost$/)'
         if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
       - if: (steps.kvm.outputs.present == 'true') && (steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')) && (!cancelled())
         run: scripts/ci/flaky-report.sh
@@ -786,7 +786,7 @@ jobs:
       # emu-kvm's tests that drive real KVM guests (ignored where there is no KVM).
       - uses: ./.github/actions/enable-kvm
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
-      - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(notify_cost)'
+      - run: cargo llvm-cov nextest --locked -p simee-emu-kvm --cargo-profile ci --no-report --hide-progress-bar --run-ignored only -E 'not test(/_cost$/)'
         if: (!startsWith(runner.name, 'simee-fly')) && (steps.scope.outputs.run == 'true')
       - if: steps.scope.outputs.run == 'true' && (!cancelled())
         run: scripts/ci/flaky-report.sh
