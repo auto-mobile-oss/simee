@@ -68,6 +68,11 @@ impl Io for Chooser {
             "swipe" if call["y1"].as_i64() > call["y2"].as_i64() => self.top = (self.top + 2).min(last),
             "swipe" => self.top = self.top.saturating_sub(2),
             "tap" | "global_action" => self.open = self.stuck,
+            "apps" if call["type"] == "all" => {
+                let label = if call["search"] == "com.nameless" { Value::Null } else { json!("Playground") };
+                return Ok(json!({"apps": [{"bundle_id": "dev.jasonpearson.playground.debug", "label": "Other"},
+                    {"bundle_id": call["search"], "label": label}]}));
+            }
             other => return Err(format!("{other} isn't a share sheet's")),
         }
         self.sent.push((method.into(), call));
@@ -133,6 +138,20 @@ fn a_target_down_the_list_of_a_collapsed_sheet_is_found_and_tapped_where_it_is()
             assert_eq!(d.sent.iter().filter(|(m, _)| m == "tap").count(), 1);
         }
     }
+}
+
+/// API 36's rows name no package: the app is found by the name it goes by.
+#[test]
+fn a_package_no_row_names_is_found_by_its_app_s_name() {
+    let apps: Vec<_> = APPS.iter().map(|(label, _)| (*label, "")).collect();
+    let mut d = Chooser { collapsed: true, ..Chooser::new(&apps) };
+    let v = call(&mut d, json!({"device": "p", "action": "select", "bundle_id": "dev.jasonpearson.playground"})).expect("selects");
+    assert_eq!(
+        (v["selected"]["label"].as_str(), v["selected"]["app_id"].as_str()),
+        (Some("Playground"), Some("dev.jasonpearson.playground"))
+    );
+    let e = call(&mut Chooser::new(&apps), json!({"device": "p", "action": "select", "bundle_id": "com.nameless"})).expect_err("no name");
+    assert!(e.contains("give `label`"), "{e}");
 }
 
 #[test]

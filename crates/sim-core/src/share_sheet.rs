@@ -111,6 +111,8 @@ pub enum By {
     Label(String),
     /// Its app's package (Android).
     App(String),
+    /// Its app's package, and the name that app goes by, for rows that name no package.
+    AppNamed(String, String),
 }
 
 impl By {
@@ -118,6 +120,7 @@ impl By {
         match self {
             By::Label(l) => t.label == *l || t.title == *l,
             By::App(a) => t.app_id.as_deref() == Some(a),
+            By::AppNamed(a, title) => t.app_id.as_ref().map_or(t.title == *title, |id| id == a),
         }
     }
 }

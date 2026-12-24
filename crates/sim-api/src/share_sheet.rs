@@ -111,8 +111,24 @@ impl Device<'_> {
         Ok(moved)
     }
 
+    /// `by`, with the app's own name when `sheet`'s rows don't say their packages, as API 36's don't.
+    fn named(&mut self, by: &By, sheet: &Sheet) -> Result<By, String> {
+        let By::App(id) = by else { return Ok(by.clone()) };
+        if sheet.targets.iter().any(|t| t.app_id.is_some()) {
+            return Ok(by.clone());
+        }
+        let apps = self.send("apps", json!({"type": "all", "search": id}))?;
+        let app = apps["apps"].as_array().into_iter().flatten().find(|a| a["bundle_id"] == json!(id));
+        let app = app.ok_or_else(|| format!("no app `{id}` is installed on the device"))?;
+        match app["label"].as_str().filter(|l| !l.is_empty()) {
+            Some(label) => Ok(By::AppNamed(id.clone(), label.to_owned())),
+            None => Err(format!("this share sheet doesn't say its targets' packages, and the name of `{id}` can't be read: give `label`")),
+        }
+    }
+
     fn select_android(&mut self, by: &By) -> Result<ShareTarget, String> {
         let mut sheet = self.sheet()?;
+        let by = &self.named(by, &sheet)?;
         let mut found = one_page(&sheet, by)?;
         let mut seen: Vec<String> = Vec::new();
         remember(&mut seen, &sheet);
@@ -146,7 +162,8 @@ impl Device<'_> {
         let at = one_page(&sheet, by)?.pop().ok_or_else(|| format!("{} was in the list and isn't there any more", name(by)))?;
         self.tap(at.center())?;
         // The row as it was tapped, with what the first look knew of it.
-        Ok(ShareTarget { app_id: at.app_id.clone().or(found.app_id), ..at })
+        let asked = if let By::AppNamed(id, _) = by { Some(id.clone()) } else { None };
+        Ok(ShareTarget { app_id: at.app_id.clone().or(found.app_id).or(asked), ..at })
     }
 
     fn select_ios(&mut self, by: &By) -> Result<ShareTarget, String> {
@@ -202,7 +219,7 @@ fn only(mut found: Vec<ShareTarget>, by: &By) -> Result<Option<ShareTarget>, Str
 fn name(by: &By) -> String {
     match by {
         By::Label(l) => format!("label `{l}`"),
-        By::App(a) => format!("bundle_id `{a}`"),
+        By::App(a) | By::AppNamed(a, _) => format!("bundle_id `{a}`"),
     }
 }
 
