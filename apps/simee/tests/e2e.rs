@@ -467,6 +467,38 @@ fn ctrlproxy_installs_starts_reads_and_stops_the_runner_by_each_backend() {
     }
 }
 
+/// The Playground fixture driven by plans (#2468, #2488), as `SimeePlanE2eTest` does on Android: one
+/// that searches its list and opens what it finds, twice, and the control, whose second step names
+/// an element that isn't there. Needs the app built (`scripts/ondevice-build.sh ios:fixtures`) and its
+/// path in `SIMEE_E2E_IOS_PLAYGROUND`; skipped without it.
+#[test]
+fn a_plan_drives_the_playground_fixture_and_the_control_fails_at_its_step() {
+    let Some(udid) = udid() else { return };
+    let Some(app) = std::env::var("SIMEE_E2E_IOS_PLAYGROUND").ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: set SIMEE_E2E_IOS_PLAYGROUND to Playground.app");
+        return;
+    };
+    let _front = front_app();
+    let plans = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ondevice/ios/Playground/test-plans");
+    let mut session = sim_api::Session::default();
+    let mut call =
+        |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method}: {e}"));
+    call("install", serde_json::json!({"device": udid, "path": app}));
+    let params = serde_json::json!({"query": "networking", "title": "Networking Best Practices", "duration": "12:55"});
+    for _ in 0..2 {
+        let run =
+            call("plan_run", serde_json::json!({"device": udid, "plan": format!("{plans}/playground-discover.yaml"), "params": params}));
+        assert_eq!(run["status"], "passed", "{run}");
+        let steps = run["steps"].as_array().expect("steps");
+        assert_eq!(steps.len(), 11, "{run}");
+        assert!(steps.iter().all(|s| s["status"] == "passed"), "{run}");
+    }
+    let run = call("plan_run", serde_json::json!({"device": udid, "plan": format!("{plans}/playground-missing.yaml")}));
+    assert_eq!(run["status"], "failed", "{run}");
+    let steps: Vec<_> = run["steps"].as_array().expect("steps").iter().map(|s| (s["tool"].as_str(), s["status"].as_str())).collect();
+    assert_eq!(steps, [(Some("launchApp"), Some("passed")), (Some("tapOn"), Some("failed"))], "{run}");
+}
+
 /// `app_info` on a system app (#3188): Settings lives under the runtime root, not in a bundle
 /// container, and the native path finds it there with the same answer stock gives (the
 /// `parity_ignored` fields left out).
