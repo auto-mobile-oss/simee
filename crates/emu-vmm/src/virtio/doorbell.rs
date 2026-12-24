@@ -1,7 +1,7 @@
 //! What a device's worker thread sleeps on. Rings coalesce: several before the worker runs wake it
 //! once.
 //!
-//! On Linux it is an eventfd, which KVM can ring itself ([`Doorbell::kernel_fd`]): a guest's store
+//! On Linux it is an eventfd, which KVM can ring itself (`Doorbell::kernel_fd`, on Linux): a guest's store
 //! to a queue's doorbell then wakes the worker without any other thread of emu's in between.
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
