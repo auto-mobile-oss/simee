@@ -62,8 +62,9 @@ pub fn head(table: &str) -> String {
 
 /// How many of `counts`, largest first, reach `share` of `total`.
 fn forms_for(counts: &[u64], total: u64, share: f64) -> usize {
+    let want = (total as f64 * share).ceil() as u64;
     let mut sum = 0;
-    counts.iter().take_while(|n| std::mem::replace(&mut sum, sum + **n) < (total as f64 * share).ceil() as u64).count()
+    counts.iter().take_while(|n| (sum < want, sum += **n).0).count()
 }
 
 #[cfg(test)]

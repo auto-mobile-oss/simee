@@ -2,7 +2,7 @@
 //! the two agree on its length, operation and operands. Shared by tests/agree.rs and the
 //! `x86_coverage` example, which compares every instruction a guest ran.
 
-use simee_emu_x86dec::{Fault, Form, Insn, Mode, Model, Op, Operand, Reg, decode};
+use simee_emu_x86dec::{Fault, Insn, Mode, Model, Op, Operand, Reg, decode};
 
 /// An operand reduced to what both decoders say the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
