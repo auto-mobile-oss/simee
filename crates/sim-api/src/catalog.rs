@@ -59,7 +59,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" | "set_ui_state" => Act,
+        "act" | "global_action" | "set_ui_state" | "navigate_to" | "explore" => Act,
+        "nav_graph" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
@@ -429,6 +430,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "device_lease" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
     }
+    // A graph is read unless the call learns or forgets one.
+    if method == "nav_graph" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "read") {
+        return Some(Effect::Read);
+    }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
         return Some(Effect::Read);
@@ -725,7 +730,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" | "set_ui_state" => Input,
+        "act" | "global_action" | "set_ui_state" | "nav_graph" | "navigate_to" | "explore" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,

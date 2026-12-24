@@ -1428,6 +1428,58 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// The screens of an app simee has seen and the calls between them, as JSON. `--record` starts
+    /// learning from every gesture sent to the device, `--stop` ends it, `--clear` forgets the app.
+    NavGraph {
+        device: String,
+        /// The app (default: the one in front).
+        bundle_id: Option<String>,
+        #[arg(long, conflicts_with_all = ["stop", "clear", "bundle_id"])]
+        record: bool,
+        #[arg(long, conflicts_with_all = ["clear", "bundle_id"])]
+        stop: bool,
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Go to a screen `nav-graph` lists by replaying the calls that led there.
+    NavigateTo {
+        device: String,
+        /// The screen's id.
+        #[arg(required_unless_present = "via")]
+        screen: Option<String>,
+        /// Go through this transition, by its id, instead.
+        #[arg(long, conflicts_with = "screen")]
+        via: Option<u64>,
+        /// The app (default: the one in front).
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Press through an app and learn its screens. It really presses: buttons that send, buy or delete do so.
+    Explore {
+        device: String,
+        /// The app (default: the one in front).
+        bundle_id: Option<String>,
+        /// Interactions at most (default 50).
+        #[arg(long)]
+        max_interactions: Option<u64>,
+        /// Time at most (default 300000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// weighted (default), breadth-first or depth-first.
+        #[arg(long)]
+        strategy: Option<String>,
+        /// hybrid (default), discover, or validate: replay each known transition and say which still hold.
+        #[arg(long)]
+        mode: Option<String>,
+        /// Start the app again every N interactions.
+        #[arg(long, value_name = "N")]
+        reset_every: Option<u64>,
+        /// Send nothing: print what would be pressed first.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
     BackgroundApp {
         device: String,
@@ -4523,6 +4575,34 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             if r["set"] != json!(true) {
                 anyhow::bail!("the form isn't as asked");
             }
+        }
+        Cmd::NavGraph { device, bundle_id, record, stop, clear } => {
+            let action = match (record, stop, clear) {
+                (true, ..) => "record",
+                (_, true, _) => "stop",
+                (.., true) => "clear",
+                _ => "read",
+            };
+            let r = call("nav_graph", json!({"device": device, "bundle_id": bundle_id, "action": action}))?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
+        }
+        Cmd::NavigateTo { device, screen, via, app, timeout_ms } => {
+            let p = json!({"device": device, "screen": screen, "via": via, "bundle_id": app, "timeout_ms": timeout_ms});
+            let r = call("navigate_to", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["reached"] != json!(true) {
+                anyhow::bail!("the screen wasn't reached");
+            }
+        }
+        Cmd::Explore { device, bundle_id, max_interactions, timeout_ms, strategy, mode, reset_every, dry_run } => {
+            let mut p = json!({"device": device, "bundle_id": bundle_id, "max_interactions": max_interactions,
+                "timeout_ms": timeout_ms, "strategy": strategy, "mode": mode, "dry_run": dry_run});
+            if let Some(n) = reset_every {
+                p["reset"] = json!(true);
+                p["reset_every"] = json!(n);
+            }
+            let r = call("explore", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;

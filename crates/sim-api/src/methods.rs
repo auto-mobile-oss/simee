@@ -2656,6 +2656,37 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
+    // An app's screens and the ways between them, from its accessibility tree (#4035).
+    (
+        "nav_graph",
+        "device, action?(read|record|stop|clear), bundle_id?; iOS: set?",
+        "The screens of an app that simee has seen and the calls that led from one to the next, for the app in front or bundle_id. \
+         Learned from the accessibility tree, with no code in the app, so a screen's id is a name read off it (its title, tab or activity), not the app's own route. \
+         explore learns by itself; record starts learning from every tap, swipe, button, key, link and launch sent to this device by any caller, each \
+         taking two or three screen reads longer, until stop. clear forgets the app. Answers {app, current (the screen in front, null when it isn't known), start, recording, \
+         screens: [{id, source, activity, visits, first_seen_ms, last_seen_ms}], transitions: [{id, from, to, method, params, replayable, count, failures, \
+         last_seen_ms}]}. A tap at pixels is kept as the element's selector. Typed text and a link's query aren't kept, and such a transition isn't replayable. Kept per app \
+         under `<state dir>/nav/screens/`, for every device of the platform",
+    ),
+    (
+        "navigate_to",
+        "device, screen | via, bundle_id?, timeout_ms?(30000, at most 300000); iOS: set?",
+        "Goes to a screen nav_graph knows by replaying the calls that led there: the cheapest known way, which may go back the way a tap came or start the app again. \
+         Each step's screen is read; one that ends elsewhere is counted against that transition and the way is planned again from there. An element off the screen is scrolled to. \
+         via: a transition's id, to go to where it starts and through it alone. The app (bundle_id, else the one in front) is launched when it isn't in front. \
+         Answers {reached, screen, current, path: the screens passed, steps, duration_ms, error? when it wasn't reached}",
+    ),
+    (
+        "explore",
+        "device, bundle_id?, max_interactions?(50, at most 1000), timeout_ms?(300000, at most 3600000), strategy?(weighted|breadth-first|depth-first), \
+         mode?(hybrid|discover|validate), reset?, reset_every?(15), dry_run?; iOS: set?",
+        "Presses its way through an app and keeps the screens it finds for nav_graph and navigate_to. It really presses: a button that sends, buys or deletes does so. \
+         It leaves text fields and switches alone, answers permission prompts with accept, goes back from a screen with nothing left to press, and starts the app again when it leaves it. \
+         strategy: weighted (score, novelty and coverage), breadth-first (the best score) or depth-first (what was never pressed first). mode discover favors what is new; validate \
+         replays each known transition instead and says which still hold. reset starts the app again every reset_every interactions. dry_run sends nothing and answers what it would press \
+         first. Answers {app, stopped: why, interactions, screens, new_screens, new_transitions, coverage: {pressed, found, percent}, current, duration_ms}; validate {holds, transitions: [{id, \
+         from, to, holds, ended, error?}]}; dry_run {found, plan: [{method, params, label, score, leads_to}]}",
+    ),
     // A form in one call (#4776).
     (
         "set_ui_state",
@@ -3916,6 +3947,9 @@ const ALL_PLATFORMS: &[&str] = &[
     "hit_test",
     // A wait on observe's reads (#4768).
     "wait_for",
+    "nav_graph",
+    "navigate_to",
+    "explore",
     "set_ui_state",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
@@ -6473,6 +6507,35 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
 /// goes straight through.
 fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // An app's screens (#4035): read by this session's `observe`, reached by its gestures.
+    if crate::navigation::is_method(method) {
+        let req = crate::navigation::Request::parse(method, p)?;
+        let (platform, _) = resolve(s, p)?;
+        let device = crate::lease::device_key(s, p)?;
+        let store = crate::navigation::Store::of_state_dir()?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::navigation::run(&mut live, platform, store, &device, p, req);
+    }
+    // A call on a device whose screens are being learned: sent as it is, and where it led is kept.
+    if let Some(store) = crate::navigation::recorded(method, || crate::lease::device_key(s, p).ok()) {
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::navigation::send_recorded(&mut live, platform, store, method, p);
+    }
     // A wait on the screen (#4768): reads by this session's `observe`.
     if method == "wait_for" {
         let req = crate::wait_for::Request::parse(p)?;
@@ -10046,6 +10109,18 @@ pub(crate) mod tests {
         (
             "wait_for",
             "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
+        ),
+        (
+            "nav_graph",
+            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
+        ),
+        (
+            "navigate_to",
+            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
+        ),
+        (
+            "explore",
+            "reads through the device's UI reader, which the shared fake adb can't run: navigation_tests.rs runs it on a fake app",
         ),
         (
             "set_ui_state",

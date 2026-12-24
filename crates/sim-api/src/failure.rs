@@ -32,6 +32,7 @@ const RULES: &[(&str, Rule)] = &[
     ("wait_for_app_state", wait_for_app_state),
     ("wait_for", wait_for),
     ("set_ui_state", set_ui_state),
+    ("navigate_to", navigate_to),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
     ("plan_run", plan_run),
@@ -74,6 +75,10 @@ fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
 
 fn wait_for(_: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| format!("{} didn't come within {} ms: {}", text(&r["for"]), r["waited_ms"], text(&r["reason"])))
+}
+
+fn navigate_to(_: &Value, r: &Value) -> Option<String> {
+    (r["reached"] == json!(false)).then(|| format!("`{}` wasn't reached: {}", text(&r["screen"]), text(&r["error"])))
 }
 
 fn set_ui_state(_: &Value, r: &Value) -> Option<String> {

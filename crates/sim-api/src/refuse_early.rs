@@ -36,6 +36,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "wait_for" {
         return crate::wait_for::Request::parse(p).map(drop);
     }
+    if crate::navigation::is_method(method) {
+        return crate::navigation::Request::parse(method, p).map(drop);
+    }
     if method == "set_ui_state" {
         return crate::ui_state::Request::parse(p).map(drop);
     }

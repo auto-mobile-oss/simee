@@ -1156,6 +1156,25 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "nav_graph",
+        r#"{app: string, current: string|null, start: string|null, recording: boolean,
+            screens: [{id: string, source: string, activity: string|null, visits: number, first_seen_ms: number, last_seen_ms: number}],
+            transitions: [{id: number, from: string, to: string, method: string, params: object, replayable: boolean, count: number,
+            failures: number, last_seen_ms: number}]}"#,
+    ),
+    (
+        "navigate_to",
+        r#"{reached: boolean, screen: string, current: string|null, path: [string], steps: number, duration_ms: number, error?: string}"#,
+    ),
+    (
+        "explore",
+        r#"{app: string, stopped?: string, interactions?: number, screens?: [string], new_screens?: [string], new_transitions?: number,
+            coverage?: {pressed: number, found: number, percent: number}, current?: string|null, duration_ms?: number,
+            holds?: number, transitions?: [{id: number, from: string, to: string, holds: boolean, ended: string|null, error?: string}],
+            dry_run?: boolean, found?: number,
+            plan?: [{method: string, params: object, label: string|null, score: number, leads_to: string|null}]}"#,
+    ),
+    (
         "set_ui_state",
         r#"{set: boolean, fields: [{selector: object, kind: "text"|"switch"|"wheel"|"menu"|null, ok: boolean, changed: boolean,
             verified: boolean|null, observed?: string, normalized?: boolean, error?: string, not_attempted?: boolean}],
