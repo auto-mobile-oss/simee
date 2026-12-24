@@ -46,6 +46,7 @@ crates=(
   "crates/emu-lapic Simee/Lapic simee.lapic"
   "crates/emu-pciaddr Simee/Pciaddr simee.pciaddr"
   "crates/emu-rammap Simee/Rammap simee.rammap"
+  "crates/emu-ticks Simee/Ticks simee.ticks"
   "crates/emu-gpumath Simee/Gpumath simee.gpumath"
   "crates/emu-guestclock Simee/Guestclock simee.guestclock"
   "crates/emu-netpkt Simee/Netpkt simee.netpkt"

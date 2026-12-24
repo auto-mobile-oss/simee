@@ -17,6 +17,7 @@ on:
       - crates/emu-netpkt/**
       - crates/emu-pciaddr/**
       - crates/emu-rammap/**
+      - crates/emu-ticks/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
@@ -39,6 +40,7 @@ on:
       - crates/emu-netpkt/**
       - crates/emu-pciaddr/**
       - crates/emu-rammap/**
+      - crates/emu-ticks/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
