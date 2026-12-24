@@ -46,14 +46,15 @@ boot() {
   ms=$(($(date +%s%3N) - start))
 }
 
-# shot <png> <least bytes>: a screenshot that isn't one color, tried for 40 s. The boot animation is
-# under 30 KB and the launcher's wallpaper over 600.
+# shot <png> <least bytes> [<like png>]: a screenshot that isn't one color, and shows what `like` does,
+# tried for a minute. The boot animation is under 30 KB, the launcher's wallpaper alone over 600.
 shot() {
-  for _ in $(seq 1 40); do
-    if adb exec-out screencap -p >"$1" 2>/dev/null && python3 -I "$here/png-drawn.py" "$1" "$2"; then return; fi
+  local until=$(($(date +%s) + 60))
+  while [ "$(date +%s)" -lt "$until" ]; do
+    if adb exec-out screencap -p >"$1" 2>/dev/null && python3 -I "$here/png-drawn.py" "$@"; then return; fi
     sleep 1
   done
-  fail "nothing drawn on the screen"
+  fail "the screen never showed what $1 should"
 }
 
 "$adb_bin" start-server
@@ -76,7 +77,8 @@ echo "::endgroup::"
 echo "::group::A guest reboot"
 adb reboot
 completed "$out/first.log" 2
-shot "$out/rebooted.png" 200000
+# The launcher again, not only its wallpaper.
+shot "$out/rebooted.png" 200000 "$out/launcher.png"
 echo "::endgroup::"
 
 echo "::group::Stop, and a second boot"

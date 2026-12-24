@@ -218,6 +218,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `unsupported`.
     ("observe", Platform::Android, Support::All, Support::All),
     ("observe", Platform::Ios, Support::All, Support::Missing),
+    // `wait_for` (#4768) reads by `observe`.
+    ("wait_for", Platform::Android, Support::All, Support::All),
+    ("wait_for", Platform::Ios, Support::All, Support::Missing),
     // `act` on Android (#2432). Native: the reader's `performAction`. Stock: a stock read finds the
     // node, and `input` taps, holds, swipes or types at its bounds. `auto` acts through input only
     // when the reader couldn't start on the device (nothing was sent).
@@ -474,6 +477,8 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
             &["id", "dir", "bytes", "span", "video", "clock", "tracks", "warnings", "origin", "created", "updated", "keep", "markers"]
         }
         // How long each path took, and which report it found (the same one, read the same way).
+        // A dump names windows and nodes its own way, and takes longer.
+        "wait_for" => &["waited_ms", "polls", "target"],
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
@@ -564,6 +569,10 @@ mod tests {
                     Platform::Android => include_str!("android_app_state.rs"),
                 };
                 assert!(module.contains("crate::backend::run(\n        method,"), "{m} on {} doesn't call backend::run", platform.as_str());
+                continue;
+            }
+            // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
+            if *m == "wait_for" {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its

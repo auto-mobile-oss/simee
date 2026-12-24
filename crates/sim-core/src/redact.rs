@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 /// The version of these rules; an export records it beside its `redacted` state.
-pub const RULES: u32 = 8;
+pub const RULES: u32 = 9;
 
 /// Words that make a key's value a secret (matched anywhere in the key, whatever its case).
 const SECRET_KEYS: &[&str] = &[
@@ -79,6 +79,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "notify" => &["extras"],
         // `act`'s arguments carry set_text's text, and `expect` what a field showed (#2115).
         "act" => &["args", "expect"],
+        // What a field is waited to show, which is often what was typed into it (#4768).
+        "wait_for" => &["text"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
         "screen_lock" => &["pin", "password", "old"],
