@@ -28,7 +28,7 @@ pub struct Profile {
     /// Pixels per point.
     pub density: f64,
     /// Android's font scale, or the iOS Dynamic Type size's index; `None` when it couldn't be read.
-    pub font_scale: Option<f64>,
+    pub text_size: Option<f64>,
     pub theme: Option<String>,
 }
 
@@ -37,7 +37,7 @@ impl Profile {
     pub fn key(&self) -> String {
         let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect::<String>();
         let theme = self.theme.as_deref().map_or("na".to_owned(), clean);
-        let font = self.font_scale.map_or("na".to_owned(), |f| f.to_string());
+        let font = self.text_size.map_or("na".to_owned(), |f| f.to_string());
         format!("{}-{}x{}-d{}-f{font}-{theme}", clean(&self.platform), self.width, self.height, self.density)
     }
 
@@ -48,7 +48,7 @@ impl Profile {
             ("platform", self.platform.clone(), now.platform.clone()),
             ("size", format!("{}x{}", self.width, self.height), format!("{}x{}", now.width, now.height)),
             ("density", self.density.to_string(), now.density.to_string()),
-            ("font_scale", or_none(self.font_scale.map(|f| f.to_string())), or_none(now.font_scale.map(|f| f.to_string()))),
+            ("text_size", or_none(self.text_size.map(|f| f.to_string())), or_none(now.text_size.map(|f| f.to_string()))),
             ("theme", or_none(self.theme.clone()), or_none(now.theme.clone())),
         ]
         .into_iter()
@@ -297,7 +297,7 @@ mod tests {
     use crate::diff::pixels;
 
     fn profile() -> Profile {
-        Profile { platform: "ios".into(), width: 1206, height: 2622, density: 3.0, font_scale: Some(3.0), theme: Some("light".into()) }
+        Profile { platform: "ios".into(), width: 1206, height: 2622, density: 3.0, text_size: Some(3.0), theme: Some("light".into()) }
     }
 
     fn at(x: i32, y: i32) -> Bounds {
@@ -319,10 +319,10 @@ mod tests {
         assert!(paths.png.ends_with("home/ios-1206x2622-d3-f3-light.png"), "{paths:?}");
         assert_eq!(store.read("home", &profile()), Ok(Some((b"png".to_vec(), meta))));
         // Another theme has none, and is told what the kept one is.
-        let dark = Profile { theme: Some("dark".into()), font_scale: None, ..profile() };
+        let dark = Profile { theme: Some("dark".into()), text_size: None, ..profile() };
         assert_eq!(store.read("home", &dark), Ok(None));
         let others = store.others("home", &dark).unwrap();
-        assert_eq!(others[0].differences(&dark), ["font_scale 3, not unknown", "theme light, not dark"]);
+        assert_eq!(others[0].differences(&dark), ["text_size 3, not unknown", "theme light, not dark"]);
         for bad in ["", "../x", "a/b", ".hidden", "a..b", &"x".repeat(129)] {
             assert!(store.paths(bad, &profile()).is_err(), "{bad}");
         }

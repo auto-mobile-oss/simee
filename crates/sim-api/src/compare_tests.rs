@@ -573,3 +573,31 @@ fn a_saved_frame_one_hundred_levels_deep_is_read() {
             .unwrap();
     assert_eq!(got["same"], true, "{got}");
 }
+
+/// iOS draws its status bar, its gestures and its keyboard in windows as large as the screen.
+#[test]
+fn an_ios_system_window_masks_only_what_it_draws() {
+    let window = |id: i64, kind: &str, root: Value| {
+        json!({"id": id, "kind": kind, "app": "com.apple.springboard", "display": 0, "layer": id, "focused": false, "active": false, "pip": false,
+            "hash": "", "bounds": {"x": 0, "y": 0, "width": 1206, "height": 2622}, "root": root})
+    };
+    let node = |key: &str, kind: i64, y: i32, height: i32, children: Value| {
+        json!({"key": key, "id": key, "role": "group", "bounds": {"x": 0, "y": y, "width": 1206, "height": height},
+            "native": {"automation_type": kind}, "children": children})
+    };
+    let mut frame = small_frame();
+    frame["platform"] = json!("ios");
+    frame["displays"] = json!([{"id": 0, "width": 1206, "height": 2622, "scale": 3.0, "rotation": 0, "safe_area":
+        {"source": "measured", "insets": {"top": 186, "bottom": 102, "left": 0, "right": 0}}}]);
+    frame["windows"] = json!([window(1, "app", Value::Null), window(2, "system", Value::Null), window(3, "status_bar", Value::Null)]);
+    let masks = |frame: &Value| system_masks(&ObserveFrame::from_value(frame).unwrap());
+    let bar = Bounds { x: 0, y: 0, width: 1206, height: 186 };
+    assert_eq!(masks(&frame), [bar]);
+
+    let keys = json!([node("keys", 19, 1_700, 922, json!([]))]);
+    frame["windows"].as_array_mut().unwrap().push(window(4, "keyboard", node("root", 0, 0, 2622, keys)));
+    assert_eq!(masks(&frame), [bar, Bounds { x: 0, y: 1_700, width: 1206, height: 922 }]);
+
+    frame["displays"][0].as_object_mut().unwrap().remove("safe_area");
+    assert_eq!(masks(&frame)[0].height, 262, "an unmeasured device: a tenth of the screen");
+}

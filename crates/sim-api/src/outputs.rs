@@ -191,7 +191,7 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "visual_profile",
-        "{platform: string, width: number, height: number, density: number, font_scale: number|null, theme: string|null}",
+        "{platform: string, width: number, height: number, density: number, text_size: number|null, theme: string|null}",
     ),
     (
         "recording_summary",
