@@ -9,10 +9,12 @@
 - `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)
 - `bus.rs`
 - `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead)
+- `config.rs` (`MachineConfig` and `GpuSpec`: what a machine boots and gets, whichever board it is)
 - `devices/` (PL011, PL031, goldfish; `intel_hda.rs`: Intel HDA (ICH6) for API 29 to 31, CORB/RIRB, stream DMA, INTx, and `hda_codec.rs` QEMU's duplex codec; `pci.rs`: config space with capabilities, arm64's ECAM host and x86's type 1 `PciBus` with stock's i440FX and PIIX3, whose `config_address_*`/`config_data_*` the port bus calls for `0xcf8`/`0xcfc`)
 - `disk.rs`
 - `display.rs` (`FrameStore`)
 - `gdb/` (the GDB stub's backend-free half, #2569: `gdbstub`'s `Target` over the `Debuggee` trait a hypervisor backend implements, the VM-wide software breakpoint table, ESR decoding of debug exits, hardware breakpoint and watchpoint encodings (DBGBCR/DBGWCR) with the slot table (#3497), and a fake backend for tests; `docs/research/gdb-stub.md`)
+- `guest_devices.rs` (the devices a guest gets from a `MachineConfig`, for either board: virtio devices by slot number, input devices, the pipe services with vsock; each board places them)
 - `guest_ram.rs` (the running guest's main RAM registered for the console's `memory`: how much of it the host holds resident, from `mincore` (#1004))
 - `hv/` (the hypervisor seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and wakers; `kvm_x86.rs` the x86 machine's backend on x86_64 Linux KVM: the kernel's local APICs, `KVM_SIGNAL_MSI` for the IOAPIC's messages and routes for its EOIs; `whpx.rs` the same machine's on the Windows Hypervisor Platform: one vCPU in long mode, port I/O and MMIO through `vcpu.rs`, the IOAPIC's messages as `WHvRequestInterrupt`, EOIs back to it)
 - `irq.rs` (interrupt lines from devices to the interrupt controller: level and edge wires, and message-signaled interrupts (address and data))
