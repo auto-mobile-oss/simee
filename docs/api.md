@@ -755,6 +755,7 @@ The mappings live in `crates/sim-core/src/accessibility.rs`.
 | `invert` | `secure accessibility_display_inversion_enabled` | `defaults write com.apple.Accessibility InvertColorsEnabled -bool`: the framebuffer inverts at once |
 | `magnification` | `secure accessibility_display_magnification_enabled` | unavailable |
 | `extra_dim` | `secure reduce_bright_colors_activated` (API 31+) | none |
+| `voiceover` | none: Android's screen reader is TalkBack | `VoiceOverTouchEnabled`, `notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange`, then `launchctl kickstart` (or `kill SIGTERM`) of `com.apple.VoiceOverTouch`; reads `true` while that service runs (#4753) |
 
 `rendered_in_captures` says whether the change shows in a captured frame. On the emulator the
 system applies `invert`, `color_filter` and `extra_dim` (SurfaceFlinger holds the color matrix), but
@@ -765,10 +766,13 @@ the stock emulator. On iOS `InvertColorsEnabled` and `ReduceMotionEnabled` are k
 Reduce Motion on, an app opened from the home screen cross-fades in instead of zooming from its icon,
 and Settings' Motion switch follows while open (iOS 27.2, #473). `reduce_motion`'s
 `rendered_in_captures` is `null`: a still frame looks the same, a transition doesn't.
+Turning `voiceover` on for the first time shows iOS's "VoiceOver Gestures" sheet, which stays, VoiceOver on or
+off, until OK is pressed; with VoiceOver on a tap selects and a double tap presses.
 `EnhancedTextLegibilityEnabled` showed no clear effect, and the simulator's color filter keys aren't
 known (#677), so those fields answer unavailable with that reason. `accessibility_reset` deletes the
 Android settings above (API-gated ones only where the API has them) and writes
-`InvertColorsEnabled` and `ReduceMotionEnabled` false on iOS, posting Reduce Motion's notification.
+`InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` false on iOS, posting the last two's
+notifications.
 
 ## Details the tool descriptions leave out
 

@@ -262,9 +262,22 @@ fn apply_dir(cmd: &mut Command, dir: Option<String>) -> &mut Command {
     }
 }
 
-/// `/usr/bin/xcrun` with [`apply`]'s environment.
+/// The environment variable that names another `xcrun`: `scripts/automobile-gate.sh run --simee` puts
+/// its shim there, so every `simctl`, `devicectl` and `xctrace` simee starts is recorded (#4749).
+pub const XCRUN_VAR: &str = "SIMEE_XCRUN";
+
+/// The `xcrun` simee runs: [`XCRUN_VAR`]'s, else `/usr/bin/xcrun`.
+pub fn xcrun_program() -> std::ffi::OsString {
+    program(std::env::var_os(XCRUN_VAR))
+}
+
+fn program(named: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    named.filter(|v| !v.is_empty()).unwrap_or_else(|| "/usr/bin/xcrun".into())
+}
+
+/// [`xcrun_program`] with [`apply`]'s environment.
 pub fn xcrun() -> Command {
-    let mut cmd = Command::new("/usr/bin/xcrun");
+    let mut cmd = Command::new(xcrun_program());
     apply(&mut cmd);
     cmd
 }
@@ -307,6 +320,14 @@ mod tests {
         let mut bare = Command::new("/usr/bin/true");
         apply_dir(&mut bare, None);
         assert!(bare.get_envs().next().is_none());
+    }
+
+    #[test]
+    fn a_named_xcrun_stands_in_and_an_empty_name_is_none() {
+        assert_eq!(program(Some("/gate/xcrun".into())), "/gate/xcrun");
+        for unset in [None, Some("".into())] {
+            assert_eq!(program(unset), "/usr/bin/xcrun");
+        }
     }
 
     #[cfg(unix)]
