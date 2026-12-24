@@ -43,6 +43,7 @@ mod transcode;
 mod vhal;
 mod virtio_pci;
 mod ws;
+mod x86_timers;
 
 fn main() {
     let tests: Vec<Box<dyn tear_host::ErasedTest>> = vec![
@@ -59,6 +60,7 @@ fn main() {
         Box::new(lease_conns::LeaseConnsTest),
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
+        Box::new(x86_timers::X86TimersTest),
         Box::new(kvm_slots::KvmSlotsTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),

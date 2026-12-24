@@ -323,6 +323,13 @@ impl Timers {
         self.cv.notify_all();
     }
 
+    /// Whether a device woke the thread since the last call: what [`Timers::run`]'s sleep looks at,
+    /// for the Tear model `x86-timers`.
+    #[cfg(feature = "tear")]
+    pub fn take_wake(&self) -> bool {
+        std::mem::take(&mut *self.woken.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Ends [`Timers::run`].
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
