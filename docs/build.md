@@ -533,6 +533,23 @@ Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparin
 So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
 set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
 
+## Windows beside the Linux jobs (2026-12-23)
+
+`windows` and `windows-openh264` waited for `checks`, `linux-lint` and `linux` to pass (#2789), so that a
+failed core never started a Windows runner. They now start when `runner-scope` has the change's scope.
+
+`windows` is the longest job of a push to main (median 787 s), so the wait was all critical path. Measured
+from `runner-scope`'s end to `windows` being created, over `ci.yml` runs of 2026-12-20 to 2026-12-24 (UTC):
+
+| | runs | wait, median (range) |
+|---|---|---|
+| push to main | 38 | 222 s (163 to 356) |
+| pull request that starts Windows | 3 | 207 s (198 to 410) |
+
+What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40 finished runs on main, so
+it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
+public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
+
 ## Folding the small jobs into `plan` (#2790)
 
 (Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)
