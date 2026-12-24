@@ -99,6 +99,24 @@ a code and a colon (`busy: ...`), so a client can tell the cases apart:
 
 Bad parameters are the API's usual refusal and carry no code.
 
+## Part of the frame
+
+`observe`'s `scope` (#4778, AutoMobile's `observe.scope`) answers less of the screen. It has three parts, applied in this order:
+
+| Part | Keeps |
+| --- | --- |
+| `focus: true` | the windows of the app in front: no status bar, keyboard or system window |
+| `focus: <selector>` | the element (the selectors `tap` takes, docs/api.md) and what is below it |
+| `region: true` | what touches the main display without its system bars (iOS: its safe area) |
+| `region: {x, y, width, height}` | what touches the rectangle, in the display's pixels |
+| `region: {x1, y1, x2, y2}` | the same, with corners from 0 to 1 |
+| `overview: true` | containers, named nodes and controls, with `key`, `id`, `role`, `label`, `identifier`, `bounds` and `actions` only |
+
+A region keeps a node's ancestors, and a node with no bounds. An overview's node says in `omitted_descendants` how many nodes
+below it were left out. The answer adds `scope`: `applied`, `nodes_before`, `nodes_after`, and the `app` or `region` used. Node
+keys stay the reader's, so `act` takes them; a window's `hash` is still the whole window's. On the command line:
+`simee observe <device> --focus app --region content --overview`.
+
 ## Actions
 
 `act`, `global_action` and `hit_test` (#2115) go through the device's reader and the connection
