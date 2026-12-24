@@ -86,8 +86,8 @@ impl Manufacturer {
             facets.push(json!({"facet": "display", "cutout": persona.cutout, "nav_mode": persona.nav_mode,
                 "evidence": Evidence::Inferred.as_str()}));
         }
-        let left_out = |id: &&&str| NOT_EMULATED.iter().find(|(n, _)| n == **id).map(|(id, note)| json!({"id": id, "note": note}));
-        let not_emulated: Vec<Value> = self.not_emulated.iter().filter_map(|id| left_out(&id)).collect();
+        let left_out = |id: &str| NOT_EMULATED.iter().find(|(n, _)| *n == id).map(|(id, note)| json!({"id": id, "note": note}));
+        let not_emulated: Vec<Value> = self.not_emulated.iter().filter_map(|id| left_out(id)).collect();
         Ok(json!({"oem": self.oem, "name": persona.name, "facets": facets, "not_emulated": not_emulated}))
     }
 
