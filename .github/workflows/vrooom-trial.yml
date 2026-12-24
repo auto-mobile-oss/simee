@@ -3,11 +3,11 @@ name: vrooom trial
 # One-off, not for merging: Google's VROOOM, with one patch (handles unique across devices), against simee's patched lavapipe.
 on:
   push:
-    branches: [bench/vrooom-trial]
+    branches: [bench/vrooom-trial-2]
     paths: [.github/workflows/vrooom-trial.yml]
 
 concurrency:
-  group: vrooom-trial
+  group: vrooom-trial-2
   cancel-in-progress: true
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
-  VROOOM_SHA: db9548db076f708a0cb09bc349f0b3b90cd22b89
+  VROOOM_SHA: cf2c4ab843e73f35e0e6b9fbb77a34255262ed87
   QUADBENCH_SHA: 5b9ef96e003457c7377b52371b76f856899769f6
 
 jobs:
@@ -135,12 +135,12 @@ jobs:
       fail-fast: false
       matrix:
         accel: ["on"]
-        replica: [0, 1, 2, 3]
+        replica: [0, 1]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       ARMS: lavapipe vrooom
-      ROUNDS: "5"
+      ROUNDS: "3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
