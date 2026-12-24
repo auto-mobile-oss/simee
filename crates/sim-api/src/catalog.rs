@@ -316,6 +316,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "haptics" => Set,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
+        // Writes a file only at `path`; changes nothing on a device (#2533).
+        "prototype_export" => Act,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -775,7 +777,7 @@ pub fn group(method: &str) -> Option<Group> {
         "display_profile" => Settings,
         "screen_lock" => Settings,
         "haptics" => Debug,
-        "prototype" => Debug,
+        "prototype" | "prototype_export" => Debug,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,

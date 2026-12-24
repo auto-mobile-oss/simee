@@ -127,6 +127,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("connectivity", "data", "a boolean"),
     ("prototype", "data", "a simulated platform event's payload, not typed text"),
     ("prototype", "patch", "a prototype's design patch (an array of edits), not typed text"),
+    ("prototype_export", "spec", "a prototype's design document, not typed text"),
     ("prototype", "spec", "a prototype's design document, not typed text"),
     ("locale", "value", "language tags, a region, a time zone or a flag"),
     ("intent", "data", "an intent's data URI; credentials in it are masked by scrub_string"),
