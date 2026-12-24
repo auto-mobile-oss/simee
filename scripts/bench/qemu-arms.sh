@@ -80,7 +80,12 @@ while [ $# -gt 0 ]; do
 done
 n=${#arms[@]}
 [ "$n" -gt 0 ] || bench_die "name at least one arm: --arm NAME=QEMU"
-for a in "${names[@]}"; do case $a in '' | *[!A-Za-z0-9+._-]*) bench_die "arm name '$a': letters, digits and + . _ - only" ;; *) ;; esac; done
+for a in "${names[@]}"; do
+  case $a in
+    '' | *[!A-Za-z0-9+._-]*) bench_die "arm name '$a': letters, digits and + . _ - only" ;;
+    *) ;;
+  esac
+done
 case $shift_by in '' | *[!0-9]*) bench_die "--shift $shift_by: a whole number" ;; *) ;; esac
 if [ "$BENCH_QUICK" = 1 ]; then
   settle=${settle:-20}
