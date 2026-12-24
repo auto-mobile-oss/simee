@@ -74,6 +74,9 @@
 // "code":<its exit code|null>,"enabled":[id,..],"installed":[id,..] (list only),
 // "current":<the default after, id|null>}; the host reads the output for a refusal and the state
 // back, as it does after the stock `ime`.
+// `keyboard`'s native return key (#4260), the focused editor's action:
+//   {"v","op":"ime","action":"editor"}
+// Replies {"ok":true,"output":"<dumpsys input_method's mInputShown and EditorInfo lines>","code":null}.
 //
 // And `app_ops` and `notification_policy`'s native path (#2472): a system service's own shell
 // command or dump, as `cmd <service>` and `dumpsys <service>` run them, with no shell:
@@ -1397,6 +1400,9 @@ public final class SimeeSettings {
 
         static JSONObject run(JSONObject req) throws Exception {
             String action = req.optString("action");
+            if (action.equals("editor")) {
+                return editor();
+            }
             boolean change = action.equals("enable") || action.equals("disable") || action.equals("set") || action.equals("reset");
             if (!change && !action.equals("list") && !action.equals("current")) {
                 return error("bad", "action must be list, enable, disable, set, current or reset, not `" + action + "`");
@@ -1446,6 +1452,34 @@ public final class SimeeSettings {
             } catch (Exception e) {
                 return thrown(change ? action + " (after the command ran)" : action, e);
             }
+            out.put("ok", true);
+            return out;
+        }
+
+        /**
+         * The focused editor as the service holds it (#4260): of `dumpsys input_method`, only the
+         * lines that say whether the keyboard is shown and the served field's EditorInfo, each with
+         * the line after it (the stock path's `grep -A1`), so the host reads both paths alike and
+         * nothing else of the dump leaves the device.
+         */
+        static JSONObject editor() throws Exception {
+            JSONObject out = new JSONObject();
+            try {
+                Svc.dump("input_method", new String[0], out);
+            } catch (Exception e) {
+                return thrown("editor", e);
+            }
+            StringBuilder kept = new StringBuilder();
+            boolean after = false;
+            for (String line : out.getString("output").split("\n")) {
+                boolean match = line.contains("mInputShown=") || line.contains("curEditorInfo:")
+                        || line.contains("mCurrentTextBoxAttribute:");
+                if (match || after) {
+                    kept.append(line).append('\n');
+                }
+                after = match;
+            }
+            out.put("output", kept.toString());
             out.put("ok", true);
             return out;
         }
@@ -1577,8 +1611,22 @@ public final class SimeeSettings {
             }
         }
 
+        /** How long a service the framework always has may take to come (back) up. */
+        static final long SERVICE_WAIT_MS = 5_000;
+
+        /**
+         * `service`'s binder. Right after a framework restart the new system server hasn't published
+         * every service yet (#4276), and nothing has run, so one that is missing is waited for;
+         * appwidget isn't, since some form factors have none.
+         */
         static IBinder binder(String service) throws Exception {
-            IBinder b = (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, service);
+            Method get = Class.forName("android.os.ServiceManager").getMethod("getService", String.class);
+            IBinder b = (IBinder) get.invoke(null, service);
+            long deadline = android.os.SystemClock.uptimeMillis() + SERVICE_WAIT_MS;
+            while (b == null && !service.equals("appwidget") && android.os.SystemClock.uptimeMillis() < deadline) {
+                Thread.sleep(50);
+                b = (IBinder) get.invoke(null, service);
+            }
             if (b == null) {
                 throw new IllegalStateException("no system service `" + service + "`");
             }

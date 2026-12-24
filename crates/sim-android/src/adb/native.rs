@@ -27,10 +27,19 @@ use super::{AdbOps, OpError, Ran};
 
 /// How long connecting and the handshake may take before simee gives up on this way to the device.
 const HANDSHAKE: Duration = Duration::from_secs(3);
-/// Idle connections kept per port.
+/// Idle connections kept per port and kind.
 const POOLED: usize = 4;
 /// How an open's error ends when adbd refused the service (for a socket: nothing listens on it).
 const REFUSED: &str = "adbd refused the service";
+/// What a [`NativeAdb::exchange`] error says when the connection ended under an open stream
+/// (the device hung up the whole connection) rather than timing out or the device closing the
+/// stream: the request may or may not have reached the guest.
+pub const DROPPED: &str = "the connection dropped before the reply ended";
+
+/// Whether a read or write error is the peer hanging up the connection.
+pub(crate) fn dropped(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe)
+}
 
 /// adb over a direct connection to one device's adbd.
 #[derive(Clone, Debug)]
@@ -49,14 +58,38 @@ pub struct NativeAdb {
     pub key_dir: Option<PathBuf>,
 }
 
+/// What a connection carries, which decides the payload its `CNXN` offers. Kept connections are
+/// kept by kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    /// Commands and guest sockets, whose replies must survive a guest short of memory, as a
+    /// restarting framework's is ([`wire::SMALL_PAYLOAD`], #4276).
+    Calls,
+    /// Files and streams (`sync:`, `exec:`, an APK install).
+    Bulk,
+}
+
+impl Kind {
+    fn max_payload(self) -> u32 {
+        match self {
+            Kind::Calls => wire::SMALL_PAYLOAD,
+            Kind::Bulk => wire::MAX_PAYLOAD,
+        }
+    }
+}
+
 /// A connection that finished its handshake.
 struct Conn {
     tcp: TcpStream,
+    kind: Kind,
     dec: Decoder,
     device: Device,
 }
 
-static POOL: Mutex<Option<HashMap<SocketAddr, Vec<Conn>>>> = Mutex::new(None);
+/// Kept connections, by port and kind.
+type Pool = HashMap<(SocketAddr, Kind), Vec<Conn>>;
+
+static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 static NEXT_LOCAL: AtomicU64 = AtomicU64::new(1);
 
 fn next_local() -> u32 {
@@ -162,7 +195,8 @@ impl Chan {
     /// Writes `bytes` in the device's payload size, each write after the last one's `OKAY`.
     /// False when the device closed the stream first.
     fn write(&mut self, bytes: &[u8]) -> Result<bool, IoStop> {
-        let max = (self.conn.device.max_payload.clamp(wire::MAX_PAYLOAD_V1, wire::MAX_PAYLOAD)) as usize;
+        // adbd holds both directions to the smaller of the two `CNXN`s' payloads.
+        let max = (self.conn.device.max_payload.clamp(wire::MAX_PAYLOAD_V1, self.conn.kind.max_payload())) as usize;
         for chunk in bytes.chunks(max) {
             let msg = self.stream.write(chunk).map_err(IoStop::Wire)?;
             self.conn.send(&msg, self.deadline)?;
@@ -203,7 +237,7 @@ impl NativeAdb {
     }
 
     /// A new connection through its handshake, by `deadline`.
-    fn connect(&self, deadline: Instant) -> Result<Conn, OpError> {
+    fn connect(&self, kind: Kind, deadline: Instant) -> Result<Conn, OpError> {
         let not_run = |why: String| OpError::NotRun(format!("adb at {}: {why}", self.addr));
         let deadline = deadline.min(Instant::now() + HANDSHAKE);
         let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
@@ -211,8 +245,8 @@ impl NativeAdb {
         let _ = tcp.set_nodelay(true);
         // Not checked during the handshake: our `CNXN` already told the device it may skip them, and
         // adbd does from its first `AUTH` on (with sums zero). Its `CNXN` says whether it's older.
-        let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
-        let mut hs = Handshake::default();
+        let mut conn = Conn { tcp, kind, dec: Decoder::default(), device: placeholder() };
+        let mut hs = Handshake::offering(kind.max_payload());
         conn.send(&hs.start(), deadline).map_err(|e| not_run(e.text()))?;
         // The key is read (or made) only once the device asks for a signature.
         let mut key: Option<Arc<AdbKey>> = None;
@@ -248,42 +282,45 @@ impl NativeAdb {
         }
     }
 
-    fn take_pooled(&self) -> Option<Conn> {
-        POOL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get_mut(&self.addr)?.pop()
+    fn take_pooled(&self, kind: Kind) -> Option<Conn> {
+        POOL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get_mut(&(self.addr, kind))?.pop()
     }
 
     fn give_back(&self, conn: Conn) {
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        let idle = pool.get_or_insert_with(HashMap::new).entry(self.addr).or_default();
+        let idle = pool.get_or_insert_with(HashMap::new).entry((self.addr, conn.kind)).or_default();
         if idle.len() < POOLED {
             idle.push(conn);
         }
     }
 
     /// A connection: a pooled one, else a new one (always a new one when `fresh`).
-    fn conn(&self, deadline: Instant, fresh: bool) -> Result<(Conn, bool), OpError> {
-        match if fresh { None } else { self.take_pooled() } {
+    fn conn(&self, kind: Kind, deadline: Instant, fresh: bool) -> Result<(Conn, bool), OpError> {
+        match if fresh { None } else { self.take_pooled(kind) } {
             Some(c) => Ok((c, true)),
-            None => self.connect(deadline).map(|c| (c, false)),
+            None => self.connect(kind, deadline).map(|c| (c, false)),
         }
     }
 
     /// Drops every kept connection to this port: one found dead means the device restarted adbd,
     /// and the others are as dead.
     fn drop_pooled(&self) {
-        let dead = POOL.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).remove(&self.addr);
-        for c in dead.into_iter().flatten() {
-            let _ = c.tcp.shutdown(Shutdown::Both);
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = pool.get_or_insert_with(HashMap::new);
+        for kind in [Kind::Calls, Kind::Bulk] {
+            for c in pool.remove(&(self.addr, kind)).into_iter().flatten() {
+                let _ = c.tcp.shutdown(Shutdown::Both);
+            }
         }
     }
 
     /// Opens `service` (chosen once the device's features are known) by `deadline`. A pooled
     /// connection that turns out dead before the device answered the `OPEN` (adbd restarted, `adb
     /// root`) is replaced by a new one once: nothing ran on it.
-    fn open(&self, service: &dyn Fn(&Device) -> String, deadline: Instant, what: &str) -> Result<Chan, OpError> {
+    fn open(&self, kind: Kind, service: &dyn Fn(&Device) -> String, deadline: Instant, what: &str) -> Result<Chan, OpError> {
         let mut fresh = false;
         loop {
-            let (mut conn, pooled) = self.conn(deadline, fresh)?;
+            let (mut conn, pooled) = self.conn(kind, deadline, fresh)?;
             let (mut stream, open) = Stream::open(next_local(), &service(&conn.device));
             let answered = conn.send(&open, deadline).and_then(|()| {
                 loop {
@@ -334,6 +371,7 @@ impl NativeAdb {
         let deadline = Instant::now() + limit;
         let v2 = std::cell::Cell::new(false);
         let mut chan = self.open(
+            Kind::Calls,
             &|d: &Device| {
                 v2.set(d.has("shell_v2"));
                 wire::shell_service(command, v2.get())
@@ -386,6 +424,7 @@ impl NativeAdb {
         let deadline = Instant::now() + limit;
         let v2 = std::cell::Cell::new(false);
         let mut chan = self.open(
+            Kind::Calls,
             &|d: &Device| {
                 v2.set(d.has("shell_v2"));
                 wire::shell_service(command, v2.get())
@@ -459,7 +498,7 @@ impl NativeAdb {
     pub fn exec_out(&self, command: &str, cap: usize, limit: Duration) -> Result<Vec<u8>, OpError> {
         let what = self.what(&format!("exec-out {command}"));
         let deadline = Instant::now() + limit;
-        let mut chan = self.open(&|_: &Device| format!("exec:{command}"), deadline, &what)?;
+        let mut chan = self.open(Kind::Bulk, &|_: &Device| format!("exec:{command}"), deadline, &what)?;
         let mut out = Vec::new();
         loop {
             match chan.read() {
@@ -487,7 +526,7 @@ impl NativeAdb {
     pub fn exchange(&self, service: &str, request: &[u8], limit: Duration) -> Result<Option<Vec<u8>>, OpError> {
         let what = self.what(&format!("connect {service}"));
         let deadline = Instant::now() + limit;
-        let mut chan = match self.open(&|_: &Device| service.to_owned(), deadline, &what) {
+        let mut chan = match self.open(Kind::Calls, &|_: &Device| service.to_owned(), deadline, &what) {
             Ok(chan) => chan,
             Err(OpError::NotRun(m)) if m.ends_with(REFUSED) => return Ok(None),
             Err(e) => return Err(e),
@@ -500,17 +539,27 @@ impl NativeAdb {
             }
             Ok(())
         })();
-        if let Err(e) = ran {
-            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
-            return Err(self.failed(&what, limit, e));
+        match ran {
+            Ok(()) => {
+                self.finish(chan);
+                Ok(Some(out))
+            }
+            // The connection ended under the stream (adbd dropped the whole transport, #4276): the
+            // guest may have taken the request, so only the caller knows whether it may be sent again.
+            Err(IoStop::Io(e)) if dropped(&e) => {
+                let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                Err(OpError::Failed(format!("`{what}`: {DROPPED} after {} bytes of the reply ({e})", out.len())))
+            }
+            Err(e) => {
+                let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                Err(self.failed(&what, limit, e))
+            }
         }
-        self.finish(chan);
-        Ok(Some(out))
     }
 
     /// Opens `sync:`.
     fn sync(&self, deadline: Instant, what: &str) -> Result<SyncChan, OpError> {
-        Ok(SyncChan { chan: self.open(&|_: &Device| "sync:".into(), deadline, what)?, reader: sync::Reader::default() })
+        Ok(SyncChan { chan: self.open(Kind::Bulk, &|_: &Device| "sync:".into(), deadline, what)?, reader: sync::Reader::default() })
     }
 
     /// `push`: `local` to `remote` (into it, when it is a directory), with the local file's mode
@@ -570,7 +619,7 @@ impl NativeAdb {
 
     /// What the device said about itself, from a kept connection or a new one (kept afterwards).
     fn device(&self, deadline: Instant) -> Result<Device, OpError> {
-        let (conn, _) = self.conn(deadline, false)?;
+        let (conn, _) = self.conn(Kind::Bulk, deadline, false)?;
         let device = conn.device.clone();
         self.give_back(conn);
         Ok(device)
@@ -588,7 +637,7 @@ impl NativeAdb {
         let Some(service) = wire::package_service(&self.device(deadline)?, args) else {
             return Ok(None);
         };
-        let mut chan = self.open(&|_: &Device| service.clone(), deadline, &what)?;
+        let mut chan = self.open(Kind::Bulk, &|_: &Device| service.clone(), deadline, &what)?;
         let mut out = Vec::new();
         let ran = (|| -> Result<(), IoStop> {
             // A payload at a time: `Chan::write` cuts it to the device's size.

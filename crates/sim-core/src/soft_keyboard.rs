@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use serde_json::{Value, json};
+
 /// The stock read: whether the input method is shown (`mInputShown`, the service's own view) and
 /// the served field's `EditorInfo` (`curEditorInfo` from API 34, `mCurrentTextBoxAttribute`
 /// before), each with the line after it, where the editor's `inputType` and `imeOptions` are.
@@ -83,6 +85,17 @@ pub fn parse_input_method(dump: &str) -> Result<Editor, String> {
             .unwrap_or(0)
     };
     Ok(Editor { shown, input_type: hex("inputType="), ime_options: hex("imeOptions=") })
+}
+
+/// The native read's request to simee's guest agent (#4260): the lines [`DUMP_COMMAND`] keeps of
+/// the input_method service's dump, read and filtered on the device.
+pub fn agent_request() -> Value {
+    json!({"op": "ime", "action": "editor"})
+}
+
+/// The agent's answer to [`agent_request`], read as the stock dump is.
+pub fn agent_editor(reply: &Value) -> Result<Editor, String> {
+    parse_input_method(reply.get("output").and_then(Value::as_str).ok_or("the guest agent's `editor` answer has no output")?)
 }
 
 /// The return key a field's `imeOptions` give it: its action (`IME_ACTION_GO` is `go`, through
@@ -173,6 +186,21 @@ mod tests {
         assert_eq!((idle.shown, idle.return_key(), idle.shown_input_type()), (false, None, None));
         let old = parse_input_method(API33).expect("API 33");
         assert_eq!((old.shown, old.input_type, old.return_key()), (true, 0x10001, Some("next")));
+    }
+
+    /// #4260: the agent's answer is the dump's own lines, so both paths name the same return key,
+    /// for each action and for a field with its own action label (which leaves `imeOptions` alone).
+    #[test]
+    fn the_agents_answer_reads_as_the_stock_dump_does() {
+        assert_eq!(agent_request(), json!({"op": "ime", "action": "editor"}));
+        for (options, kind) in [(2, "go"), (3, "search"), (4, "send"), (5, "next"), (6, "done"), (0, "return")] {
+            let dump = API36_SHOWN.replace("0x2000006", &format!("{options:#x}"));
+            let e = agent_editor(&json!({"ok": true, "output": dump})).expect("read");
+            assert_eq!(e, parse_input_method(&dump).expect("stock"));
+            assert_eq!(e.return_key(), Some(kind));
+        }
+        assert!(agent_editor(&json!({"ok": true})).expect_err("no output").contains("no output"));
+        assert!(agent_editor(&json!({"ok": true, "output": ""})).expect_err("nothing kept").contains("mInputShown"));
     }
 
     #[test]
