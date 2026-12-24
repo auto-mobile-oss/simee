@@ -21,7 +21,7 @@ set_option maxRecDepth 2048
 namespace simee.pciaddr
 
 /-- [simee_emu_pciaddr::Target]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 37:0-44:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 39:0-46:1
     Visibility: public -/
 structure Target where
   dev : Std.U8
@@ -29,14 +29,14 @@ structure Target where
   reg : Std.U8
 
 /-- [simee_emu_pciaddr::ConfigByte]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 57:0-60:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 59:0-62:1
     Visibility: public -/
 structure ConfigByte where
   word : Std.Usize
   shift : Std.U32
 
 /-- [simee_emu_pciaddr::MsixByte]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 103:0-110:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 105:0-112:1
     Visibility: public -/
 @[discriminant isize]
 inductive MsixByte where
@@ -45,7 +45,7 @@ inductive MsixByte where
 | Reserved : MsixByte
 
 /-- [simee_emu_pciaddr::SlotBars]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 140:0-143:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 142:0-145:1
     Visibility: public -/
 structure SlotBars where
   msix : Std.U64

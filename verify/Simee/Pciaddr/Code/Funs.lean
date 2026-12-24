@@ -22,62 +22,62 @@ set_option maxRecDepth 2048
 namespace simee.pciaddr
 
 /-- [simee_emu_pciaddr::CONFIG_LEN]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 23:0-23:34
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 25:0-25:34
     Visibility: public -/
 @[global_simps, irreducible] def CONFIG_LEN : Std.Usize := 256#usize
 
 /-- [simee_emu_pciaddr::HEADER_LEN]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 25:0-25:33
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 27:0-27:33
     Visibility: public -/
 @[global_simps, irreducible] def HEADER_LEN : Std.Usize := 64#usize
 
 /-- [simee_emu_pciaddr::PENDING]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 27:0-27:31
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 29:0-29:31
     Visibility: public -/
 @[global_simps, irreducible] def PENDING : Std.U64 := 2048#u64
 
 /-- [simee_emu_pciaddr::PENDING_LEN]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 28:0-28:31
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 30:0-30:31
     Visibility: public -/
 @[global_simps, irreducible] def PENDING_LEN : Std.U64 := 8#u64
 
 /-- [simee_emu_pciaddr::SLOT_WINDOW]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 31:0-31:38
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 33:0-33:38
     Visibility: public -/
 @[global_simps, irreducible] def SLOT_WINDOW : Std.U64 := 65536#u64
 
 /-- [simee_emu_pciaddr::SLOT_CFG]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 32:0-32:33
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 34:0-34:33
     Visibility: public -/
 @[global_simps, irreducible] def SLOT_CFG : Std.U64 := 16384#u64
 
 /-- [simee_emu_pciaddr::SLOT_CFG_LEN]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 33:0-33:37
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 35:0-35:37
     Visibility: public -/
 @[global_simps, irreducible] def SLOT_CFG_LEN : Std.U64 := 16384#u64
 
 /-- [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::Target}::clone]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 36:9-36:14
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 38:9-38:14
     Visibility: public -/
 def Target.Insts.CoreCloneClone.clone (self : Target) : Result Target := do
   ok self
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::Target}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 36:9-36:14 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 38:9-38:14 -/
 @[reducible]
 def Target.Insts.CoreCloneClone : core.clone.Clone Target := {
   clone := Target.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::marker::Copy for simee_emu_pciaddr::Target}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 36:16-36:20 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 38:16-38:20 -/
 @[reducible]
 def Target.Insts.CoreMarkerCopy : core.marker.Copy Target := {
   cloneInst := Target.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_pciaddr::config_target]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 48:0-53:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 50:0-55:1
     Visibility: public -/
 def config_target (address : Std.U32) : Result (Option Target) := do
   let i ← address >>> 31#i32
@@ -100,28 +100,28 @@ def config_target (address : Std.U32) : Result (Option Target) := do
       ok (some { dev := i5, func := i8, reg := i10 })
 
 /-- [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::ConfigByte}::clone]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 56:9-56:14
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 58:9-58:14
     Visibility: public -/
 def ConfigByte.Insts.CoreCloneClone.clone
   (self : ConfigByte) : Result ConfigByte := do
   ok self
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::ConfigByte}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 56:9-56:14 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 58:9-58:14 -/
 @[reducible]
 def ConfigByte.Insts.CoreCloneClone : core.clone.Clone ConfigByte := {
   clone := ConfigByte.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::marker::Copy for simee_emu_pciaddr::ConfigByte}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 56:16-56:20 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 58:16-58:20 -/
 @[reducible]
 def ConfigByte.Insts.CoreMarkerCopy : core.marker.Copy ConfigByte := {
   cloneInst := ConfigByte.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_pciaddr::config_byte]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 64:0-70:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 66:0-72:1
     Visibility: public -/
 def config_byte
   (offset : Std.Usize) (i : Std.Usize) : Result (Option ConfigByte) := do
@@ -140,7 +140,7 @@ def config_byte
       ok (some { word := i3, shift := i5 })
 
 /-- [simee_emu_pciaddr::device_byte]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 74:0-80:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 76:0-82:1
     Visibility: public -/
 def device_byte
   (offset : Std.Usize) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -158,7 +158,7 @@ def device_byte
            ok (some i2)
 
 /-- [simee_emu_pciaddr::merge]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 84:0-99:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 86:0-101:1
     Visibility: public -/
 def merge
   (old : Std.U32) («at» : Std.Usize) (len : Std.Usize) (v : Std.U32) :
@@ -187,28 +187,28 @@ def merge
   ok (i3 ||| i5)
 
 /-- [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::MsixByte}::clone]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 102:9-102:14
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 104:9-104:14
     Visibility: public -/
 def MsixByte.Insts.CoreCloneClone.clone
   (self : MsixByte) : Result MsixByte := do
   ok self
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::MsixByte}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 102:9-102:14 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 104:9-104:14 -/
 @[reducible]
 def MsixByte.Insts.CoreCloneClone : core.clone.Clone MsixByte := {
   clone := MsixByte.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::marker::Copy for simee_emu_pciaddr::MsixByte}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 102:16-102:20 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 104:16-104:20 -/
 @[reducible]
 def MsixByte.Insts.CoreMarkerCopy : core.marker.Copy MsixByte := {
   cloneInst := MsixByte.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_pciaddr::msix_byte]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 113:0-126:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 115:0-128:1
     Visibility: public -/
 def msix_byte
   (offset : Std.U64) (i : Std.Usize) (vectors : Std.Usize) :
@@ -239,7 +239,7 @@ def msix_byte
       else ok MsixByte.Reserved
 
 /-- [simee_emu_pciaddr::doorbell]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 130:0-136:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 132:0-138:1
     Visibility: public -/
 def doorbell
   (offset : Std.U64) (multiplier : Std.U32) (queues : Std.U16) :
@@ -262,28 +262,28 @@ def doorbell
       else ok none
 
 /-- [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::SlotBars}::clone]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 139:9-139:14
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 141:9-141:14
     Visibility: public -/
 def SlotBars.Insts.CoreCloneClone.clone
   (self : SlotBars) : Result SlotBars := do
   ok self
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::clone::Clone for simee_emu_pciaddr::SlotBars}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 139:9-139:14 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 141:9-141:14 -/
 @[reducible]
 def SlotBars.Insts.CoreCloneClone : core.clone.Clone SlotBars := {
   clone := SlotBars.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_pciaddr::{impl core::marker::Copy for simee_emu_pciaddr::SlotBars}]
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 139:16-139:20 -/
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 141:16-141:20 -/
 @[reducible]
 def SlotBars.Insts.CoreMarkerCopy : core.marker.Copy SlotBars := {
   cloneInst := SlotBars.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_pciaddr::slot_bars]:
-    Source: 'crates/emu-pciaddr/src/lib.rs', lines 147:0-153:1
+    Source: 'crates/emu-pciaddr/src/lib.rs', lines 149:0-155:1
     Visibility: public -/
 def slot_bars
   (start : Std.U64) (slot : Std.U8) : Result (Option SlotBars) := do
