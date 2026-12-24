@@ -285,8 +285,8 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
-| `system` | missing | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
-| `clock` | missing (emu's console `clock` is guest timer rate, not wall time) | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
+| `system` | simee's guest agent: the settings calls and `cmd notification set_dnd`, as shell (API 30+) | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
+| `clock` | simee's guest agent, `cmd alarm set-time` and the reads (API 30+); emu's console `clock` is guest timer rate, not wall time | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
 | `content` | simee's guest agent calling the provider's IContentProvider as shell (API 30+); a provider's SecurityException makes auto run stock for that call | `adb shell content query\|insert\|update\|delete\|call` | n/a | n/a |
 | `ime` | simee's guest agent: IInputMethodManager's lists and the input_method service's shell command (what `ime` is), as shell (API 30+); a SecurityException makes auto run stock for that call | `adb shell ime`, `settings get secure default_input_method` | n/a | n/a |
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
