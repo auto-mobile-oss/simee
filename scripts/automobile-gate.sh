@@ -18,9 +18,9 @@
 # recorded (the shims look at which program called them).
 #
 # AutoMobile has no setting that stops it managing CtrlProxy, and its CLI always goes through its
-# daemon (only its MCP server has a mode without one, --direct). What it does have is set here: it won't manage an adb server and, unless recording, won't
-# download a CtrlProxy or use a local one (override with SIMEE_GATE_ENV, space separated NAME=value pairs). The rest shows up as escaped
-# calls: the CtrlProxy install and runner through the shims, the daemon through gate_daemon_started
+# daemon (only its MCP server has a mode without one, --direct). What it does have is set here: it
+# won't manage an adb server and, unless recording, won't download a CtrlProxy or use a local one
+# (override with SIMEE_GATE_ENV, space separated NAME=value pairs). The rest shows up as escaped calls: the CtrlProxy install and runner through the shims, the daemon through gate_daemon_started
 # (scripts/automobile-tool-run.sh).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
