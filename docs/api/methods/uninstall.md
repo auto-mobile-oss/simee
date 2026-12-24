@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device, bundle_id; Android: user?; iOS: set?`
+- **Parameters:** `device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?`
 
-Uninstall an app (Android: the package name; `pm uninstall`)
+Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have

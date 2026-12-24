@@ -7071,9 +7071,13 @@
     },
     {
       "deprecated": null,
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
       "input_schema": {
         "properties": {
+          "allow_destructive_recovery": {
+            "description": "Android only",
+            "type": "boolean"
+          },
           "backend": {
             "description": "auto prefers native; Android only",
             "enum": [
@@ -7082,6 +7086,10 @@
               "stock"
             ],
             "type": "string"
+          },
+          "bundle": {
+            "description": "Android only",
+            "type": "object"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -7127,6 +7135,13 @@
             "description": "iOS only",
             "type": "string"
           },
+          "signing_sha256": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "test": {
             "description": "Android only",
             "type": "boolean"
@@ -7142,7 +7157,7 @@
         "type": "object"
       },
       "name": "install",
-      "parameters": "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7150,7 +7165,7 @@
     },
     {
       "deprecated": null,
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`)",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -7160,6 +7175,10 @@
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "keep_data": {
+            "description": "Android only",
+            "type": "boolean"
           },
           "package": {
             "type": "string"
@@ -7174,6 +7193,13 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "signing_sha256": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "user": {
             "description": "Android only",
@@ -7190,7 +7216,7 @@
         "type": "object"
       },
       "name": "uninstall",
-      "parameters": "device, bundle_id; Android: user?; iOS: set?",
+      "parameters": "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"

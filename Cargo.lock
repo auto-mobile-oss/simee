@@ -3627,6 +3627,7 @@ version = "0.5.1"
 dependencies = [
  "libc",
  "rustix",
+ "simee-emu-rammap",
  "thiserror 2.0.21",
 ]
 
@@ -3645,6 +3646,10 @@ dependencies = [
  "thiserror 2.0.21",
  "vmm-sys-util",
 ]
+
+[[package]]
+name = "simee-emu-lapic"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-netpkt"
@@ -3672,6 +3677,10 @@ dependencies = [
  "simee-emu-adbframe",
  "simee-emu-guestclock",
 ]
+
+[[package]]
+name = "simee-emu-rammap"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-sdk"
@@ -3702,6 +3711,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-ticks"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-virtq"
 version = "0.5.1"
 
@@ -3730,7 +3743,9 @@ dependencies = [
  "simee-emu-peermem",
  "simee-emu-pipeframe",
  "simee-emu-proto",
+ "simee-emu-rammap",
  "simee-emu-sparse",
+ "simee-emu-ticks",
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
@@ -3752,6 +3767,14 @@ dependencies = [
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "simee-emu-x86math"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-x86walk"
+version = "0.5.1"
 
 [[package]]
 name = "simee-encode"

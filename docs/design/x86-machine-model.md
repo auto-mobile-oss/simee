@@ -24,6 +24,9 @@ Software mode needs a QEMU. This design replaces QEMU for the CPU and the board 
 machine, so the same devices (`virtio/`, `pipe/`, `devices/`) serve the guest in-process, as they do
 on arm64.
 
+Without KVM, a CPU translator of simee's own is to take the hypervisor's place on this board:
+[x86-translator.md](x86-translator.md) (#4827, not built yet).
+
 ## The machine
 
 Everything below is what a guest kernel sees. The stock board is `pc` (i440FX); the layout and the

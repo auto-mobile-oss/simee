@@ -2030,6 +2030,7 @@ version = "0.5.1"
 dependencies = [
  "libc",
  "rustix",
+ "simee-emu-rammap",
  "thiserror 2.0.21",
 ]
 
@@ -2077,6 +2078,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-rammap"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-sdk"
 version = "0.5.1"
 dependencies = [
@@ -2102,6 +2107,10 @@ dependencies = [
  "simee-emu-blockmath",
  "windows-sys",
 ]
+
+[[package]]
+name = "simee-emu-ticks"
+version = "0.5.1"
 
 [[package]]
 name = "simee-emu-virtq"
@@ -2132,7 +2141,9 @@ dependencies = [
  "simee-emu-peermem",
  "simee-emu-pipeframe",
  "simee-emu-proto",
+ "simee-emu-rammap",
  "simee-emu-sparse",
+ "simee-emu-ticks",
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
@@ -2277,6 +2288,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-ext4",
  "simee-emu-hvf",
+ "simee-emu-kvm",
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
