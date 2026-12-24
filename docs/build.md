@@ -606,6 +606,33 @@ What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40
 it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
 public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
 
+## Windows in two halves (2026-12-24)
+
+`windows` was the longest job of a push to main: the workspace's clippy (89 to 130 s), then the workspace's test build and
+tests. `windows-openh264` ran that clippy on pull requests (#3981). The job is now a matrix of two, beside each other:
+
+- `big` tests `simee-core`, `simee-prototype` and `simee-body`, whose test builds take the longest (145, 82 and 82 s in
+  cargo's timings, run 51503450167), then runs the workspace's clippy.
+- `rest` does everything else `cargo xtask check` did, and alone saves the cache entry. It runs the clippy too in the
+  run of main that saves, because the entry's check builds come from it.
+
+Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in
+exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
+11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
+
+Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
+build with no dependency cache, then its tests):
+
+| | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
+|---|---|---|---|---|
+| as it is | 357 s, 585 s | 131 s, 152 s | 152 s, 169 s | 92 s, 132 s |
+| rust-lld | 423 s, 554 s | 157 s, 165 s | 152 s, 173 s | 119 s, 137 s |
+| Defender exclusions | 414 s, 550 s | 151 s, 182 s | 155 s, 176 s | 122 s, 132 s |
+| both | 414 s, 547 s | 157 s, 193 s | 153 s, 175 s | 119 s, 136 s |
+
+The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
+eight threads saves about 30 s, part of it from running last on a warm disk.
+
 ## Folding the small jobs into `plan` (#2790)
 
 (Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)

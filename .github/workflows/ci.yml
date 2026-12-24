@@ -1009,6 +1009,15 @@ jobs:
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
     # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
     timeout-minutes: 60
+    # Two halves beside each other: `big` tests the three packages whose test builds take the longest and runs the
+    # workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
+    # package is in exactly one, and `ci-ok` needs both.
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [rest, big]
+    env:
+      BIG: simee-core simee-prototype simee-body
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1022,10 +1031,11 @@ jobs:
       # Saved by main and restored by pull requests, like ci.yml's entries. The entry holds the
       # dependencies' builds, about 220 MB; with it the workspace build took 41 s instead of 104 s.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
         with:
           shared-key: windows
           # Main's pushes save; a dispatched run never does.
-          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+          save-if: ${{ matrix.half == 'rest' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           # Same value in both jobs (cache paths are part of the cache version).
           cache-bin: false
       # clippy -D warnings and the workspace's tests, with the tests that need a Unix socket,
@@ -1038,12 +1048,28 @@ jobs:
       # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
       # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
       - run: cargo xtask check
+        if: matrix.half == 'rest'
         env:
+          SIMEE_CHECK_TESTS_ELSEWHERE: ${{ env.BIG }}
           CARGO_PROFILE_DEV_DEBUG: false
           SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
-          # Pull requests: `windows-openh264` runs this clippy beside the tests (63-101 s off this
-          # job's serial path, #3981). Main keeps it here: this job's cache entry needs the check builds.
-          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+          # The `big` half runs this clippy. It runs here too when this half is going to save its cache
+          # entry (main, after a restore that was not an exact hit): the entry needs the check builds.
+          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.cache.outputs.cache-hit != 'true') && '0' || '1' }}
+      # `cargo xtask check`'s test command for the packages it leaves out above.
+      - name: Test the big packages
+        if: matrix.half == 'big'
+        shell: bash
+        run: |
+          read -ra names <<<"$BIG"
+          cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
+      # `cargo xtask check`'s clippy, which it leaves to this half. Runs after a failed test too.
+      - if: ${{ !cancelled() && matrix.half == 'big' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
 
   # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain, off in the
   # workspace checks (`--no-default-features`), linted and tested here. Beside `windows`, not in
@@ -1088,12 +1114,6 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
       # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      # The workspace's clippy, as `windows` runs it on main: `windows` skips it on pull requests
-      # (SIMEE_CHECK_CLIPPY_ELSEWHERE, #3981), so it is not the last check to finish.
-      - if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: cargo clippy --locked --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
         env:

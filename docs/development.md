@@ -249,11 +249,11 @@ and website lockfile checks: they come out the same on every host, ci.yml's `che
 on every pull request, and they were about 14 s (fmt) and 50 s (the lockfiles) of the job's serial
 path. Skipping only the desktop's saves nothing: the first `cargo metadata` outside the root
 workspace fetches the crates rust-cache pruned, so the website's then costs the 47 s (it was 1 s
-after the desktop's). On pull requests it also sets `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the
-workspace's clippy (63 to 101 s, run before the tests) and prints why: `windows-openh264` runs `cargo clippy
---locked --all-targets -- -D warnings` there instead, and finishes minutes earlier than `windows`. Main's
-`windows` keeps clippy: `windows-openh264` restores its cache entry and saves none, and an entry saved
-without clippy would lack the dependencies' check builds. A local run keeps clippy. The two trials that sat behind `windows.yml`'s `workflow_dispatch` inputs
+after the desktop's). The job is two halves beside each other (docs/build.md "Windows
+in two halves"). `rest` runs `cargo xtask check` with `SIMEE_CHECK_TESTS_ELSEWHERE`, which leaves out the tests of the packages
+it names, and `SIMEE_CHECK_CLIPPY_ELSEWHERE=1`, which skips the workspace's clippy and prints why. `big` tests those
+packages and runs `cargo clippy --locked --all-targets -- -D warnings`. `rest` still runs clippy in a run of main that
+saves its cache entry: one saved without it would lack the dependencies' check builds. A local run keeps clippy. The two trials that sat behind `windows.yml`'s `workflow_dispatch` inputs
 (`nextest`: the tests through cargo-nextest with the `ci` profile; `lld`: link with rust-lld,
 [build.md](build.md#ci-linker)) went when the job moved into `ci.yml` (#2789): a trial now is a
 branch that sets them in the job.
