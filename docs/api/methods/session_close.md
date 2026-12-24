@@ -7,4 +7,4 @@
 - **MCP toolsets:** `host`
 - **Parameters:** `session`
 
-Close a broker session (#3434): `reset` `apply` the device under the session's lease, then release the lease. A reset that fails (no captured baseline) still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. Returns the session as `sessions` shows it plus released, reset and close_reason. Closing twice is an error
+Close a broker session (#3434): `reset` `apply` the device under the session's lease, uninstall the apps the open installed, then release the lease. A reset that fails (no captured baseline) still releases the lease; the receipt's release outcome is `pending` and `reset_error` says why. `clean` is false then, and when `reset` ran and answered `clean: false` (`reset_left` {missing, failed}). Returns the session as `sessions` shows it plus released, reset, clean and close_reason. A device the session created stays, for the next open. Closing twice is an error

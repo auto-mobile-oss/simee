@@ -3,6 +3,24 @@
 A custom JUnit runner that seamlessly integrates AutoMobile YAML test plans with JUnit test execution, providing
 intelligent failure recovery through AI agent intervention and fast daemon socket execution.
 
+## simee
+
+`AutoMobilePlan("test-plans/login.yaml").execute()` runs the plan through a running `simee serve`
+(`$SIMEE_SOCKET`, else `simee.sock` in `$SIMEE_STATE_DIR` or `$TMPDIR`). With no server the class
+fails; it isn't skipped.
+
+- **Device**: `AutoMobilePlanExecutionOptions.device` or `ANDROID_SERIAL` when one is named. Otherwise
+  each plan gets a session on a device that meets its `platform` and `requires`, which simee boots or
+  creates, and closes it after. `apps` in the options are installed for the session: absolute paths,
+  or ids that must be there. A held device or a busy host is waited for, up to `timeoutMs`.
+- **Result**: `output` is `plan_run`'s record, and `toolResults` has an entry for each failed step
+  only: the record keeps no tool's answer, so `getSelection` and `getTypedResponse` answer null. A
+  plan skipped because the device doesn't meet its `requires` fails the test.
+- **Not here**: AI recovery, prompt-made plans, and the timing history that orders tests. `maxRetries`
+  repeats a run that was interrupted, never one that failed.
+- **`-Dautomobile.runner.backend=daemon`** uses AutoMobile's daemon instead. The rest of this page is
+  about that path.
+
 ## Features
 
 ### Core Functionality

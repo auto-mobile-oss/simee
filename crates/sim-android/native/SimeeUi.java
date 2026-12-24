@@ -1264,8 +1264,44 @@ public final class SimeeUi {
         final List<Win> windows = new ArrayList<>();
     }
 
+    /** Run as each read begins (replaced by a test: the framework's cache isn't on a JVM). */
+    static Runnable forgetNodes = SimeeUi::forgetNodes;
+
+    /**
+     * Drops the framework's node cache, so a read is of the app's tree as it is now. The cache is
+     * dropped by events alone, and an app can send its last event before its tree has caught up (a
+     * Compose screen on a busy device): a read in between caches the old screen, and nothing drops
+     * it again. `observe` then answered the screen before the last navigation until the reader was
+     * restarted (#2468).
+     */
+    static void forgetNodes() {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                UiAutomation.class.getMethod("clearCache").invoke(ua);
+                return;
+            }
+            Class<?> clients = Class.forName("android.view.accessibility.AccessibilityInteractionClient");
+            Object client = clients.getMethod("getInstance").invoke(null);
+            if (Build.VERSION.SDK_INT == 33) {
+                // One cache a connection since API 33; one for the process before.
+                int id = (Integer) UiAutomation.class.getMethod("getConnectionId").invoke(ua);
+                clients.getMethod("clearCache", int.class).invoke(client, id);
+                return;
+            }
+            clients.getMethod("clearCache").invoke(client);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            if (!forgetFailed) {
+                forgetFailed = true;
+                System.err.println("simee-ui: the node cache can't be cleared: " + describe(e));
+            }
+        }
+    }
+
+    static boolean forgetFailed;
+
     static Obs extract() {
         synchronized (EXTRACT) {
+            forgetNodes.run();
             long start = SystemClock.uptimeMillis();
             long changesAtStart = CHANGES.get();
             // The read's rotation is vouched for only if no display changed from here to its end (#4473).

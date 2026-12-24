@@ -109,7 +109,14 @@ impl Dispatch for Live<'_> {
         let platform = self.platform();
         let rows = self.call("devices", &json!({})).unwrap_or(Value::Null);
         match rows.as_array().and_then(|a| a.iter().find(|d| d["udid"] == id)) {
-            Some(row) => facts_of(platform, row),
+            Some(row) => {
+                let mut facts = facts_of(platform, row);
+                if facts.os_version.is_none() {
+                    let runtimes = self.call("runtimes", &json!({"platform": row["platform"]})).unwrap_or(Value::Null);
+                    facts.os_version = release_of(row, &runtimes);
+                }
+                facts
+            }
             None => DeviceFacts { platform, ..DeviceFacts::default() },
         }
     }
@@ -131,6 +138,14 @@ fn facts_of(platform: Option<PlanPlatform>, row: &Value) -> DeviceFacts {
         hardware: text("device_type_id").map(str::to_owned),
         os_version: text("os_version").map(str::to_owned),
     }
+}
+
+/// The OS release of a `devices` row by the runtime it names in `runtimes`, as `session_open`
+/// matches an `os` (a row names its runtime, not the release).
+fn release_of(row: &Value, runtimes: &Value) -> Option<String> {
+    let runtime = runtimes.as_array()?.iter().find(|r| r["identifier"].is_string() && r["identifier"] == row["runtime_id"])?;
+    let runtime = serde_json::from_value(runtime.clone()).ok()?;
+    sim_core::broker::requirement::release(&runtime).map(|(release, _)| release)
 }
 
 struct SystemClock(Instant);

@@ -2569,6 +2569,17 @@ public final class SimeeUiFrameHarness {
     }
 
     public static void main(String[] a) throws Exception {
+        // The framework is stubs here, so a read ends early, after it dropped the node cache (#2468).
+        int[] forgot = {0};
+        SimeeUi.forgetNodes = () -> forgot[0]++;
+        for (int i = 0; i < 2; i++) {
+            try {
+                SimeeUi.extract();
+            } catch (RuntimeException | LinkageError stub) {
+                // As said.
+            }
+        }
+        System.out.println("reads that start from no cached nodes " + forgot[0]);
         SimeeUi.Watch.uptime = () -> 1000L;
         StringBuilder types = new StringBuilder();
         for (int t : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
@@ -2938,6 +2949,8 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
     assert_eq!(
         got,
         [
+            // Though nothing changed between the two.
+            "reads that start from no cached nodes 2",
             // Content, window state, windows, text and scroll events; not a click, focus, notification or announcement.
             "types yyyyynnnnn",
             "fresh current current stale stale",

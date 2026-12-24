@@ -37,6 +37,10 @@ pub(crate) trait Guest: Shell {
     /// One settings request on this path, as `settings` runs it (a put reads its key back).
     fn setting(&self, req: &Request) -> Result<Value, String>;
     fn wall_clock(&self) -> Result<WallClock, String>;
+    /// Whether [`Shell::run`] runs `svc`, a program of the guest and no service's command.
+    fn runs_svc(&self) -> bool {
+        true
+    }
 }
 
 /// Stock: adb's shell.
@@ -156,6 +160,10 @@ pub(crate) fn run_native<A: Agent>(
 }
 
 impl<A: Agent> Guest for Native<'_, A> {
+    fn runs_svc(&self) -> bool {
+        false
+    }
+
     fn setting(&self, req: &Request) -> Result<Value, String> {
         run_settings(self, req)
     }
@@ -244,8 +252,10 @@ pub(crate) enum Awake {
 }
 
 /// Applies `plan`: the state after it, and with [`Awake::On`] the priors it read first (an unset
-/// timeout has none: `settings put` can't write null back).
-pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<(Setting, String)>), String> {
+/// timeout has none: `settings put` can't write null back). Where `svc` can't run, its setting is
+/// written as it writes it: `every_plug` ([`awake::stay_on_mask`]) for on, 0 for off, which the
+/// power manager watches.
+pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake, every_plug: u32) -> Result<(Value, Vec<(Setting, String)>), String> {
     let mut ran = Vec::new();
     let stay = || -> Result<u32, String> { Ok(awake::parse_stay_on(get(sh, Namespace::Global, awake::STAY_ON_KEY)?.as_deref())) };
     let put = |ns: Namespace, key: &str, value: &str, ran: &mut Vec<String>| put(sh, ns, key, value, ran);
@@ -256,7 +266,11 @@ pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<
         Awake::On => {
             let prior_stay = stay()?;
             let prior_timeout = get(sh, Namespace::System, sys::TIMEOUT_KEY)?.filter(|v| v.trim().parse::<u64>().is_ok());
-            run(sh, &awake::stayon_args(true), &mut ran)?;
+            if sh.runs_svc() {
+                run(sh, &awake::stayon_args(true), &mut ran)?;
+            } else {
+                put(Namespace::Global, awake::STAY_ON_KEY, &every_plug.to_string(), &mut ran)?;
+            }
             // An image whose `svc power` has no stayon (or ignores it) gets the setting itself.
             if stay()? == 0 {
                 put(Namespace::Global, awake::STAY_ON_KEY, &awake::STAY_ON_ALL.to_string(), &mut ran)?;
@@ -268,7 +282,11 @@ pub(crate) fn screen_awake(sh: &impl Guest, plan: &Awake) -> Result<(Value, Vec<
             }
         }
         Awake::Off(back) if back.is_empty() => {
-            run(sh, &awake::stayon_args(false), &mut ran)?;
+            if sh.runs_svc() {
+                run(sh, &awake::stayon_args(false), &mut ran)?;
+            } else {
+                put(Namespace::Global, awake::STAY_ON_KEY, "0", &mut ran)?;
+            }
         }
         Awake::Off(back) => {
             // A timeout that was unset before `on: true` has no prior to put back: the row `on`
@@ -664,7 +682,7 @@ mod tests {
     fn screen_awake_keeps_the_screen_on_and_hands_back_the_priors() {
         let g = fake(0);
         g.rows.borrow_mut().insert(("system".into(), "screen_off_timeout".into()), "60000".into());
-        let (state, priors) = screen_awake(&g, &Awake::On).expect("on");
+        let (state, priors) = screen_awake(&g, &Awake::On, 7).expect("on");
         assert_eq!(
             (&state["on"], &state["stay_on_while_plugged_in"], &state["screen_timeout_ms"]),
             (&json!(true), &json!(7), &json!(2_147_483_647i64))
@@ -673,7 +691,7 @@ mod tests {
         assert_eq!(priors, vec![(Setting::StayOn, "0".to_owned()), (Setting::ScreenTimeout, "60000".to_owned())]);
         assert!(g.log.borrow().contains(&"svc power stayon true".to_owned()), "{:?}", g.log.borrow());
         // The undo puts both back.
-        let (state, _) = screen_awake(&g, &Awake::Off(priors)).expect("off");
+        let (state, _) = screen_awake(&g, &Awake::Off(priors), 7).expect("off");
         assert_eq!((&state["on"], &state["screen_timeout_ms"]), (&json!(false), &json!(60000)));
         assert_eq!(
             (row(&g, "global", "stay_on_while_plugged_in"), row(&g, "system", "screen_off_timeout")),
@@ -688,9 +706,9 @@ mod tests {
     fn screen_awake_off_answers_off_and_unsets_the_timeout_it_set() {
         let g = fake(0);
         g.rows.borrow_mut().insert(("global".into(), "stay_on_while_plugged_in".into()), "1".into());
-        let (on, priors) = screen_awake(&g, &Awake::On).expect("on");
+        let (on, priors) = screen_awake(&g, &Awake::On, 7).expect("on");
         assert_eq!(on["on"], true);
-        let (off, _) = screen_awake(&g, &Awake::Off(priors)).expect("off");
+        let (off, _) = screen_awake(&g, &Awake::Off(priors), 7).expect("off");
         assert_eq!(
             (&off["on"], &off["stay_on_while_plugged_in"], &off["screen_timeout_ms"]),
             (&json!(false), &json!(1), &json!(null)),
@@ -704,7 +722,7 @@ mod tests {
     #[test]
     fn screen_awake_falls_back_to_the_setting_when_svc_changes_nothing() {
         let g = Fake { stayon_ignored: true, ..fake(0) };
-        let (state, priors) = screen_awake(&g, &Awake::On).expect("on");
+        let (state, priors) = screen_awake(&g, &Awake::On, 7).expect("on");
         assert_eq!(state["stay_on_while_plugged_in"], 7);
         assert!(g.log.borrow().contains(&"settings put global stay_on_while_plugged_in 7".to_owned()), "{:?}", g.log.borrow());
         assert_eq!(priors[0], (Setting::StayOn, "0".to_owned()));
@@ -715,9 +733,9 @@ mod tests {
     fn screen_awake_off_with_no_priors_turns_stay_on_off_and_a_read_changes_nothing() {
         let g = fake(0);
         g.rows.borrow_mut().insert(("global".into(), "stay_on_while_plugged_in".into()), "3".into());
-        let (state, _) = screen_awake(&g, &Awake::Read).expect("read");
+        let (state, _) = screen_awake(&g, &Awake::Read, 7).expect("read");
         assert_eq!((&state["on"], &state["stay_on_while_plugged_in"], &state["commands"]), (&json!(true), &json!(3), &json!([])));
-        let (state, _) = screen_awake(&g, &Awake::Off(Vec::new())).expect("off");
+        let (state, _) = screen_awake(&g, &Awake::Off(Vec::new()), 7).expect("off");
         assert_eq!((&state["on"], &state["commands"]), (&json!(false), &json!(["svc power stayon false"])));
     }
 

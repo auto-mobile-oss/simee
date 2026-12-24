@@ -507,6 +507,17 @@ scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2
 scripts/ondevice-build.sh --bazel --test ios      # the iOS half with Bazel, as CI builds it (docs/bazel.md "On-device iOS")
 ```
 
+A plan over the playground on an emulator, run as a team's JUnit class would run it (#2468): with a `simee serve`
+running, the runner opens a session on a Pixel Fold with Android 16 (created when there is none, so its system image must
+be installed), installs the app, runs `playground-discover.yaml` and closes the session. Without the APK's variable the test is skipped.
+
+```bash
+bazel build --config=android //ondevice/android/playground/app
+bazel test --config=android //ondevice/android/junit-runner:tests --test_filter='.*SimeePlanE2eTest.*' \
+  --spawn_strategy=local --nocache_test_results --test_output=all --test_env=SIMEE_SOCKET=<simee serve's socket> \
+  --test_env=SIMEE_E2E_PLAYGROUND_APK=$PWD/bazel-bin/ondevice/android/playground/app/app.apk
+```
+
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
 `ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
 variant (`iphone`, `tvos`, `visionos`, `watchos`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's

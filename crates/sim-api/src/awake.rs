@@ -3,12 +3,14 @@
 //! one wins); when the lease ends (`release`, `force`, its connection closing, its ttl) the
 //! device gets those values back. `follow_host` sets the host's light or dark now and, under a
 //! lease, keeps following the host until the lease ends. A thread of this process (the
-//! maintainer) watches for ttl ends and host changes while anything waits on a lease; nothing is
-//! kept across a server restart, so a server that exits leaves the device as it was set.
+//! maintainer) watches for ttl ends and host changes while anything waits on a lease. Nothing is
+//! kept across a server restart, so a server that a signal stops first puts back what the leases ending
+//! with it changed and every `screen_awake` it turned on ([`restore_on_exit`]); an `appearance` under a
+//! lease that goes on (`persist`), or set without one, stays.
 //!
 //! - Android: `svc power stayon true` and the longest `screen_off_timeout` (`android_system`),
 //!   and `appearance`'s `cmd uimode night`. Two backends for `screen_awake` (#2428): stock is
-//!   adb's shell; native (the guest channel's settings call) isn't built yet, so auto runs stock.
+//!   adb's shell; native writes the same two settings through simee's guest agent (API 30+).
 //! - iOS: a simulator never locks itself, so `screen_awake` changes nothing there; the appearance
 //!   prior is the device's `UserInterfaceStyleMode`, read through cfprefsd in the device.
 //! - The host's appearance is macOS's `AppleInterfaceStyle`; Linux and Windows hosts refuse
@@ -243,7 +245,7 @@ pub(crate) fn host_appearance() -> Result<&'static str, String> {
 /// Puts back what ended leases changed, with `s` reaching the devices: one row per device,
 /// {device, restored: [setting names], unfollowed, error?}.
 pub(crate) fn settle(s: &mut Session) -> Vec<Value> {
-    settle_where(s, |key| !tests_own(key))
+    settle_where(s, |key| !tests_own(key), crate::lease::holder)
 }
 
 /// Whether a test of this module settles `key` itself: another test's `settle` (or the
@@ -270,13 +272,13 @@ fn tests_own(_: &str) -> bool {
     false
 }
 
-/// [`settle`] for the device keys `device` picks.
-fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Vec<Value> {
+/// [`settle`] for the device keys `device` picks, their leases held by whom `holder` says.
+fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool, holder: impl Fn(&str) -> Option<String>) -> Vec<Value> {
     // What the mutation journal recorded (#2462) goes back first, as the later changes were made last.
-    let journaled = crate::journal::settle_where(s, &device);
+    let journaled = crate::journal::settle_where(s, &device, &holder);
     let (ended, targets) = {
         let mut st = state();
-        let ended = st.ledger.ended_where(device, crate::lease::holder);
+        let ended = st.ledger.ended_where(device, holder);
         for (key, e) in &ended {
             if e.unfollowed {
                 st.applied.remove(key);
@@ -297,12 +299,12 @@ fn in_set<T>(s: &mut Session, set: Option<String>, f: impl FnOnce(&mut Session) 
 }
 
 /// Says on stderr which of [`settle`]'s rows failed: a restore no caller answers for (the
-/// maintainer's, or one settled before another call) is otherwise lost.
+/// maintainer's, one settled before another call, an exiting server's) is otherwise lost.
 pub(crate) fn log_failed(rows: &[Value]) {
     use std::io::Write as _;
     for row in rows {
         if let Some(error) = row["error"].as_str() {
-            let _ = writeln!(std::io::stderr(), "simee: {}: a lease's end didn't put back {}: {error}", row["device"], row["restored"]);
+            let _ = writeln!(std::io::stderr(), "simee: {}: {} wasn't put back: {error}", row["device"], row["restored"]);
         }
     }
 }
@@ -323,10 +325,9 @@ fn restore(s: &mut Session, target: Option<&Target>, key: &str, e: Ended) -> Val
     }
     if *platform == Platform::Android && !android_back.is_empty() {
         let android = s.android.backend().clone();
-        let done = android
-            .device(id)
-            .and_then(|d| d.adb(&android))
-            .and_then(|adb| crate::android_system::screen_awake(&adb, &crate::android_system::Awake::Off(android_back)));
+        let done = android.device(id).and_then(|d| d.adb(&android)).and_then(|adb| {
+            crate::android_system::screen_awake(&adb, &crate::android_system::Awake::Off(android_back), sim_core::awake::STAY_ON_ALL)
+        });
         if let Err(err) = done {
             errors.push(format!("screen_awake: {err}"));
         }
@@ -360,6 +361,54 @@ fn follow_host(s: &mut Session) {
                 st.applied.insert(key, host);
             }
         }
+    }
+}
+
+/// What `screen_awake` changes.
+#[cfg(unix)]
+const HOLD: [Setting; 2] = [Setting::StayOn, Setting::ScreenTimeout];
+
+/// [`restore_on_exit`] for the device keys `device` picks, with a row per device put back.
+#[cfg(unix)]
+pub(crate) fn put_back_at_exit(s: &mut Session, device: impl Fn(&str) -> bool) -> Vec<Value> {
+    let mut rows = settle_where(s, &device, crate::lease::holder_after_exit);
+    let held: Vec<_> = {
+        let mut st = state();
+        let keys: Vec<String> = st.ledger.holding(&HOLD).into_iter().filter(|k| device(k)).collect();
+        let mut take = |key: String| {
+            let ended = Ended { priors: st.ledger.take(&key, &HOLD), unfollowed: false };
+            (st.targets.get(&key).cloned(), ended, key)
+        };
+        keys.into_iter().map(&mut take).collect()
+    };
+    rows.extend(held.into_iter().map(|(target, ended, key)| restore(s, target.as_ref(), &key, ended)));
+    rows
+}
+
+/// How long an exiting server waits for [`restore_on_exit`]: a device that doesn't answer keeps
+/// what it was set to rather than keeping the server.
+#[cfg(unix)]
+const EXIT_LIMIT: Duration = Duration::from_secs(10);
+
+/// What a server puts back before it exits: what the leases ending with it changed, and every
+/// `screen_awake` it turned on, under a lease that goes on (`persist`) or none at all. The values it
+/// would put back are this process's: nobody can after it.
+#[cfg(unix)]
+pub(crate) fn restore_on_exit(make: impl FnOnce() -> Session + Send + 'static) {
+    let holds = {
+        let st = state();
+        st.ledger.waits_on_leases() || !st.ledger.holding(&HOLD).is_empty()
+    };
+    if !holds && !crate::journal::waits() {
+        return;
+    }
+    let (done, finished) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("simee-exit-restore".into()).spawn(move || {
+        log_failed(&put_back_at_exit(&mut make(), |_| true));
+        let _ = done.send(());
+    });
+    if spawned.is_err() || finished.recv_timeout(EXIT_LIMIT).is_err() {
+        sim_api_core::say!("simee: stopped before every device had its settings back ({} s)", EXIT_LIMIT.as_secs());
     }
 }
 
@@ -456,7 +505,7 @@ mod tests {
         run("appearance", json!({"mode": "dark", "owner": "b"})).expect("b's dark");
         // The maintainer's tick, reaching the same AVDs.
         let mut tick = Session::with_android(backend);
-        log_failed(&settle_where(&mut tick, |k| k == key));
+        log_failed(&settle_where(&mut tick, |k| k == key, crate::lease::holder));
         assert_eq!(std::fs::read_to_string(&night).expect("night").trim(), "yes", "b's dark was undone");
         let released = run("device_lease", json!({"action": "release", "owner": "b"})).expect("b releases");
         assert_eq!(released["restored"][0]["restored"], json!(["appearance"]), "{released}");
@@ -478,7 +527,7 @@ mod tests {
         }
         let mut s = Session::default();
         s.ios.use_set(Err("the caller's set, not the device's".into()));
-        let rows = settle_where(&mut s, |k| k == key);
+        let rows = settle_where(&mut s, |k| k == key, crate::lease::holder);
         let row = rows.iter().find(|r| r["device"] == key).expect("its row");
         assert!(!row["error"].as_str().unwrap_or_default().contains("the caller's set"), "{row}");
         assert_eq!(s.ios.set(), Err("the caller's set, not the device's".into()));
@@ -494,7 +543,7 @@ mod tests {
             st.targets.remove(key);
         }
         let mut s = Session::default();
-        let rows = settle_where(&mut s, |k| k == key);
+        let rows = settle_where(&mut s, |k| k == key, crate::lease::holder);
         let row = rows.iter().find(|r| r["device"] == key).expect("its row");
         assert_eq!(row["restored"], json!(["stay_on_while_plugged_in"]));
         assert!(row["error"].as_str().is_some_and(|e| e.contains("platform")), "{row}");
