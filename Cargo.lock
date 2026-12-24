@@ -3749,6 +3749,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86walk"
+version = "0.5.1"
+
+[[package]]
 name = "simee-encode"
 version = "0.5.1"
 dependencies = [
