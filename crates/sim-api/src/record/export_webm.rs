@@ -24,8 +24,8 @@ use sim_recording::webm;
 use super::export::{Job, Report};
 use super::read::inside;
 
-/// The warning every `webm` export carries.
-const UNREDACTED: &str = "video_unredacted: the video is exported as recorded; `reveal` and `redact` don't apply to it";
+/// The warning every `webm` and `mp4` export carries.
+pub(super) const UNREDACTED: &str = "video_unredacted: the video is exported as recorded; `reveal` and `redact` don't apply to it";
 
 #[cfg(test)]
 thread_local! {
@@ -39,7 +39,7 @@ thread_local! {
     static TEST_TIMEOUT: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
-fn ffmpeg_status() -> ffmpeg::Status {
+pub(super) fn ffmpeg_status() -> ffmpeg::Status {
     #[cfg(test)]
     if let Some(s) = TEST_FFMPEG.with(|s| s.borrow().clone()) {
         return s;
@@ -47,9 +47,13 @@ fn ffmpeg_status() -> ffmpeg::Status {
     ffmpeg::status()
 }
 
+/// Nanoseconds as ffmpeg's options take them.
+pub(super) fn secs(ns: u64) -> String {
+    format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000)
+}
+
 /// The arguments of the stream copy of `input` from `from_pts_ns` (a Cue's time) to `to_pts_ns`.
 fn args(input: &Path, out: &Path, from_pts_ns: u64, to_pts_ns: Option<u64>) -> Vec<String> {
-    let secs = |ns: u64| format!("{}.{:09}", ns / 1_000_000_000, ns % 1_000_000_000);
     let mut a: Vec<String> = ["-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-ss"].map(String::from).into();
     a.push(secs(from_pts_ns));
     if let Some(to) = to_pts_ns {
@@ -72,7 +76,7 @@ fn copy_timeout(size: u64) -> Duration {
 
 /// Runs `argv` (ffmpeg and its priority wrappers) in its own process group, which is killed when
 /// `limit` passes or simee is shutting down, the way the transcode stops its ffmpeg.
-fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), String> {
+pub(super) fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), String> {
     let (program, rest) = argv.split_first().ok_or("empty command")?;
     let (mut child, group) =
         crate::procgroup::spawn(Command::new(program).args(rest).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()))
@@ -118,7 +122,7 @@ fn run_copy(argv: &[String], limit: Duration, ffmpeg: &Path) -> Result<(), Strin
 }
 
 /// A new file next to `out`, readable by its owner only, to be renamed over `out` when whole.
-fn private_tmp(out: &Path) -> Result<(PathBuf, File), String> {
+pub(super) fn private_tmp(out: &Path) -> Result<(PathBuf, File), String> {
     if out.is_dir() {
         return Err(format!("{} is a directory: name the file to write", out.display()));
     }
@@ -161,8 +165,19 @@ pub(super) fn write_webm(job: &Job<'_>) -> Result<Report, String> {
     report
 }
 
-/// Fills `tmp` (open as `sink`) and answers the extra fields of the report.
-fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u64) -> Result<serde_json::Value, String> {
+/// The part of the WebM a range asks for, in its own presentation times.
+pub(super) struct Cut {
+    /// A Cue's time: where the cut starts.
+    pub start_pts: u64,
+    /// Where the range ends, when it says.
+    pub to_pts: Option<u64>,
+    /// Where the cut's video ends.
+    pub end_pts: u64,
+    pub audio: bool,
+}
+
+/// Where `job`'s range falls in `source`, from the keyframe at or before its start.
+pub(super) fn cut(job: &Job<'_>, source: &Path, offset_ns: u64) -> Result<Cut, String> {
     let info = webm::parse(File::open(source).map_err(|e| format!("{}: {e}", source.display()))?)
         .map_err(|e| format!("{}: {e}", source.display()))?;
     let last = info.last_pts_ns.ok_or("the recording's WebM has no frames")?;
@@ -184,7 +199,12 @@ fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u6
             webm::recording_time(start_pts, offset_ns)
         ));
     }
-    let end_pts = to_pts.map_or(last, |to| to.min(last));
+    Ok(Cut { start_pts, to_pts, end_pts: to_pts.map_or(last, |to| to.min(last)), audio: info.audio.is_some() })
+}
+
+/// Fills `tmp` (open as `sink`) and answers the extra fields of the report.
+fn trim(job: &Job<'_>, source: &Path, tmp: &Path, sink: &mut File, offset_ns: u64) -> Result<serde_json::Value, String> {
+    let Cut { start_pts, to_pts, end_pts, .. } = cut(job, source, offset_ns)?;
     let extra = json!({
         "start_ns": webm::recording_time(start_pts, offset_ns),
         "duration_ns": end_pts.saturating_sub(start_pts),

@@ -197,15 +197,15 @@ def recording_dir(started):
     return folder
 
 
-def recording_plays(folder, tmp):
-    """ffprobe, which isn't simee, decodes the recording's segments put together as one file."""
-    whole = os.path.join(tmp, "recording.mp4")
-    with open(whole, "wb") as out:
-        for name in ["init.mp4", *sorted(recording_segments(folder), key=lambda n: int("".join(filter(str.isdigit, n.split(".")[0]))))]:
-            with open(os.path.join(folder, "video", name), "rb") as part:
-                out.write(part.read())
-    probe = json.loads(run_tool(["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-of", "json", whole]))["streams"][0]
-    require(probe["codec_name"] == "h264" and int(probe["nb_read_frames"]) > 5, f"read back: ffprobe reads {probe.get('nb_read_frames')} {probe['codec_name']} frames")
+def recording_plays(d):
+    """ffprobe, which isn't simee, decodes the MP4 simee writes of the stopped recording (AutoMobile's answer is an MP4)."""
+    whole = os.path.join(d.tmp, "recording.mp4")
+    wrote = d.simee("recording_export", id=d.recording_id, format="mp4", path=whole)
+    probe = json.loads(run_tool(["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", whole]))
+    video = probe["streams"][0]
+    require(video["codec_name"] == "h264" and int(video["nb_read_frames"]) > 5, f"read back: ffprobe reads {video.get('nb_read_frames')} {video['codec_name']} frames")
+    seconds = float(probe["format"]["duration"])
+    require(abs(seconds - wrote["duration_ns"] / 1e9) < 0.1, f"read back: the MP4 runs {seconds} s, simee says {wrote['duration_ns'] / 1e9} s")
 
 
 def drain_pcm(path):

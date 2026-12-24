@@ -2963,6 +2963,11 @@ pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
     s.ctx()?.selection_infos().map_err(err)
 }
 
+/// The Dynamic Type size in force on the simulator `device` names, as `content_size` takes it.
+pub(crate) fn text_size(s: &mut Session, p: &Value) -> Option<i64> {
+    s.device(p).ok()?.content_size().ok()?
+}
+
 /// What kind of device the simulator `device` names is, when its device type says.
 pub(crate) fn form_factor(s: &mut Session, p: &Value) -> Result<Option<FormFactor>, String> {
     s.device(p).map(|d| d.info().form_factor)
@@ -7816,6 +7821,10 @@ mod tests {
                 "wait_for" => {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
+                "set_ui_state" => {
+                    p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
+                    p["direction"] = json!("down");
                 }
                 "wait_for_app_state" => p["state"] = json!("running"),
                 "crash_app" => p["signal"] = json!("SIGABRT"),

@@ -72,6 +72,7 @@ mod audio_wait;
 mod awake;
 pub mod backend;
 mod by_selector;
+mod ui_state;
 mod wait_for;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
@@ -125,6 +126,7 @@ mod ios;
 mod ios;
 mod lease;
 mod plan_run;
+mod plan_runs;
 mod plan_suite;
 mod pool_runner;
 mod sdk_request;

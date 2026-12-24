@@ -279,6 +279,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
+| `set_ui_state` | `observe`, `act` and `tap` | the same, by `uiautomator dump` and `input`: about 40 s a field | `observe`'s helper and simee's HID | missing (simctl reads no elements) |
 | `app_state`, `wait_for_app_state` | one `adb shell` of `pidof`, the process's `cgroup.freeze` and `dumpsys activity activities`, over simee's own adb client | the same over `adb` | the process by its launchd label (libproc), its threads' run state, `foreground`'s native read | `simctl spawn` `launchctl list`, the host's `ps -o stat=`, `foreground`'s stock read |
 | `background_app` | `input keyevent 3` and `am kill` over simee's own adb client, reads as `app_state` | the same over `adb` | the HID's Home, SIGKILL with kill(2) | missing (simctl has no Home) |
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
@@ -357,6 +358,7 @@ has none). The dispatcher sets it in one place, from what the method reports:
 | `wait_idle` | the input it waited to see drawn never produced a frame (`first_frame_ms` is null) |
 | `wait_for_app_state` | `matched` is false |
 | `wait_for` | `matched` is false |
+| `set_ui_state` | `set` is false |
 | `audio_wait` | `matched` is false |
 | `prototype` (`await_event`) | `timed_out` is true |
 | `plan_run` | `status` is anything but `passed` or `skipped` (a plan whose `requires:` the device doesn't meet isn't a failure) |
@@ -469,6 +471,33 @@ simee type booted "Ada" --on "Name"
 simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
+
+## Filling in a form (`set_ui_state`)
+
+One call sets a form's fields, switches and pickers (#4776): AutoMobile's `setUIState`. What already has its value is left alone, and
+what is changed is read back.
+
+```bash
+simee set-ui-state booted "Name=Ada Lovelace" Newsletter=on Color=Blue
+simee set-ui-state booted --json '[{"selector": {"elementId": "notes"}, "value": "Ring twice"}]'
+```
+
+`fields` is a list of `{selector, value}` or `{selector, selected: true|false}`; `selector` takes the keys listed under "Gestures on
+an element", and may name a field by the caption before it.
+
+| `kind` | What it is | How it is set |
+| --- | --- | --- |
+| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
+| `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
+| `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
+
+- The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
+- Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app changed
+  the text's case, spacing or punctuation, and `observed` is what it holds.
+- A secure field shows only bullets, so it is typed on every call and its `verified` is null.
+- No field is started after `timeout_ms` (45000, at most 120000).
 
 ## Waiting for the screen (`wait_for`)
 
@@ -2475,6 +2504,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   so the parity harness leaves the timing fields out. The pulled files are cut at `record_stop`, so
   `record_status` shows no segments until then, and a process that dies first leaves a `partial` recording
   with no video (the files on the device are left in `/data/local/tmp`).
+- **Its own end and quality (#4771).** `max_duration_s` (1 to 86400) ends the recording by itself that long
+  after it started, on either backend, finished as `record_stop` finishes it: its `warnings` say
+  `max_duration`, and `record_stop` then answers its manifest. With it `lease_s` defaults to none.
+  `video.quality` names AutoMobile's presets: `low` is 15 fps, `max_size` 720 and 1 Mbit/s, `medium` the defaults
+  (30 fps, 1280, 2.5 Mbit/s), `high` 60 fps, full size and 8 Mbit/s; an `fps`, `max_size` or `bitrate` beside it wins.
 - **Leases.** `record_start` answers with a random `lease_token`. Only `record_status {id,
   lease_token}` renews the lease (`lease_s`, default 120, at most 86400; 0 is no lease): a status by
   `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
@@ -2685,6 +2719,16 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   transcode pending (video state: ...)`: nothing is muxed on the fly. A copy that runs past a timeout (a minute and a second per 10 MB of video) or into a shutdown is killed with its process group and is an error. A range with no usable ffmpeg
   answers `unsupported` with the install hint; no range needs none. Video is never redacted:
   `reveal` and `redact` do nothing to it, `redacted` is `false` and `warnings` has `video_unredacted`.
+  `mp4` (#4771, `record/export_mp4.rs`) is the same video as one progressive H.264 file, its index in
+  front of the data, that QuickTime, a browser and a pull request comment play. While the recording
+  holds its H.264 segments (before the transcode, or with `video.transcode: off`) their frames are copied
+  as they are, without ffmpeg (`copied: true`), and the last frame is held to the recording's end. Sound is
+  PCM there, which an MP4 can't hold: the host's ffmpeg encodes it as AAC, and without one the file is
+  silent and `warnings` has `audio_dropped`. Once the transcode has replaced the segments with a WebM, or when the
+  picture changed size mid-recording, ffmpeg encodes the video again (`copied: false`; libx264, else
+  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. A `range` starts at the
+  keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
+  file has sound. As with `webm`, the video is never redacted.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
   `sim_recording::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:

@@ -1069,13 +1069,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("streams", "device?; iOS: set?", "This process's streams (or one device's), each as stream_status shows it, without renewing a lease"),
     (
         "record_start",
-        "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
-        "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
+        "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+        "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, \
          `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and \
          other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what \
          uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps \
          and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that \
-         renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
+         renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time \
          of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through \
          a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each \
          buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); \
@@ -1167,7 +1167,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "recording_export",
-        "id, format(har|perfetto|automobile_plan|webm|bundle), path, range?, redact?, reveal?, replace?",
+        "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path, range?, redact?, reveal?, replace?",
         "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's \
          network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, \
          so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. \
@@ -1177,12 +1177,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; \
          iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, \
          so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. \
+         `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. \
          `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), \
          every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, \
          else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, \
          and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ \
          unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, \
-         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied; bundle: files, rows per track, omitted)",
+         path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted)",
     ),
     ("recording_delete", "id", "Delete a recording and its files; one that is still running is refused (stop it first)"),
     (
@@ -1199,7 +1200,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        "a, b, device?, mask?, frame?, mask_nodes?, system_masks?(true), metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "a | baseline, b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
         "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
          PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
@@ -1216,7 +1217,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), \
          `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a \
          percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. \
-         Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
+         `pixel_ratio` (0 to 1) decides `same` by the share of compared pixels that differ instead: at most that. \
+         `baseline` names a screenshot kept by simee in place of the two sources: `mode: record` keeps the live screen under that name, `compare` (the default) compares \
+         the live screen with it, and `record_if_missing` does whichever applies. `target` limits both to one element (its identifier or node id) or an {x, y, width, height}. \
+         A baseline belongs to one kind of screen (platform, size, density, text size, theme): another kind has its own, and compare refuses, naming the differences, where there is none. \
+         The status bar, system windows and keyboard are masked unless `system_masks` is false. Answers also `recorded`, `baseline_path`, `profile`, `text_changes` (text that changed, moved, appeared or \
+         disappeared) and, when the screens differ, `diff_path`, a picture with the changed pixels in red. Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
     ),
     (
         "screen_compare",
@@ -1306,6 +1312,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "run",
         "The record of a plan run (#3339): its status (`running`, `passed`, `failed`, `canceled` or `interrupted`) and its steps. A run whose process is gone \
          reads as `interrupted` and is never resumed. An unknown run is refused. Needs no device",
+    ),
+    (
+        "plan_runs",
+        "plan?, device?, status?(running|passed|failed|canceled|interrupted|skipped), days?(30), latest?, order?(desc|asc), limit?(100)",
+        "The plan runs this host kept (#4777), as AutoMobile's test-runs, test-timings and failures resources list its tests: of the last `days` days, of the \
+         plan named `plan`, on the device id `device`. `runs` are the newest `limit` (500 at most) with what each ended as, how long it took and the step that \
+         failed it; `latest` keeps each plan's newest run, `status` the runs that ended so, `order: asc` lists the oldest first, and `total` counts them before `limit`. \
+         `plans` has, for each plan and each of its steps, over every run that `days`, `plan` and `device` leave: passed, failed, pass_rate (of those two), average_ms and \
+         deviation_ms (of the runs that passed) and the last run's time and status. `failures` groups the failed runs by plan, step and error, whatever numbers are in \
+         it, most frequent first. Needs no device",
     ),
     (
         "plan_cancel",
@@ -2640,6 +2656,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
+    // A form in one call (#4776).
+    (
+        "set_ui_state",
+        "device, fields, direction?(up|down), timeout_ms?, backend?(auto|native|stock); iOS: set?",
+        "Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a \
+         picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it \
+         (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value \
+         is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS \
+         wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on \
+         screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. \
+         Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, \
+         normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read \
+         back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) \
+         starts no field after it",
+    ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
         "foreground",
@@ -3885,6 +3916,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "hit_test",
     // A wait on observe's reads (#4768).
     "wait_for",
+    "set_ui_state",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -3954,6 +3986,7 @@ const ALL_PLATFORMS: &[&str] = &[
     // An AutoMobile plan run through the method table, and its record (`plan_run.rs`, #3339).
     "plan_run",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
     "plan_suite",
@@ -6035,6 +6068,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
+        m if crate::plan_runs::is_method(m) => crate::plan_runs::call(p),
         m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
@@ -6452,6 +6486,20 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: true,
         };
         return crate::wait_for::run(&mut live, &req);
+    }
+    // A form (#4776): read by this session's `observe`, set by its gestures.
+    if method == "set_ui_state" {
+        let req = crate::ui_state::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::ui_state::run(&mut live, platform, p, &req);
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
@@ -9792,6 +9840,11 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Two images on disk: neither is required, a baseline taking their place (#4772).
+            "screenshot_compare" => {
+                let screen = json!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compare/screen.png"));
+                vec![("a", screen.clone()), ("b", screen)]
+            }
             // Without `force` a park first waits for the device to settle (its check runs 10 s on the fake).
             "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
@@ -9993,6 +10046,10 @@ pub(crate) mod tests {
         (
             "wait_for",
             "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
+        ),
+        (
+            "set_ui_state",
+            "reads through the device's UI reader, which the shared fake adb can't run: ui_state_tests.rs runs it on a fake form",
         ),
         (
             "hit_test",
