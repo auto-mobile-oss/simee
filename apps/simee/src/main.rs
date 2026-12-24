@@ -805,13 +805,13 @@ enum Cmd {
     /// Swipe between two points, in pixels, or --direction across a list, until --look-for shows.
     Swipe {
         device: String,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         x1: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         y1: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         x2: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         y2: Option<f64>,
         #[command(flatten)]
         toward: Toward,
@@ -824,10 +824,26 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
-        /// iOS: the touch comes in from this screen edge (top, bottom, left, right), as a drag from
-        /// Simulator.app's bezel: `--edge bottom` from the bottom goes home.
+        /// Swipe inward from this screen edge (top, bottom, left, right) instead of between points:
+        /// Android's back gesture, or as a drag from Simulator.app's bezel (`--edge bottom` goes home;
+        /// on iOS it also goes with points).
         #[arg(long)]
         edge: Option<String>,
+        /// With --edge: how many pixels in from the edge to start, 0 to 50 (default 4).
+        #[arg(long)]
+        inset: Option<f64>,
+        /// With --edge: where along the edge, 0 to 1 (default 0.5).
+        #[arg(long)]
+        at: Option<f64>,
+        /// Come back to the start without lifting.
+        #[arg(long)]
+        r#return: bool,
+        /// With --return: how long to rest at the turn, in milliseconds (default 100).
+        #[arg(long)]
+        return_pause: Option<f64>,
+        /// With --return: how many times as fast to come back (default 1).
+        #[arg(long)]
+        return_speed: Option<f64>,
     },
     /// Scroll what is at a point by --dx/--dy pixels (dy > 0 scrolls down, dx > 0 right), with
     /// touch drags that rest before each lift (no fling), or on an iPad as a trackpad does. Prints
@@ -1090,13 +1106,24 @@ enum Cmd {
         /// Clear the app's data after the install or skip (Android: `pm clear`); prints the result as JSON.
         #[arg(long)]
         reset_data: bool,
+        #[command(flatten)]
+        android: InstallAndroid,
         /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
         /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
         #[arg(long)]
         backend: Option<String>,
     },
     /// Uninstall an app.
-    Uninstall { device: String, bundle_id: String },
+    Uninstall {
+        device: String,
+        bundle_id: String,
+        /// Android: keep the app's data and cache for its next install.
+        #[arg(long)]
+        keep_data: bool,
+        /// Android: only if the app is signed with exactly this certificate (repeat it for more), as `app-info` prints it.
+        #[arg(long)]
+        signing_sha256: Vec<String>,
+    },
     /// Launch an app; prints its pid.
     Launch {
         device: String,
@@ -2613,6 +2640,26 @@ enum CertsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// `simee install`'s Android options; with any, it prints the result as JSON.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+struct InstallAndroid {
+    /// Android: allow an older version than the installed one's (a debuggable app).
+    #[arg(long)]
+    downgrade: bool,
+    /// Android: grant every permission the app asks for.
+    #[arg(long)]
+    grant_all: bool,
+    /// Android: a feature module of an .aab or .apks to install (repeatable; `_ALL_` for every one).
+    #[arg(long = "module", value_name = "NAME")]
+    modules: Vec<String>,
+    /// Android: only if an installed copy is signed with exactly this certificate (repeat it for more).
+    #[arg(long)]
+    signing_sha256: Vec<String>,
+    /// Android: if the installed copy is newer or signed with another key, uninstall it, with its data, and install this one.
+    #[arg(long)]
+    allow_destructive_recovery: bool,
 }
 
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
@@ -4165,7 +4212,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge } => {
+        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge, inset, at, r#return, return_pause, return_speed } => {
             // A search times its own swipes.
             let duration = duration.or(toward.look_for.is_none().then_some(300));
             let mut params = json!({"device": device, "settle": settle, "display": display});
@@ -4174,6 +4221,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
             );
             put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
+            let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
+            put(
+                &mut params,
+                [("inset", json!(inset)), ("at", json!(at)), ("return", json!(r#return.then_some(true)))].into_iter().chain(back),
+            );
             let r = call("swipe", params)?;
             if let Some(line) = found_line(&r) {
                 writeln!(out, "{line}")?;
@@ -4309,19 +4361,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
-        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None } => {
+        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None, android }
+            if android == InstallAndroid::default() =>
+        {
             let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
             match r["bundle_id"].as_str() {
                 Some(id) => writeln!(out, "installed {id} on {device}")?,
                 None => writeln!(out, "installed {path} on {device}")?,
             }
         }
-        Cmd::Install { device, path, if_changed, reset_data, backend } => {
-            let p = install_params(&device, &absolute(&path), if_changed, reset_data, backend.as_deref());
+        Cmd::Install { device, path, if_changed, reset_data, backend, android } => {
+            let p = install_params(&device, &absolute(&path), (if_changed, reset_data), backend.as_deref(), &android);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
-        Cmd::Uninstall { device, bundle_id } => {
-            let r = call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
+        Cmd::Uninstall { device, bundle_id, keep_data, signing_sha256 } => {
+            let mut p = json!({"device": device, "bundle_id": bundle_id});
+            if keep_data {
+                p["keep_data"] = json!(true);
+            }
+            if !signing_sha256.is_empty() {
+                p["signing_sha256"] = json!(signing_sha256);
+            }
+            let r = call("uninstall", p)?;
             if r["already"] == true {
                 writeln!(out, "{bundle_id} wasn't installed on {device}")?;
             } else {
@@ -6372,8 +6433,29 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
 }
 
 /// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
-fn install_params(device: &str, path: &str, if_changed: bool, reset_data: bool, backend: Option<&str>) -> Value {
+fn install_params(
+    device: &str,
+    path: &str,
+    (if_changed, reset_data): (bool, bool),
+    backend: Option<&str>,
+    android: &InstallAndroid,
+) -> Value {
     let mut p = json!({"device": device, "path": path, "if_changed": if_changed, "reset_data": reset_data});
+    for (on, key) in [
+        (android.downgrade, "downgrade"),
+        (android.grant_all, "grant_all"),
+        (android.allow_destructive_recovery, "allow_destructive_recovery"),
+    ] {
+        if on {
+            p[key] = json!(true);
+        }
+    }
+    if !android.signing_sha256.is_empty() {
+        p["signing_sha256"] = json!(android.signing_sha256);
+    }
+    if !android.modules.is_empty() {
+        p["bundle"] = json!({"modules": android.modules});
+    }
     if let Some(b) = backend {
         p["backend"] = json!(b);
     }
@@ -7186,8 +7268,8 @@ mod tests {
     fn install_sends_the_backend_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let params = |args: &[&str]| match parse(args) {
-            Ok(Cmd::Install { device, path, if_changed, reset_data, backend }) => {
-                install_params(&device, &path, if_changed, reset_data, backend.as_deref())
+            Ok(Cmd::Install { device, path, if_changed, reset_data, backend, android }) => {
+                install_params(&device, &path, (if_changed, reset_data), backend.as_deref(), &android)
             }
             _ => panic!("{args:?} didn't parse"),
         };

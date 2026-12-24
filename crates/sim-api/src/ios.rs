@@ -6401,7 +6401,9 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         ),
         "install" => {
             crate::backend::refuse_on_bypass("install", p, "on iOS")?;
-            for key in ["paths", "downgrade", "grant_all", "test", "user", "existing"] {
+            for key in
+                ["paths", "downgrade", "grant_all", "test", "user", "existing", "bundle", "signing_sha256", "allow_destructive_recovery"]
+            {
                 if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false) && *v != json!([])) {
                     return Err(format!("`install` takes `{key}` for Android devices only (an iOS device installs one .app: `path`)"));
                 }
@@ -6424,6 +6426,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "uninstall" => {
             let d = s.device(p)?;
             let bundle = bundle_id(p)?;
+            for key in ["keep_data", "signing_sha256"] {
+                if p.get(key).is_some_and(|v| !v.is_null() && *v != json!(false)) {
+                    return Err(format!("`uninstall` takes `{key}` for Android devices only"));
+                }
+            }
             // An app that isn't installed is already uninstalled (#4205); a list that can't be read decides nothing.
             if d.installed_apps().is_ok_and(|apps| !apps.iter().any(|a| a == bundle)) {
                 return Ok(sim_core::already::answer());

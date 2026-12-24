@@ -16,7 +16,8 @@ include = ["/Cargo.toml", "/LICENSE", "/build.rs", "/examples", "/src"]
 doctest = false
 
 [features]
-# The seam the Tear model `audio-ring` (`tear/`) drives: `audio::Ring::push_split`. Nothing else turns it on.
+# Seams the Tear models (`tear/`) drive: `audio::Ring::push_split`, `VirtioPci::forget_pending` and
+# `Timers::take_wake`. Nothing else turns it on.
 tear = []
 # H.264 `video:` files on Linux (`simee-camera`'s `openh264`: OpenH264 built from its C++ source).
 # Off by default; macOS decodes with AVFoundation.
@@ -36,6 +37,8 @@ emu-sparse.workspace = true
 emu-virtq.workspace = true
 emu-ioapic.workspace = true
 emu-pciaddr.workspace = true
+emu-rammap.workspace = true
+emu-ticks.workspace = true
 emu-vsockcredit.workspace = true
 emu-netpkt.workspace = true
 emu-gpumath.workspace = true
