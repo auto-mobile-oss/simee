@@ -605,7 +605,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
         "explain" if method == "runtimes" => Bool,
-        "select" if method.starts_with("tooling_setup") => Bool,
+        "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
+        // focus_navigate (#2522): the element to focus, and the most presses.
+        "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
+        "max_steps" => Int,
         // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,

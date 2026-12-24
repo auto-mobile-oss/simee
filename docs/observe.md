@@ -77,7 +77,8 @@ Android's reader needs only adb and the shell user, so it runs on any device adb
 - Physical devices are unverified past stock Android: an OEM build whose SELinux policy stops
   shell from running `app_process` out of `/data/local/tmp`, or that changed the hidden
   `UiAutomationConnection`, fails with the reader's own reason ([Errors](#errors)).
-- iOS: simulators simee's backend runs, by UDID, name or `booted`.
+- iOS, tvOS, watchOS and visionOS: simulators simee's backend runs, by UDID, name or `booted`; see
+  [Apple TV, Apple Watch and Vision Pro](#apple-tv-apple-watch-and-vision-pro).
 
 ### Errors
 
@@ -1482,6 +1483,27 @@ accessibility server not loaded yet, right after boot or launch), the watch read
 0.5 s, backing off to every 4 s, and stops 30 s after the first failed read in a row; a good read
 resets it (`sim_core::a11y::watch::Retry`, cause `{"source": "retry"}`). The kept windows of the
 failed process ([`keep_failed`](#gaps-in-the-first-cut)) are replaced once it answers.
+
+### Apple TV, Apple Watch and Vision Pro
+
+The same helper, built for each platform's simulator, reads all of them (#2522; checked on tvOS 26.5,
+watchOS 27.2 and visionOS 27.2). A frame has the same fields and `platform: "ios"`; what differs:
+
+- The system's windows come from the platform's shell: PineBoard on tvOS, Carousel on watchOS,
+  SurfBoard on visionOS, SpringBoard on iOS.
+- The home screen is an app there (HeadBoard, the watch face, RealityLauncher), so it comes behind any
+  other app on screen. visionOS's always-present controls (RealityHUD, RealityChrome, the keyboard,
+  notifications) come behind the home view.
+- tvOS: `focus.node` is the focus engine's element, the one Select would press, in the app or in a
+  system overlay such as Control Center. The focused node and the nodes focus can reach are `focusable`.
+  A `click` in a node's `actions` means Select works on it; a tap does nothing on an Apple TV. Use
+  [`focus_navigate`](api/methods/focus_navigate.md) to move focus.
+- visionOS: a node's `bounds` are in its own scene's space, since a window floats in a room and has no
+  fixed place on the screen. Boxes compare within one window only, and aren't points for
+  `vision pinch`.
+- A tvOS, watchOS or visionOS app that was running before accessibility went on answers its first read
+  with no labels, and has them some 0.4 s later. So the first read after the helper turns accessibility
+  on takes about 0.7 s longer there; later ones don't.
 
 ### iOS app order
 

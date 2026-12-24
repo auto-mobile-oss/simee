@@ -10,7 +10,7 @@
 //
 // Frames, both ways: a 4-byte big-endian length, then that many bytes of UTF-8 JSON. Requests:
 //   {"op":"ping"}                                  -> {"t":"pong"}
-//   {"op":"observe","springboard":<pid>,"wait_ms":<n>} -> {"t":"observe", ...} (below)
+//   {"op":"observe","springboard":<pid>[,"springboard_bundle":<id>],"wait_ms":<n>} -> {"t":"observe", ...} (below)
 //   {"op":"settle","springboard":<pid>,"wait_ms":<n>}  -> {"t":"settle", ...} (Watching, below)
 //   {"op":"automation","assert":bool[,"marker":path,"lock":path,"token":string]} or {"op":"automation","stop":true}
 //                  -> {"t":"automation","automation":bool,"app_accessibility":bool,"prior_automation":bool,
@@ -46,7 +46,9 @@
 // each app on screen: RunningBoard's applications holding FrontBoard's visibility endowment (simee
 // links axserver.entitlements, com.apple.runningboard.process-state, into __TEXT,__entitlements; the
 // reads themselves need no entitlement), else the apps AXSpringBoardServer names as focused (iOS
-// 26.5 answers; 27.2's list is empty). The keyboard is in the app's own tree and SpringBoard's
+// 26.5 answers; 27.2's list is empty; the other platforms have no such method). The same program,
+// built for its SDK, reads tvOS, watchOS and visionOS (#2522): "springboard" is then that platform's
+// shell (PineBoard, Carousel, SurfBoard) and "springboard_bundle" its bundle id. The keyboard is in the app's own tree and SpringBoard's
 // alerts are in SpringBoard's. A node owned by another process (a web view's
 // WebContent, a remote view service) is an AXRemoteElement leaf: it is read with one more call and
 // its tree hung under it, once per remote element (its own tree holds a placeholder back to the host).
@@ -179,6 +181,8 @@ static NSMutableSet<NSNumber *> *gSilent;
 static id gFramework;
 static NSDictionary *gOptions;
 static const char *gSocketPath;
+// Whether AXSpringBoardServer can name the focused apps (iOS only).
+static BOOL gFocusedApps;
 // Whether this helper turned ApplicationAccessibility on (it turns it off again when it exits).
 static volatile BOOL gEnabledByUs;
 // Automation mode: whether the helper asserts it, and the switches as the helper found them (read
@@ -214,6 +218,14 @@ static double now_ms(void) {
 static int unavailable(NSString *what) {
     printf("unavailable: %s\n", what.UTF8String);
     return 69;
+}
+
+// Whether RunningBoard's classes can say which apps are on screen (visibleApps).
+static BOOL runningBoardAnswers(void) {
+    return [NSClassFromString(@"RBSProcessPredicate") respondsToSelector:@selector(predicateMatchingProcessTypeApplication)] &&
+           [NSClassFromString(@"RBSProcessStateDescriptor") respondsToSelector:@selector(descriptor)] &&
+           [NSClassFromString(@"RBSConnection") respondsToSelector:@selector(sharedInstance)] &&
+           [NSClassFromString(@"RBSConnection") instancesRespondToSelector:@selector(statesForPredicate:withDescriptor:error:)];
 }
 
 // Loads what a read needs; nil, or what is missing.
@@ -252,9 +264,10 @@ static NSString *load(void) {
     gFramework = ((id(*)(id, SEL))objc_msgSend)([fw alloc], @selector(initForRemoteAccess));
     if (!gFramework) return @"XCTAccessibilityFramework initForRemoteAccess";
     Class server = NSClassFromString(@"AXSpringBoardServer");
-    if (!server || ![server respondsToSelector:@selector(server)] ||
-        ![server instancesRespondToSelector:@selector(focusedApps)])
-        return @"AXSpringBoardServer focusedApps";
+    // Only the fallback for a runtime whose RunningBoard can't be asked (visibleApps): tvOS, watchOS
+    // and visionOS have no focusedApps, and their RunningBoard answers.
+    gFocusedApps = [server respondsToSelector:@selector(server)] && [server instancesRespondToSelector:@selector(focusedApps)];
+    if (!gFocusedApps && !runningBoardAnswers()) return @"RBSConnection statesForPredicate: and AXSpringBoardServer focusedApps";
     // XCTest's own options: its request object's parameters (the attribute numbers it derives
     // from the element snapshot's attribute names) with every bound open. `{}` reads nothing.
     Class snapshot = NSClassFromString(@"XCElementSnapshot"), request = NSClassFromString(@"XCTElementSnapshotRequest"),
@@ -320,9 +333,15 @@ static NSString *identity(AXUIElementRef el) {
 }
 
 // The AX error behind a read's error: XCTest's domain (code 5) carries it as "accessibility-error".
+// tvOS 26.5's carries only the message ("Error kAXErrorServerNotFound getting snapshot for ..."), so
+// the errors a read is retried on are told by name there.
 static NSInteger axCode(NSError *e) {
     id ax = e.userInfo[@"accessibility-error"];
-    return [ax respondsToSelector:@selector(integerValue)] ? [ax integerValue] : e.code;
+    if ([ax respondsToSelector:@selector(integerValue)]) return [ax integerValue];
+    NSString *said = e.localizedDescription;
+    if ([said containsString:@"kAXErrorServerNotFound"]) return -25215;
+    if ([said containsString:@"kAXErrorCannotComplete"]) return -25204;
+    return e.code;
 }
 
 static NSString *describe(NSError *e) {
@@ -500,8 +519,7 @@ static NSArray<NSDictionary *> *visibleApps(void) {
     Class pred = NSClassFromString(@"RBSProcessPredicate"), desc = NSClassFromString(@"RBSProcessStateDescriptor"),
           conn = NSClassFromString(@"RBSConnection");
     SEL states = @selector(statesForPredicate:withDescriptor:error:);
-    if ([pred respondsToSelector:@selector(predicateMatchingProcessTypeApplication)] && [desc respondsToSelector:@selector(descriptor)] &&
-        [conn respondsToSelector:@selector(sharedInstance)] && [conn instancesRespondToSelector:states]) {
+    if (runningBoardAnswers()) {
         id p = ((id(*)(id, SEL))objc_msgSend)(pred, @selector(predicateMatchingProcessTypeApplication));
         id d = ((id(*)(id, SEL))objc_msgSend)(desc, @selector(descriptor));
         NSError *error = nil;
@@ -524,6 +542,7 @@ static NSArray<NSDictionary *> *visibleApps(void) {
         }
         if (found) return out;
     }
+    if (!gFocusedApps) return out;
     id server = ((id(*)(id, SEL))objc_msgSend)(NSClassFromString(@"AXSpringBoardServer"), @selector(server));
     NSArray *apps = ((id(*)(id, SEL))objc_msgSend)(server, @selector(focusedApps));
     for (id app in [apps isKindOfClass:NSArray.class] ? apps : @[]) {
@@ -535,9 +554,13 @@ static NSArray<NSDictionary *> *visibleApps(void) {
     return out;
 }
 
+// Whether apps were running when this helper turned ApplicationAccessibility on, and none was read since.
+static BOOL gLabelsLoading;
+
 // Turns ApplicationAccessibility on when it is off; whether it did.
 static BOOL ensureEnabled(void) {
     if (AppAxEnabled()) return NO;
+    gLabelsLoading = YES;
     // Marked first, so a stop that lands between the two still turns it back off.
     gEnabledByUs = YES;
     SetAppAxEnabled(1);
@@ -547,19 +570,33 @@ static BOOL ensureEnabled(void) {
 static void reassert(void);
 static BOOL automationOn(void);
 
+// How long after ApplicationAccessibility goes on a running app outside iOS may still answer its tree with
+// no labels: its accessibility bundle loads after its server answers (HeadBoard on tvOS 26.5 named
+// its cells 0.3 to 0.5 s later, three runs of three; iOS's apps don't answer until then, and are retried).
+static const useconds_t LABELS_LOAD_US = 700 * 1000;
+
 static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
     double deadline = t0 + (wait ? wait.doubleValue : 8000);
     reassert();
     BOOL enabledNow = ensureEnabled();
+#if !TARGET_OS_IOS
+    if (gLabelsLoading) {
+        gLabelsLoading = NO;
+        // The first read starts the bundles loading; what it says is thrown away.
+        for (NSDictionary *app in visibleApps()) readProcess([app[@"pid"] intValue], app[@"bundle"], @"app", deadline);
+        usleep(LABELS_LOAD_US);
+    }
+#endif
     gElements = [NSMutableDictionary dictionary];
     NSMutableArray *processes = [NSMutableArray array];
     NSMutableSet *done = [NSMutableSet set];
     NSNumber *sb = number(req[@"springboard"]);
     if (sb.intValue > 0) {
         [done addObject:sb];
-        [processes addObject:readProcess(sb.intValue, @"com.apple.springboard", @"springboard", deadline)];
+        NSString *shell = text(req[@"springboard_bundle"]);
+        [processes addObject:readProcess(sb.intValue, shell ? shell : @"com.apple.springboard", @"springboard", deadline)];
     }
     for (NSDictionary *app in visibleApps()) {
         NSNumber *pid = app[@"pid"];
@@ -673,6 +710,8 @@ static void reassert(void) {
             gTurnedOff = YES;
             recordTurnedOff();
         }
+        // Automation mode turns ApplicationAccessibility on with it.
+        if (!AppAxEnabled()) gLabelsLoading = YES;
         SetAutomationEnabled(1);
     }
 }

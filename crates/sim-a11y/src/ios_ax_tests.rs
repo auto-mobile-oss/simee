@@ -47,8 +47,8 @@ fn frames_round_trip_and_oversized_ones_are_refused() {
 
 #[test]
 fn the_observe_request_names_springboard_and_the_wait() {
-    let req: Value = serde_json::from_slice(&observe_request(Some(54830), 5000)).expect("json");
-    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "wait_ms": 5000}));
+    let req: Value = serde_json::from_slice(&observe_request(Some((54830, "com.apple.springboard")), 5000)).expect("json");
+    assert_eq!(req, json!({"op": "observe", "springboard": 54830, "springboard_bundle": "com.apple.springboard", "wait_ms": 5000}));
     let req: Value = serde_json::from_slice(&observe_request(None, DEFAULT_WAIT_MS)).expect("json");
     assert!(req.get("springboard").is_none());
     let ping: Value = serde_json::from_slice(&ping_request()).expect("json");
@@ -1093,4 +1093,89 @@ fn typed_text_equal_to_the_placeholder_reads_empty_because_the_data_cannot_tell_
     assert_eq!(secure.value, None);
     // Text that only differs by case or space is text.
     assert_eq!(raw(json!({"type": kind::TEXT_FIELD, "value": "search", "placeholder": "Search"})).value.as_deref(), Some("search"));
+}
+
+// ---- The other Apple platforms (#2522) ----
+
+// Captured by the helper: Settings' Accessibility page on an Apple TV 4K (tvOS 26.5, 1920 x 1080
+// points at 2x), and the Home View on an Apple Vision Pro (visionOS 27.2; the helper was told the
+// shell was SpringBoard, corrected here).
+const TV_SETTINGS: &str = include_str!("../testdata/a11y-axserver-settings-tvos26.5.json");
+const VISION_HOME: &str = include_str!("../testdata/a11y-axserver-home-visionos27.2.json");
+
+// Settings on an Apple Watch (watchOS 27.2, 208 x 248 points at 2x), over the watch face.
+const WATCH_SETTINGS: &str = include_str!("../testdata/a11y-axserver-settings-watchos27.2.json");
+
+const WATCH: Screen = Screen { scale: 2.0, width_px: 416, height_px: 496 };
+const APPLE_4K: Screen = Screen { scale: 2.0, width_px: 3840, height_px: 2160 };
+
+fn observe_on(json: &str, screen: Screen) -> Observation {
+    match parse(json.as_bytes(), screen).expect("parses") {
+        Reply::Observation(o) => o,
+        Reply::Pong => panic!("not an observation"),
+    }
+}
+
+/// The focus engine's element is the input focus, in the app's own tree, not the shell's scene view
+/// that holds the app (which has native focus as well).
+#[test]
+fn on_tvos_the_focus_engines_element_has_the_focus() {
+    let o = observe_on(TV_SETTINGS, APPLE_4K);
+    let focus = o.focus.as_ref().expect("a focus");
+    let window = &o.windows[focus.window];
+    assert_eq!(window.bundle_id.as_deref(), Some("com.apple.TVSettings"));
+    let node = all(&window.root).into_iter().find(|n| Some(key(n)) == focus.key.as_deref()).expect("the focused node");
+    assert_eq!((node.label.as_deref(), node.focused, node.focusable), (Some("Accessibility Shortcut"), Some(true), Some(true)));
+    let marked: Vec<_> = o.windows.iter().flat_map(|w| all(&w.root)).filter(|n| n.focused == Some(true)).collect();
+    // The table lists the cell twice (`ios_dupes` marks the copy in the frame).
+    assert!(marked.iter().all(|n| n.bounds == node.bounds && n.label == node.label), "{marked:?}");
+    // PineBoard's windows are the system's.
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some(PINEBOARD)).all(|w| w.kind == WindowKind::System));
+}
+
+/// iOS gives native focus to elements that don't have the keyboard, so it isn't input focus there.
+#[test]
+fn native_focus_is_input_focus_on_tvos_only() {
+    let tv: Value = serde_json::from_str(TV_SETTINGS).expect("json");
+    let mut phone = tv;
+    phone["processes"][0]["bundle"] = json!(SPRINGBOARD);
+    let o = observe_on(&phone.to_string(), APPLE_4K);
+    assert!(o.windows.iter().flat_map(|w| all(&w.root)).all(|n| n.focused != Some(true)));
+}
+
+#[test]
+fn visionos_controls_are_behind_its_home_view_and_the_home_view_behind_an_app() {
+    let mut o = observe_on(VISION_HOME, APPLE_4K);
+    let front = |o: &Observation| o.windows[o.focus.as_ref().expect("a focus").window].bundle_id.clone();
+    assert_eq!(front(&o).as_deref(), Some("com.apple.RealityLauncher"));
+    AppOrder::default().apply(&mut o, 0);
+    let apps: Vec<_> = o.windows.iter().filter(|w| w.kind == WindowKind::Application).filter_map(|w| w.bundle_id.as_deref()).collect();
+    assert_eq!(apps.first(), Some(&"com.apple.RealityLauncher"));
+    let launcher = o.windows.iter().find(|w| w.bundle_id.as_deref() == Some("com.apple.RealityLauncher")).expect("the Home View");
+    assert_eq!(labeled(launcher, "Settings").expect("Settings").actions, ["click"]);
+
+    // An app opened from it (Chrome's process renamed: only its bundle id says what it is).
+    let app = VISION_HOME.replace("com.apple.RealityChrome", "com.example.app");
+    assert_eq!(front(&observe_on(&app, APPLE_4K)).as_deref(), Some("com.example.app"));
+}
+
+#[test]
+fn each_platforms_shell_is_known_by_its_process() {
+    for (process, bundle) in SHELLS {
+        assert_eq!(shell_of_process(process), Some(bundle));
+        assert!(is_shell(bundle) && app_depth(bundle) == 0);
+    }
+    assert_eq!(shell_of_process("Preferences"), None);
+    assert!(!is_shell("com.apple.Preferences"));
+}
+
+#[test]
+fn on_watchos_an_app_is_in_front_of_the_watch_face_and_carousel_is_the_shell() {
+    let o = observe_on(WATCH_SETTINGS, WATCH);
+    let front = &o.windows[o.focus.as_ref().expect("a focus").window];
+    assert_eq!(front.bundle_id.as_deref(), Some("com.apple.NanoSettings"));
+    assert!(o.windows.iter().any(|w| w.bundle_id.as_deref() == Some("com.apple.clockface")));
+    assert!(o.windows.iter().filter(|w| w.bundle_id.as_deref() == Some("com.apple.Carousel")).all(|w| w.kind == WindowKind::System));
+    let row = labeled(front, "Notifications").expect("the row");
+    assert_eq!((row.identifier.as_deref(), row.actions.as_slice()), (Some("NOTIFICATIONS_ID"), ["click".to_owned()].as_slice()));
 }

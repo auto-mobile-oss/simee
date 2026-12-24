@@ -103,6 +103,7 @@ mod device_reset;
 mod failure;
 mod farm;
 mod finish;
+mod focus_navigate;
 mod forward;
 pub mod frames;
 mod gym_check;

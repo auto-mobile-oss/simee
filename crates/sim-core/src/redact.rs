@@ -102,6 +102,8 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("stream_start", "input", "a boolean: whether the stream takes input"),
     ("record_mark", "label", "a name the caller gives a mark, shown with it"),
     ("record_save", "label", "a name the caller gives a saved recording"),
+    ("focus_navigate", "label", "the text of the element to focus: what the screen shows, not what is typed"),
+    ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
     ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),

@@ -2642,6 +2642,26 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          imeOptions; no window or return_label) and hides with `input keyevent KEYCODE_BACK`. iOS has no stock path \
          (simctl can't read the keyboard): backend stock is refused as unsupported",
     ),
+    // AutoMobile's focusNavigate (#2522).
+    (
+        "focus_navigate",
+        "device, label?, element_id?, text?, content_desc?, resource_id?, direction?(up|down|left|right), max_steps?, settle_ms?, select?, backend?(auto|native|stock); iOS: set?",
+        "Moves D-pad focus to an element, on Android (Android TV above all) and Apple TV: {success, status (focused, max_steps, \
+         stuck), steps, path (the elements that held focus, in order), focused_element, selected, message?, blocked_by? (ime, \
+         editable), escapes?}. Name the element by at least one of label (its text or description: the whole of it before a \
+         part of it, the smallest box first), element_id (its resource id, accessibility identifier or observe node key), \
+         text, content_desc (Android) or resource_id; all given must match. It reads the screen, presses the arrow toward the \
+         element and reads again (settle_ms, 0-5000, default 200, after each press), up to max_steps presses (1-100, default \
+         30): a focus engine remembers each row's last item and scrolls rows under focus, so nothing is planned ahead. An \
+         arrow that leaves focus where it is, or three that bring it no closer, makes it try the others; an element in no read \
+         yet is looked for along the row whose labels are like its own, else downward. direction presses that one every time \
+         and stops after two that change nothing. On Android a keyboard over the focused field is hidden with Back and a \
+         slider or Compose text field left with Tab, once each. Not reaching it is an answer (success: false, and message says \
+         why), not an error. select: true presses select once it has focus. Native reads through the device's UI reader (iOS: \
+         the first call starts its helper, about 3 s) and presses as `button` does; Android's stock path is `uiautomator dump` \
+         and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend \
+         stock is refused as unsupported, as is any other Apple device, which has no remote",
+    ),
     (
         "ime_action",
         "device, action(go|search|send|done|next), backend?(auto|native|stock); iOS: set?",
@@ -3800,6 +3820,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // The software keyboard (#2436): observe frames on both, Android's dumpsys over adb.
     "keyboard",
     "ime_action",
+    // Focus moved to an element with the D-pad or Siri Remote (#2522).
+    "focus_navigate",
     // The system alert on top of the screen, and pressing its button (#3433; iOS #4560), and the
     // policy that does it around actions (#4471).
     "system_alert",
@@ -6257,6 +6279,13 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
             ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
             let result = crate::keyboard::call(s, platform, &udid, m, p);
             note_input(s, platform, &udid, m, result)
+        }
+        // D-pad focus to an element (#2522): the UI reader and `button`.
+        "focus_navigate" => {
+            let (platform, udid) = resolve(s, p)?;
+            ios_device_exists(s, platform, str_param(p, "device").unwrap_or("booted"))?;
+            let result = crate::focus_navigate::call(s, platform, &udid, p);
+            note_input(s, platform, &udid, method, result)
         }
         // The system alert on top of the screen (#3433): the UI reader's frames, or `uiautomator dump`.
         m if crate::system_alert::is_method(m) => {
@@ -9833,6 +9862,10 @@ pub(crate) mod tests {
         (
             "system_alert",
             "reads through the device's UI reader or `uiautomator dump`, which the shared fake adb can't run: system_alert_tests.rs runs both paths on a fake reader",
+        ),
+        (
+            "focus_navigate",
+            "reads through the device's UI reader, which the shared fake adb can't run: focus_navigate_tests.rs runs it on a fake remote",
         ),
         (
             "ime_action",

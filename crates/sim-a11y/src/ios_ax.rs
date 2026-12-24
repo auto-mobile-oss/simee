@@ -67,12 +67,14 @@ pub fn frame_len(header: [u8; 4]) -> Result<usize, String> {
     Ok(len)
 }
 
-/// The `observe` request: SpringBoard's pid (the host knows the device's process tree; the helper
-/// reads the apps on screen itself) and how long to retry a process still loading its server.
-pub fn observe_request(springboard: Option<i32>, wait_ms: u64) -> Vec<u8> {
+/// The `observe` request: the shell's pid and bundle id (SpringBoard, or another platform's
+/// [`SHELLS`]; the host knows the device's process tree, the helper reads the apps on screen itself)
+/// and how long to retry a process still loading its server.
+pub fn observe_request(shell: Option<(i32, &str)>, wait_ms: u64) -> Vec<u8> {
     let mut req = json!({"op": "observe", "wait_ms": wait_ms});
-    if let Some(pid) = springboard {
+    if let Some((pid, bundle)) = shell {
         req["springboard"] = json!(pid);
+        req["springboard_bundle"] = json!(bundle);
     }
     req.to_string().into_bytes()
 }
@@ -494,8 +496,12 @@ fn observation(answer: Answer, screen: Screen) -> Observation {
             windows.push(win);
         }
     }
+    let focus_engine = windows.iter().any(|w| w.bundle_id.as_deref() == Some(PINEBOARD));
     for w in &mut windows {
         name_remote_apps(w, &apps);
+        if focus_engine {
+            engine_focus(w);
+        }
     }
     let focus = focus(&mut windows);
     Observation {
@@ -726,15 +732,68 @@ fn is_keyboard(w: &RawNode) -> bool {
 /// SpringBoard's bundle id: the foreground app when no app is in front (`sim-core`'s `foreground` re-exports it).
 pub const SPRINGBOARD: &str = "com.apple.springboard";
 
+/// Marks the element tvOS's focus engine has focused (#2522): there, native focus is input focus (the
+/// one element the remote's Select presses), unlike iOS, whose web content gives it to anything
+/// ([`node`]). PineBoard's own view of an app's scene has it too while the app does; that is the
+/// app's element's, so a scene view isn't marked.
+fn engine_focus(w: &mut Window) {
+    each_node(&mut w.root, &mut |n| {
+        let has = |name: &str| n.native.get(name).and_then(Value::as_bool) == Some(true);
+        let scene = n.native.get("class").and_then(Value::as_str) == Some("PBApplicationSceneView");
+        if has("native_focus") && !scene {
+            n.focused = Some(true);
+            n.focusable = Some(true);
+        }
+    });
+}
+
+/// tvOS's shell, whose presence in an answer says the device has a focus engine (#2522).
+const PINEBOARD: &str = "com.apple.PineBoard";
+
+/// Each Apple platform's shell, the process that owns the screen around the apps: its process name
+/// and its bundle id. SpringBoard on iOS and iPadOS, PineBoard on tvOS, Carousel on watchOS and
+/// SurfBoard on visionOS (#2522).
+pub const SHELLS: [(&str, &str); 4] =
+    [("SpringBoard", SPRINGBOARD), ("PineBoard", PINEBOARD), ("Carousel", "com.apple.Carousel"), ("SurfBoard", "com.apple.SurfBoard")];
+
+/// The bundle id of the shell whose process is named `process`.
+pub fn shell_of_process(process: &str) -> Option<&'static str> {
+    SHELLS.iter().find(|(name, _)| *name == process).map(|&(_, bundle)| bundle)
+}
+
+/// Whether `bundle_id` is a platform's shell ([`SHELLS`]).
+pub fn is_shell(bundle_id: &str) -> bool {
+    SHELLS.iter().any(|&(_, bundle)| bundle == bundle_id)
+}
+
+/// How far back an app on screen is by what it is: 0 any other app, 1 one that shows the home screen
+/// (tvOS's grid of apps, the watch face, visionOS's Home View), 2 visionOS's controls around the
+/// apps (its Control Center and the bars under windows). A home app stays on screen under an app in
+/// front of it (watchOS and visionOS 27.2), and the controls always are, so each is in front only
+/// when nothing before it is on screen.
+pub fn app_depth(bundle_id: &str) -> u8 {
+    match bundle_id {
+        "com.apple.HeadBoard" | "com.apple.clockface" | "com.apple.RealityLauncher" => 1,
+        "com.apple.RealityHUD" | "com.apple.RealityChrome" | "com.apple.RealityKeyboard" | "com.apple.RealityNotifications" => 2,
+        _ => 0,
+    }
+}
+
 /// The focus: an element being edited (and its window); else an alert window (it takes the
 /// touches); else the first window of the first app on screen; else SpringBoard's first window
 /// (the home screen or the lock screen, SpringBoard in front); else none.
 pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
     let edited = windows.iter().enumerate().find_map(|(i, w)| focused_key(&w.root).map(|k| (i, Some(k))));
-    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref() == Some(SPRINGBOARD);
+    let springboard = |w: &Window| w.kind == WindowKind::System && w.bundle_id.as_deref().is_some_and(is_shell);
+    let app = |depth: u8| {
+        windows
+            .iter()
+            .position(|w| w.kind == WindowKind::Application && w.bundle_id.as_deref().map_or(0, app_depth) == depth)
+            .map(|i| (i, None))
+    };
     let found = edited
         .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Alert).map(|i| (i, None)))
-        .or_else(|| windows.iter().position(|w| w.kind == WindowKind::Application).map(|i| (i, None)))
+        .or_else(|| (0..=2).find_map(app))
         .or_else(|| windows.iter().position(springboard).map(|i| (i, None)));
     let (window, key) = found?;
     windows[window].focused = true;
@@ -779,7 +838,8 @@ impl AppOrder {
         }
         self.front = front;
         let mut shown = self.front.clone();
-        shown.sort_by_key(|&pid| ranks.of(pid));
+        let depths: BTreeMap<i32, u8> = o.windows.iter().map(|w| (w.pid, w.bundle_id.as_deref().map_or(0, app_depth))).collect();
+        shown.sort_by_key(|&pid| (ranks.of(pid), depths.get(&pid).copied()));
         let rank = |pid: i32| shown.iter().position(|&p| p == pid);
         let slots: Vec<usize> = (0..o.windows.len()).filter(|&i| rank(o.windows[i].pid).is_some()).collect();
         let mut moved: Vec<(usize, usize)> = slots.iter().map(|&i| (rank(o.windows[i].pid).unwrap_or(usize::MAX), i)).collect();

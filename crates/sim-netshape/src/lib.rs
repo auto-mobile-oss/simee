@@ -43,14 +43,20 @@ pub const DNS_SERVICES_TBD: &str = include_str!("../native/libdns_services.tbd")
 /// The in-device proxy tool's source (sets the device's proxy in its own `configd_sim`).
 pub const SCPROXY_SOURCE: &str = include_str!("../native/scproxy.m");
 
-/// The simulator SDK the shaper and the proxy tool are built for: a program built for one
-/// platform's simulator doesn't start in another's (dyld refuses its `dyld_sim`).
+/// The simulator SDK an in-device program is built for: a program built for one platform's
+/// simulator doesn't start in another's (dyld refuses its `dyld_sim`). The shaper and the proxy tool
+/// run on iOS and tvOS ([`Sdk::for_runtime`]); the accessibility helper on all four
+/// ([`Sdk::for_helper`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sdk {
     /// iPhone and iPad simulators.
     Ios,
     /// Apple TV simulators.
     Tvos,
+    /// Apple Watch simulators.
+    Watchos,
+    /// Apple Vision Pro simulators.
+    Xros,
 }
 
 impl Sdk {
@@ -67,10 +73,25 @@ impl Sdk {
         }
     }
 
+    /// The SDK the accessibility helper is built with for a runtime identifier, any Apple
+    /// platform's (#2522), or why there is none.
+    pub fn for_helper(runtime_id: &str) -> Result<Self, String> {
+        let name = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
+        match name.split('-').next() {
+            Some("iOS") => Ok(Self::Ios),
+            Some("tvOS") => Ok(Self::Tvos),
+            Some("watchOS") => Ok(Self::Watchos),
+            Some("xrOS") => Ok(Self::Xros),
+            _ => Err(format!("no simulator SDK is known for `{runtime_id}`")),
+        }
+    }
+
     fn sdk(self) -> &'static str {
         match self {
             Self::Ios => "iphonesimulator",
             Self::Tvos => "appletvsimulator",
+            Self::Watchos => "watchsimulator",
+            Self::Xros => "xrsimulator",
         }
     }
 
@@ -78,6 +99,8 @@ impl Sdk {
         match self {
             Self::Ios => "arm64-apple-ios15.0-simulator",
             Self::Tvos => "arm64-apple-tvos15.0-simulator",
+            Self::Watchos => "arm64-apple-watchos9.0-simulator",
+            Self::Xros => "arm64-apple-xros1.0-simulator",
         }
     }
 
@@ -86,6 +109,8 @@ impl Sdk {
         match self {
             Self::Ios => "",
             Self::Tvos => "-tvos",
+            Self::Watchos => "-watchos",
+            Self::Xros => "-xros",
         }
     }
 
@@ -94,6 +119,8 @@ impl Sdk {
         match self {
             Self::Ios => DNS_SERVICES_TBD.to_owned(),
             Self::Tvos => DNS_SERVICES_TBD.replace("-ios-simulator", "-tvos-simulator"),
+            Self::Watchos => DNS_SERVICES_TBD.replace("-ios-simulator", "-watchos-simulator"),
+            Self::Xros => DNS_SERVICES_TBD.replace("-ios-simulator", "-xros-simulator"),
         }
     }
 }
@@ -481,6 +508,13 @@ mod tests {
         for other in ["watchOS-26-5", "xrOS-26-5"] {
             assert!(Sdk::for_runtime(&format!("{rt}{other}")).expect_err(other).contains("iOS, iPadOS and tvOS"));
         }
+        // The accessibility helper is built for all four platforms (#2522).
+        let helper = |name: &str| Sdk::for_helper(&format!("{rt}{name}"));
+        assert_eq!(helper("iOS-27-2"), Ok(Sdk::Ios));
+        assert_eq!(helper("tvOS-26-5"), Ok(Sdk::Tvos));
+        assert_eq!(helper("watchOS-27-2"), Ok(Sdk::Watchos));
+        assert_eq!(helper("xrOS-27-2"), Ok(Sdk::Xros));
+        assert!(helper("fooOS-1-0").is_err() && Sdk::for_helper("").is_err());
         assert_eq!((Sdk::Ios.sdk(), Sdk::Ios.target(), Sdk::Ios.suffix()), ("iphonesimulator", "arm64-apple-ios15.0-simulator", ""));
         assert_eq!((Sdk::Tvos.sdk(), Sdk::Tvos.target()), ("appletvsimulator", "arm64-apple-tvos15.0-simulator"));
         let tv = Sdk::Tvos.dns_services_tbd();

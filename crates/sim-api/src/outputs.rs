@@ -1112,6 +1112,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             hidden?: boolean, warning?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "focus_navigate",
+        r#"{success: boolean, status: "focused"|"max_steps"|"stuck", steps: number, selected: boolean,
+            path: [{text?: string, content_desc?: string, resource_id?: string, descendant_label?: string, bounds: object, window: number, node: string}],
+            focused_element: object|null, message?: string, blocked_by?: "ime"|"editable", escapes?: ["back"|"tab"],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "ime_action",
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,

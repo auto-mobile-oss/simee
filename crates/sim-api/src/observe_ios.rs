@@ -314,7 +314,7 @@ fn ios_error(e: Error) -> String {
 /// be, `unsupported` on a runtime it isn't built for.
 fn program(device: &Device) -> Result<PathBuf, String> {
     crate::observe::check_ios_reader_runtime(&device.info().runtime_id)?;
-    let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
+    let sdk = sim_netshape::Sdk::for_helper(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
     let built = || {
         let dir = sim_netshape::cache_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

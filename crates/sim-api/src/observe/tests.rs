@@ -1225,19 +1225,16 @@ fn feed_push_poll_bench() {
 }
 
 #[test]
-fn the_ios_reader_names_the_real_reason_on_a_watch() {
-    let rt = "com.apple.CoreSimulator.SimRuntime";
-    let why = check_ios_reader_runtime(&format!("{rt}.watchOS-27-2")).expect_err("watchOS");
-    assert!(why.starts_with("unsupported: native observation isn't built for watchOS"), "{why}");
+fn the_ios_reader_names_the_real_reason_on_a_runtime_it_does_not_know() {
+    let why = check_ios_reader_runtime("com.apple.CoreSimulator.SimRuntime.bridgeOS-9-0").expect_err("bridgeOS");
+    assert!(why.starts_with("unsupported: native observation isn't built for bridgeOS"), "{why}");
     assert!(!why.contains("network shaping"), "{why}");
-    let vision = check_ios_reader_runtime(&format!("{rt}.xrOS-2-0")).expect_err("xrOS");
-    assert!(vision.contains("xrOS"), "{vision}");
 }
 
 #[test]
-fn the_ios_reader_still_runs_on_ios_and_tvos() {
+fn the_ios_reader_runs_on_every_apple_simulator_platform() {
     let rt = "com.apple.CoreSimulator.SimRuntime";
-    for name in ["iOS-27-2", "tvOS-26-5"] {
+    for name in ["iOS-27-2", "tvOS-26-5", "watchOS-27-2", "xrOS-27-2"] {
         assert_eq!(check_ios_reader_runtime(&format!("{rt}.{name}")), Ok(()));
     }
 }

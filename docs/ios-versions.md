@@ -508,6 +508,7 @@ hinge slider streams angles that way on that runtime ([api.md](api.md), `fold`).
 | screenshot, frame callbacks | pass | pass |
 | buttons (home, arrows, select, menu, play/pause), `remote-swipe`, type, key | pass | pass |
 | launch, terminate, apps, location, memory warning, processes | pass | pass |
+| `observe`, `watch`, `focus_navigate` | pass | not run |
 | network shaping: proxy and injected | pass | pass |
 | audio: state, capture start/stop | pass | pass |
 | appearance | unsupported⁴ | unsupported⁴ |

@@ -142,8 +142,8 @@ re-run on the simctl-booted device failed the same way, with the same error text
 | videoRecording | start (maxDuration 30), drive with `simee swipe` and `simee tap`, stop | pass | MP4 1206x2622, 200 frames, 2.7 MB. simee input during recording was captured. |
 | prototype | `show` text spec, `status`, `dismiss` | pass | Required `launchApp --prototype true`. `observe --layer prototype` saw "Hello simee". |
 | exportPrototypeWeb | `--id simrs` | pass | 26 KB HTML. |
-| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. |
-| rotateCrown | `--delta 0.25` | refused | watchOS only. |
+| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. simee: `focus_navigate` (#2522), on both. |
+| rotateCrown | `--delta 0.25` | refused | watchOS only. simee: `rotary` (in the crown's own units, not turns). |
 
 ### Skipped (24)
 
