@@ -680,7 +680,7 @@ fn explore(nav: &mut Nav<'_>, e: &Explore) -> Result<Value, String> {
     let new: Vec<&String> = after.screens.keys().filter(|s| !before.screens.contains_key(*s)).collect();
     Ok(json!({"app": app, "stopped": stop, "interactions": done, "screens": path, "new_screens": new,
         "new_transitions": after.transitions.len().saturating_sub(before.transitions.len()),
-        "coverage": {"pressed": pressed, "found": found, "percent": if found == 0 { 0 } else { pressed * 100 / found }},
+        "coverage": {"pressed": pressed, "found": found, "percent": (pressed * 100).checked_div(found).unwrap_or(0)},
         "current": seen.at.filter(|s| s.app == app).and_then(|s| after.find(&s).map(str::to_owned)),
         "duration_ms": nav.io.now_ms().saturating_sub(start)}))
 }
