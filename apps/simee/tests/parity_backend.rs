@@ -1242,10 +1242,16 @@ fn system_alert_native_and_stock_agree_on_android() {
     // Camera asks about photo locations first; its Next raises the prompt.
     let next = "com.android.camera2:id/confirm_button";
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // The dialog slides in: it is read once its box has stopped moving.
+    let mut last = None;
     let native = loop {
         let frame = call("observe", json!({"device": avd, "backend": "native"})).expect("observe");
-        if alert_window(&frame).is_some() {
-            break frame;
+        if let Some(alert) = alert_window(&frame) {
+            if last.replace(alert["bounds"].clone()) == Some(alert["bounds"].clone()) {
+                break frame;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
         }
         let f = sim_a11y::wire::ObserveFrame::from_value(&frame).expect("frame");
         let found = f.windows.iter().find_map(|w| {

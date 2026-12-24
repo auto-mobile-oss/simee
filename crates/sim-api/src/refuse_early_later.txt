@@ -53,18 +53,15 @@ crash_reports
 ctrlproxy
 defaults_read
 defaults_write
-demo_list
 demo_render
 device_finish
 device_lease
-devtools
 display_density
 display_profile
 du  # iOS half: the path is confined against the device's data dir
 dynamic_island
 environment
 export
-farm_ceiling
 fault
 fold  # iOS half: duo.rs reads its parameters (macOS only)
 frame_stats
@@ -116,15 +113,9 @@ notifications
 notify
 observe
 phone_call
-plan_cancel
-plan_list
 plan_run
-plan_status
 plan_suite
-pool_delete
 pool_run
-pool_set
-pools
 prefs_batch
 prefs_delete
 prefs_read
@@ -139,7 +130,6 @@ prototype_launch
 pull_file
 push
 push_file
-reclaim
 record_mark
 record_ring
 record_save
@@ -172,7 +162,6 @@ sdk_request
 sensor
 session_close
 session_open
-sessions
 settle
 shake
 shutdown
@@ -181,25 +170,9 @@ siri
 sms
 startup_time
 status_bar
-storage
-storage_mark
 stream_start
 system_alert
 system_alert_policy
-tooling_apply
-tooling_check
-tooling_cleanup
-tooling_images
-tooling_install
-tooling_inventory
-tooling_pin
-tooling_policy
-tooling_rollback
-tooling_sdk
-tooling_setup
-tooling_setup_plan
-tooling_stage
-tooling_xcode
 touch_latency
 ui_updates
 wait_for_app_state

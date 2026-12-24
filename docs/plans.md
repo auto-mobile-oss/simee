@@ -73,9 +73,18 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   that order; `selectionStrategy: unique` fails, listing up to five candidates, unless exactly one
   matches (on iOS a copy of a row the read lists twice isn't a match, and a clickable cell with the content
   (same identifier) and the unclickable text with no identifier of its own nested under it under one label counts
-  once, docs/observe.md "Elements the read lists twice"). `container` confines the search to what is under the node it selects. `sibling` and
-  `selectionStrategy: random` are refused by name; a key the selector doesn't know fails the step
+  once, docs/observe.md "Elements the read lists twice"). `container` confines the search to what is under the node it selects.
+  `selectionStrategy: random` is refused by name; a key the selector doesn't know fails the step
   naming it.
+- **The element beside another** (#4456): `sibling: true` beside `text`, `textAny` or `elementId`, as
+  AutoMobile's `tapOn` takes it, means the first clickable element in the same row as the match, in reading
+  order: the checkbox next to a label. The match's text compares by contains alone there, `index` counts the
+  row's clickable elements, and `exactText`, `selectionStrategy: unique` and other selector keys are refused.
+  `sibling: {<selector>}` names the anchor itself, and the step's own keys say which element beside it
+  (`elementId: remove` with `sibling: {text: Email}`); with no keys of its own it is what is clickable. The row
+  is the nearest ancestor of the anchor that holds a match outside the anchor. A list, grid, pager or scroll
+  view ends the climb, one nested in the row isn't searched, and `container` bounds both. With nothing there
+  the step fails as for no match.
 - **Taps go to the clickable owner.** A tap lands on the center of the nearest clickable ancestor of
   the node found (or the node itself): Android's `clickable` or `checkable` flag, a `click` action,
   and on iOS a button, link, switch, checkbox, radio or tab. Two labels of one row are one candidate.
@@ -102,7 +111,7 @@ decision on #4459 and #4456). They change what existing plans match: see "Going 
   with nodes off screen counted, no ranking, and a tap on the node itself rather than its clickable owner.
   Every key must hold, as the old lookup took them: `text` with `contentDescription`, or with `textAny`
   (one of its texts), narrow one another (the default takes one of the three). That lookup has no
-  `container`, `index`, `selectionStrategy: unique`, `match: contains` or `match: regex`, so a step that
+  `container`, `sibling`, `index`, `selectionStrategy: unique`, `match: contains` or `match: regex`, so a step that
   uses one fails naming it; `selectionStrategy: first`, what it does anyway, is accepted. One step alone can
   say `exactText: true` and `caseSensitive: true`, which tighten the new comparison and leave the rest of it on.
 - **`textAny`** tries its texts in order, each with its own exact-then-contains tiers, and the first
@@ -217,7 +226,7 @@ scroll search does, on Android and on iOS through the same step (`sim_core::sele
 - A `${param}` works in `lookFor`, `container` and `direction`. `exact: true` brings the old
   comparison to `lookFor` too; its nodes off screen still have to scroll into the container.
 
-Not done: `sibling`; AutoMobile's web-view scroll into view, overlay and system-inset handling, and
+Not done: AutoMobile's web-view scroll into view, overlay and system-inset handling, and
 its accessibility focus on the target; `lookFor` on a plan's other devices.
 
 ## A folder of plans, for CI (#4118)

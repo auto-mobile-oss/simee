@@ -29,8 +29,16 @@ pub const A_STLS: u32 = 0x534c_5453;
 pub const VERSION: u32 = 0x0100_0001;
 /// Versions below this one need every payload's checksum checked.
 pub const VERSION_SKIP_CHECKSUM: u32 = 0x0100_0001;
-/// The largest payload simee accepts, as adb's host has since 2016.
+/// The largest payload adb has, since 2016: the most simee's decoder accepts.
 pub const MAX_PAYLOAD: u32 = 1024 * 1024;
+/// The payload a host may offer in its `CNXN`, in place of [`MAX_PAYLOAD`], for replies that must
+/// survive a guest short of memory (#4276); adbd then sends and takes no more than this on that
+/// connection. adbd writes each payload to its vsock in one call, which the guest kernel copies
+/// into buffers of up to 64 KiB of contiguous memory. While a framework restarts those allocations
+/// fail (`ENOMEM`), and adbd answers a failed write by hanging up the whole connection, with every
+/// reply on it. This much, with the packet's own headers, fits the largest allocation the kernel
+/// keeps retrying (order 3, 32 KiB) rather than failing. Bulk transfers are faster without it.
+pub const SMALL_PAYLOAD: u32 = 31 * 1024;
 /// The largest payload any version must accept: what is sent before the device's `CNXN` says more.
 pub const MAX_PAYLOAD_V1: u32 = 4 * 1024;
 
@@ -201,14 +209,16 @@ impl Device {
     }
 }
 
-/// The host's `CNXN`.
-pub fn host_connect() -> Message {
-    Message::new(A_CNXN, VERSION, MAX_PAYLOAD, format!("host::features={}", HOST_FEATURES.join(",")))
+/// The host's `CNXN`, offering payloads of up to `max_payload`.
+pub fn host_connect(max_payload: u32) -> Message {
+    Message::new(A_CNXN, VERSION, max_payload, format!("host::features={}", HOST_FEATURES.join(",")))
 }
 
 /// The handshake's state, from the host's `CNXN` to the device's.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Handshake {
+    /// The payload the host's `CNXN` offers.
+    max_payload: u32,
     /// What the host has sent in answer to tokens so far.
     signed: bool,
     offered_key: bool,
@@ -223,10 +233,21 @@ pub enum Step {
     Online(Device),
 }
 
+impl Default for Handshake {
+    fn default() -> Handshake {
+        Handshake::offering(MAX_PAYLOAD)
+    }
+}
+
 impl Handshake {
+    /// A handshake whose `CNXN` offers payloads of up to `max_payload` ([`SMALL_PAYLOAD`], say).
+    pub fn offering(max_payload: u32) -> Handshake {
+        Handshake { max_payload, signed: false, offered_key: false }
+    }
+
     /// The handshake's first message, the host's `CNXN`.
     pub fn start(&mut self) -> Message {
-        host_connect()
+        host_connect(self.max_payload)
     }
 
     /// The device's next message. `sign` signs a token with the host's key (PKCS#1 v1.5 over the

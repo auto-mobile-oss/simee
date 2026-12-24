@@ -603,14 +603,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "journal",
         "device, reveal?",
-        "What a lease's changes replaced (#2462), on Android: under a `device_lease`, a journaled setter reads the value it is about to replace and \
+        "What a lease's changes replaced (#2462): under a `device_lease`, a journaled setter reads the value it is about to replace and \
          records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
-         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`), key, method, backend_used (the path the setter ran on), \
+         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`, `ime:<current|enabled>`, `turn`: how the device is held, `locale:<setting>`, `status_bar`, `network`, `privacy:<service>`, `system:dnd`, `display_profile:<name>` or `app_links`), key, method, backend_used (the path the setter ran on), \
          state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
-         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`settings` put and delete on \
-         Android so far) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
+         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`rotate`, though an iPhone Duo's turn can't be read back, `locale`, `status_bar`, `network_shape`, \
+         `privacy` and `app_links` with the calls that clear them on both platforms; `settings`, `ime`, `system` and `display_profile` on Android) and `not_journaled` the setters \
+         that can't, with the reason in `why_not`: their changes stay. A status bar an Android device already showed in demo mode can't be read, so it isn't put back. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
          lives in the server process: a restart or a crash loses it. A revert that keeps failing is retried a few times with a growing delay, then \
-         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, why_not, entries. Pure in-process state, so \
          `backend` does not apply",
     ),
     (
@@ -790,11 +791,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
-         provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
+         provider's system, secure and global rows; iOS: its installed apps, and its appearance, text size, Increase \
+         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows and capture_ms. \
          `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
-         settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
-         adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else \
+         adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service \
+         that acts on them; iOS: through the setter each has). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
          never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
          entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
@@ -806,7 +809,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
          as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
          `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
-         scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't \
+         scoped to the session's own changes is the mutation journal's (`journal_revert`). App group containers, the keychain and files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
     // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
@@ -963,9 +966,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?(300), timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
+        "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
          set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
-        "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
+        "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
          iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
@@ -1236,11 +1239,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          else the text that contains it, ignoring case, quote and dash style and extra spaces (`exactText: true` skips the second step of `text`, not of `textAny`'s; `caseSensitive: true` \
          keeps case, `match: regex` reads the text as a Rust regular expression); `id` is the full resource id or its short name; only nodes on screen count; \
          the best candidate wins (topmost window, then, for a tap, the clickable ones, then the smaller box, then reading order), `index` picks the nth, \
-         `selectionStrategy: unique` fails on more than one, and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
+         `selectionStrategy: unique` fails on more than one, `sibling: true` means the first clickable element in the row of the one matched (`sibling: {selector}` names the anchor itself), and a tap goes to the center of the nearest clickable owner of the node found, else of the node; \
          else the step fails naming the selector, or, on Android, a tap whose selector names only a node a dialog or an overlay app covers entirely fails naming the \
          covering window (#4527). `testTag` is the nodes with that tag, else those with no tag whose resource id is it. `textAny` tries its texts in order, the first that finds anything wins. `exact: true` brings back the lookup from before this change for every \
          selector in the plan: the first node whose own text or id equals it, case-sensitively and as written, nodes off screen included, with no ranking and no \
-         promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
+         promotion to a clickable owner; each key of a selector must hold (`text` with `contentDescription` or `textAny`); a selector with `container`, `sibling`, `index`, `selectionStrategy: unique` or `match: contains|regex` then fails the step, naming it. `retries` and `optional` are the step's own; `expect` is checked against the step's answers. With \
          `screenshots: on_failure` (the default) a failed step captures an `observe`, saved beside the record. It blocks until the run ends; `run` \
          names it (lowercase letters, digits and `_`) so another connection can `plan_cancel` it meanwhile. Answers the record, as `plan_status` does: \
          {run, device, plan, status: passed|failed|canceled|interrupted, error?, duration_ms, steps: [{index, tool, status: passed|skipped|failed|interrupted, \
@@ -1596,8 +1599,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Time an app's start (#166): `runs` starts of one kind, answering `median_ms`, `p90_ms` (nearest rank), `min_ms`, `max_ms`, \
          `samples_ms` in order, `method` (what was measured) and `kind`. Android: `am start -W`'s `TotalTime`, which equals the logcat \
          `Displayed` time; cold stops the app first (`-S`), warm presses Back first (the process lives, the activity is gone), hot \
-         presses Home; a start whose `LaunchState` isn't the kind asked for is left out and named in `discarded` (the call gives up \
-         after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
+         presses Home, and both wait until the app has stopped; a start whose `LaunchState` isn't the kind asked for, or that `am` gave no \
+         `TotalTime` for, is left out and named in `discarded` (the call gives up after twice `runs` starts), `activity` is the one started. iOS: from the `launch` call to the app's scene becoming content \
          ready (FrontBoard's `scene content state changed: ready`: the app committed its first frame), with \
          `os_transition_median_ms` (the system's launch animation, the first change of the screen) and `screen_settled_median_ms` \
          (the last change of the main screen before it held still for `settle_ms`, the answer on a runtime that logs no content \
@@ -1667,14 +1670,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          unsupported and auto runs stock, adb's `pm`, `dumpsys package` and `appops`; every read comes from the same stores): grant, revoke, deny (denied with no prompt), reset (not determined: the next request \
          prompts) or read (changes nothing; service defaults to all, the whole app); service is required for the rest. Every \
          action reads back and returns states: {name: {state: granted|denied|limited|not_determined, ...}}; a change that \
-         doesn't read as it should is an error. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
+         doesn't read as it should is an error. granted is true after a grant, and of a read when every state it lists is granted. iOS: grant, revoke and deny through CoreSimulator (deny is revoke: TCC's \
          denied), reset through its reset call; read from the device's TCC.db access rows (auth_value) and locationd's \
          clients.plist for location (authorization), in process, keyed by simee's names (a TCC row it has no name for by \
          its identifier); service is one of simee's names (all, calendar, contacts, contacts-limited, \
          location, location-always, photos, photos-add, media-library, microphone, camera, motion, reminders, siri, speech, \
          bluetooth, focus; each a TCC service but location and location-always, which map to CoreLocation's \
          `__CoreLocationWhenInUse` and `__CoreLocationAlways` as simctl's do) or a `kTCCService…` identifier; an unknown name \
-         errors with that list. Android: service is camera, \
+         errors with that list; installed: false marks an app that isn't installed (its rows can be set before it is). Android: service is camera, \
          microphone, location, location-always, contacts, calendar, photos, notifications (API 33+), all, or a permission's full name (android.permission.CAMERA); the permissions it maps to that \
          the app requests are changed with `pm grant|revoke`, or, for an app that targets an API before 23, with their app-ops \
          (`appops set ... allow|ignore|default`); deny adds `pm set-permission-flags <pkg> <perm> user-set user-fixed` and reset \
@@ -2635,7 +2638,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          no keyboard shown every field but shown is null. wait_ms (0-10000, default 0) reads again until a keyboard comes \
          up or that long passes, as right after a tap focuses a field (it animates in over a few hundred ms). hide: true hides a shown keyboard first and waits up to 2 s for it \
          to go (an error says it didn't), answering the state after with hidden: whether this call hid it. Native reads one \
-         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s); Android hides with \
+         observe frame through the device's UI reader (iOS: the first call starts its helper, about 3 s), and on Android takes \
+         return_key from the focused editor's imeOptions through simee's guest agent, as the stock path does (the key's \
+         English label when the agent can't); Android hides with \
          the reader's global Back, iOS by connecting the hardware keyboard and pressing a hardware key (F13), which puts the \
          software keyboard down whichever mode the simulator was in and keeps it down until hardware_keyboard {on: false} \
          (the result carries a `warning` and `hardware_keyboard` saying it connected the hardware keyboard, which it assumes was disconnected since the software keyboard was up; a later field then reads shown: false, and ime_action brings it up). Android's Back as hide reads first, so a keyboard \
@@ -2670,11 +2675,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
          (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field \
          whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
-         keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
-         reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
+         keyboard says which to ask for. Android native clicks the keyboard's own action key through the UI \
+         reader (API 30+; via: act return key), so the field's OnEditorActionListener receives the action's id; when the keyboard shows no \
+         such key (Gboard hides its keys once a hardware key was typed) it presses the emulator's Enter (via: key enter), as stock does; stock \
          sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native \
-         also can't act (and auto runs stock) when the frame has no focused node or the keyboard doesn't name its return \
-         key (Gboard's toolbar after a hardware key); stock then reads imeOptions and refuses, sending nothing, when the field \
+         also can't act (and auto runs stock) when the frame has no focused node or neither the focused editor nor the keyboard \
+         names the return key; stock then reads imeOptions and refuses, sending nothing, when the field \
          names no action (input type none: a TYPE_NULL view, a WebView, no EditorInfo). A refusal from a screen native read \
          (no keyboard, another return key) doesn't fall back. iOS taps the keyboard's return key (refused while it is disabled, as \
          over an empty search field), or presses HID Return when the keyboard shows none (that result carries a `warning`: the simulator is left in \
@@ -2702,7 +2708,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
          dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS reads the \
          accessibility helper's frame and presses as `act click` does (via ax or hid); it has no stock path. There a permission prompt is an alert \
-         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button",
+         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button. The iOS 27.2 simulator refuses its own paste prompt, so an app's read of the pasteboard gets nothing and shows no alert; `type` pastes without one",
     ),
     (
         "system_alert_policy",
@@ -2929,15 +2935,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          trim_level?(hidden|running_moderate|background|running_low|moderate|running_critical|complete), free_mib?, mb?, profile?(samsung-sleeping|samsung-auto-disable|recents-swipe-kill|doze-restricted)",
         "Put the device in a fault condition (on, the default), or take it out with on: false, over adb's shell: doze (`dumpsys deviceidle \
          force-idle deep`, off `unforce`), standby_bucket (an app's `am set-standby-bucket` to bucket, read back: `bucket` is the one in effect, `requested` the one asked for, and a `note` says when Android kept another, as API 35 does for system apps and restricted; off puts back the one it \
-         had, and leaves an app simee never set alone), inactive (`am set-inactive`), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
+         had, and leaves an app simee never set alone), inactive (`am set-inactive`, read back as `inactive`, with a `note` when Android keeps the app active), battery_saver (`settings put global low_power`), data_saver (`cmd netpolicy set \
          restrict-background`), thermal (`cmd thermalservice override-status` to status, API 29+; off `reset`), \
          always_finish_activities (`settings put global always_finish_activities`) and storage_fill (a ballast file at \
-         /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze and battery saver \
-         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once neither is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and \
+         /data/local/tmp/simee-ballast sized from `df` to leave free_mib free on /data, replacing an earlier one only once the new size is valid; off removes it). Doze, battery saver and inactive \
+         first unplug the battery (`dumpsys battery unplug`), and `dumpsys battery reset` runs once none is on, or when turning one on fails; both overwrite a level, charging or AC state set earlier with `battery`, and \
          `reset` restores the real battery the same way. trim_memory (`am send-trim-memory` to bundle_id or pid at trim_level; a foreground app takes only \
-         running_moderate, running_low and running_critical, and the error names that cause) and kill (`am kill`: a background app's \
+         running_moderate, running_low and running_critical, and the error names that cause; `already` is true when the process was at that level or past it) and kill (`am kill`: a background app's \
          processes; an app still running afterwards is an error saying it is in the foreground) act once. package_disable (`pm disable-user --user 0`, off `pm enable`), \
-         package_hide (`pm hide`, off `pm unhide`) and hibernate (`cmd app_hibernation set-state`, API 31+; off clears it) take bundle_id and read the state back, so a \
+         package_hide (`pm hide`, off `pm unhide`, as root where the device gives it: Android refuses adb's own user) and hibernate (`cmd app_hibernation set-state`, API 31+; off clears it) take bundle_id and read the state back, so a \
          command that exits 0 and changed nothing is an error. selinux_permissive (`setenforce 0`, off `1`) and readonly_data (`mount -o remount,ro /data`, off `rw`) \
          need root: a google_apis or userdebug image with adbd running as root (otherwise the error says so), and one already permissive or read-only is left alone and not put back. \
          memory_pressure holds `mb` MiB (1 to 8192) of incompressible memory in a shell process kept for an hour at most, so the low-memory killer \
@@ -4400,7 +4406,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let journaled = crate::journal::before(s, method, p);
     let result =
         routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
-    crate::journal::after(journaled, &result);
+    crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
@@ -7626,6 +7632,9 @@ pub(crate) mod tests {
             assert!(fake.clock.lock().expect("clock").0, "{method}: the guest stays frozen");
             assert_eq!(clock_commands(), commands, "{method}: nothing was sent to the console's clock");
         }
+        // A method that takes no device isn't about the only one running (#4689).
+        call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
+        assert_eq!(records.read(AVD), Ok(Some(record.clone())), "storage never touches a device");
         // `backend` is refused first, as it always was.
         assert!(call(&mut s, "tap", &json!({"device": AVD, "x": 1, "y": 2, "backend": "nope"})).is_err());
         assert_eq!(records.read(AVD), Ok(Some(record.clone())));

@@ -1,5 +1,163 @@
 # auto-mobile tool matrix on a simee-booted device
 
+## Harness score
+
+The one place the AutoMobile harness score is kept: README, [android.md](android.md),
+[comparison.md](comparison.md) and [form-factors.md](form-factors.md) link here. Run on 2026-12-23 with
+AutoMobile 0.0.97 from source (commit 963ff67910) on an Apple silicon Mac:
+
+| | Android | iOS |
+| --- | --- | --- |
+| Device | phone AVD, API 36 `google_apis` arm64-v8a (BE2A.250530.026.F3), simee's emu | iPhone 17, iOS 27.2 (24B8117), booted by simee |
+| Command | `scripts/automobile-harness-android.sh <serial>` | `scripts/automobile-harness.sh <udid>` |
+| **Gate off** | **44 of 45 calls pass** | **51 of 52 calls pass** |
+| **Gate on** (`--gate`) | **0 of 45: none ran** | **0 of 52: none ran** |
+| Behind the gate, `--gate-record`: calls that succeeded but used adb or an Apple tool | 40 | 38 |
+| ... that made none themselves, on a session acquired through them | 4 | 13 |
+
+A row in the harness's list is one call; a tool can have several.
+
+**With the gate off**, two calls failed:
+
+- Android `deviceSnapshot`: a VM snapshot, which emu doesn't have
+  ([#173](https://github.com/auto-mobile-oss/simee/issues/173)).
+- iOS `homeScreen` right after `recentApps`: "Home press did not bring SpringBoard to the foreground".
+  It failed in 5 of 6 tries on the simee-booted device that day, and in 1 of 2 on the same device
+  booted with `xcrun simctl boot`, so it doesn't take simee to fail. AutoMobile's runner stays busy for about
+  17 s afterwards and refuses the next calls, which is why the pair is last in the list.
+
+**With the gate on**, AutoMobile can't acquire a device on either platform, so no tool runs:
+`getAndroid` stops at `adb devices -l` and `getApple` at `xcrun simctl list devices --json`. The gate
+(`scripts/automobile-gate.sh`, [#2489](https://github.com/auto-mobile-oss/simee/issues/2489)) refuses
+adb, simctl, devicectl, xctrace and xcodebuild's test actions to AutoMobile's process; simee's own
+stock path keeps them. simee's nine method steps on Android, which call simee directly, all pass
+under it. They don't count as AutoMobile tools.
+
+**What has no route to simee today is every call.** AutoMobile's source at that commit never mentions
+simee, and it has no setting that replaces its adb, simctl or CtrlProxy client. Four things are left:
+
+1. Device discovery and acquisition go through `adb devices` and `simctl list`. simee's `devices`
+   covers both, and `device_lease` or `session_open` the ownership.
+2. CtrlProxy is always installed and started by AutoMobile (`adb` install and `adb forward` on Android,
+   `xcodebuild test-without-building` on iOS). No setting stops it. simee runs its own CtrlProxy
+   (`ctrlproxy`), which AutoMobile can't be pointed at.
+3. The CLI always goes through AutoMobile's daemon, so the gate records the daemon as an escape too.
+   AutoMobile's MCP server can run without one (`--direct`); the harness doesn't use it, and it was not tried.
+4. Each tool then makes its own calls, below. AutoMobile's daemon also polls in the background with no
+   tool running (`adb devices`, `adb forward --list`, `adb emu avd name`, `simctl list`), for both
+   platforms whichever one is held.
+
+In the tables, "Calls it made itself" is from the `--gate-record` run and leaves out that polling; "none"
+means the call went through AutoMobile's CtrlProxy or the emulator's console port, or made only a call
+the polling makes too. "simee method" is the method that does the same job. Each was run once with simee's CLI on the same device and
+succeeded, unless it says "not run"; its effect was read back only where a method step does so.
+
+### Android, API 36
+
+| Tool | Gate off | Gate on | Calls it made itself | simee method |
+| --- | --- | --- | --- | --- |
+| `observe` | pass (2 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys SurfaceFlinger`, `content call` and 6 more | `observe` |
+| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | `devices` |
+| `pressButton --button home` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 7 more | `button` |
+| `swipeOn --direction up` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 5 more | `swipe` |
+| `tapAt --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | `tap` |
+| `launchApp --appId com.android.settings` | pass | not run | `dumpsys activity`, `dumpsys gfxinfo`, `date`, `dumpsys window` and 8 more | `launch` |
+| `rotate --orientation landscape --lockOrientation true` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `cmd device_state` and 5 more | `rotate` |
+| `rotate --orientation portrait` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `screencap` and 3 more | `rotate` |
+| `pressButton --button back` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 2 more | `button` |
+| `recentApps` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 5 more | `button` (`recents`) |
+| `homeScreen` | pass | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 3 more | `button` (`home`) |
+| `listApps` | pass | not run | `getprop`, `pm has-feature`, `dumpsys user`, `dumpsys display` and 3 more | `apps` |
+| `getDeviceState` | pass | not run | `sh` | `info` |
+| `setSensor --sensor light --value [123]` | pass | not run | `adb emu sensor` | `sensor` |
+| `setSensor --sensor acceleration --value [0,9.8,0]` | pass | not run | `adb emu sensor` | `sensor` |
+| `setSensor --sensor light --reset true` | pass | not run | `adb emu sensor` | none: `sensor` has no reset |
+| `shake --duration 500` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu sensor`, `getprop` and 1 more | `shake` |
+| `clipboard --action copy --text simee` | pass | not run | none | `clipboard_set` |
+| `biometricAuth --action match --modality fingerprint` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu finger`, `settings get` and 7 more | `biometric` |
+| `sendSms --phoneNumber 5551234 --message hello` | pass | not run | none | `sms` |
+| `phoneCall --action call --phoneNumber 5551234` | pass | not run | none | `phone_call` |
+| `phoneCall --action cancel --phoneNumber 5551234` | pass | not run | none | `phone_call` |
+| `statusBar --action get` | pass | not run | `settings get` | none: `status_bar` sets, no read (unfiled) |
+| `wakeAndUnlock` | pass | not run | `simctl io`, `dumpsys window`, `dumpsys power` | `wake_and_unlock` |
+| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | none | `location` |
+| `setDeviceState --networkCondition {"profile":"3g"}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | `network_shape`, `network_clear` |
+| `setDeviceState --networkCondition {"reset":true}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | `network_shape`, `network_clear` |
+| `displayConfig --theme dark` | pass | not run | `cmd uimode`, `wm density`, `settings get` | `appearance` |
+| `displayConfig --theme light` | pass | not run | `cmd uimode`, `wm density`, `settings get` | `appearance` |
+| `getLogs --since sessionStart --minPriority E` | pass | not run | `adb version`, `logcat` | `logs` (answered, with no lines; not looked into) |
+| `systemTray --action open` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 7 more | `global_action` (`notifications`) |
+| `systemTray --action close` | pass | not run | `dumpsys activity`, `dumpsys window`, `date`, `screencap` and 4 more | `global_action` (`back`) |
+| `openLink --url https://example.com` | pass | not run | `dumpsys activity`, `dumpsys window`, `sh`, `screencap` and 6 more | `open_url` |
+| `multiTouch --action tap --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `settings get`, `dumpsys gfxinfo` | `multi_touch` |
+| `pinchOn --direction in` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | `pinch` |
+| `videoRecording --action start` | pass | not run | `trap` | `record_start`, `record_stop` |
+| `videoRecording --action stop` | pass | not run | `stat`, `cat`, `rm`, `kill` and 1 more | `record_start`, `record_stop` |
+| `captureAudio --seconds 1` | pass | not run | none | `audio_capture_start`, `audio_capture_stop` |
+| `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | none on Android ([#2520](https://github.com/auto-mobile-oss/simee/issues/2520)) |
+| `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | none for a running device ([#173](https://github.com/auto-mobile-oss/simee/issues/173), [#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
+
+### iOS 27.2
+
+| Tool | Gate off | Gate on | Calls it made itself | simee method |
+| --- | --- | --- | --- | --- |
+| `observe` | pass (3 calls) | not run | `simctl spawn notifyutil`, `simctl io` | `observe` |
+| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | `devices` |
+| `listDeviceImages --platform ios` | pass | not run | none | `runtimes`, `device_types` (not run) |
+| `pressButton --button home` | pass (2 calls) | not run | `simctl spawn notifyutil`, `simctl listapps` | `button` |
+| `launchApp --appId com.apple.Preferences` | pass | not run | `simctl listapps`, `simctl spawn notifyutil`, `simctl launch`, `simctl get_app_container` | `launch` |
+| `hitTest --x 200 --y 300` | pass | not run | none | `hit_test` |
+| `tapOn --selector {"text":"General"}` | pass | not run | none | `observe`, then `act` (not run) or `tap` |
+| `launchApp --appId com.apple.Preferences --coldBoot true` | pass (2 calls) | not run | `simctl listapps`, `simctl terminate`, `simctl launch`, `simctl get_app_container` and 1 more | `launch` |
+| `swipeOn --direction up` | pass (2 calls) | not run | `simctl spawn notifyutil` | `swipe` |
+| `swipeAt --from {"x":200,"y":300} --to {"x":200,"y":600}` | pass | not run | none | `swipe` |
+| `tapAt --x 50 --y 50 --coordinateSpace percent` | pass | not run | `simctl spawn notifyutil` | `tap` |
+| `pinchOn --direction out` | pass | not run | none | `pinch` |
+| `multiTouch --action tap --fingers 2 --x 50 --y 50 --coordinateSpace percent` | pass | not run | none | `multi_touch` |
+| `dragPath --points [{"x":30,"y":60},{"x":50,"y":50},{"x":70,"y":60}] --coordinateSpace percent --holdMs 200` | pass | not run | `simctl spawn notifyutil` | `drag_path` |
+| `snapshotOf --rectangle {"left":16,"top":100,"right":386,"bottom":300}` | pass | not run | none | `screenshot`, cropped by the caller |
+| `keyboard --action detect` | pass | not run | none | `keyboard` |
+| `terminateApp --appId com.apple.Preferences` | pass | not run | `simctl terminate`, `simctl listapps` | `terminate` |
+| `homeScreen` | 1 of 2 pass | not run | none | `button` (`home`) |
+| `listApps` | pass | not run | `simctl listapps`, `devicectl list devices` | `apps` |
+| `getDeviceState` | pass | not run | none | `info` |
+| `getDeepLinks --appId com.apple.mobilesafari` | pass | not run | `simctl get_app_container` | `app_info` |
+| `getAppPermissions --appId com.apple.mobilesafari` | pass | not run | none | `privacy` (`read`) |
+| `shake` | pass | not run | `simctl spawn notifyutil` | `shake` |
+| `clipboard --action copy --text simee` | pass | not run | none | `clipboard_set` |
+| `clipboard --action get` | pass | not run | none | `clipboard_get` |
+| `biometricAuth --action enroll --modality face` | pass | not run | `simctl spawn notifyutil` | `biometric` |
+| `biometricAuth --action match --modality face` | pass | not run | `simctl spawn notifyutil` | `biometric` |
+| `statusBar --action override --time 9:41 --batteryLevel 100` | pass | not run | `simctl status_bar` | `status_bar`, `clear_status_bar` |
+| `statusBar --action clear` | pass | not run | `simctl status_bar` | `status_bar`, `clear_status_bar` |
+| `wakeAndUnlock` | pass | not run | `simctl spawn notifyutil` | `wake_and_unlock` |
+| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | `simctl location` | `location` |
+| `displayConfig --theme dark` | pass | not run | `simctl ui` | `appearance` |
+| `displayConfig --theme light` | pass | not run | `simctl ui` | `appearance` |
+| `accessibility` | pass | not run | none | `accessibility`, without VoiceOver (unfiled) |
+| `systemAlerts --action get` | pass | not run | none | none on iOS ([#2449](https://github.com/auto-mobile-oss/simee/issues/2449), [#4560](https://github.com/auto-mobile-oss/simee/issues/4560)) |
+| `getLogs --appId com.apple.Preferences --maxLines 20` | pass | not run | `simctl spawn log`, `simctl listapps` | `logs` |
+| `systemTray --action open` | pass | not run | `simctl spawn notifyutil` | `swipe` from the top edge (shade not read back) |
+| `systemTray --action close` | pass | not run | `simctl spawn notifyutil` | `swipe` (not run) |
+| `openLink --url https://example.com` | pass | not run | `simctl spawn notifyutil`, `simctl openurl` | `open_url` |
+| `rotate --orientation landscape` | pass | not run | `simctl io` | `rotate` |
+| `rotate --orientation portrait` | pass | not run | `simctl io` | `rotate` |
+| `videoRecording --action start` | pass | not run | `simctl io`, `simctl` | `record_start`, `record_stop` (not run) |
+| `videoRecording --action stop` | pass | not run | none | `record_start`, `record_stop` (not run) |
+| `captureAudio --seconds 1` | pass | not run | none | `audio_capture_start`, `audio_capture_stop` (not run) |
+| `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | none for a running device ([#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
+| `recentApps` | pass | not run | `simctl spawn notifyutil` | none: iPhones have no `recents` button (unfiled) |
+
+### Older runs
+
+These used other AutoMobile versions and shorter or longer tool lists, so their totals don't compare
+with the ones above: 38 of 41 (2026-11-24), 38 of 44 on API 37 (November), 40 of 41 on a folded
+Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software mode (2026-11-26, 0.0.96). Tablet,
+foldable, watch, TV, car, XR and glasses images have not been rerun
+([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
+
+## The full tool sweep, iOS 26.5
+
 Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
 booted headless by simee. auto-mobile 0.0.95+g9064fa8e989a run from source (`bun src/index.ts --cli`)
 through one private daemon (its own socket, PID, lock, token, data, log and DB paths, same setup as

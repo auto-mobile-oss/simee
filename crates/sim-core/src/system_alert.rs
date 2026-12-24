@@ -258,9 +258,16 @@ fn button_kind_by_id(package: &str, name: &str) -> Option<ButtonKind> {
     })
 }
 
+/// The alert view in front of any other under `n` (a later sibling is drawn over an earlier one).
+fn front_alert_view(n: &Node) -> Option<&Node> {
+    if crate::a11y::ios_ax::is_alert_node(&n.native) { Some(n) } else { n.children.iter().rev().find_map(front_alert_view) }
+}
+
 fn detect_ios(w: &Window) -> Option<Alert> {
     let root = w.root.as_ref()?;
-    let nodes = root.walk();
+    // An app's own alert shares the app's window: only its view is the alert, not the page behind
+    // it. SpringBoard's staged prompts have no such view, and their window holds nothing else.
+    let nodes = front_alert_view(root).unwrap_or(root).walk();
     // iOS 27's staged prompts nest each button in another of the same name and place: one button.
     let mut buttons = buttons_of(w, &nodes);
     let mut seen = Vec::new();
@@ -270,6 +277,17 @@ fn detect_ios(w: &Window) -> Option<Alert> {
         seen.push(place);
         !twice
     });
+    // A privacy prompt's buttons say which service asks and what they do, in every language.
+    let service = |b: &Button| b.id.as_deref().and_then(|id| id.strip_prefix("kTCCService")).map(str::to_owned);
+    let asks_service = buttons.iter().any(|b| service(b).is_some());
+    for b in &mut buttons {
+        match service(b) {
+            Some(id) if id.ends_with("-deny-button") => b.kind = ButtonKind::Deny,
+            // The first page's "Continue", which leads to the page that grants.
+            Some(id) if id.ends_with("-learn-more-button") => b.kind = ButtonKind::Allow,
+            _ => {}
+        }
+    }
     let paste = buttons.iter().any(|b| b.label.as_deref().is_some_and(is_allow_paste_label));
     if w.kind != "alert" && !paste {
         return None;
@@ -285,7 +303,7 @@ fn detect_ios(w: &Window) -> Option<Alert> {
     let message = first_text(&nodes, 1);
     let location = buttons.iter().any(|b| {
         b.label.as_deref().is_some_and(|l| normalize(l) == "allow while using app" || LOCATION_WHILE_USING.contains(&normalize(l).as_str()))
-    }) || message.as_deref().is_some_and(|m| m.to_lowercase().contains("location"));
+    }) || (!asks_service && [&title, &message].into_iter().flatten().any(|m| m.to_lowercase().contains("location")));
     let kind = if paste {
         Kind::Paste
     } else if granting && location {

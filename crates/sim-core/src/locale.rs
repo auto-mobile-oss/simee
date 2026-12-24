@@ -617,6 +617,18 @@ fn write_key(key: &str, value: &[String]) -> Argv {
     }
 }
 
+/// The `locale` call that puts `setting` back to `value`, as a read of it answered: a list of
+/// languages as the one string a set takes, and nothing (`null`, no languages) as a reset.
+pub fn restore_params(setting: &str, value: &Value) -> Value {
+    match value {
+        Value::Array(tags) if !tags.is_empty() => {
+            json!({"setting": setting, "value": tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")})
+        }
+        Value::Null | Value::Array(_) => json!({"setting": setting, "reset": true}),
+        value => json!({"setting": setting, "value": value}),
+    }
+}
+
 /// Carries out `req` on an iOS device through `run`, reading back what it set; `saved` is what
 /// the global domain held before simee changed it. The answer: {setting, value, bundle_id?,
 /// commands, restarted: false, note}.
@@ -783,6 +795,15 @@ pub fn android_note(setting: Setting) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_value_goes_back_as_the_call_that_sets_it() {
+        assert_eq!(restore_params("language", &json!(["fr-FR", "en"])), json!({"setting": "language", "value": "fr-FR,en"}));
+        assert_eq!(restore_params("rtl", &json!(false)), json!({"setting": "rtl", "value": false}));
+        for nothing in [Value::Null, json!([])] {
+            assert_eq!(restore_params("app_language", &nothing), json!({"setting": "app_language", "reset": true}));
+        }
+    }
 
     #[test]
     fn language_tags_are_checked_and_put_in_their_usual_case() {

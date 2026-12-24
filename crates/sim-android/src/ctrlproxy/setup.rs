@@ -5,7 +5,8 @@
 //! client (native) or the `adb` binary (stock) the same way.
 //!
 //! The one thing that needs the binary on either path is the port forward that the status probe
-//! answers through: without an `adb` binary the probe says so and `answering` stays false.
+//! answers through, so [`status`] takes an adb for it apart: without an `adb` binary the probe says so
+//! and `answering` stays false.
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -102,7 +103,7 @@ pub fn enable(adb: &Adb) -> Result<Enabled, String> {
     let mut changed = false;
     let after = match pure::with_service(&before) {
         Some(next) => {
-            shell(adb, &pure::settings_put(SERVICES_KEY, &pure::join_services(&next)))?;
+            put_services(adb, &next)?;
             changed = true;
             next
         }
@@ -115,10 +116,36 @@ pub fn enable(adb: &Adb) -> Result<Enabled, String> {
     Ok(Enabled { before, after, changed })
 }
 
+/// Writes the enabled services and sees them stay. Just after an install the system may still be
+/// taking the package in, and then writes back the list it had read before, without the new
+/// service (API 36, 1 of 12 enables right after an install), so the write is made again.
+fn put_services(adb: &Adb, next: &[String]) -> Result<(), String> {
+    for _ in 0..PUT_TRIES {
+        shell(adb, &pure::settings_put(SERVICES_KEY, &pure::join_services(next)))?;
+        let mut held = true;
+        for _ in 0..HOLD_READS {
+            std::thread::sleep(HOLD_POLL);
+            held = services(adb)?.iter().any(|e| pure::is_service(e));
+            if !held {
+                break;
+            }
+        }
+        if held {
+            return Ok(());
+        }
+    }
+    Err(format!("the device dropped {} from {SERVICES_KEY} {PUT_TRIES} times in a row", pure::SERVICE))
+}
+
+/// How often a dropped service is written again, and the reads (over about 0.3 s) that must all find it.
+const PUT_TRIES: u32 = 5;
+const HOLD_READS: u32 = 3;
+const HOLD_POLL: Duration = Duration::from_millis(100);
+
 /// Reads whether CtrlProxy is installed, enabled, bound by the system and answering on its WebSocket
 /// port. A probe is tried when the service is enabled: `port` is the host port to forward to the
-/// service's (a free one when `None`), taken down again after.
-pub fn status(adb: &Adb, port: Option<u16>, timeouts: Timeouts) -> Result<Report, String> {
+/// service's (a free one when `None`) through `tunnel`, the device's `adb` binary, taken down again after.
+pub fn status(adb: &Adb, tunnel: &Adb, port: Option<u16>, timeouts: Timeouts) -> Result<Report, String> {
     let (installed, version_name, version_code) = package(adb)?;
     let mut report = Report {
         status: Status { installed, version_name, version_code, ..Status::default() },
@@ -141,7 +168,7 @@ pub fn status(adb: &Adb, port: Option<u16>, timeouts: Timeouts) -> Result<Report
         None => free_port()?,
     };
     report.port = Some(host);
-    match Client::connect_forwarded(adb, host, Some(DEFAULT_PORT), timeouts) {
+    match Client::connect_forwarded(tunnel, host, Some(DEFAULT_PORT), timeouts) {
         Ok(client) => {
             report.status.answering = true;
             report.supported_commands = Some(client.supported_commands().len());
@@ -149,7 +176,7 @@ pub fn status(adb: &Adb, port: Option<u16>, timeouts: Timeouts) -> Result<Report
         Err(e) => report.probe_error = Some(e.to_string()),
     }
     // The forward may not exist (the bind failed); a removal that finds none is not worth a report.
-    let _ = adb.remove_forward(host);
+    let _ = tunnel.remove_forward(host);
     Ok(report)
 }
 

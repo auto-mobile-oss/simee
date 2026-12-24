@@ -168,7 +168,22 @@ pub(crate) fn form_factor(_: &mut Session, p: &Value) -> Result<Option<sim_core:
     Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
 }
 
+/// `rotate`'s prior is read in the simulator (#2462).
+pub(crate) fn turn_now(_: &mut Session, _: &Value) -> Result<&'static str, String> {
+    Err(REASON.into())
+}
+
 /// `appearance`'s prior is read in the simulator (#2463).
 pub(crate) fn appearance_now(_: &mut Session, p: &Value) -> Result<&'static str, String> {
     Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
+}
+
+/// A simulator's settings rows are read in the simulator (#2462).
+pub(crate) fn row_now(_: &mut Session, _: &Value, _: &str, _: &str) -> Result<Option<String>, String> {
+    Err(REASON.into())
+}
+
+/// A simulator's settings rows are written in the simulator (#2462).
+pub(crate) fn put_row(_: &mut Session, _: &Value, _: &str, _: &str, _: Option<&str>) -> Result<(), String> {
+    Err(REASON.into())
 }

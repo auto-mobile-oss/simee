@@ -34,12 +34,24 @@ pub const NATIVE_POLL: Duration = Duration::from_millis(16);
 /// (tens of ms itself): a still screen costs a few reads, not one a frame.
 pub const STOCK_POLL: Duration = Duration::from_millis(50);
 
-/// `wait_idle`'s quiet period (`quiet_ms`, default 300), its limit (`timeout_ms`, default 10 s) and
-/// whether it answers with the still screen (`screenshot`, default false). The same on both
-/// platforms.
-pub(crate) fn options(p: &Value) -> Result<(Duration, Duration, bool), String> {
-    // `criterion: jank` holds for 60 ms unless told otherwise, not the frames default of 300.
-    let default_quiet = if Criterion::parse(p)? == Criterion::Jank { JANK_HOLD.as_millis() as u64 } else { 300 };
+/// How long no frame may come when `quiet_ms` isn't given: iOS, and Android's stock path, which
+/// sees only one app's frames and answered steps early at 200 ms (#3938).
+pub(crate) const QUIET: Duration = Duration::from_millis(300);
+/// The same on Android's native path (#3938): on a guest with busy CPUs 200 ms answered no more
+/// navigation steps early than 300 did, and 150 ms did (docs/benchmarks-pending.md).
+pub(crate) const NATIVE_QUIET: Duration = Duration::from_millis(200);
+
+/// Android's [`options`] before a path is picked: the native default unless the call names stock.
+/// [`android_wait`] reads them again for the path that runs.
+pub(crate) fn android_options(p: &Value) -> Result<(Duration, Duration, bool), String> {
+    options(if str_param(p, "backend") == Some("stock") { QUIET } else { NATIVE_QUIET }, p)
+}
+
+/// `wait_idle`'s quiet period (`quiet_ms`, else `default_quiet`), its limit (`timeout_ms`,
+/// default 10 s) and whether it answers with the still screen (`screenshot`, default false).
+pub(crate) fn options(default_quiet: Duration, p: &Value) -> Result<(Duration, Duration, bool), String> {
+    // `criterion: jank` holds for 60 ms unless told otherwise, not the frames default.
+    let default_quiet = if Criterion::parse(p)? == Criterion::Jank { JANK_HOLD } else { default_quiet }.as_millis() as u64;
     let (quiet_ms, timeout_ms) = (opt_u64(p, "quiet_ms").unwrap_or(default_quiet), opt_u64(p, "timeout_ms").unwrap_or(10_000));
     if timeout_ms < quiet_ms {
         return Err(format!(
@@ -105,7 +117,7 @@ pub(crate) fn jank_wait(android: &sim_android::Android, d: &sim_android::Device,
         return Err("wait_idle criterion jank reads the app's `dumpsys gfxinfo`, which only the stock path has (backend: stock or auto; the native side is #4556)"
             .to_owned());
     }
-    let (hold, timeout, _) = options(p)?;
+    let (hold, timeout, _) = android_options(p)?;
     // The foreground check and the reset count against `timeout_ms` too.
     let begun = Instant::now();
     let adb = d.adb(android)?;
@@ -255,7 +267,8 @@ pub(crate) fn stock_pick<'a>(
 /// Android's `wait_idle` on the path picked: `stamp` is what [`crate::backend::run`] answered
 /// (`backend_used`, `fallback_reason`), carried into the result.
 pub(crate) fn android_wait(picked: Picked<'_>, stamp: Value, p: &Value, input: Option<Instant>) -> Result<Value, String> {
-    let (quiet, timeout, _) = options(p)?;
+    // Only the stock path names an app whose frames it counts.
+    let (quiet, timeout, _) = options(if picked.bundle_id.is_some() { QUIET } else { NATIVE_QUIET }, p)?;
     let read = picked.read.ok_or("wait_idle: no path was picked")?;
     let mut probe = Counted::new(read, canceled, HostClock, picked.every);
     let still = sim_core::idle::wait_idle_after(&mut probe, quiet, timeout, COUNTED, input).map_err(|e| {
@@ -306,8 +319,8 @@ mod tests {
 
     #[test]
     fn jank_holds_60_ms_by_default_so_a_short_timeout_is_not_refused() {
-        let jank = |v: Value| options(&v);
-        assert!(options(&json!({"timeout_ms": 100})).is_err(), "frames: 100 < 300");
+        let jank = |v: Value| android_options(&v);
+        assert!(android_options(&json!({"timeout_ms": 100})).is_err(), "frames: 100 < 200");
         let (hold, timeout, _) = jank(json!({"criterion": "jank", "timeout_ms": 100})).expect("100 >= 60");
         assert_eq!((hold, timeout), (JANK_HOLD, Duration::from_millis(100)));
         assert!(jank(json!({"criterion": "jank", "timeout_ms": 59})).expect_err("under the hold").contains("shorter than quiet_ms (60)"));
@@ -316,11 +329,26 @@ mod tests {
 
     #[test]
     fn a_timeout_under_its_quiet_period_is_refused_up_front() {
-        let e = options(&json!({"quiet_ms": 300, "timeout_ms": 100})).expect_err("refused");
+        let e = android_options(&json!({"quiet_ms": 300, "timeout_ms": 100})).expect_err("refused");
         assert!(e.contains("shorter than quiet_ms"), "{e}");
-        assert!(options(&json!({"quiet_ms": 300, "timeout_ms": 300})).is_ok());
-        assert_eq!(options(&json!({})), Ok((Duration::from_millis(300), Duration::from_secs(10), false)));
-        assert!(options(&json!({"screenshot": "yes"})).is_err());
+        assert!(android_options(&json!({"quiet_ms": 300, "timeout_ms": 300})).is_ok());
+        let quiet = |p: Value| android_options(&p).map(|(quiet, ..)| quiet);
+        assert_eq!(options(QUIET, &json!({})), Ok((Duration::from_millis(300), Duration::from_secs(10), false)));
+        assert_eq!(quiet(json!({})), Ok(Duration::from_millis(200)));
+        assert_eq!(quiet(json!({"backend": "stock"})), Ok(Duration::from_millis(300)));
+        assert_eq!(quiet(json!({"backend": "stock", "quiet_ms": 50})), Ok(Duration::from_millis(50)));
+        assert!(android_options(&json!({"screenshot": "yes"})).is_err());
+    }
+
+    #[test]
+    fn the_wait_uses_its_own_paths_default_quiet() {
+        let waited = |stock: bool| {
+            let bundle_id = stock.then(|| Rc::new(RefCell::new("com.x".to_owned())));
+            let picked = Picked { read: Some(Box::new(|| Ok(1))), every: Duration::from_millis(5), bundle_id, missing: None };
+            android_wait(picked, json!({}), &json!({}), None).expect("still")["waited_ms"].as_u64().expect("ms")
+        };
+        assert!((200..300).contains(&waited(false)), "native");
+        assert!(waited(true) >= 300, "stock");
     }
 
     #[test]

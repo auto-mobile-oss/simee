@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sim_android::{Android, Device};
 use sim_core::accessibility;
 use sim_core::android_settings::{self as settings, Argv, Display, FontSize, Night};
-use sim_core::device::PrivacyAction;
+use sim_core::device::{PrivacyAction, privacy_granted};
 use sim_core::fault::refusal;
 use sim_core::platform::Platform;
 
@@ -261,7 +261,7 @@ fn privacy(sh: &impl Shell, api: Option<u32>, call: &PrivacyCall, mut ran: Vec<S
         "bundle_id": package,
         "service": service,
         "action": action.as_str(),
-        "granted": grant,
+        "granted": privacy_granted(*action, states.values().filter_map(|s| s["state"].as_str())),
         "target_sdk": after.target_sdk,
         "permissions": permissions,
         "states": states,
@@ -556,8 +556,14 @@ mod tests {
         assert!(
             g.log.borrow()[before..].iter().all(|l| l.starts_with("dumpsys") || l.starts_with("appops get") || l.starts_with("getprop"))
         );
-        // The whole app's reset reaches every runtime permission.
+        assert_eq!(r["granted"], false);
+        // `granted` of a read is what it read, not what it did: one permission's, then all of them.
+        go(&g, "privacy", app("grant", "camera")).expect("grant");
+        assert_eq!(go(&g, "privacy", app("read", "camera")).expect("read")["granted"], true);
+        assert_eq!(go(&g, "privacy", app("read", "all")).expect("read")["granted"], false, "location isn't");
         go(&g, "privacy", app("grant", "all")).expect("grant all");
+        assert_eq!(go(&g, "privacy", app("read", "all")).expect("read")["granted"], true);
+        // The whole app's reset reaches every runtime permission.
         let r = go(&g, "privacy", app("reset", "all")).expect("reset all");
         assert!(r["states"].as_object().expect("states").values().all(|s| s["state"] == "not_determined"), "{r}");
         // A reading that didn't change is an error.

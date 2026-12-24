@@ -548,7 +548,7 @@ enum Cmd {
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<f64>,
     },
-    /// Android: list what a device lease changed (`journal`), or with `--revert` put it back
+    /// List what a device lease changed (`journal`), or with `--revert` put it back
     /// (`journal_revert`). The journal lives in the server (`simee serve`).
     Journal {
         device: String,

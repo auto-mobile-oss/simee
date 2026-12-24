@@ -3235,9 +3235,11 @@ repeated (AutoMobile's `IosTapStrategy`), and the answer says so in `retry {judg
 reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads no tree. `frame` is Android's.
 
 - `wait_settled` (`act` and `tap`; AutoMobile settles after taps, not after swipes): `true`, `false` or
-  `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. After the gesture it pauses `lead_ms`
-  (200: the first change takes a moment to reach the tree, as AutoMobile's CtrlProxy waits 200 ms for its first
-  accessibility event), reads the device's UI reader, and reads again every `poll_ms` (150) until `stable_reads`
+  `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. After a tap it pauses `lead_ms`
+  (200: the first change takes a moment to reach the tree). After an `act` the device's reader waits instead, as
+  AutoMobile's CtrlProxy does (#4559): up to `lead_ms` for the action's first accessibility event, then until none
+  has come for 50 ms, 500 ms at most, and `settle.reader {ms, changed, quiet}` says how that went (`lead_ms: 0`
+  skips it; an `act` that ran through `uiautomator` pauses as a tap does). It then reads the device's UI reader, and reads again every `poll_ms` (150) until `stable_reads`
   (2) consecutive reads match or `timeout_ms` (2500, AutoMobile's standalone wait) passes. The comparison is per
   node: shape (role, bounds, flags, actions, and every native field but `drawing-order` and the `occlu*` marks, which flip when a button is pressed with nothing visible changing, #4660) and text, over every window but SystemUI's status bar
   (the reader reports it as a `system` window of `com.android.systemui` along the top edge; its root, clock and
@@ -3246,7 +3248,7 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   indicator) is ignored from its next change on, the third: the two that marked it still count (AutoMobile's
   #17692). While only such text changes between reads the wait may run `tick_extension_ms` (0) past its
   budget. Another screen (a different set of windows) starts the count over. Answers
-  `settle {settled, waited_ms, polls, via, volatile_nodes?, unsettled_by?, error?}`: `via` is `reader` or
+  `settle {settled, waited_ms, polls, via, reader?, volatile_nodes?, unsettled_by?, error?}`: `via` is `reader` or
   `uiautomator` (`backend: stock` reads the dump, about 2 s a read; `auto` falls back to it where the reader
   can't start; `native` never does), and `unsettled_by` names up to five `<window>:<key>` nodes still moving
   when time ran out. **Direct calls don't wait unless asked**, so `act` and `tap` answer as fast as they did;
@@ -3259,7 +3261,7 @@ reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads
   A double tap (`action: doubleTap`, two `tap` calls) is one gesture: Android's double-tap window is 300 ms, so
   nothing is waited for between its taps but a 100 ms gap from the end of the first tap (below 40 ms the detector sees two single taps); the wait comes after the second (after the pair's retry, when there
   is one: [docs/plans.md](plans.md)), and a tap sequence gets no alert policy reads. Default cost: 200 ms + 150 ms + two
-  reads on a screen that is already still.
+  reads on a screen that is already still; for an `act`, about 60 ms in place of the 200 when the screen changes at once.
 - `retry_if_no_change` (`tap` only, AutoMobile's `retryIfNoChange`): reads the tree before the tap (a plan's
   `tapOn` uses the one its element was found in instead, #4649), then judges by one read 300 ms after it (1.5 s to answer, with the native reader) whether the screen changed
   (the tree's fingerprint, text included), and when it didn't taps once more after 100 ms. A screen that

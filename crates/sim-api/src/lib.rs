@@ -137,6 +137,7 @@ mod ios_links;
 #[cfg(test)]
 mod ios_service;
 mod journal;
+mod journal_facets;
 mod keyboard;
 #[cfg(target_os = "macos")]
 mod launchctl_helper;

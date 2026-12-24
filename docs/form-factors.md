@@ -221,7 +221,7 @@ folded frame opened Settings search. The AutoMobile harness passed on both (all 
 tools, which reach a stock emulator's gRPC, and `deviceSnapshot`, which simee doesn't support),
 and its observe, tap, swipe, launch and button tools passed with each folded. Later the same day:
 folded, a `simee tap` at a Settings row's uiautomator bounds opened it, the harness passed folded
-(40 of 41 tools, all but `deviceSnapshot`; audio tools not run), and after `adb emu kill` or
+(40 of 41 tools, all but `deviceSnapshot`; audio tools not run; [the current score](automobile-tool-matrix.md#harness-score)), and after `adb emu kill` or
 SIGINT folded the next boot's `wm size` had no override while a `wm size` set by hand survived a
 boot; `simee fold` folded, opened and unfolded a Pixel Fold AVD run by the stock emulator 37.2.13
 (its `dumpsys device_state` went CLOSED, OPENED).

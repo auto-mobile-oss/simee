@@ -272,3 +272,44 @@ fn system_alert_paste_matching_is_exact() {
     let a = detect(&ios_alert(&["Never", "Allow Paste"], "m")).expect("paste");
     assert_eq!(pick(&a, &Press::Deny).expect("deny").label.as_deref(), Some("Never"));
 }
+
+/// An app's own alert is drawn in the app's window (seen on Reminders, iOS 27.2): the page behind it
+/// lends it neither its title nor its buttons.
+#[test]
+fn system_alert_an_ios_apps_alert_leaves_the_page_behind_it_out() {
+    let mut f = ios_alert(&["Back", "Search"], "Reminders");
+    let mut view = node(
+        "a",
+        "group",
+        Some("Enable iCloud Syncing?"),
+        None,
+        vec![
+            node("t", "text", Some("Enable iCloud Syncing?"), None, vec![]),
+            node("m2", "text", Some("To enjoy the latest features"), None, vec![]),
+            node("n", "button", Some("Not Now"), None, vec![]),
+            node("g", "button", Some("Go to Settings"), None, vec![]),
+        ],
+    );
+    view["native"] = json!({"automation_type": 3, "class": "_UIAlertControllerPhoneTVMacView"});
+    f.windows[0].root.as_mut().expect("root").children.push(serde_json::from_value(view).expect("node"));
+    let a = detect(&f).expect("alert");
+    let labels: Vec<_> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
+    assert_eq!((a.title.as_deref(), labels), (Some("Enable iCloud Syncing?"), vec!["Not Now", "Go to Settings"]));
+    assert_eq!((a.kind, a.message.as_deref()), (Kind::Other, Some("To enjoy the latest features")));
+}
+
+/// Reminders' contacts prompt says "locations" in its message (iOS 27.2), and its buttons name the
+/// service and what they do in any language.
+#[test]
+fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
+    let message = "Reminders uses Contacts for locations, like Home and Work";
+    for labels in [["Don’t Allow", "Continue"], ["Ei", "Jatka"]] {
+        let mut f = ios_alert(&labels, message);
+        let kids = &mut f.windows[0].root.as_mut().expect("root").children;
+        kids[1].identifier = Some("kTCCServiceAddressBook-deny-button".into());
+        kids[2].identifier = Some("kTCCServiceAddressBook-learn-more-button".into());
+        let a = detect(&f).expect("alert");
+        let keys = (pick(&a, &Press::Accept).expect("accept").key.clone(), pick(&a, &Press::Deny).expect("deny").key.clone());
+        assert_eq!((a.kind, keys), (Kind::Permission, ("b1".into(), "b0".into())), "{labels:?}");
+    }
+}

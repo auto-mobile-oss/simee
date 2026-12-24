@@ -126,6 +126,10 @@ pub const TOMBSTONES: usize = 1024;
 /// How often a feed's thread wakes to see whether it has ended or gone idle.
 const TICK: Duration = Duration::from_millis(250);
 
+/// The field of an `act` answer that says how the reader held it ([`sim_a11y::act::Held`], #4559):
+/// `act_around` takes it off and gives it as `settle.reader`.
+pub(crate) const HELD: &str = "held";
+
 /// The error codes of `docs/observe.md` "Errors".
 pub mod code {
     pub const BUSY: &str = "busy";
@@ -1232,7 +1236,16 @@ fn call_with(
             let action = need_str(p, "action")?;
             let act =
                 Act::new(window, key, action, p.get("args").unwrap_or(&Value::Null))?.expecting(p.get("expect").unwrap_or(&Value::Null))?;
-            let answer = |acted: Acted| json!({"accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action});
+            // Only `act_around` leaves the parameter on the call: the reader then holds its answer (#4559).
+            let quiet = sim_core::act_settle::Options::parse(p.get("wait_settled"), false)?.and_then(|o| o.quiet());
+            let act = Act { quiet, ..act };
+            let answer = |acted: Acted| {
+                let mut out = json!({"accepted": acted.accepted, "offered": acted.offered, "window": window, "key": key, "action": action});
+                if let Some(held) = acted.held {
+                    out[HELD] = json!(held);
+                }
+                out
+            };
             if platform != Platform::Android {
                 return reader.act(device, &act).map(answer);
             }

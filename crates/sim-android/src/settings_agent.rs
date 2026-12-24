@@ -35,6 +35,7 @@ use sim_core::settings_provider::{self as provider, AGENT_SOCKET, AgentError, Na
 
 use crate::Android;
 use crate::adb::OpError;
+use crate::adb::native::{DROPPED, dropped};
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
 use crate::ui::{self, Program};
@@ -182,15 +183,36 @@ pub const START_FAILED: &str = "the settings agent did not start: ";
 /// One request's life: `send` it (`None` when nothing listens), `start` the agent when none
 /// serves, replace another version once, and restart an agent whose binders died once and send
 /// the request again (#4183). A dead binder ran nothing, so the retry can't apply a change twice.
-fn exchange(
+/// A connection that drops before the reply ends (#4276: adbd hangs up its whole transport) is
+/// sent again once, on a new connection, and so is one the agent closed with no answer (it died
+/// with the framework), only when the request is `repeatable`
+/// ([`provider::agent_repeatable`]): the agent may have run it.
+pub(crate) fn exchange(
     send: &mut dyn FnMut() -> Result<Option<Vec<u8>>, String>,
     start: &mut dyn FnMut() -> Result<(), String>,
     stop: &mut dyn FnMut() -> Result<(), String>,
+    repeatable: bool,
 ) -> Result<Value, String> {
     let mut started = false;
     let mut restarted = false;
+    let mut resent = false;
     loop {
-        let Some(reply) = send()? else {
+        let sent = match send() {
+            Err(e) if repeatable && !resent && e.contains(DROPPED) => {
+                resent = true;
+                continue;
+            }
+            // The agent took the request and died before it answered, as with the framework.
+            Ok(Some(reply)) if reply.is_empty() => {
+                if repeatable && !resent {
+                    resent = true;
+                    continue;
+                }
+                return Err("the settings agent closed the connection before it answered; the request may have run".into());
+            }
+            sent => sent?,
+        };
+        let Some(reply) = sent else {
             if started {
                 return Err(format!("{START_FAILED}it started but nothing serves its socket"));
             }
@@ -244,14 +266,17 @@ impl Adb {
         })();
         let _ = self.remove_forward(port);
         // adb's forward accepts the connection and closes it when nothing listens on the device.
-        ran.map(|out| (!out.is_empty()).then_some(out)).map_err(|e| format!("the guest socket @{name} through adb's port {port}: {e}"))
+        ran.map(|out| (!out.is_empty()).then_some(out)).map_err(|e| {
+            let how = if dropped(&e) { format!("{DROPPED} ({e})") } else { e.to_string() };
+            format!("the guest socket @{name} through adb's port {port}: {how}")
+        })
     }
 
     /// One provider call through the settings agent, starting it first when none serves, or
     /// restarting it when the one that serves is another version: its reply's fields.
     pub fn settings_agent_call(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, call: &Call<'_>) -> Result<Value, String> {
         let line = provider::agent_request(call.op, call.namespace, call.user, call.key, call.value, &version());
-        self.agent_line(local_dex, &line, self.deadlines.query)
+        self.agent_line(local_dex, &line, self.deadlines.query, provider::agent_repeatable(&json!({"op": call.op})))
     }
 
     /// Any other request of the agent (`intent` and `app_links`' `{"op": "intent"|"links", ..}`,
@@ -263,21 +288,30 @@ impl Adb {
         request: &Value,
         limit: Duration,
     ) -> Result<Value, String> {
+        let repeatable = provider::agent_repeatable(request);
         let mut request = request.clone();
         let fields = request.as_object_mut().ok_or("an agent request is an object")?;
         fields.insert("v".into(), json!(version()));
-        self.agent_line(local_dex, &format!("{request}\n"), limit)
+        self.agent_line(local_dex, &format!("{request}\n"), limit, repeatable)
     }
 
     /// [`agent_request`](Self::agent_request)'s line: the agent started on demand, and a start that
     /// fails says [`START_FAILED`], having sent nothing. An agent that answers a dead binder
     /// ([`AgentError::is_stale`]: the framework restarted under it) is stopped, started and asked
     /// again once; one that still answers it, or won't restart, says [`STALE`] or [`START_FAILED`].
-    fn agent_line(&self, local_dex: &dyn Fn() -> Result<PathBuf, String>, line: &str, limit: Duration) -> Result<Value, String> {
+    /// A `repeatable` request whose connection drops is sent once more ([`exchange`]).
+    fn agent_line(
+        &self,
+        local_dex: &dyn Fn() -> Result<PathBuf, String>,
+        line: &str,
+        limit: Duration,
+        repeatable: bool,
+    ) -> Result<Value, String> {
         exchange(
             &mut || self.abstract_exchange(AGENT_SOCKET, line.as_bytes(), limit),
             &mut || self.settings_agent_start(local_dex).map(drop),
             &mut || self.settings_agent_stop().map(drop),
+            repeatable,
         )
     }
 
@@ -419,14 +453,30 @@ mod tests {
         }
     }
 
-    /// A scripted guest socket: the replies it gives in order, the starts and stops it saw.
+    /// A scripted guest socket: the replies it gives in order ([`DROP`] for a connection that
+    /// drops), the starts and stops it saw.
     fn script(replies: Vec<Option<&str>>, restart_fails: bool) -> (Result<Value, String>, usize, usize, usize) {
+        script_for(replies, restart_fails, true)
+    }
+
+    /// A connection that dropped under the request, as the native client words it.
+    const DROP: &str = "<drop>";
+    /// A connection the agent closed with no answer.
+    const CLOSED: &str = "";
+
+    fn script_for(replies: Vec<Option<&str>>, restart_fails: bool, repeatable: bool) -> (Result<Value, String>, usize, usize, usize) {
         let mut replies = replies.into_iter();
         let (mut sent, mut starts, mut stops) = (0, 0, 0);
         let out = exchange(
             &mut || {
                 sent += 1;
-                Ok(replies.next().expect("a scripted reply").map(|r| format!("{r}\n").into_bytes()))
+                match replies.next().expect("a scripted reply") {
+                    Some(DROP) => {
+                        Err(format!("`adb -s emulator-5554 connect localabstract:simee-settings`: {DROPPED} after 0 bytes of the reply"))
+                    }
+                    Some(CLOSED) => Ok(Some(Vec::new())),
+                    r => Ok(r.map(|r| format!("{r}\n").into_bytes())),
+                }
             },
             &mut || {
                 starts += 1;
@@ -436,8 +486,48 @@ mod tests {
                 stops += 1;
                 Ok(())
             },
+            repeatable,
         );
         (out, sent, starts, stops)
+    }
+
+    /// #4276: a repeatable request whose connection dropped is sent once more, and answered.
+    #[test]
+    fn a_dropped_connection_is_sent_again_once_for_a_repeatable_request() {
+        let (out, sent, starts, stops) = script_for(vec![Some(DROP), Some(FINE)], false, true);
+        assert_eq!(out.expect("answered the second time")["value"], "1");
+        assert_eq!((sent, starts, stops), (2, 0, 0), "no restart: the agent was fine");
+        // Twice is not retried again: the second drop is the answer.
+        let (out, sent, _, _) = script_for(vec![Some(DROP), Some(DROP)], false, true);
+        let e = out.expect_err("dropped twice");
+        assert!(e.contains(DROPPED) && !nothing_ran(&e), "{e}");
+        assert_eq!(sent, 2, "one retry, not a loop");
+    }
+
+    /// An agent that died with the request in hand closes the connection with no answer: a repeatable
+    /// request is sent again (which starts a new agent), any other says it may have run.
+    #[test]
+    fn a_connection_the_agent_closed_with_no_answer_is_sent_again_when_repeatable() {
+        let (out, sent, starts, _) = script_for(vec![Some(CLOSED), None, Some(FINE)], false, true);
+        assert_eq!(out.expect("answered by the new agent")["value"], "1");
+        assert_eq!((sent, starts), (3, 1));
+        let (out, sent, _, _) = script_for(vec![Some(CLOSED), Some(FINE)], false, false);
+        let e = out.expect_err("not retried");
+        assert!(e.contains("may have run") && !nothing_ran(&e), "{e}");
+        assert_eq!(sent, 1);
+    }
+
+    /// The pin: a request that isn't safe to run twice (a notification post, an intent) is never
+    /// sent again after a drop, and its error doesn't say nothing ran, so stock won't run it either.
+    #[test]
+    fn a_dropped_connection_is_not_retried_for_a_request_that_must_run_once() {
+        let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() };
+        let repeatable = provider::agent_repeatable(&post.agent_request());
+        assert!(!repeatable, "a post is not repeatable");
+        let (out, sent, starts, stops) = script_for(vec![Some(DROP), Some(FINE)], false, repeatable);
+        let e = out.expect_err("not retried");
+        assert!(e.contains(DROPPED) && !nothing_ran(&e), "{e}");
+        assert_eq!((sent, starts, stops), (1, 0, 0), "sent once");
     }
 
     const DEAD: &str = r#"{"ok":false,"code":"failed","error":"put: DeadObjectException"}"#;

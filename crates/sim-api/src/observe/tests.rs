@@ -90,7 +90,7 @@ impl Reader for Fake {
         if act.key == "gone" {
             return Err(reader_error(format!("the UI server refused `act` (stale): window {} has no node `gone` now", act.window)));
         }
-        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true) })
+        Ok(Acted { accepted: act.performs != "dismiss", offered: Some(true), held: None })
     }
 
     fn observe_stock(&mut self, _: &str) -> Result<Value, String> {
@@ -111,12 +111,12 @@ impl Reader for Fake {
 
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.stock.lock().expect("lock").push(act.request());
-        Ok(Acted { accepted: true, offered: Some(false) })
+        Ok(Acted { accepted: true, offered: Some(false), held: None })
     }
 
     fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
         self.acted.lock().expect("lock").push(global.request());
-        Ok(Acted { accepted: true, offered: None })
+        Ok(Acted { accepted: true, offered: None, held: None })
     }
 
     fn watch(&mut self, _: &str, automation: Automation) -> Result<Box<dyn Stream>, String> {

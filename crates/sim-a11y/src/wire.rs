@@ -201,7 +201,7 @@ enum Reply {
     Frame { current: bool, epoch: String, seq: u64 },
     Unwatched,
     Released,
-    Acted { accepted: bool, offered: Option<bool> },
+    Acted { accepted: bool, offered: Option<bool>, held: Option<super::act::Held> },
 }
 
 /// The deepest JSON nesting a frame body or an API answer carrying a tree may have: a tree `MAX_TREE_DEPTH` levels down is a node
@@ -271,7 +271,7 @@ impl Message {
             Reply::Frame { current, epoch, seq } => Message::Frame(FrameAnswer { current, epoch, seq }),
             Reply::Unwatched => Message::Unwatched,
             Reply::Released => Message::Released,
-            Reply::Acted { accepted, offered } => Message::Acted(super::act::Acted { accepted, offered }),
+            Reply::Acted { accepted, offered, held } => Message::Acted(super::act::Acted { accepted, offered, held }),
         })
     }
 }

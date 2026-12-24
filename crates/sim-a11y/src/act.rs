@@ -184,6 +184,31 @@ pub struct Act {
     /// What the node must still show to be acted on ([`EXPECT_FIELDS`] to a string or null), or
     /// `None` to act on whatever node the key names now.
     pub expect: Option<Map<String, Value>>,
+    /// Hold the answer until the screen has gone quiet after the action, or `None` to answer at once.
+    pub quiet: Option<Quiet>,
+}
+
+/// How long the server holds an accepted action's answer (#4559), as AutoMobile's CtrlProxy does
+/// after a node action (`NodeActionController.kt`, `HierarchyDebouncer.kt`): up to `first_ms` for
+/// the first accessibility event that changes the screen, then until none has come for `quiet_ms`,
+/// `cap_ms` after the action at the latest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quiet {
+    pub first_ms: u64,
+    pub quiet_ms: u64,
+    pub cap_ms: u64,
+}
+
+/// AutoMobile's `HierarchyQuiescence.POLL_MS`: no event for this long is a quiet screen.
+pub const QUIET_MS: u64 = 50;
+/// AutoMobile's `HierarchyQuiescence.TIMEOUT_MS`: the longest it holds an answer.
+pub const QUIET_CAP_MS: u64 = 500;
+
+impl Quiet {
+    /// AutoMobile's debounce with `first_ms` for the first event (its own is 200), inside `budget_ms`.
+    pub fn within(first_ms: u64, budget_ms: u64) -> Quiet {
+        Quiet { first_ms: first_ms.min(budget_ms), quiet_ms: QUIET_MS, cap_ms: QUIET_CAP_MS.max(first_ms).min(budget_ms) }
+    }
 }
 
 /// The node fields `expect` may name: an observe frame's `label`, `value` and `identifier`.
@@ -238,7 +263,7 @@ impl Act {
             let value = arg_value(action, spec, v)?;
             bundle.push(json!({"key": spec.bundle_key, "type": spec.kind.bundle_type(), "value": value}));
         }
-        Ok(Act { window, key: key.to_owned(), action: action.to_owned(), performs: performs.to_owned(), bundle, expect: None })
+        Ok(Act { window, key: key.to_owned(), action: action.to_owned(), performs: performs.to_owned(), bundle, expect: None, quiet: None })
     }
 
     /// Guards the action with what the node must still show (`expect`: an object of
@@ -266,11 +291,14 @@ impl Act {
         Ok(self)
     }
 
-    /// The request frame's JSON: `{op: "act", window, key, action, bundle, expect?}`.
+    /// The request frame's JSON: `{op: "act", window, key, action, bundle, expect?, quiet?}`.
     pub fn request(&self) -> Value {
         let mut r = json!({"op": "act", "window": self.window, "key": self.key, "action": self.performs, "bundle": self.bundle});
         if let Some(expect) = &self.expect {
             r["expect"] = Value::Object(expect.clone());
+        }
+        if let Some(q) = &self.quiet {
+            r["quiet"] = json!({"first_ms": q.first_ms, "quiet_ms": q.quiet_ms, "cap_ms": q.cap_ms});
         }
         r
     }
@@ -345,7 +373,7 @@ impl Global {
     }
 }
 
-/// The server's answer to `act` or `global`: `{t: "acted", accepted, offered?}`.
+/// The server's answer to `act` or `global`: `{t: "acted", accepted, offered?, held?}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acted {
     /// Whether the framework accepted the action (`performAction` / `performGlobalAction`).
@@ -353,6 +381,20 @@ pub struct Acted {
     /// For a node action: whether the node listed it among its actions. A global action has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offered: Option<bool>,
+    /// How the answer was held, when [`Act::quiet`] asked and the action was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+}
+
+/// What a held answer waited for (#4559).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// From the action's return to the answer.
+    pub ms: u64,
+    /// An event changed the screen after the action.
+    pub changed: bool,
+    /// The screen was quiet at the end (nothing changed it at all, included); false when the cap ended it.
+    pub quiet: bool,
 }
 
 /// The node an observe frame shows at the pixel (`x`, `y`) of `display`, and its window: the
