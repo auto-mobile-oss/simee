@@ -27,6 +27,7 @@ simee-emu-container
 simee-emu-hostart
 simee-emu-gfxstream
 simee-emu-hvf
+simee-emu-kvm
 simee-emu-sdk
 simee-emu-sparse
 simee-emu-vmm

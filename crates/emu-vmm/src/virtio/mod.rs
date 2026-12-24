@@ -104,7 +104,8 @@ pub struct Interrupt {
 /// Receives every raise of an [`Interrupt::message`], with its bits: a transport that routes
 /// each kind of interrupt itself (virtio-pci's MSI-X vectors, or its ISR and INTx).
 pub trait InterruptMessage: Send + Sync {
-    fn signal(&self, bits: u32);
+    /// `queues` says which queues a used-ring raise is for ([`queue_bit`]).
+    fn signal(&self, bits: u32, queues: u64);
 }
 
 /// The line of an interrupt that has none.
@@ -116,6 +117,12 @@ impl IrqLine for NoLine {
 
 pub const INT_USED_RING: u32 = 1;
 pub const INT_CONFIG: u32 = 2;
+
+/// Queue `index` in a set of queues ([`Interrupt::raise_queues`]). A set has 64 places; a queue past
+/// them is every queue, which costs the guest a needless look and never an interrupt.
+pub const fn queue_bit(index: usize) -> u64 {
+    if index < 64 { 1 << index } else { u64::MAX }
+}
 
 impl Interrupt {
     pub fn new(line: Arc<dyn IrqLine>) -> Interrupt {
@@ -141,10 +148,23 @@ impl Interrupt {
         self.status.load(Ordering::Acquire)
     }
 
+    /// The used rings of `queues` ([`queue_bit`]) have news for the driver; nothing if it's empty.
+    /// Only a transport with an interrupt per queue tells them apart.
+    pub fn raise_queues(&self, queues: u64) {
+        if queues == 0 {
+            return;
+        }
+        match &self.message {
+            Some(m) => m.signal(INT_USED_RING, queues),
+            None => self.raise(INT_USED_RING),
+        }
+    }
+
+    /// A used-ring raise here is for every queue.
     pub fn raise(&self, bits: u32) {
         if let Some(m) = &self.message {
             if bits != 0 {
-                m.signal(bits);
+                m.signal(bits, u64::MAX);
             }
             return;
         }

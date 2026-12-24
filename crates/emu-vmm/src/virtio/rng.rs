@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::queue::Queue;
-use super::{Activation, ID_RNG, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, ID_RNG, Interrupt, VirtioDevice, queue_bit};
 use emu_hvf::GuestRam;
 
 pub struct Rng {
@@ -54,7 +54,7 @@ impl VirtioDevice for Rng {
             used = true;
         }
         if used && q.should_notify(mem) {
-            irq.raise(INT_USED_RING);
+            irq.raise_queues(queue_bit(0));
         }
     }
     fn reset(&mut self) {

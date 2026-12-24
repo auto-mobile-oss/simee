@@ -21,7 +21,9 @@
 #            default, builds the prototype agent (ondevice/ios/prototype-agent, #2528): an ad-hoc
 #            signed simulator dylib for this host's architecture,
 #            DIR/ios/prototype-agent/AutoMobilePrototypeAgent.dylib, which `prototype_launch`
-#            inserts (minutes; needs Xcode's Metal Toolchain, not xcodegen). Each host app, UI-test runner app and
+#            inserts (minutes; needs Xcode's Metal Toolchain, not xcodegen). `ios:fixtures` builds
+#            AutoMobile's fixture apps (ondevice/ios/FIXTURES.md, #2488), always with Bazel, and copies
+#            them to DIR/ios/fixtures/<name>.app; the default does so only with --bazel. Each host app, UI-test runner app and
 #            .xctestrun is listed. macOS with Xcode (DEVELOPER_DIR, else the xcode-select one, else
 #            the newest Xcode*.app); one not in XCODE_SUPPORTED gives way to an installed supported
 #            Xcode, else builds with a warning (ONDEVICE_ANY_XCODE=1 keeps the selected one),
@@ -72,7 +74,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -227,11 +229,32 @@ build_prototype_agent() {
   echo "prototype-agent-dylib $dir/AutoMobilePrototypeAgent.dylib"
 }
 
+# AutoMobile's fixture apps (ondevice/ios/FIXTURES.md, #2488), which only Bazel builds, copied to
+# DIR/ios/fixtures. Prints `ios-fixture <path>` for each.
+build_ios_fixtures() {
+  local xcode=$1 app name
+  command -v bazel >/dev/null || {
+    echo "ios: bazel not found (bazelisk provides it: brew install bazelisk)" >&2
+    return 1
+  }
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+  (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} build ${BAZEL_FLAGS:-} --xcode_version="$xcode" //ondevice/ios:fixtures) >&2
+  mkdir -p "$out/ios/fixtures"
+  # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+  while IFS= read -r app; do
+    name=${app##*/}
+    rm -rf "$out/ios/fixtures/$name"
+    cp -R "$root/$app" "$out/ios/fixtures/$name"
+    chmod -R u+w "$out/ios/fixtures/$name"
+    echo "ios-fixture $out/ios/fixtures/$name"
+  done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery ${BAZEL_FLAGS:-} --xcode_version="$xcode" --output=files //ondevice/ios:fixtures 2>/dev/null | grep '\.app$' | sort)
+}
+
 build_ios() {
   local v
   for v in ${ios_variants//,/ }; do
-    [[ $v == prototype-agent ]] || grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
-      echo "ios: no variant \`$v\` (iphone, tvos, visionos, watchos, prototype-agent)" >&2
+    [[ $v == prototype-agent || $v == fixtures ]] || grep -q "^$v:" <<<"$CTRLPROXY_VARIANTS" || {
+      echo "ios: no variant \`$v\` (iphone, tvos, visionos, watchos, prototype-agent, fixtures)" >&2
       exit 2
     }
   done
@@ -239,8 +262,8 @@ build_ios() {
     echo "ios: needs macOS with Xcode" >&2
     return 1
   fi
-  # xcodegen generates the placeholder's and CtrlProxy's projects; the prototype agent alone needs none.
-  if ((! use_bazel)) && [[ ${ios_variants//,/ } != prototype-agent ]] && ! command -v xcodegen >/dev/null; then
+  # xcodegen generates the placeholder's and CtrlProxy's projects; the prototype agent and the fixtures need none.
+  if ((! use_bazel)) && [[ -z $ios_variants || ,$ios_variants, =~ ,(iphone|tvos|visionos|watchos), ]] && ! command -v xcodegen >/dev/null; then
     echo "ios: xcodegen not found (brew install xcodegen)" >&2
     return 1
   fi
@@ -274,8 +297,14 @@ build_ios() {
   fi
   mkdir -p "$out/ios"
   local wanted=${ios_variants//,/ }
+  if [[ " $wanted " == *" fixtures "* ]]; then
+    build_ios_fixtures "$xcode"
+    wanted=${wanted//fixtures/}
+    [[ -n ${wanted// /} ]] || ((use_bazel && run_tests)) || return 0
+  fi
   if ((use_bazel)); then
     build_ios_bazel "$xcode" "$wanted"
+    [[ -n $ios_variants ]] || build_ios_fixtures "$xcode"
     return
   fi
   if [[ -z $wanted ]]; then
