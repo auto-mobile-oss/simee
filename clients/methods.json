@@ -6110,9 +6110,12 @@
     },
     {
       "deprecated": null,
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
+      "description": "Swipe between pixels over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
       "input_schema": {
         "properties": {
+          "at": {
+            "type": "number"
+          },
           "backend": {
             "description": "auto prefers native; Android only",
             "enum": [
@@ -6130,7 +6133,7 @@
             "type": "string"
           },
           "direction": {
-            "description": "give one of `x1`, `direction`",
+            "description": "give one of `x1`, `direction`, `edge`",
             "type": "string"
           },
           "display": {
@@ -6148,7 +6151,7 @@
             "type": "integer"
           },
           "edge": {
-            "description": "iOS",
+            "description": "give one of `x1`, `direction`, `edge`",
             "enum": [
               "top",
               "bottom",
@@ -6159,6 +6162,9 @@
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused; Android only",
             "type": "string"
+          },
+          "inset": {
+            "type": "number"
           },
           "look_for": {
             "type": "object"
@@ -6188,6 +6194,16 @@
             "description": "iOS only",
             "type": "boolean"
           },
+          "return": {
+            "type": "boolean"
+          },
+          "return_pause_ms": {
+            "description": "milliseconds",
+            "type": "number"
+          },
+          "return_speed": {
+            "type": "number"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -6206,7 +6222,7 @@
             "type": "string"
           },
           "x1": {
-            "description": "device pixels; give one of `x1`, `direction`",
+            "description": "device pixels; give one of `x1`, `direction`, `edge`",
             "type": "number"
           },
           "x2": {
@@ -6225,7 +6241,7 @@
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -7010,9 +7026,13 @@
     },
     {
       "deprecated": null,
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
       "input_schema": {
         "properties": {
+          "allow_destructive_recovery": {
+            "description": "Android only",
+            "type": "boolean"
+          },
           "backend": {
             "description": "auto prefers native; Android only",
             "enum": [
@@ -7021,6 +7041,10 @@
               "stock"
             ],
             "type": "string"
+          },
+          "bundle": {
+            "description": "Android only",
+            "type": "object"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -7066,6 +7090,13 @@
             "description": "iOS only",
             "type": "string"
           },
+          "signing_sha256": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "test": {
             "description": "Android only",
             "type": "boolean"
@@ -7081,7 +7112,7 @@
         "type": "object"
       },
       "name": "install",
-      "parameters": "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -7089,7 +7120,7 @@
     },
     {
       "deprecated": null,
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`)",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
       "input_schema": {
         "properties": {
           "bundle_id": {
@@ -7099,6 +7130,10 @@
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "keep_data": {
+            "description": "Android only",
+            "type": "boolean"
           },
           "package": {
             "type": "string"
@@ -7113,6 +7148,13 @@
           "set": {
             "description": "iOS only",
             "type": "string"
+          },
+          "signing_sha256": {
+            "description": "Android only",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "user": {
             "description": "Android only",
@@ -7129,7 +7171,7 @@
         "type": "object"
       },
       "name": "uninstall",
-      "parameters": "device, bundle_id; Android: user?; iOS: set?",
+      "parameters": "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"

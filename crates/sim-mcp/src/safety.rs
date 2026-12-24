@@ -97,6 +97,7 @@ const CONFIRMED_BY_SERVER: &[&str] = &[
 /// space; `on: false` only frees it), `kind: readonly_data` (apps can't write) or `package_disable`, `package_hide` and `hibernate` (the app is taken out of use).
 pub const CONFIRM_SOMETIMES: &[&str] = &[
     "create",
+    "install",
     "fault",
     "manufacturer_profile",
     "prefs_batch",
@@ -142,6 +143,7 @@ pub fn confirm_sentence(tool: &str) -> String {
             "unless it only tightens (classes set to `never`, the window cleared): `ask`, `auto`, a window, a lock file or a snapshot of one let tooling updates or cleanup run with less asking"
         }
         "create" => "with `install: true` (a missing Android system image is downloaded, gigabytes, into the SDK first)",
+        "install" => "with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data)",
         "tooling_images" => {
             "when it changes the SDK (`action: install` downloads system images, gigabytes each; `action: remove` with `dry_run: false` deletes the images a reviewed plan names; listing and a dry run only read)"
         }
@@ -1041,7 +1043,14 @@ fn what_it_does(
         "perf_retention" => "set how long performance history is kept: data older than the new limits is deleted at once, and \
                              `records_gb: 0` deletes every record"
             .to_owned(),
-        "uninstall" => format!("uninstall `{}` from {on}, with its data", app()),
+        "uninstall" => {
+            let data = if args.get("keep_data") == Some(&Value::Bool(true)) { "keeping its data" } else { "with its data" };
+            format!("uninstall `{}` from {on}, {data}", app())
+        }
+        "install" => format!(
+            "install `{}` on {on}; if the app there is newer or signed with another key, uninstall it first, with its data",
+            text("path")
+        ),
         "farm_ceiling" => format!(
             "set the farm's device ceiling to {} (0 clears it): it limits every boot of this user's simee processes on the host, not \
              only this client's devices",
@@ -1303,6 +1312,8 @@ enum Destructive {
     Fault,
     /// A `create` with `install: true`: it downloads a system image first.
     Installs,
+    /// An `install` that may uninstall the app there, with its data (#4780).
+    Replaces,
 }
 
 /// A client limited to some devices that sets the farm's ceiling reaches past them: the ceiling
@@ -1346,6 +1357,7 @@ fn destructive_args(tool: &str, args: &Value) -> Option<Destructive> {
             && args.get("oem").and_then(Value::as_str).is_some_and(sim_core::manufacturer::ends_app))
         .then_some(Destructive::Fault),
         "create" => (args.get("install") == Some(&Value::Bool(true))).then_some(Destructive::Installs),
+        "install" => (args.get("allow_destructive_recovery") == Some(&Value::Bool(true))).then_some(Destructive::Replaces),
         // Whatever sim-api says reveals secrets (`network_flows {reveal}`, a `network_har` that writes bodies or
         // credential headers, and any method added later): one rule, asked of every tool.
         // (`network_har` is `Danger` for the file it replaces; only a HAR with secrets in it asks first.)

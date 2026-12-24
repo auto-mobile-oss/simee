@@ -83,6 +83,11 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "settle long=settle default=false num_args=0 action=SetTrue",
             "display long=display default=main num_args=1 action=Set",
             "edge long=edge num_args=1 action=Set",
+            "inset long=inset num_args=1 action=Set",
+            "at long=at num_args=1 action=Set",
+            "return long=return default=false num_args=0 action=SetTrue",
+            "return_pause long=return-pause num_args=1 action=Set",
+            "return_speed long=return-speed num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -210,6 +215,11 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             settle: false,
             display: main(),
             edge: None,
+            inset: None,
+            at: None,
+            r#return: false,
+            return_pause: None,
+            return_speed: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
         ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None },
@@ -258,8 +268,27 @@ mod tests {
             Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
                 format!("tap {device} {x:?} {y:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
             }
-            Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge } => {
-                format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?}")
+            Cmd::Swipe {
+                device,
+                x1,
+                y1,
+                x2,
+                y2,
+                toward,
+                duration,
+                settle,
+                display,
+                edge,
+                inset,
+                at,
+                r#return,
+                return_pause,
+                return_speed,
+            } => {
+                format!(
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    r#return
+                )
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
             Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}"),
