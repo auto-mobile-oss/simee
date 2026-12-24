@@ -732,7 +732,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "install",
         "null|object",
     ),
-    ("uninstall", "null | {already?: boolean, unparked?: boolean, warning?: string}"),
+    ("uninstall", "null | {already?: boolean, data_kept?: boolean, unparked?: boolean, warning?: string}"),
     ("launch", "{pid: number|null, activity?: string, backend_used?: string, fallback_reason?: string}"),
     ("terminate", "null | {already?: boolean, unparked?: boolean, warning?: string}"),
     (
