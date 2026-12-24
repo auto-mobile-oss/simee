@@ -4010,6 +4010,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Reads clip files on the host; no device (#3605).
     "demo_list",
     "demo_render",
+    // A project's app from Xcode, Gradle or Bazel, no device (`build_app.rs`, #4784).
+    "build_app",
     "session_open",
     "session_close",
     "sessions",
@@ -4032,8 +4034,6 @@ const ALL_PLATFORMS: &[&str] = &[
 const ANDROID_ONLY: &[&str] = &[
     // A module's JUnit tests on host ART, Bazel or Gradle, no device (`host_test.rs`, #4486).
     "host_test",
-    // A project's app from Xcode, Gradle or Bazel, no device (`build_app.rs`, #4784).
-    "build_app",
     // The crash feed over DropBox (#2469).
     "failures_watch",
     // What a lease's changes replaced, and putting it back (#2462): only Android's `settings` journals yet.

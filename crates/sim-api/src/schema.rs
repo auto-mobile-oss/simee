@@ -1346,7 +1346,12 @@ mod tests {
             (Platform::Android, "method_trace") => text(crate::android_method_trace::options(p)),
             (Platform::Android, "profile_vm") => text(crate::android_vm_profile::options(p)),
             (Platform::Android, "touch_latency") => text(crate::touch_latency::Options::parse(p)),
-            (_, "build_app") => text(crate::build_app::options(p)),
+            (_, "build_app") => {
+                let mut p = p.clone();
+                p["project"] = json!("app.xcodeproj");
+                p["scheme"] = json!("App");
+                text(crate::build_app::options(&p))
+            }
             (Platform::Android, "host_test") => text(crate::host_test::options(p)),
             (Platform::Ios, "ui_updates") => text(crate::ui_trace::window(p).and_then(|w| {
                 Ok((w, crate::ui_trace::top(p)?, crate::perf::keep_trace(p)?, crate::ui_trace::level(p)?, crate::ui_trace::relaunch(p)?))
