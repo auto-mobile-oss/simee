@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Every way an Android guest ends on simee's own x86 board on KVM (`EMU_X86_BOARD=native`, #4805).
+#
+#   scripts/ci/x86-native-ends.sh <emu> <adb> <avd> <output dir> [reboots]
+#
+# 1. `adb reboot`, [reboots] times (20) in a row in one emu process: Android completes each boot on
+#    the same port, and emu's memory, threads and open files settle.
+# 2. A guest kernel panic: reported on the console, then a reboot that completes.
+# 3. `reboot -p`: the guest powers off, and emu exits 0.
+# 4. `adb emu kill`: emu exits 0. (`kill -INT` is x86-native-graphics.sh's.)
+set -euo pipefail
+emu=${1:?emu} adb_bin=${2:?adb} avd=${3:?avd} out=${4:?output dir} reboots=${5:-20}
+mkdir -p "$out"
+export EMU_X86_BOARD=native
+# A path that can't run: the native board must not look for QEMU.
+export EMU_QEMU=/nonexistent/qemu-system-x86_64
+port=5554
+adb() { timeout 20 "$adb_bin" -s "emulator-$port" "$@"; }
+fail() {
+  echo "::error::$1"
+  exit 1
+}
+
+pid=
+trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
+
+# completed <log> <count>: waits for the log's <count>th "boot completed".
+completed() {
+  for _ in $(seq 1 900); do
+    kill -0 "$pid" 2>/dev/null || fail "emu exited before boot $2 completed"
+    [ "$(grep -c 'boot completed' "$1")" -lt "$2" ] || return 0
+    sleep 0.2
+  done
+  fail "boot $2 didn't complete in 180 s"
+}
+
+boot() {
+  "$emu" -avd "$avd" -port "$port" -no-audio -verbose >"$1" 2>&1 &
+  pid=$!
+  completed "$1" 1
+}
+
+# ended <what> <exit code>: waits for emu to exit on its own.
+ended() {
+  for _ in $(seq 1 300); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  if kill -0 "$pid" 2>/dev/null; then fail "$1: emu still runs after 60 s"; fi
+  local rc=0
+  wait "$pid" || rc=$?
+  pid=
+  [ "$rc" = "$2" ] || fail "$1: emu exited $rc, not $2"
+  echo "$1: exit $rc"
+}
+
+# held <boot>: what emu holds, once the boot has settled a little. The guest's RAM is new each boot,
+# so resident memory apart from it is what a leak would grow.
+held() {
+  sleep 5
+  local shared private threads files
+  private=$(awk '/^RssAnon/ {print int($2 / 1024)}' "/proc/$pid/status")
+  shared=$(awk '/^VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status")
+  threads=$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)
+  files=$(find "/proc/$pid/fd" -mindepth 1 | wc -l)
+  echo "$1 $shared $private $threads $files" | tee -a "$out/held.txt"
+}
+
+"$adb_bin" start-server
+: >"$out/held.txt"
+echo "::group::$reboots reboots (boot, resident MiB, anonymous MiB, threads, files)"
+log=$out/reboots.log
+boot "$log"
+held 0
+for n in $(seq 1 "$reboots"); do
+  adb reboot
+  completed "$log" $((n + 1))
+  held "$n"
+done
+# The renderer and allocator warm up over the first boots; compare the median of boots 2 to 6 with
+# the last five's.
+python3 -I - "$out/held.txt" <<'PY'
+import statistics, sys
+rows = [list(map(int, l.split())) for l in open(sys.argv[1])]
+early, late = rows[2:7], rows[-5:]
+bad = []
+for i, (name, slack) in enumerate([("resident MiB", 150), ("anonymous MiB", 150), ("threads", 4), ("files", 4)], 1):
+    a, b = (statistics.median(r[i] for r in part) for part in (early, late))
+    print(f"{name}: {a:g} early, {b:g} late")
+    if b > a + slack:
+        bad.append(name)
+if bad:
+    sys.exit(f"::error::grew over the reboots: {', '.join(bad)}")
+PY
+echo "::endgroup::"
+
+echo "::group::A kernel panic"
+adb root >/dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" != 0 ] || break
+  sleep 0.2
+done
+adb shell 'echo c >/proc/sysrq-trigger' >/dev/null 2>&1 || true
+completed "$log" $((reboots + 2))
+console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
+grep -aq 'Kernel panic - not syncing: sysrq' "$console" || fail "the panic isn't on the console"
+echo "::endgroup::"
+
+echo "::group::Power-off and emu kill"
+adb shell reboot -p >/dev/null 2>&1 || true
+ended "a guest power-off" 0
+grep -q 'stopped after.*PowerOff\|PowerOff' "$log" || fail "emu doesn't say the guest powered off"
+boot "$out/kill.log"
+adb emu kill
+ended "emu kill" 0
+echo "::endgroup::"
