@@ -40,6 +40,7 @@ pub fn run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         cmdline: std::mem::take(&mut cfg.cmdline),
         ram: cfg.ram_bytes,
         cpus: cfg.cpus,
+        high_window: cfg.gpu.is_some(),
         console: std::mem::replace(&mut cfg.console, Box::new(std::io::sink())),
     };
     let verbose = cfg.launched.is_some();

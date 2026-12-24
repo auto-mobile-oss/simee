@@ -64,6 +64,18 @@ pub fn for_vcpu(host: &[CpuidLeaf], cpu: u32, cpus: u32, tsc_deadline: bool) -> 
     out
 }
 
+/// The guest-physical address bits `host` offers: leaf 0x80000008's guest count where KVM gives one
+/// (its page tables reach fewer addresses than the CPU's), else the CPU's own. 36, which every
+/// x86_64 CPU has, when the list doesn't say.
+pub fn guest_phys_bits(host: &[CpuidLeaf]) -> u8 {
+    let eax = host.iter().find(|l| l.leaf == 0x8000_0008).map_or(0, |l| l.eax);
+    let (cpu, guest) = (eax as u8, (eax >> 16) as u8);
+    match if guest == 0 { cpu } else { guest.min(cpu) } {
+        0 => 36,
+        bits => bits,
+    }
+}
+
 /// How many APIC IDs, less one, share the cache whose `eax` this is: the package's for a level 3
 /// cache, one core's for the others.
 fn sharers(eax: u32, ids: u32) -> u32 {
@@ -74,6 +86,15 @@ fn sharers(eax: u32, ids: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_address_bits_are_the_guests_count_when_there_is_one() {
+        let leaf = |eax| [CpuidLeaf { leaf: 0x8000_0008, eax, ..CpuidLeaf::default() }];
+        assert_eq!(guest_phys_bits(&leaf(0x3027)), 39);
+        assert_eq!(guest_phys_bits(&leaf(0x30_3034)), 48, "52 bits, 48 through 4-level nested tables");
+        assert_eq!(guest_phys_bits(&leaf(0x3000)), 36);
+        assert_eq!(guest_phys_bits(&[]), 36);
+    }
 
     /// A host whose topology is nothing like the guest's: 32 threads, this CPU's APIC ID 0x1d.
     fn host() -> Vec<CpuidLeaf> {

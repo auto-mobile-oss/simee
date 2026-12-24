@@ -86,13 +86,15 @@ jobs:
               --expect simee-x86-boot-ok --expect "Brought up 1 node, $n CPUs" 2>&1 | tee "x86-boot-$n.log"
             echo "::endgroup::"
           done
-      # RAM on both sides of the device hole. The kernel's own memory comes from the top.
-      - name: Boot with 4 GiB of RAM
+      # RAM on both sides of the device hole. The kernel's own memory comes from the top. Then the
+      # PCI window above RAM, where graphics memory goes (#4802).
+      - name: Boot with 4 GiB of RAM and a PCI window above it
         timeout-minutes: 2
         run: |
           set -o pipefail
-          target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --mem 4096 \
-            --expect simee-x86-boot-ok --expect '[mem 0x0000000100000000-0x000000017fffffff] usable' 2>&1 | tee x86-boot-4g.log
+          target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --mem 4096 --high-window \
+            --expect simee-x86-boot-ok --expect '[mem 0x0000000100000000-0x000000017fffffff] usable' \
+            --expect 'root bus resource [mem 0x200000000-0x7ffffffff window]' 2>&1 | tee x86-boot-4g.log
       - name: 50 boots in a row with 4 CPUs
         timeout-minutes: 6
         run: |

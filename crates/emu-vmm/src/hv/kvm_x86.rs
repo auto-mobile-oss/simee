@@ -58,6 +58,11 @@ impl Hypervisor {
         self.vm.map_ram(ram)
     }
 
+    /// How many bits a guest-physical address has here; 36, the least there is, if KVM won't say.
+    pub fn guest_phys_bits(&self) -> u8 {
+        emu_kvm::guest_phys_bits(&self.kvm.supported_cpuid().unwrap_or_default())
+    }
+
     pub fn interrupt_controller(&self) -> ApicInfo {
         ApicInfo { lapic_base: LAPIC_BASE, in_hypervisor: true }
     }

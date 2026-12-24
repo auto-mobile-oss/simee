@@ -58,6 +58,12 @@ impl Hypervisor {
         self.partition.map_ram(ram)
     }
 
+    /// How many bits a guest-physical address has here: the least an x86_64 CPU has, until the
+    /// platform is asked.
+    pub fn guest_phys_bits(&self) -> u8 {
+        36
+    }
+
     pub fn interrupt_controller(&self) -> ApicInfo {
         ApicInfo { lapic_base: LAPIC_BASE, in_hypervisor: true }
     }

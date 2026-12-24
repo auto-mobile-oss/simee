@@ -33,8 +33,8 @@ use crate::x86::hpet::{HPET_SIZE, Hpet};
 use crate::x86::inject::Inject;
 use crate::x86::ioapic::{IOAPIC_SIZE, Ioapic};
 use crate::x86::layout::{
-    BOOT_PARAMS_ADDR, CMDLINE_ADDR, GDT_ADDR, HPET_BASE, IOAPIC_BASE, IOAPIC_GSIS, PAGE_TABLES_ADDR, PM_TMR, PM1A_CNT, PM1A_EVT,
-    RESET_PORT, SCI_IRQ, pci_intx_gsi, pci_slot_bars,
+    BOOT_PARAMS_ADDR, CMDLINE_ADDR, GDT_ADDR, HPET_BASE, HighWindow, IOAPIC_BASE, IOAPIC_GSIS, PAGE_TABLES_ADDR, PM_TMR, PM1A_CNT,
+    PM1A_EVT, RESET_PORT, SCI_IRQ, pci_intx_gsi, pci_slot_bars,
 };
 use crate::x86::msi::MsiInject;
 use crate::x86::pic::{ELCR, MASTER_CMD, Pic, SLAVE_CMD};
@@ -72,11 +72,18 @@ pub struct Loaded<'a> {
 }
 
 /// Lays out a bzImage `kernel`, an optional `initrd` and `cmdline` for a machine with `ram` bytes
-/// of RAM and `cpus` CPUs (the 64-bit boot protocol, `docs/design/x86-machine-model.md` "Boot
+/// of RAM, `cpus` CPUs and maybe a PCI window above RAM (the 64-bit boot protocol, `docs/design/x86-machine-model.md` "Boot
 /// path"): the protected-mode kernel at its load address, the initrd as high as it may go, the
 /// command line, the ACPI tables, the zero page, the GDT and the identity page tables. Checks
 /// that every chunk is in RAM and none overlaps another.
-pub fn load<'a>(kernel: &'a [u8], initrd: Option<&'a [u8]>, cmdline: &str, ram: u64, cpus: u32) -> Result<Loaded<'a>, LoadError> {
+pub fn load<'a>(
+    kernel: &'a [u8],
+    initrd: Option<&'a [u8]>,
+    cmdline: &str,
+    ram: u64,
+    cpus: u32,
+    high: Option<HighWindow>,
+) -> Result<Loaded<'a>, LoadError> {
     let h = parse_bzimage(kernel)?;
     let load_at = kernel_load_addr(&h)?;
     let end = kernel_end(&h, load_at, ram)?;
@@ -84,7 +91,7 @@ pub fn load<'a>(kernel: &'a [u8], initrd: Option<&'a [u8]>, cmdline: &str, ram: 
         Some(bytes) => Some((initrd_addr(&h, bytes.len() as u64, end, ram)?, bytes)),
         None => None,
     };
-    let acpi = build_for_board(&AcpiConfig { cpus, extra: Vec::new() })?;
+    let acpi = build_for_board(&AcpiConfig { cpus, high, extra: Vec::new() })?;
     let map = e820(ram)?;
     let info =
         BootInfo { cmdline_addr: CMDLINE_ADDR, initrd: initrd.map(|(at, bytes)| (at, bytes.len() as u64)), rsdp: acpi.rsdp, e820: &map };
@@ -393,6 +400,7 @@ mod run {
     use crate::hv::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
     use crate::x86::boot::ram_regions;
+    use crate::x86::layout::HighWindow;
     use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
 
     /// What to boot.
@@ -404,6 +412,9 @@ mod run {
         /// Bytes of guest RAM.
         pub ram: u64,
         pub cpus: u32,
+        /// A PCI window above RAM ([`HighWindow`]) for graphics memory; a host whose CPU has no
+        /// room for it is refused.
+        pub high_window: bool,
         /// Where the guest's serial console (COM1) goes.
         pub console: Box<dyn std::io::Write + Send>,
     }
@@ -487,9 +498,10 @@ mod run {
     /// [`start`], with `attach` adding devices to the board before the vCPUs run.
     pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Arc<GuestRam>)) -> anyhow::Result<Running> {
         let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
+        let high = cfg.high_window.then(|| HighWindow::above(cfg.ram, hv.guest_phys_bits())).transpose()?;
         let ram = Arc::new(guest_ram(cfg.ram)?);
         hv.map_ram(&ram).context("mapping guest RAM")?;
-        let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus)?;
+        let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus, high)?;
         for c in &loaded.chunks {
             ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
@@ -596,7 +608,15 @@ mod tests {
             let entry = 512 * 32 + 0x200;
             kernel[entry..entry + code.len()].copy_from_slice(code);
             let (tx, rx) = channel();
-            let cfg = X86Config { kernel, initrd: None, cmdline: String::new(), ram: 64 << 20, cpus, console: Box::new(Console(tx)) };
+            let cfg = X86Config {
+                kernel,
+                initrd: None,
+                cmdline: String::new(),
+                ram: 64 << 20,
+                cpus,
+                high_window: false,
+                console: Box::new(Console(tx)),
+            };
             let running = start(cfg).expect("start");
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
             running
@@ -642,7 +662,7 @@ mod tests {
         let kernel = bzimage(0x1_0000);
         let initrd = initramfs(PROBE_LINE);
         let ram = 512 << 20;
-        let l = load(&kernel, Some(&initrd), "console=ttyS0", ram, 1).expect("load");
+        let l = load(&kernel, Some(&initrd), "console=ttyS0", ram, 1, None).expect("load");
         let chunk = |what: &str| l.chunks.iter().find(|c| c.what == what).unwrap_or_else(|| panic!("no {what}"));
         let k = chunk("kernel");
         assert_eq!(k.gpa, 0x100_0000);
@@ -672,12 +692,12 @@ mod tests {
     fn a_layout_that_cannot_fit_is_refused() {
         let kernel = bzimage(0x1000);
         // 16 MiB: the kernel's init_size (32 MiB from 16 MiB) doesn't fit.
-        assert!(matches!(load(&kernel, None, "", 16 << 20, 1), Err(LoadError::Boot(BootError::KernelDoesNotFit { .. }))));
-        assert!(matches!(load(&kernel[..100], None, "", 512 << 20, 1), Err(LoadError::Boot(BootError::NotBzImage(_)))));
-        assert!(matches!(load(&kernel, None, &"x".repeat(4096), 512 << 20, 1), Err(LoadError::Boot(BootError::Cmdline { .. }))));
-        assert!(matches!(load(&kernel, None, "", 512 << 20, 0), Err(LoadError::Acpi(_))));
+        assert!(matches!(load(&kernel, None, "", 16 << 20, 1, None), Err(LoadError::Boot(BootError::KernelDoesNotFit { .. }))));
+        assert!(matches!(load(&kernel[..100], None, "", 512 << 20, 1, None), Err(LoadError::Boot(BootError::NotBzImage(_)))));
+        assert!(matches!(load(&kernel, None, &"x".repeat(4096), 512 << 20, 1, None), Err(LoadError::Boot(BootError::Cmdline { .. }))));
+        assert!(matches!(load(&kernel, None, "", 512 << 20, 0, None), Err(LoadError::Acpi(_))));
         // No initrd: nothing points at one.
-        let l = load(&kernel, None, "", 512 << 20, 1).expect("load");
+        let l = load(&kernel, None, "", 512 << 20, 1, None).expect("load");
         assert!(l.chunks.iter().all(|c| c.what != "initrd"));
     }
 

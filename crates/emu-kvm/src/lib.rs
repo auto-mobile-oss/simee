@@ -28,7 +28,7 @@ mod x86;
 
 pub use access::{AccessProblem, KVM_PATH, diagnose};
 #[cfg(target_arch = "x86_64")]
-pub use cpuid::CpuidLeaf;
+pub use cpuid::{CpuidLeaf, guest_phys_bits};
 #[cfg(target_arch = "x86_64")]
 pub use irqchip::{IOAPIC_PINS, Msi, MsiLine};
 pub use kick::Kicks;

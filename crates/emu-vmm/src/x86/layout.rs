@@ -96,6 +96,60 @@ pub const MIN_RAM: u64 = 0x100_0000;
 /// 4 GiB: where RAM above the hole starts.
 pub const HIGH_RAM_START: u64 = 0x1_0000_0000;
 
+/// The GPU's host-visible memory (its shared memory BAR) and the goldfish address space's area:
+/// what they take on arm64.
+pub const GPU_SHM_LEN: u64 = crate::layout::GPU_SHM_SIZE;
+pub const AS_AREA_LEN: u64 = crate::layout::GOLDFISH_AS_AREA_SIZE;
+
+/// The PCI window above RAM, for the two regions too large for the hole below 4 GiB: the GPU's
+/// memory, then the goldfish address space's area. A PCI BAR sits at a multiple of its size, so
+/// each does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HighWindow {
+    pub gpu: u64,
+    pub area: u64,
+}
+
+/// No room for the [`HighWindow`] in the guest-physical addresses the host's CPU has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a guest with {ram_mib} MiB of RAM needs guest addresses up to {end:#x} for its graphics memory, past the {phys_bits} address bits this CPU has: give it less memory"
+)]
+pub struct NoHighWindow {
+    ram_mib: u64,
+    end: u64,
+    phys_bits: u8,
+}
+
+impl HighWindow {
+    /// The window for `ram` bytes of RAM on a CPU with `phys_bits` guest-physical address bits.
+    pub const fn above(ram: u64, phys_bits: u8) -> Result<HighWindow, NoHighWindow> {
+        let ram_end = HIGH_RAM_START.saturating_add(ram.saturating_sub(LOW_RAM_END));
+        let gpu = align_up(ram_end, GPU_SHM_LEN);
+        let w = HighWindow { gpu, area: align_up(gpu.saturating_add(GPU_SHM_LEN), AS_AREA_LEN) };
+        let end = w.area.saturating_add(AS_AREA_LEN);
+        let bits = if phys_bits > 52 { 52 } else { phys_bits };
+        if end > 1 << bits { Err(NoHighWindow { ram_mib: ram >> 20, end, phys_bits }) } else { Ok(w) }
+    }
+
+    pub const fn start(&self) -> u64 {
+        self.gpu
+    }
+
+    /// The address after the window's last byte.
+    pub const fn end(&self) -> u64 {
+        self.area + AS_AREA_LEN
+    }
+}
+
+/// `v` up to a multiple of `to` (a power of two), or the largest multiple there is.
+const fn align_up(v: u64, to: u64) -> u64 {
+    match v.checked_next_multiple_of(to) {
+        Some(v) => v,
+        None => !(to - 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +186,30 @@ mod tests {
             }
         }
         const { assert!(PCI_GSI_BASE + PCI_INTX_LINES <= IOAPIC_GSIS) };
+    }
+
+    #[test]
+    fn the_high_window_is_above_ram_aligned_and_within_the_cpus_addresses() {
+        const GIB: u64 = 1 << 30;
+        for gib in 1..=16 {
+            let ram = gib * GIB;
+            let ram_end = if ram > LOW_RAM_END { HIGH_RAM_START + ram - LOW_RAM_END } else { HIGH_RAM_START };
+            for bits in [36, 39, 46] {
+                let w = HighWindow::above(ram, bits).unwrap_or_else(|e| panic!("{gib} GiB at {bits} bits: {e}"));
+                assert!(w.start() >= ram_end, "{gib} GiB: {w:x?} overlaps RAM up to {ram_end:#x}");
+                assert!(w.gpu.is_multiple_of(GPU_SHM_LEN) && w.area.is_multiple_of(AS_AREA_LEN), "{w:x?}");
+                assert!(w.gpu + GPU_SHM_LEN <= w.area && w.end() <= 1 << bits, "{w:x?}");
+            }
+        }
+        assert_eq!(HighWindow::above(2 * GIB, 36), Ok(HighWindow { gpu: 8 * GIB, area: 16 * GIB }));
+        // 36 bits are 64 GiB: the last RAM size that fits ends where the GPU's memory can start.
+        assert_eq!(HighWindow::above(38 * GIB, 36), Ok(HighWindow { gpu: 40 * GIB, area: 48 * GIB }));
+        let why = HighWindow::above(39 * GIB, 36).expect_err("no room").to_string();
+        assert!(why.contains("39936 MiB") && why.contains("36 address bits"), "{why}");
+        assert!(HighWindow::above(39 * GIB, 39).is_ok());
+        for (ram, bits) in [(u64::MAX, 52), (u64::MAX, 255), (GIB, 0)] {
+            assert!(HighWindow::above(ram, bits).is_err(), "{ram:#x} at {bits}");
+        }
     }
 
     #[test]
