@@ -161,13 +161,13 @@ theorem kernel_end_spec (load need ram : U64) :
   unfold kernel_end
   step*
   all_goals simp_all
-  all_goals scalar_tac
+  scalar_tac
 
 /-- `initrd_addr` never panics. The initrd is on a page boundary, from the kernel's end up, and all of
 it is in low RAM and at addresses the kernel can use. -/
-theorem initrd_addr_spec (size kend : U64) (max' : U32) (ram : U64) :
-    initrd_addr size kend max' ram ⦃ r => ∀ a, r = some a →
-      a.val % 4096 = 0 ∧ kend.val ≤ a.val ∧ a.val + size.val ≤ min ram.val (2 ^ 31) ∧
+theorem initrd_addr_spec (size k_end : U64) (max' : U32) (ram : U64) :
+    initrd_addr size k_end max' ram ⦃ r => ∀ a, r = some a →
+      a.val % 4096 = 0 ∧ k_end.val ≤ a.val ∧ a.val + size.val ≤ min ram.val (2 ^ 31) ∧
       a.val + size.val ≤ max'.val + 1 ⦄ := by
   unfold initrd_addr
   step*
@@ -180,21 +180,21 @@ theorem initrd_addr_spec (size kend : U64) (max' : U32) (ram : U64) :
 puts below 1 MiB ends before the kernel, and the kernel's bytes and the memory it asks for end
 before the initrd, which ends in low RAM. -/
 theorem loader_apart (relocatable : Bool) (preferred image size ram : U64)
-    (alignment linked init_size max' : U32) (load need kend at' : U64)
+    (alignment linked init_size max' : U32) (load need k_end at' : U64)
     (hl : load_addr relocatable preferred alignment linked = ok (some load))
     (hn : kernel_need image init_size = ok need)
-    (he : kernel_end load need ram = ok (some kend))
-    (hi : initrd_addr size kend max' ram = ok (some at')) :
+    (he : kernel_end load need ram = ok (some k_end))
+    (hi : initrd_addr size k_end max' ram = ok (some at')) :
     2 ^ 20 ≤ load.val ∧ load.val + image.val ≤ at'.val ∧ load.val + init_size.val ≤ at'.val ∧
       at'.val + size.val ≤ min ram.val (2 ^ 31) := by
   have sl := load_addr_spec relocatable preferred alignment linked
   have sn := kernel_need_spec image init_size
   have se := kernel_end_spec load need ram
-  have si := initrd_addr_spec size kend max' ram
+  have si := initrd_addr_spec size k_end max' ram
   rw [hl] at sl; rw [hn] at sn; rw [he] at se; rw [hi] at si
   simp only [spec_ok] at sl sn se si
   have h1 := (sl load rfl).1
-  have h2 := se.2 kend rfl
+  have h2 := se.2 k_end rfl
   have h3 := si at' rfl
   omega
 
