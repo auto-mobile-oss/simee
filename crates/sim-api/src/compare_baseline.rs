@@ -113,14 +113,8 @@ pub(super) fn compare_in(store: &Store, capture: &mut dyn Capture, p: &Value, o:
         ));
     }
     let (font_scale, theme) = capture.look(query);
-    let profile = Profile {
-        platform: frame.platform.clone(),
-        width: shot.width,
-        height: shot.height,
-        density: display.scale,
-        font_scale,
-        theme,
-    };
+    let profile =
+        Profile { platform: frame.platform.clone(), width: shot.width, height: shot.height, density: display.scale, font_scale, theme };
     let region = target.bounds(&frame, screen)?;
     let now = visual::crop(&shot, region)?;
     let texts = visual::texts(&frame, region);

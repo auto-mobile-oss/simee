@@ -917,7 +917,7 @@ fn what_cannot_be_recorded_says_why_and_leaves_nothing_behind() {
     }
     for (bad, says) in [
         (json!({"video": "hd"}), "`video` is an object"),
-        (json!({"video": {"codec": "vp9"}}), "`video` takes fps, max_size, bitrate and transcode, not `codec`"),
+        (json!({"video": {"codec": "vp9"}}), "`video` takes quality, fps, max_size, bitrate and transcode, not `codec`"),
         (json!({"video": {"transcode": "best"}}), "size, fast or off"),
         (json!({"video": {"fps": "fast"}}), "whole number"),
         (json!({"video": {"fps": 0}}), "fps"),

@@ -25,11 +25,8 @@ use super::export_webm::{UNREDACTED, cut, ffmpeg_status, private_tmp, run_copy, 
 use super::read::inside;
 
 /// The H.264 encoders an ffmpeg may have, best first, with what keeps text on a screen sharp.
-const ENCODERS: [&[&str]; 3] = [
-    &["libx264", "-preset", "veryfast", "-crf", "20"],
-    &["h264_videotoolbox", "-b:v", "6M"],
-    &["libopenh264", "-b:v", "6M"],
-];
+const ENCODERS: [&[&str]; 3] =
+    [&["libx264", "-preset", "veryfast", "-crf", "20"], &["h264_videotoolbox", "-b:v", "6M"], &["libopenh264", "-b:v", "6M"]];
 
 /// What a path wrote.
 struct Done {
@@ -49,17 +46,17 @@ pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
     let done = make_private_dir(&work).and_then(|()| {
         let source = Source { job, work: &work, out: &tmp, offset_ns: video.offset_ns, base_ns: video.tfdt_base_ns };
         if source.has_segments() {
-            match source.from_segments(sink) {
+            match source.copy_segments(sink) {
                 // The transcode finished meanwhile and took the segments away.
                 Err(_) if !source.has_segments() && job.dir.join(crate::transcode::WEBM).is_file() => {
-                    source.from_webm(crate::transcode::WEBM)
+                    source.encode_webm(crate::transcode::WEBM)
                 }
                 done => done,
             }
         } else {
             let state = format!("{:?}", video.state).to_lowercase();
             let file = video.file.as_deref().ok_or_else(|| format!("the recording has no video file (video state: {state})"))?;
-            source.from_webm(file)
+            source.encode_webm(file)
         }
     });
     let _ = std::fs::remove_dir_all(&work);
@@ -136,10 +133,10 @@ impl Source<'_> {
         self.job.range.map_or((0, end), |(from, to)| (at(from), at(to).min(end)))
     }
 
-    fn from_segments(&self, sink: File) -> Result<Done, String> {
+    fn copy_segments(&self, sink: File) -> Result<Done, String> {
         let video = self.job.dir.join("video");
         let runs = crate::transcode::index_runs(&video)?;
-        let [(init, segments)] = runs.as_slice() else { return self.from_runs(&video) };
+        let [(init, segments)] = runs.as_slice() else { return self.encode_runs(&video) };
         let picked = self.pick(&video, init, segments)?;
         // With no sound to add, what is written here is the file; else it is ffmpeg's input.
         let sound = self.sound(picked.start_ns, picked.end_ns)?;
@@ -213,7 +210,10 @@ impl Source<'_> {
         let start_ns = time(first.ticks);
         let end_ns = to.max(time(last.ticks) + 1);
         if from >= self.job.manifest.span.t1_ns.max(1) {
-            return Err(format!("`range` starts at {from} ns, after the video's end (at {} ns on the recording clock)", self.job.manifest.span.t1_ns));
+            return Err(format!(
+                "`range` starts at {from} ns, after the video's end (at {} ns on the recording clock)",
+                self.job.manifest.span.t1_ns
+            ));
         }
         Ok(Picked { init, frames, offsets, segments: picked, start_ns, end_ns })
     }
@@ -243,7 +243,7 @@ impl Source<'_> {
     }
 
     /// A recording whose picture changed size: an MP4 for one player needs one size, so it is encoded again.
-    fn from_runs(&self, video: &Path) -> Result<Done, String> {
+    fn encode_runs(&self, video: &Path) -> Result<Done, String> {
         if self.job.range.is_some() {
             return Err("unsupported: a range of a recording whose picture changed size, as an MP4; export it without `range`".into());
         }
@@ -268,7 +268,7 @@ impl Source<'_> {
         Ok(Done { start_ns, duration_ns: end_ns - start_ns, copied: false, audio: sound, warnings })
     }
 
-    fn from_webm(&self, file: &str) -> Result<Done, String> {
+    fn encode_webm(&self, file: &str) -> Result<Done, String> {
         let source = inside(self.job.dir, file)?;
         let cut = cut(self.job, &source, self.offset_ns)?;
         let ffmpeg = self.need_ffmpeg("its video is a WebM by now")?;

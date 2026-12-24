@@ -95,7 +95,7 @@ fn durations(frames: &[Frame], end_ticks: u64) -> Result<Vec<u32>, Error> {
         .collect()
 }
 
-/// Equal neighbours as `(count, value)`.
+/// Equal neighbors as `(count, value)`.
 fn runs(values: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
     let mut out: Vec<(u32, u32)> = Vec::new();
     for v in values {
@@ -200,7 +200,7 @@ mod tests {
     }
 
     fn words(body: &[u8]) -> Vec<u32> {
-        body.chunks_exact(4).map(|c| u32::from_be_bytes(c.try_into().unwrap())).collect()
+        body.as_chunks::<4>().0.iter().map(|c| u32::from_be_bytes(*c)).collect()
     }
 
     const STBL: [&[u8; 4]; 5] = [b"moov", b"trak", b"mdia", b"minf", b"stbl"];

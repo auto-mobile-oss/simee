@@ -1200,7 +1200,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        "a & b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "a | baseline, b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
         "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
          PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
@@ -9799,6 +9799,11 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Two images on disk: neither is required, a baseline taking their place (#4772).
+            "screenshot_compare" => {
+                let screen = json!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compare/screen.png"));
+                vec![("a", screen.clone()), ("b", screen)]
+            }
             // Without `force` a park first waits for the device to settle (its check runs 10 s on the fake).
             "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
