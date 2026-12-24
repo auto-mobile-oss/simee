@@ -85,6 +85,24 @@ expect "skipped jobs are not named last or longest" "$work/synth.json" \
 expect "queue and run time of a job" "$work/synth.json" \
   "[(j['queue'],j['run']) for j in r['runs'][0]['jobs'] if j['name']=='big']==[(30,300)]"
 
+# What the change reached, from the jobs that did work.
+kinds=$(python3 -I - "$script" <<'P'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("w", sys.argv[1])
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+cases = [{"linux": 12}, {"linux": 170}, {"linux": 170, "lint-test (crates)": 200, "lint-test (apps)": 9},
+         {"linux": 170, "lint-test (apps)": 90, "windows (rest)": 400}]
+print(" ".join(w.kind([{"name": n, "run": t} for n, t in c.items()]) for c in cases))
+P
+)
+if [[ $kinds == "docs/scripts rust mac windows" ]]; then
+  echo "ok   the kind of change"
+else
+  echo "FAIL the kind of change: $kinds"
+  fails=$((fails + 1))
+fi
+
 # A run with no finished ci-ok is left out; with none left the script fails.
 mkdir -p "$work/none"
 echo '[{"id":8}]' >"$work/none/runs.json"
