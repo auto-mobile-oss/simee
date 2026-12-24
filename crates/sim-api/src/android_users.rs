@@ -104,7 +104,7 @@ mod tests {
     impl Shell for Props {
         fn run(&self, argv: &[String]) -> Result<(String, Option<i32>), String> {
             let w: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let mut set = |key: &str, value: &str, may: bool| {
+            let set = |key: &str, value: &str, may: bool| {
                 if may {
                     self.0.borrow_mut().insert(key.into(), value.into());
                     (String::new(), Some(0))
