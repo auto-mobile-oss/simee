@@ -119,6 +119,7 @@ mod icon_drag_shim;
 mod idle;
 mod inspect;
 mod install_check;
+mod install_guard;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]
