@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The no-adb/no-simctl gate (#3346, the milestone's definition of done is #2489).
 #
-#   scripts/automobile-gate.sh run [--record] -- <cmd...>   run a command with the shims in its way
+#   scripts/automobile-gate.sh run [--record] [--simee] -- <cmd...>   run a command with the shims in its way
 #   scripts/automobile-gate.sh sdk <real sdk or ''> <dir>   build the SDK overlay the shims need
 #   scripts/automobile-gate.sh report <log>                 print the escaped calls; exit 1 if there are any
 #   scripts/automobile-gate.sh by-tool <log>                the same calls as TSV: step, call family, count, background
@@ -15,7 +15,10 @@
 # AutoMobile runs $ANDROID_HOME/platform-tools/adb before it looks at PATH, so the shims are first
 # on PATH and ANDROID_HOME and ANDROID_SDK_ROOT name an overlay of the real SDK whose adb is the
 # shim. The gate is for AutoMobile: a call simee's own stock path makes runs the real tool and isn't
-# recorded (the shims look at which program called them).
+# recorded (the shims look at which program called them). --simee is for the opposite question, whether
+# simee's own native paths need those tools (scripts/automobile-direct.py, #4749): simee's calls are
+# recorded and refused like any other. simee runs /usr/bin/xcrun by its path, so there SIMEE_XCRUN
+# names the shim. A `simee serve` or emulator started outside the gate is not under it.
 #
 # AutoMobile has no setting that stops it managing CtrlProxy, and its CLI always goes through its
 # daemon (only its MCP server has a mode without one, --direct). What it does have is set here: it
@@ -26,7 +29,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
-  echo "usage: scripts/automobile-gate.sh run [--record] -- <cmd...> | sdk <real sdk> <dir> | report <log> | by-tool <log>" >&2
+  echo "usage: scripts/automobile-gate.sh run [--record] [--simee] -- <cmd...> | sdk <real sdk> <dir> | report <log> | by-tool <log>" >&2
   exit 2
 }
 
@@ -52,10 +55,17 @@ sdk_overlay() {
 
 run() {
   export SIMEE_GATE_MODE=deny
-  if [ "${1:-}" = --record ]; then
-    SIMEE_GATE_MODE=record
+  unset SIMEE_GATE_SIMEE
+  while :; do
+    case ${1:-} in
+      --record) SIMEE_GATE_MODE=record ;;
+      --simee)
+        export SIMEE_GATE_SIMEE=1 SIMEE_XCRUN="$here/automobile-gate/xcrun"
+        ;;
+      *) break ;;
+    esac
     shift
-  fi
+  done
   [ "${1:-}" = -- ] && shift
   [ $# -gt 0 ] || usage
   if [ -z "${SIMEE_GATE_LOG:-}" ]; then

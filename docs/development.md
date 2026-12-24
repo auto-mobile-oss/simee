@@ -556,6 +556,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh [--gate \| --gate-record] [--gestures] <udid>` | auto-mobile acquires a simee-booted device and runs its tool list, a result per tool (private daemon; touches no other daemon); `--gate` takes adb and simctl away from it, `--gate-record` logs each such call by tool ([the score](automobile-tool-matrix.md#harness-score)); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
+| `scripts/automobile-direct.py [--gate deny\|record\|off] [--only REGEX] [--markdown] <udid or emulator-5554>` | the same tool list made of simee alone, with no AutoMobile and none of the stock tools: each call's effect read back from the device by something else ([the score](automobile-tool-matrix.md#simee-called-directly)); give it a device of its own |
 | `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI

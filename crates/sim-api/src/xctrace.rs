@@ -43,7 +43,7 @@ pub struct Xctrace {
 
 impl Default for Xctrace {
     fn default() -> Self {
-        Self { program: "/usr/bin/xcrun".into(), prefix: vec!["xctrace".into()] }
+        Self { program: sim_apple_tooling::xcode_host::xcrun_program().to_string_lossy().into_owned(), prefix: vec!["xctrace".into()] }
     }
 }
 
