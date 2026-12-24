@@ -33,6 +33,9 @@ common --tool_java_language_version=21
 # Rust targets) don't fetch it; the api_level flag names a target that empty repository lacks.
 common:android --repo_env=SIMEE_ANDROID_SDK=pinned
 common:android --@androidsdk//:api_level=37.1
+# An APK runs on every ABI: its libraries' native code (Compose's graphics-path) for all four, not the
+# build machine's alone.
+common:android --@rules_android//flags:android_platforms=@@//bazel/android:arm64-v8a,@@//bazel/android:armeabi-v7a,@@//bazel/android:x86,@@//bazel/android:x86_64
 # Merge the libraries' uses-permission into an app's manifest, as Gradle does (rules_android
 # drops them by default: ProtoViewer would lose prototype-compose's USE_BIOMETRIC).
 build --@rules_android//flags:merge_android_manifest_permissions

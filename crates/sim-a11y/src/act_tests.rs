@@ -214,6 +214,31 @@ fn hit_test_finds_an_ios_secure_field_whose_only_flag_is_password() {
     );
 }
 
+/// #4749: iOS 27.2's Settings lays a floating bar's container over its whole window, after the list,
+/// and a hit test of any row answered it, or the bar's empty views.
+#[test]
+fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
+    let full = [0, 0, 100, 200];
+    let page = |platform, class: &str| {
+        let v = ["visible_to_user"];
+        let bar = json!([node("host", [0, 10, 100, 190], &v, json!([node("field", [0, 180, 100, 20], &v, json!([]))]))]);
+        let mut over = node("over", full, &v, bar);
+        over["label"] = json!("Toolbar");
+        over["native"]["class"] = json!(class);
+        over["children"][0]["children"][0]["role"] = json!("text_field");
+        let list = node("list", full, &v, json!([node("row", [0, 0, 100, 50], &v, json!([]))]));
+        frame_on(platform, vec![window(1, 1, full, node("root", full, &v, json!([list, over])))])
+    };
+    let hit = |f: &ObserveFrame, y| hit_test(f, 0, 10, y).map(|(_, n)| n.key.clone());
+    let ios = page("ios", "_UIFloatingBarContainerView");
+    assert_eq!(hit(&ios, 20), Some("row".into()));
+    assert_eq!(hit(&ios, 190), Some("field".into()), "what is on the bar is hit");
+    assert_eq!(hit(&ios, 100), Some("host".into()), "where nothing else is, as before");
+    assert_eq!(hit(&page("ios", "UIView"), 20), Some("host".into()), "a view that takes the touch");
+    assert_eq!(hit(&page("ios", "UIView"), 5), Some("row".into()), "a container as large as the window");
+    assert_eq!(hit(&page("android", "_UIFloatingBarContainerView"), 5), Some("over".into()), "Android's order is what is hit");
+}
+
 #[test]
 fn a_point_off_the_display_is_refused_and_one_on_it_is_not() {
     let mut f = frame(vec![]);

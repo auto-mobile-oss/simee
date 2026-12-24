@@ -480,7 +480,7 @@ and group, which catches a starved host the 1-minute load rule (`load_starved`) 
 ## On-device projects
 
 `ondevice/` holds what runs inside a device, built with the platform's own tools ([ondevice/MAP.md](../ondevice/MAP.md)):
-`ondevice/android` is a Gradle build and `ondevice/ios` an xcodegen project. Android holds CtrlProxy, imported from
+`ondevice/android` is built with Bazel and `ondevice/ios` is an xcodegen project, which Bazel builds too. Android holds CtrlProxy, imported from
 AutoMobile with its protocol, prototype renderer, saved prototypes, template app, ProtoViewer, SDK and JUnit runner (`ondevice/android/UPSTREAM.md`: the source
 commit and what changed, #2454); iOS holds CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants
 with the `sdk-wire` package it builds on (`ondevice/ios/UPSTREAM.md`, #2455), and a placeholder
@@ -489,11 +489,9 @@ too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevic
 
 Prerequisites:
 
-- Android: a JDK 21 (`JAVA_HOME` or `java` on the `PATH`; Gradle's wrapper brings Gradle itself) and an Android SDK
-  with platform 37.1 and its licenses accepted (`ANDROID_HOME` or `ANDROID_SDK_ROOT`; the script also finds Android
-  Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Any host.
-- A local Android build leaves a Gradle daemon running, so the next build is warm (`./gradlew --stop` in
-  `ondevice/android` ends it). With `CI` set the script passes `--no-daemon`.
+- Android: `bazel` (`brew install bazelisk`), on macOS or Linux. Bazel downloads the Android SDK, the JDK and Kotlin it
+  pins, so no JDK, `ANDROID_HOME` or Android Studio is needed. Its server stays up after a build, so the next
+  one is warm (`bazel shutdown` ends it).
 - iOS: macOS with Xcode 26.6 or 27.2 (`XCODE_SUPPORTED` in the script; `DEVELOPER_DIR`, else the `xcode-select` one
   when it works, else the newest `Xcode*.app`. Another selected Xcode gives way to an installed supported one, else
   the script builds with it and warns; `ONDEVICE_ANY_XCODE=1` keeps the selected one), the
@@ -503,8 +501,7 @@ Prerequisites:
 ```bash
 scripts/ondevice-build.sh                       # android, plus ios on macOS, into ondevice/out
 scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another directory
-scripts/ondevice-build.sh --test android        # the APKs, then the Android modules' unit tests
-scripts/ondevice-build.sh --bazel --test android   # the same with Bazel, as CI's ondevice-android job (docs/bazel.md "On-device Android")
+scripts/ondevice-build.sh --test android        # the APKs and the Android modules' unit tests, as CI's ondevice-android job (docs/bazel.md "On-device Android")
 scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
 scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
 scripts/ondevice-build.sh --bazel --test ios      # the iOS half with Bazel, as CI builds it (docs/bazel.md "On-device iOS")
@@ -530,7 +527,7 @@ Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodege
 simee looks for it in `SIMEE_PROTOTYPE_AGENT`, read from the environment of the process serving the call (a running
 `simee serve`'s, not the CLI's when a server answers), else takes the newest of `prototype-agent/` beside its
 executable, one directory up, and this checkout's `ondevice/out/ios/prototype-agent/`. An Android APK is named for its module (`wear-fixture-debug.apk`), and one in a subdirectory for its
-path (`playground-app-debug.apk`). By hand: `cd ondevice/android && ./gradlew assembleDebug testDebugUnitTest :protocol:test`, and
+path (`playground-app-debug.apk`). By hand: `bazel test --config=android //ondevice/android:apks //ondevice/android/protocol:tests`, and
 `cd ondevice/ios && xcodegen generate && xcodebuild -project OnDevice.xcodeproj -scheme Placeholder -destination 'generic/platform=iOS Simulator'
 build-for-testing`, and for the runner `cd ondevice/ios/control-proxy && xcodegen generate && xcodebuild -project
 CtrlProxy.xcodeproj -scheme AutoMobileTest -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
@@ -567,6 +564,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh [--gate \| --gate-record] [--gestures] <udid>` | auto-mobile acquires a simee-booted device and runs its tool list, a result per tool (private daemon; touches no other daemon); `--gate` takes adb and simctl away from it, `--gate-record` logs each such call by tool ([the score](automobile-tool-matrix.md#harness-score)); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
+| `scripts/automobile-direct.py [--gate deny\|record\|off] [--only REGEX] [--markdown] <udid or emulator-5554>` | the same tool list made of simee alone, with no AutoMobile and none of the stock tools: each call's effect read back from the device by something else ([the score](automobile-tool-matrix.md#simee-called-directly)); give it a device of its own |
 | `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
@@ -1165,8 +1163,7 @@ breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `win
 `windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
 Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it) or
 the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
-on the next push or "Re-run all jobs"), and then only after `checks` and `linux` pass (a failed core
-never starts a Windows runner). Every push to main (coalesced like the rest of `ci.yml`), the nightly
+on the next push or "Re-run all jobs"), beside the Linux jobs ([build.md](build.md#windows-beside-the-linux-jobs-2026-12-23)). Every push to main (coalesced like the rest of `ci.yml`), the nightly
 run and a manual run start them whatever changed. `ci-ok` waits for both when they start.
 The jobs listed in "What runs after a merge" below run only on main.
 
@@ -1190,7 +1187,8 @@ so about 18 min 30 s for a change that reaches Windows, until measured. The afte
 (the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
 pull requests that never started a Windows runner because the core failed) are recorded here once
 about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
-shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'.
+shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'. Since 2026-12-23
+the two no longer wait for `linux`: the gate saved runner minutes only when the core failed.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
@@ -1493,8 +1491,7 @@ dependencies (#1768). The rules:
   restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
-  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
-  Gradle cache among them), and
+  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
   `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled

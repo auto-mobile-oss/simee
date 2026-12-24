@@ -312,13 +312,69 @@ version), and after checkout:
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
   still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
 
-Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
+Limits (until 2026-12-23, see the next section): rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
 recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
 since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
 HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
 directory comes back on every restore, which costs minutes (next section, #3309).
+
+## A fresh entry on every push to main (2026-12-23)
+
+A pull request that changed no Rust still compiled the whole workspace in `linux`, and 31 to 80 workspace
+crates in `linux-tls-off`, `linux-lint` and `mac-cross-lint` (PR #4765, run 51500778375, whose entries were
+one commit old). Two causes:
+
+- **Main built something else.** Main's `linux` built six packages, and a `-p` selection resolves its own
+  features, so the pull request's `--workspace` build found nearly nothing it could use. Main now builds the pull
+  request's command and runs the same six packages' tests from it (`-E 'package(=…)'`).
+  `linux-tls-off` restored that entry too, although it builds with `tls` off; it now has its own.
+- **An entry was saved only when a manifest or the lockfile changed**, so it fell behind main, and one change to
+  `sim-core` rebuilds about half the workspace. `ci-setup-save` now takes `commit`, and saves on every push to
+  main that runs the job, under a key that ends in that commit. ci-setup asks for the exact key, finds none, and takes
+  the newest entry with the same `Cargo.lock` (`partial`). `cache-prune.sh` keeps the newest of each family.
+
+`linux`'s test build on a hosted runner, after an entry built by main's old command and by the pull request's
+(run 51501057879, one runner each, one comment line appended to the named file):
+
+| change | old entry | new entry |
+|---|---|---|
+| none | 167 s, 53 crates | 1 s, 0 crates |
+| `apps/simee/src/main.rs` | 171 s, 53 | 19 s, 1 |
+| `crates/sim-api/src/lib.rs` | 163 s, 53 | 71 s, 4 |
+| `crates/sim-android/src/lib.rs` | 186 s, 54 | 96 s, 11 |
+| `crates/sim-core/src/lib.rs` | 197 s, 55 | 186 s, 28 |
+
+The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
+save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
+what it replaced, so the total stays under the 10 GB cap: 6.3 GB on 2026-12-24, plus about 2.5 GB while a run saves.
+`mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
+desktop's crates never replaces one that has them.
+
+## The on-device repository cache (2026-12-23)
+
+`ondevice-android` kept what Bazel downloads (the Android SDK, Maven jars, Kotlin, the JDK) in an
+Actions cache entry, `ondevice-bazel-repo-<hash>`. It was 5.8 GB of the 10 GB the whole repository gets.
+The job no longer saves or restores it, for two reasons.
+
+**It was slower than no cache.** 78 successful jobs of 2026-12-20 to 2026-12-24 (UTC), split by whether
+the restore step found the entry (GitHub-hosted runners; step times from `gh api .../runs/<id>/jobs`):
+
+| | restore | build and test | both, median (range) |
+|---|---|---|---|
+| entry found (59 jobs) | 65 s | 77 s | 142 s (108 to 331) |
+| no entry (19 jobs) | 0 s | 92 s | 92 s (77 to 228) |
+
+A run with grotz's remote cache downloads only the few files its actions need, so most of what the
+restore unpacked was never read. A push that saved the entry also spent a median of 40 s on it.
+
+**It evicted everyone else's entries.** With it, `cache-usage` reported 9.4 to 12.9 GB; without it, 5.7
+to 6.7 GB. Over the cap GitHub deletes other entries, the Windows sysroot of
+`windows-cross-lint` (`xwin-sysroot-0.25.0`, 142 MB) among them. `cargo xwin` then downloads the sysroot
+from Microsoft, which took 7 and 10 minutes in the two logs read (jobs 158841207092 and
+159137187752). In 157 runs of that job the clippy step took a median of 58 s, and 513 to 1,076 s in 8 of
+them; three of those ended the pull request's run, at 10.4, 12.1 and 14.1 minutes.
 
 ## rustdoc's restored output (#3309)
 
@@ -397,17 +453,17 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
 - **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
   and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
   under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
-  finished, as with rust-cache.
+  finished, as with rust-cache. Since 2026-12-23 every push to main saves the entries that hold workspace
+  crates ("A fresh entry on every push to main").
 - **Key.** `deps-<OS>-<arch>-<name>-<hash of every Cargo.toml, Cargo.lock, .cargo/config.toml and
-  rust-toolchain.toml>`: `<name>` is `linux` for `linux` and `linux-tls-off`, which share an entry
-  (the same `deps-path`, stamp directory included), `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
+  rust-toolchain.toml>`: `<name>` is `linux`, `linux-tls-off` (which shared `linux`'s until 2026-12-23), `lint`, `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
 - **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
-  save mode is main with `deps != 'hit'`.
+  save mode is every push to main (until 2026-12-23, only with `deps != 'hit'`).
 - **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
   JSON (everything is fresh, nothing builds), no longer use: an entry saved after a partial restore
   would keep the crates of the lockfile and features before.
@@ -532,6 +588,23 @@ Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparin
 
 So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
 set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
+
+## Windows beside the Linux jobs (2026-12-23)
+
+`windows` and `windows-openh264` waited for `checks`, `linux-lint` and `linux` to pass (#2789), so that a
+failed core never started a Windows runner. They now start when `runner-scope` has the change's scope.
+
+`windows` is the longest job of a push to main (median 787 s), so the wait was all critical path. Measured
+from `runner-scope`'s end to `windows` being created, over `ci.yml` runs of 2026-12-20 to 2026-12-24 (UTC):
+
+| | runs | wait, median (range) |
+|---|---|---|
+| push to main | 38 | 222 s (163 to 356) |
+| pull request that starts Windows | 3 | 207 s (198 to 410) |
+
+What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40 finished runs on main, so
+it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
+public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
 
 ## Folding the small jobs into `plan` (#2790)
 
@@ -700,8 +773,10 @@ kept because a measurement supports it:
   run 50584953674): 8 threads 92.3 s, 16 threads 58.1 s and 58.0 s, 32 threads 51.6 s and 52.1 s,
   48 threads 52.1 s. Most tests wait rather than compute (the `compute` test group keeps one per
   CPU). 16 is two per CPU, the ratio the file's comment already described for four CPUs; going to 32
-  saves 6 s more and raises the chance a timing-sensitive test flakes. Sixteen applies only on a Fly
-  runner: the hosted and Namespace runs keep eight, which was not measured at more.
+  saves 6 s more and raises the chance a timing-sensitive test flakes. Namespace's
+  8-vCPU runners got sixteen on 2026-12-23: 42.8 s and 60.6 s for 13,592 tests (run 51500272956,
+  both attempts) against 81.7 s and 78.4 s at eight (runs 51476867535 and 51478265294), with no
+  retry. Hosted runs keep eight, which was not measured at more there.
 - **Incremental compilation on the Fly runners.** Nearly every run recompiled 27 to 29 of the 55
   workspace crates (`Compiling simee-*` in the log): each job checks out another pull request's
   merge commit onto the volume, so cargo rebuilds the crates either side touched and everything
@@ -854,6 +929,12 @@ What the numbers show, for each way of cutting the overflow that was considered:
   within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
   far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
   stay busy.
+- **`linux` waits for a place when it is next (2026-12-23).** With the Fly runners off, `linux` needs a
+  Namespace place too, and it loses the most hosted: a median of 377 s (4 runs) against 202 s (15 runs)
+  between 2026-12-23 18:58 and 2026-12-24 02:45 UTC. It went hosted in the 3 pull requests that started
+  while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
+  place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
+  sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
 - **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
   Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
   each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot

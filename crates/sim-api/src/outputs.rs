@@ -521,6 +521,15 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             settings_rows?: number, record?: string, capture_ms?: number, captured_unix?: number, at_baseline?: boolean,
             plan?: object, forgot?: boolean, default_action?: boolean, apply_with?: string}",
     ),
+    (
+        "device_snapshot",
+        "{action: string, device: string, name?: string, kind?: string, os?: string, time_ms?: number, foreground?: string|null,
+            apps?: [string], settings_rows?: number, bytes?: number, dir?: string, failed?: [object], capture_ms?: number, settings_path?: string,
+            count?: number, total_bytes?: number, snapshots?: [{name: string, kind?: string, os?: string, time_ms?: number,
+            foreground?: string|null, apps?: [string], settings_rows?: number, bytes: number, error?: string}], deleted?: boolean, clean?: boolean,
+            settings_put?: number, settings_deleted?: number, added?: [string], missing?: [string], ignored?: [string],
+            kept_rows?: [string], restore_ms?: number}",
+    ),
     ("link", "{link: @link}"),
     ("unlink", "{unlinked: [string], teardown: [{id: string, watch?: string, shut_down?: boolean, error?: string}]}"),
     ("links", "[@link]"),
@@ -815,7 +824,10 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     ("push", "null"),
     // The fields the call set, as given, and the path that set them.
-    ("status_bar", "null | {backend_used: \"native\"}"),
+    (
+        "status_bar",
+        "null | {backend_used: \"native\"} | {overridden: boolean, overrides: object|null, backend_used?: \"native\"}",
+    ),
     ("clear_status_bar", "null"),
     (
         "content_size",
@@ -1112,6 +1124,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             hidden?: boolean, warning?: string, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
     (
+        "focus_navigate",
+        r#"{success: boolean, status: "focused"|"max_steps"|"stuck", steps: number, selected: boolean,
+            path: [{text?: string, content_desc?: string, resource_id?: string, descendant_label?: string, bounds: object, window: number, node: string}],
+            focused_element: object|null, message?: string, blocked_by?: "ime"|"editable", escapes?: ["back"|"tab"],
+            backend_used: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
         "ime_action",
         r#"{action: "go"|"search"|"send"|"done"|"next", return_key: string|null, via: string, warning?: string,
             software_keyboard?: "brought up", backend_used: "native"|"stock", fallback_reason?: string}"#,
@@ -1271,7 +1290,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("audio_mute", "{muted: boolean}"),
     (
         "mic_source",
-        r#"{source: "off"|"silence"|"tone"|"file", hz: number|null, gain: number|null, path: string|null, bundle_id: string|null, note: string}"#,
+        r#"{source: "off"|"silence"|"tone"|"file", hz: number|null, gain: number|null, path: string|null, bundle_id: string|null, note: string,
+            loop: boolean|null, delay_ms: number|null, duration_ms: number|null, state?: "off"|"waiting"|"playing"|"ended", heard_ms?: number}"#,
     ),
     (
         "screenshot_compare",

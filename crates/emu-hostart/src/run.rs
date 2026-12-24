@@ -79,7 +79,7 @@ pub fn run(job: &Job<'_>) -> Result<Report> {
         host_test::check_filter(f).map_err(Error::Setup)?;
     }
     inputs::check(job.tests)?;
-    inputs::check(job.classpath)?;
+    inputs::check_classpath(job.classpath)?;
     let started = Instant::now();
     let mut pids = Vec::new();
     let mut classpath: Vec<PathBuf> = job.tests.to_vec();

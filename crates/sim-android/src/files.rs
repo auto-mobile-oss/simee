@@ -484,8 +484,15 @@ impl Adb {
     }
 
     /// `adb exec-in <command>` with `bytes` as its input. adb doesn't carry the command's exit
-    /// status, or its output, back: this fails only when adb itself does.
+    /// status, or its output, back: this fails only when adb itself does. Simee's own client goes
+    /// first, as in [`Adb::exec_out`].
     fn exec_in(&self, command: &str, bytes: &[u8]) -> Result<(), String> {
+        if let Some(native) = &self.native {
+            match native.exec_in(command, bytes, self.deadlines.install) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                done => return done.map_err(crate::adb::OpError::message),
+            }
+        }
         let what = format!("adb -s {} exec-in", self.serial);
         let mut adb = Command::new(self.binary()?);
         adb.args(["-s", &self.serial, "exec-in", command]);

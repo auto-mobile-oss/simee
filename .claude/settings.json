@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__hive__hive_follow",
+      "Bash(shellcheck *)",
+      "mcp__hive__hive_workers",
+      "Bash(actionlint)",
+      "mcp__claude-in-chrome__find",
+      "Bash(fly logs *)",
+      "mcp__ccd_session_mgmt__list_sessions",
+      "mcp__hive__hive_list_snapshots",
+      "mcp__claude-in-chrome__get_page_text",
+      "mcp__hive__hive_read_session",
+      "Bash(fly machine list *)",
+      "Bash(flyctl machine list *)",
+      "mcp__ccd_pr__get_status",
+      "mcp__ccd_session_mgmt__search_session_transcripts",
+      "mcp__terminal__read_terminal",
+      "Bash(fly status *)",
+      "mcp__hive__hive_read_doc",
+      "mcp__ccd_session_mgmt__list_events",
+      "mcp__Claude_Browser__get_page_text",
+      "mcp__hive__hive_search_docs",
+      "Bash(gh run watch *)",
+      "Bash(gh repo list *)",
+      "Bash(gh variable list *)",
+      "Bash(shasum -a 256 *)",
+      "Bash(sysctl -n vm.loadavg)",
+      "Bash(typos)",
+      "mcp__hive__hive_find_sessions",
+      "mcp__ccd_session_mgmt__get_session",
+      "mcp__hive__hive_get_session_diff"
+    ]
+  }
+}

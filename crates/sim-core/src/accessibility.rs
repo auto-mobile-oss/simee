@@ -6,8 +6,9 @@
 //! what it printed.
 //!
 //! Android's commands are `settings put|get|delete`; iOS's is `defaults` in the device's
-//! `com.apple.Accessibility` domain, and only `InvertColorsEnabled` and `ReduceMotionEnabled` (with
-//! its change notification, #473) are verified to take effect there (docs/api.md "Accessibility"),
+//! `com.apple.Accessibility` domain, and only `InvertColorsEnabled`, `ReduceMotionEnabled` (with
+//! its change notification, #473) and `VoiceOverTouchEnabled` (with its own, and the launchd service
+//! it is for, #4753) are verified to take effect there (docs/api.md "Accessibility"),
 //! so the other iOS fields answer unavailable with a reason.
 
 use serde::{Serialize, Serializer};
@@ -30,6 +31,15 @@ const IOS_DOMAIN: &str = "com.apple.Accessibility";
 /// running apps and SpringBoard reread the preference on it.
 pub const IOS_REDUCE_MOTION_CHANGED: &str = "com.apple.accessibility.reduce.motion.status.changed";
 
+/// The Darwin notification that `VoiceOverTouchEnabled` changed.
+pub const IOS_VOICEOVER_CHANGED: &str = "com.apple.accessibility.VoiceOverStatusDidChange";
+/// VoiceOver itself: the device's launchd service. It is on while this runs.
+const IOS_VOICEOVER: &str = "com.apple.VoiceOverTouch";
+/// How often, and how many times, VoiceOver is asked after a change whether it has started or
+/// ended: AutoMobile's 10 s.
+const VOICEOVER_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+const VOICEOVER_POLLS: u32 = 40;
+
 /// One accommodation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -42,10 +52,11 @@ pub enum Field {
     Invert,
     Magnification,
     ExtraDim,
+    VoiceOver,
 }
 
 /// Every field, in the order an answer lists them.
-pub const FIELDS: [Field; 9] = [
+pub const FIELDS: [Field; 10] = [
     Field::TextSize,
     Field::BoldText,
     Field::IncreaseContrast,
@@ -55,6 +66,7 @@ pub const FIELDS: [Field; 9] = [
     Field::Invert,
     Field::Magnification,
     Field::ExtraDim,
+    Field::VoiceOver,
 ];
 
 /// The color filters Android's daltonizer has: `accessibility_display_daltonizer`'s values.
@@ -73,6 +85,7 @@ impl Field {
             Field::Invert => "invert",
             Field::Magnification => "magnification",
             Field::ExtraDim => "extra_dim",
+            Field::VoiceOver => "voiceover",
         }
     }
 }
@@ -158,6 +171,7 @@ fn android_support(field: Field, api: u32) -> Support {
         Field::Magnification => Support::yes(None, "the on/off setting; its rendering is not checked"),
         Field::ExtraDim if api < EXTRA_DIM_API => Support::no("extra dim (reduce_bright_colors_activated) needs API 31"),
         Field::ExtraDim => Support::yes(Some(false), NOT_IN_CAPTURES),
+        Field::VoiceOver => Support::no("VoiceOver is iOS's screen reader; Android's is TalkBack, an app `settings` turns on"),
     }
 }
 
@@ -175,6 +189,11 @@ fn ios_support(field: Field) -> Support {
         Field::ColorFilter => Support::no("unavailable: the simulator's color filter keys are not known yet (#677)"),
         Field::Magnification => Support::no("unavailable: iOS Zoom is not researched yet (#677)"),
         Field::ExtraDim => Support::no("iOS has no extra dim setting"),
+        Field::VoiceOver => Support::yes(
+            Some(true),
+            "VoiceOverTouchEnabled in com.apple.Accessibility and the VoiceOver service, which must run (or have ended) for it to \
+             read so; the first time, iOS shows a \"VoiceOver Gestures\" sheet that stays until OK is pressed",
+        ),
     }
 }
 
@@ -225,6 +244,10 @@ pub trait Exec {
     fn run(&mut self, argv: &Argv) -> Result<String, String>;
     /// A command that reads: its output whatever it exited with.
     fn read(&mut self, argv: &Argv) -> Result<String, String>;
+    /// Waits before asking again.
+    fn wait(&mut self, time: std::time::Duration) {
+        std::thread::sleep(time);
+    }
 }
 
 fn words(w: &[&str]) -> Argv {
@@ -343,7 +366,7 @@ fn android_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
         Field::Invert => json!(setting(&sh.read(&get("secure", "accessibility_display_inversion_enabled"))?) == Some("1")),
         Field::Magnification => json!(setting(&sh.read(&get("secure", "accessibility_display_magnification_enabled"))?) == Some("1")),
         Field::ExtraDim => json!(setting(&sh.read(&get("secure", "reduce_bright_colors_activated"))?) == Some("1")),
-        Field::ReduceTransparency => Value::Null,
+        Field::ReduceTransparency | Field::VoiceOver => Value::Null,
     })
 }
 
@@ -360,22 +383,37 @@ fn ios_key(field: Field) -> Option<&'static str> {
     match field {
         Field::Invert => Some("InvertColorsEnabled"),
         Field::ReduceMotion => Some("ReduceMotionEnabled"),
+        Field::VoiceOver => Some("VoiceOverTouchEnabled"),
         _ => None,
     }
 }
 
 /// The commands that put an iOS boolean field at `on`: the preference, then the notification
-/// that makes running processes reread it, when the field has one.
+/// that makes running processes reread it, when the field has one. VoiceOver ends on its own (the
+/// signal is for one that doesn't, and does nothing when there is none), but doesn't start on its own.
 fn ios_set(field: Field, on: bool) -> Vec<Argv> {
     let Some(key) = ios_key(field) else { return Vec::new() };
     let mut cmds = vec![ios_defaults("write", key, Some(if on { "true" } else { "false" }))];
     if field == Field::ReduceMotion {
         cmds.push(words(&["notifyutil", "-p", IOS_REDUCE_MOTION_CHANGED]));
     }
+    if field == Field::VoiceOver {
+        cmds.push(words(&["notifyutil", "-p", IOS_VOICEOVER_CHANGED]));
+        let service = format!("system/{IOS_VOICEOVER}");
+        cmds.push(match on {
+            true => words(&["launchctl", "kickstart", &service]),
+            false => words(&["launchctl", "kill", "SIGTERM", &service]),
+        });
+    }
     cmds
 }
 
 fn ios_read(sh: &mut impl Exec, field: Field) -> Result<Value, String> {
+    if field == Field::VoiceOver {
+        // The service, not the preference: a preference nothing acted on is not VoiceOver on.
+        let out = sh.read(&words(&["launchctl", "list", IOS_VOICEOVER]))?;
+        return Ok(json!(out.lines().any(|l| l.trim_start().starts_with("\"PID\" ="))));
+    }
     match ios_key(field) {
         Some(key) => {
             let out = sh.read(&ios_defaults("read", key, None))?;
@@ -391,6 +429,20 @@ fn read_field(sh: &mut impl Exec, platform: Platform, field: Field) -> Result<Va
         Platform::Android => android_read(sh, field),
         Platform::Ios => ios_read(sh, field),
     }
+}
+
+/// `field` as it reads once it is `wanted`, or as it still reads when it doesn't get there: only
+/// VoiceOver, a process that starts and ends, takes time.
+fn settled(sh: &mut impl Exec, platform: Platform, field: Field, wanted: &Value) -> Result<Value, String> {
+    let mut now = read_field(sh, platform, field)?;
+    for _ in 0..VOICEOVER_POLLS {
+        if field != Field::VoiceOver || now == *wanted {
+            break;
+        }
+        sh.wait(VOICEOVER_POLL);
+        now = read_field(sh, platform, field)?;
+    }
+    Ok(now)
 }
 
 /// The value a reading must have after `want`.
@@ -452,8 +504,8 @@ pub fn apply(sh: &mut impl Exec, platform: Platform, api: u32, req: &Request) ->
             sh.run(&cmd)?;
             ran.push(cmd.join(" "));
         }
-        let now = read_field(sh, platform, *field)?;
         let wanted = expected(*want);
+        let now = settled(sh, platform, *field, &wanted)?;
         if now != wanted {
             return Err(format!("{} reads {now} after setting {wanted}", field.name()));
         }
@@ -466,11 +518,14 @@ pub fn reset(sh: &mut impl Exec, platform: Platform, api: u32) -> Result<Value, 
     let mut ran = Vec::new();
     let cmds = match platform {
         Platform::Android => android_reset(api),
-        Platform::Ios => [Field::Invert, Field::ReduceMotion].into_iter().flat_map(|f| ios_set(f, false)).collect(),
+        Platform::Ios => [Field::VoiceOver, Field::Invert, Field::ReduceMotion].into_iter().flat_map(|f| ios_set(f, false)).collect(),
     };
     for cmd in cmds {
         sh.run(&cmd)?;
         ran.push(cmd.join(" "));
+    }
+    if platform == Platform::Ios {
+        settled(sh, platform, Field::VoiceOver, &json!(false))?;
     }
     let out = answer(sh, platform, api, ran)?;
     for field in FIELDS {
@@ -486,7 +541,7 @@ pub fn reset(sh: &mut impl Exec, platform: Platform, api: u32) -> Result<Value, 
 fn set_commands(platform: Platform, field: Field, want: Want, api: u32) -> Vec<Argv> {
     match (platform, field, want) {
         (Platform::Android, ..) => android_set(field, want, api),
-        (Platform::Ios, Field::Invert | Field::ReduceMotion, Want::Flag(on)) => ios_set(field, on),
+        (Platform::Ios, Field::Invert | Field::ReduceMotion | Field::VoiceOver, Want::Flag(on)) => ios_set(field, on),
         _ => Vec::new(),
     }
 }
@@ -504,6 +559,8 @@ mod tests {
         log: Vec<String>,
         /// Settings that ignore a put.
         inert: bool,
+        /// How many reads VoiceOver's service takes to start or end.
+        lag: u32,
     }
 
     impl Fake {
@@ -528,8 +585,23 @@ mod tests {
                     String::new()
                 }
                 ["notifyutil", "-p", name] => {
-                    assert_eq!(*name, IOS_REDUCE_MOTION_CHANGED);
+                    assert!([IOS_REDUCE_MOTION_CHANGED, IOS_VOICEOVER_CHANGED].contains(name), "{name}");
                     String::new()
+                }
+                ["launchctl", verb, .., "system/com.apple.VoiceOverTouch"] => {
+                    if !self.inert {
+                        self.store.insert("starting".into(), (*verb == "kickstart").to_string());
+                    }
+                    String::new()
+                }
+                ["launchctl", "list", "com.apple.VoiceOverTouch"] => {
+                    if self.lag > 0 {
+                        self.lag -= 1;
+                    } else if let Some(on) = self.store.remove("starting") {
+                        self.store.insert("vot".into(), on);
+                    }
+                    let pid = if self.store.get("vot").is_some_and(|on| on == "true") { "\t\"PID\" = 5923;\n" } else { "" };
+                    format!("{{\n\t\"Label\" = \"com.apple.VoiceOverTouch\";\n{pid}}};\n")
                 }
                 ["defaults", "read", _, key] => self
                     .store
@@ -550,6 +622,8 @@ mod tests {
         fn read(&mut self, argv: &Argv) -> Result<String, String> {
             Ok(self.answer(argv, false))
         }
+
+        fn wait(&mut self, _: std::time::Duration) {}
     }
 
     fn req(p: Value) -> Request {
@@ -673,7 +747,7 @@ mod tests {
         assert_eq!(value(&out, "invert"), true);
         assert_eq!(out["fields"]["invert"]["rendered_in_captures"], true);
         assert_eq!(value(&out, "reduce_motion"), false);
-        for f in FIELDS.iter().filter(|f| !matches!(f, Field::Invert | Field::ReduceMotion)) {
+        for f in FIELDS.iter().filter(|f| !matches!(f, Field::Invert | Field::ReduceMotion | Field::VoiceOver)) {
             assert_eq!(out["fields"][f.name()]["supported"], false, "{f:?}");
             assert!(out["fields"][f.name()]["note"].is_string(), "{f:?}");
         }
@@ -684,6 +758,35 @@ mod tests {
         assert_eq!(value(&out, "reduce_motion"), false);
         // A key never written reads as off.
         assert_eq!(value(&apply(&mut Fake::default(), Platform::Ios, 0, &req(json!({}))).expect("read"), "invert"), false);
+    }
+
+    #[test]
+    fn ios_voiceover_is_on_once_its_service_runs_and_off_once_it_ends() {
+        let mut g = Fake { lag: 3, ..Fake::default() };
+        assert_eq!(value(&apply(&mut g, Platform::Ios, 0, &req(json!({}))).expect("read"), "voiceover"), false);
+        g.lag = 3;
+        let on = apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect("on");
+        assert_eq!(value(&on, "voiceover"), true);
+        assert_eq!(
+            g.log,
+            [
+                "defaults write com.apple.Accessibility VoiceOverTouchEnabled -bool true",
+                "notifyutil -p com.apple.accessibility.VoiceOverStatusDidChange",
+                "launchctl kickstart system/com.apple.VoiceOverTouch",
+            ]
+        );
+        g.lag = 3;
+        assert_eq!(value(&apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": false}))).expect("off"), "voiceover"), false);
+        assert_eq!(g.log.last().map(String::as_str), Some("launchctl kill SIGTERM system/com.apple.VoiceOverTouch"));
+        apply(&mut g, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect("on again");
+        g.lag = 3;
+        assert_eq!(value(&reset(&mut g, Platform::Ios, 0).expect("reset"), "voiceover"), false);
+        // The preference written and no service is not VoiceOver on.
+        let mut inert = Fake { inert: true, ..Fake::default() };
+        let e = apply(&mut inert, Platform::Ios, 0, &req(json!({"voiceover": true}))).expect_err("inert");
+        assert_eq!(e, "voiceover reads false after setting true");
+        let e = apply(&mut g, Platform::Android, 36, &req(json!({"voiceover": true}))).expect_err("android");
+        assert!(e.contains("TalkBack"), "{e}");
     }
 
     #[test]

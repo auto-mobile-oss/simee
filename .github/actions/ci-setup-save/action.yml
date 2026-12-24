@@ -27,6 +27,14 @@ inputs:
   deps-path:
     description: The setup step's `deps-path` output.
     required: true
+  commit:
+    description: >-
+      The commit the entry's workspace crates were built from (`scripts/ci/cache-mtimes.sh`). With it
+      every run saves, under a key that ends in the commit where `deps-key` ends in the manifests'
+      hash; ci-setup restores the newest one with the same Cargo.lock and reports it as `partial`
+      (docs/build.md "A fresh entry on every push to main"). Without it only a new `deps-key` is saved.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -36,12 +44,22 @@ runs:
         path: ${{ inputs.toolchain-path }}
         key: ${{ inputs.toolchain-key }}
     # What the tests leave behind: one symlink there that leads out of `target` gets the whole entry
-    # refused (ci-setup's README).
-    - if: inputs.deps != 'hit' && inputs.deps != 'failed' && inputs.deps-key != ''
+    # refused (ci-setup's README). A refused entry's key ends in `-again`, which a commit's never needs.
+    - id: key
+      if: (inputs.commit != '' || inputs.deps != 'hit') && inputs.deps != 'failed' && inputs.deps-key != ''
       shell: bash
-      run: rm -rf target/tmp desktop/target/tmp
-    - if: inputs.deps != 'hit' && inputs.deps != 'failed' && inputs.deps-key != ''
+      env:
+        COMMIT: ${{ inputs.commit }}
+        KEY: ${{ inputs.deps-key }}
+      run: |
+        rm -rf target/tmp desktop/target/tmp
+        if [[ -n $COMMIT ]]; then
+          KEY=${KEY%-again}
+          KEY=${KEY%-*}-$COMMIT
+        fi
+        echo "key=$KEY" >> "$GITHUB_OUTPUT"
+    - if: steps.key.outputs.key != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.deps-path }}
-        key: ${{ inputs.deps-key }}
+        key: ${{ steps.key.outputs.key }}

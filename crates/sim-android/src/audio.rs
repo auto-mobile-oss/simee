@@ -579,6 +579,21 @@ impl AudioTee {
 }
 
 impl crate::Device {
+    /// What the guest's microphone is fed (`audio mic status`).
+    pub fn mic(&self) -> Result<sim_core::mic::Status, String> {
+        self.mic_command("status")
+    }
+
+    /// Feeds the guest's microphone `source` in place of the card's own input. Needs simee's emu.
+    pub fn set_mic(&self, source: &sim_core::mic::Source, play: sim_core::mic::Play) -> Result<sim_core::mic::Status, String> {
+        self.mic_command(&source.console(play)?)
+    }
+
+    fn mic_command(&self, words: &str) -> Result<sim_core::mic::Status, String> {
+        let port = self.running_simee("the microphone source")?.console_port;
+        sim_core::mic::Status::parse(&crate::console::send(port, &[format!("audio mic {words}")])?)
+    }
+
     /// Holds emu's audio tee as `holder` (printable, no spaces; one per reader) and opens its
     /// ring. Needs simee's emu: the stock emulator has no tee.
     pub fn audio_tee(&self, holder: &str) -> Result<AudioTee, String> {

@@ -7,8 +7,8 @@ extend-exclude = [
   # Host ART's patches to AOSP and musl's elf.h: upstream identifiers (SetFPR, RELA, THM) as written there.
   "scripts/host-art/build/patches/*.patch",
   "scripts/host-art/build/shims/darwin/elf.h",
-  # AboutLibraries' generated notices, copied from Gradle's build: its schema's own field names.
-  "ondevice/android/protoviewer/bazel/res/raw/aboutlibraries.json",
+  # ProtoViewer's third-party notices: other projects' words.
+  "ondevice/android/protoviewer/notices.json",
   "*.png",
   # Captured from real devices and SDK repositories: process names and XML as the tools print them.
   "crates/sim-debug/fixtures/",
@@ -104,6 +104,8 @@ extend-ignore-re = [
 x_optin = "x_optin"
 # AccessKit's API name (`NodeRef::labelled_by`), British spelling upstream.
 labelled_by = "labelled_by"
+# A field of AboutLibraries' notices (bazel/android/notices.py).
+organisationUrl = "organisationUrl"
 # The Gradle maven-publish plugin's property names (ondevice/android/gradle.properties).
 POM_LICENCE_NAME = "POM_LICENCE_NAME"
 POM_LICENCE_URL = "POM_LICENCE_URL"
@@ -168,3 +170,5 @@ rror = "rror"
 hom = "hom"
 # A prefix of "Allow" that the system-alert tests type on purpose: a near miss that must not pick the button.
 allo = "allo"
+# Chrome's `--disable-fre` flag (first-run experience).
+fre = "fre"

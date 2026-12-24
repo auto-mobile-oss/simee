@@ -181,6 +181,7 @@
   "api|android|memory_warning|-": "pass",
   "api|android|memory|-": "pass",
   "api|android|method_trace|-": "pass",
+  "api|android|mic_source|-": "pass",
   "api|android|motion_trace|-": "pass",
   "api|android|multi_touch|-": "pass",
   "api|android|network_breakpoints|-": "pass",

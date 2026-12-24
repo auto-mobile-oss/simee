@@ -14,8 +14,9 @@ AutoMobile 0.0.97 from source (commit 963ff67910) on an Apple silicon Mac:
 | **Gate on** (`--gate`) | **0 of 45: none ran** | **0 of 52: none ran** |
 | Behind the gate, `--gate-record`: calls that succeeded but used adb or an Apple tool | 40 | 38 |
 | ... that made none themselves, on a session acquired through them | 4 | 13 |
+| **simee, called directly**, no AutoMobile: distinct calls whose effect was read back ([below](#simee-called-directly)) | **40 of 40** | **43 of 46** |
 
-A row in the harness's list is one call; a tool can have several.
+A row in the harness's list is one call; a tool can have several. The last row counts each distinct call once.
 
 **With the gate off**, two calls failed:
 
@@ -49,104 +50,124 @@ simee, and it has no setting that replaces its adb, simctl or CtrlProxy client. 
 
 In the tables, "Calls it made itself" is from the `--gate-record` run and leaves out that polling; "none"
 means the call went through AutoMobile's CtrlProxy or the emulator's console port, or made only a call
-the polling makes too. "simee method" is the method that does the same job. Each was run once with simee's CLI on the same device and
-succeeded, unless it says "not run"; its effect was read back only where a method step does so.
+the polling makes too. "simee, called directly" is from the run below, and "simee method" the method that run called.
+
+### simee, called directly
+
+`scripts/automobile-direct.py <serial or udid>` makes the same calls with no AutoMobile
+([#4749](https://github.com/auto-mobile-oss/simee/issues/4749)): each row is the simee method that does the
+job, called with `backend: native`, and then its effect read back by something that isn't simee (the real adb
+or simctl, what a page saw in the device's browser, the text in a simctl screenshot, ffprobe, the captured
+WAV). It runs simee's own server under the gate (`scripts/automobile-gate.sh run --simee`), so a row in which
+simee starts adb or an Apple tool fails whatever it did. Only a row that is read back passes. On 2026-12-23,
+on the same AVD type and simulator type as above:
+
+| | Android | iOS |
+| --- | --- | --- |
+| Pass | 40 of 40 | 43 of 46 (the keyboard row failed in the full run, on a simulator made that day: no keyboard drawn within 5 s. It passed in both reruns) |
+| Fail | 0 | 2: `clipboard_set` and `clipboard_get` have no native path; both run `simctl pbcopy` and `pbpaste` |
+| Not read back | 0 | 1: a Face ID match, which nothing on a fresh simulator asks for |
+| Time | under 1 minute | about 2 and a half minutes, most of it Settings and Safari starting |
+
+One tool call of simee's server isn't counted: it lists the installed simulator runtimes in the background
+(`simctl runtime list`) for its storage figures, whichever device is in use. A pass says that simee does the
+job of the call as the harness makes it, not that every option of AutoMobile's tool has a counterpart.
 
 ### Android, API 36
 
-| Tool | Gate off | Gate on | Calls it made itself | simee method |
-| --- | --- | --- | --- | --- |
-| `observe` | pass (2 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys SurfaceFlinger`, `content call` and 6 more | `observe` |
-| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | `devices` |
-| `pressButton --button home` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 7 more | `button` |
-| `swipeOn --direction up` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 5 more | `swipe` |
-| `tapAt --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | `tap` |
-| `launchApp --appId com.android.settings` | pass | not run | `dumpsys activity`, `dumpsys gfxinfo`, `date`, `dumpsys window` and 8 more | `launch` |
-| `rotate --orientation landscape --lockOrientation true` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `cmd device_state` and 5 more | `rotate` |
-| `rotate --orientation portrait` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `screencap` and 3 more | `rotate` |
-| `pressButton --button back` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 2 more | `button` |
-| `recentApps` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 5 more | `button` (`recents`) |
-| `homeScreen` | pass | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 3 more | `button` (`home`) |
-| `listApps` | pass | not run | `getprop`, `pm has-feature`, `dumpsys user`, `dumpsys display` and 3 more | `apps` |
-| `getDeviceState` | pass | not run | `sh` | `info` |
-| `setSensor --sensor light --value [123]` | pass | not run | `adb emu sensor` | `sensor` |
-| `setSensor --sensor acceleration --value [0,9.8,0]` | pass | not run | `adb emu sensor` | `sensor` |
-| `setSensor --sensor light --reset true` | pass | not run | `adb emu sensor` | none: `sensor` has no reset |
-| `shake --duration 500` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu sensor`, `getprop` and 1 more | `shake` |
-| `clipboard --action copy --text simee` | pass | not run | none | `clipboard_set` |
-| `biometricAuth --action match --modality fingerprint` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu finger`, `settings get` and 7 more | `biometric` |
-| `sendSms --phoneNumber 5551234 --message hello` | pass | not run | none | `sms` |
-| `phoneCall --action call --phoneNumber 5551234` | pass | not run | none | `phone_call` |
-| `phoneCall --action cancel --phoneNumber 5551234` | pass | not run | none | `phone_call` |
-| `statusBar --action get` | pass | not run | `settings get` | none: `status_bar` sets, no read (unfiled) |
-| `wakeAndUnlock` | pass | not run | `simctl io`, `dumpsys window`, `dumpsys power` | `wake_and_unlock` |
-| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | none | `location` |
-| `setDeviceState --networkCondition {"profile":"3g"}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | `network_shape`, `network_clear` |
-| `setDeviceState --networkCondition {"reset":true}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | `network_shape`, `network_clear` |
-| `displayConfig --theme dark` | pass | not run | `cmd uimode`, `wm density`, `settings get` | `appearance` |
-| `displayConfig --theme light` | pass | not run | `cmd uimode`, `wm density`, `settings get` | `appearance` |
-| `getLogs --since sessionStart --minPriority E` | pass | not run | `adb version`, `logcat` | `logs` (answered, with no lines; not looked into) |
-| `systemTray --action open` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 7 more | `global_action` (`notifications`) |
-| `systemTray --action close` | pass | not run | `dumpsys activity`, `dumpsys window`, `date`, `screencap` and 4 more | `global_action` (`back`) |
-| `openLink --url https://example.com` | pass | not run | `dumpsys activity`, `dumpsys window`, `sh`, `screencap` and 6 more | `open_url` |
-| `multiTouch --action tap --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `settings get`, `dumpsys gfxinfo` | `multi_touch` |
-| `pinchOn --direction in` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | `pinch` |
-| `videoRecording --action start` | pass | not run | `trap` | `record_start`, `record_stop` |
-| `videoRecording --action stop` | pass | not run | `stat`, `cat`, `rm`, `kill` and 1 more | `record_start`, `record_stop` |
-| `captureAudio --seconds 1` | pass | not run | none | `audio_capture_start`, `audio_capture_stop` |
-| `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | none on Android ([#2520](https://github.com/auto-mobile-oss/simee/issues/2520)) |
-| `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | none for a running device ([#173](https://github.com/auto-mobile-oss/simee/issues/173), [#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
+| Tool | Gate off | Gate on | Calls it made itself | simee, called directly | simee method |
+| --- | --- | --- | --- | --- | --- |
+| `observe` | pass (2 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys SurfaceFlinger`, `content call` and 6 more | pass | `observe` |
+| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | pass | `devices` |
+| `pressButton --button home` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 7 more | pass | `button` |
+| `swipeOn --direction up` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 5 more | pass | `swipe` |
+| `tapAt --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | pass | `tap` |
+| `launchApp --appId com.android.settings` | pass | not run | `dumpsys activity`, `dumpsys gfxinfo`, `date`, `dumpsys window` and 8 more | pass | `launch` |
+| `rotate --orientation landscape --lockOrientation true` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `cmd device_state` and 5 more | pass | `rotate` |
+| `rotate --orientation portrait` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `screencap` and 3 more | pass | `rotate` |
+| `pressButton --button back` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 2 more | pass | `button` |
+| `recentApps` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 5 more | pass | `button` (`recents`) |
+| `homeScreen` | pass | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 3 more | pass | `button` (`home`) |
+| `listApps` | pass | not run | `getprop`, `pm has-feature`, `dumpsys user`, `dumpsys display` and 3 more | pass | `apps` |
+| `getDeviceState` | pass | not run | `sh` | pass | `info` |
+| `setSensor --sensor light --value [123]` | pass | not run | `adb emu sensor` | pass | `sensor` |
+| `setSensor --sensor acceleration --value [0,9.8,0]` | pass | not run | `adb emu sensor` | pass | `sensor` |
+| `setSensor --sensor light --reset true` | pass | not run | `adb emu sensor` | pass | `sensor` (`reset`) |
+| `shake --duration 500` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu sensor`, `getprop` and 1 more | pass | `shake` |
+| `clipboard --action copy --text simee` | pass | not run | none | pass | `clipboard_set` |
+| `biometricAuth --action match --modality fingerprint` | pass | not run | `dumpsys window`, `dumpsys activity`, `adb emu finger`, `settings get` and 7 more | pass | `biometric` |
+| `sendSms --phoneNumber 5551234 --message hello` | pass | not run | none | pass | `sms` |
+| `phoneCall --action call --phoneNumber 5551234` | pass | not run | none | pass | `phone_call` |
+| `phoneCall --action cancel --phoneNumber 5551234` | pass | not run | none | pass | `phone_call` |
+| `statusBar --action get` | pass | not run | `settings get` | pass | `status_bar` (`read`) |
+| `wakeAndUnlock` | pass | not run | `simctl io`, `dumpsys window`, `dumpsys power` | pass | `wake_and_unlock` |
+| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | none | pass | `location` |
+| `setDeviceState --networkCondition {"profile":"3g"}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | pass | `network_shape` |
+| `setDeviceState --networkCondition {"reset":true}` | pass | not run | `adb emu network`, `svc wifi`, `adb emu gsm` | pass | `network_clear` |
+| `displayConfig --theme dark` | pass | not run | `cmd uimode`, `wm density`, `settings get` | pass | `appearance` |
+| `displayConfig --theme light` | pass | not run | `cmd uimode`, `wm density`, `settings get` | pass | `appearance` |
+| `getLogs --since sessionStart --minPriority E` | pass | not run | `adb version`, `logcat` | pass | `logs` |
+| `systemTray --action open` | pass | not run | `dumpsys activity`, `dumpsys window`, `screencap`, `dumpsys SurfaceFlinger` and 7 more | pass | `global_action` (`notifications`) |
+| `systemTray --action close` | pass | not run | `dumpsys activity`, `dumpsys window`, `date`, `screencap` and 4 more | pass | `global_action` (`back`) |
+| `openLink --url https://example.com` | pass | not run | `dumpsys activity`, `dumpsys window`, `sh`, `screencap` and 6 more | pass | `open_url` |
+| `multiTouch --action tap --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `settings get`, `dumpsys gfxinfo` | pass | `multi_touch` |
+| `pinchOn --direction in` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | pass | `pinch` |
+| `videoRecording --action start` | pass | not run | `trap` | pass | `record_start` |
+| `videoRecording --action stop` | pass | not run | `stat`, `cat`, `rm`, `kill` and 1 more | pass | `record_stop` |
+| `captureAudio --seconds 1` | pass | not run | none | pass | `audio_capture_start`, `audio_capture_stop` |
+| `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | pass | `mic_source` |
+| `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | pass | `device_snapshot`: apps and settings; the whole machine only on a stock emulator ([#173](https://github.com/auto-mobile-oss/simee/issues/173)) |
 
 ### iOS 27.2
 
-| Tool | Gate off | Gate on | Calls it made itself | simee method |
-| --- | --- | --- | --- | --- |
-| `observe` | pass (3 calls) | not run | `simctl spawn notifyutil`, `simctl io` | `observe` |
-| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | `devices` |
-| `listDeviceImages --platform ios` | pass | not run | none | `runtimes`, `device_types` (not run) |
-| `pressButton --button home` | pass (2 calls) | not run | `simctl spawn notifyutil`, `simctl listapps` | `button` |
-| `launchApp --appId com.apple.Preferences` | pass | not run | `simctl listapps`, `simctl spawn notifyutil`, `simctl launch`, `simctl get_app_container` | `launch` |
-| `hitTest --x 200 --y 300` | pass | not run | none | `hit_test` |
-| `tapOn --selector {"text":"General"}` | pass | not run | none | `observe`, then `act` (not run) or `tap` |
-| `launchApp --appId com.apple.Preferences --coldBoot true` | pass (2 calls) | not run | `simctl listapps`, `simctl terminate`, `simctl launch`, `simctl get_app_container` and 1 more | `launch` |
-| `swipeOn --direction up` | pass (2 calls) | not run | `simctl spawn notifyutil` | `swipe` |
-| `swipeAt --from {"x":200,"y":300} --to {"x":200,"y":600}` | pass | not run | none | `swipe` |
-| `tapAt --x 50 --y 50 --coordinateSpace percent` | pass | not run | `simctl spawn notifyutil` | `tap` |
-| `pinchOn --direction out` | pass | not run | none | `pinch` |
-| `multiTouch --action tap --fingers 2 --x 50 --y 50 --coordinateSpace percent` | pass | not run | none | `multi_touch` |
-| `dragPath --points [{"x":30,"y":60},{"x":50,"y":50},{"x":70,"y":60}] --coordinateSpace percent --holdMs 200` | pass | not run | `simctl spawn notifyutil` | `drag_path` |
-| `snapshotOf --rectangle {"left":16,"top":100,"right":386,"bottom":300}` | pass | not run | none | `screenshot`, cropped by the caller |
-| `keyboard --action detect` | pass | not run | none | `keyboard` |
-| `terminateApp --appId com.apple.Preferences` | pass | not run | `simctl terminate`, `simctl listapps` | `terminate` |
-| `homeScreen` | 1 of 2 pass | not run | none | `button` (`home`) |
-| `listApps` | pass | not run | `simctl listapps`, `devicectl list devices` | `apps` |
-| `getDeviceState` | pass | not run | none | `info` |
-| `getDeepLinks --appId com.apple.mobilesafari` | pass | not run | `simctl get_app_container` | `app_info` |
-| `getAppPermissions --appId com.apple.mobilesafari` | pass | not run | none | `privacy` (`read`) |
-| `shake` | pass | not run | `simctl spawn notifyutil` | `shake` |
-| `clipboard --action copy --text simee` | pass | not run | none | `clipboard_set` |
-| `clipboard --action get` | pass | not run | none | `clipboard_get` |
-| `biometricAuth --action enroll --modality face` | pass | not run | `simctl spawn notifyutil` | `biometric` |
-| `biometricAuth --action match --modality face` | pass | not run | `simctl spawn notifyutil` | `biometric` |
-| `statusBar --action override --time 9:41 --batteryLevel 100` | pass | not run | `simctl status_bar` | `status_bar`, `clear_status_bar` |
-| `statusBar --action clear` | pass | not run | `simctl status_bar` | `status_bar`, `clear_status_bar` |
-| `wakeAndUnlock` | pass | not run | `simctl spawn notifyutil` | `wake_and_unlock` |
-| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | `simctl location` | `location` |
-| `displayConfig --theme dark` | pass | not run | `simctl ui` | `appearance` |
-| `displayConfig --theme light` | pass | not run | `simctl ui` | `appearance` |
-| `accessibility` | pass | not run | none | `accessibility`, without VoiceOver (unfiled) |
-| `systemAlerts --action get` | pass | not run | none | none on iOS ([#2449](https://github.com/auto-mobile-oss/simee/issues/2449), [#4560](https://github.com/auto-mobile-oss/simee/issues/4560)) |
-| `getLogs --appId com.apple.Preferences --maxLines 20` | pass | not run | `simctl spawn log`, `simctl listapps` | `logs` |
-| `systemTray --action open` | pass | not run | `simctl spawn notifyutil` | `swipe` from the top edge (shade not read back) |
-| `systemTray --action close` | pass | not run | `simctl spawn notifyutil` | `swipe` (not run) |
-| `openLink --url https://example.com` | pass | not run | `simctl spawn notifyutil`, `simctl openurl` | `open_url` |
-| `rotate --orientation landscape` | pass | not run | `simctl io` | `rotate` |
-| `rotate --orientation portrait` | pass | not run | `simctl io` | `rotate` |
-| `videoRecording --action start` | pass | not run | `simctl io`, `simctl` | `record_start`, `record_stop` (not run) |
-| `videoRecording --action stop` | pass | not run | none | `record_start`, `record_stop` (not run) |
-| `captureAudio --seconds 1` | pass | not run | none | `audio_capture_start`, `audio_capture_stop` (not run) |
-| `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | none for a running device ([#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
-| `recentApps` | pass | not run | `simctl spawn notifyutil` | none: iPhones have no `recents` button (unfiled) |
+| Tool | Gate off | Gate on | Calls it made itself | simee, called directly | simee method |
+| --- | --- | --- | --- | --- | --- |
+| `observe` | pass (3 calls) | not run | `simctl spawn notifyutil`, `simctl io` | pass | `observe` |
+| `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | pass | `devices` |
+| `listDeviceImages --platform ios` | pass | not run | none | pass | `runtimes`, `device_types` |
+| `pressButton --button home` | pass (2 calls) | not run | `simctl spawn notifyutil`, `simctl listapps` | pass | `button` |
+| `launchApp --appId com.apple.Preferences` | pass | not run | `simctl listapps`, `simctl spawn notifyutil`, `simctl launch`, `simctl get_app_container` | pass | `launch` |
+| `hitTest --x 200 --y 300` | pass | not run | none | pass | `hit_test` |
+| `tapOn --selector {"text":"General"}` | pass | not run | none | pass | `observe`, `act` |
+| `launchApp --appId com.apple.Preferences --coldBoot true` | pass (2 calls) | not run | `simctl listapps`, `simctl terminate`, `simctl launch`, `simctl get_app_container` and 1 more | pass | `launch` (`restart`) |
+| `swipeOn --direction up` | pass (2 calls) | not run | `simctl spawn notifyutil` | pass | `swipe` |
+| `swipeAt --from {"x":200,"y":300} --to {"x":200,"y":600}` | pass | not run | none | pass | `swipe` |
+| `tapAt --x 50 --y 50 --coordinateSpace percent` | pass | not run | `simctl spawn notifyutil` | pass | `tap` |
+| `pinchOn --direction out` | pass | not run | none | pass | `pinch` |
+| `multiTouch --action tap --fingers 2 --x 50 --y 50 --coordinateSpace percent` | pass | not run | none | pass | `multi_touch` |
+| `dragPath --points [{"x":30,"y":60},{"x":50,"y":50},{"x":70,"y":60}] --coordinateSpace percent --holdMs 200` | pass | not run | `simctl spawn notifyutil` | pass | `drag_path` |
+| `snapshotOf --rectangle {"left":16,"top":100,"right":386,"bottom":300}` | pass | not run | none | pass | `screenshot`, cropped by the caller |
+| `keyboard --action detect` | pass | not run | none | pass | `keyboard` |
+| `terminateApp --appId com.apple.Preferences` | pass | not run | `simctl terminate`, `simctl listapps` | pass | `terminate` |
+| `homeScreen` | 1 of 2 pass | not run | none | pass | `button` (`home`) |
+| `listApps` | pass | not run | `simctl listapps`, `devicectl list devices` | pass | `apps` |
+| `getDeviceState` | pass | not run | none | pass | `info` |
+| `getDeepLinks --appId com.apple.mobilesafari` | pass | not run | `simctl get_app_container` | pass | `app_info` |
+| `getAppPermissions --appId com.apple.mobilesafari` | pass | not run | none | pass | `privacy` (`read`) |
+| `shake` | pass | not run | `simctl spawn notifyutil` | pass | `shake` |
+| `clipboard --action copy --text simee` | pass | not run | none | fail (runs `simctl pbcopy`) | `clipboard_set` |
+| `clipboard --action get` | pass | not run | none | fail (runs `simctl pbpaste`) | `clipboard_get` |
+| `biometricAuth --action enroll --modality face` | pass | not run | `simctl spawn notifyutil` | pass | `biometric` (`enroll`) |
+| `biometricAuth --action match --modality face` | pass | not run | `simctl spawn notifyutil` | not read back (nothing on a fresh simulator asks for a face) | `biometric` (`match`) |
+| `statusBar --action override --time 9:41 --batteryLevel 100` | pass | not run | `simctl status_bar` | pass | `status_bar` |
+| `statusBar --action clear` | pass | not run | `simctl status_bar` | pass | `clear_status_bar` |
+| `wakeAndUnlock` | pass | not run | `simctl spawn notifyutil` | pass | `wake_and_unlock` |
+| `setDeviceState --location {"mode":"static","latitude":37.422,"longitude":-122.084}` | pass | not run | `simctl location` | pass | `location` |
+| `displayConfig --theme dark` | pass | not run | `simctl ui` | pass | `appearance` |
+| `displayConfig --theme light` | pass | not run | `simctl ui` | pass | `appearance` |
+| `accessibility` | pass | not run | none | pass | `accessibility` (`voiceover`) |
+| `systemAlerts --action get` | pass | not run | none | pass | `system_alert` |
+| `getLogs --appId com.apple.Preferences --maxLines 20` | pass | not run | `simctl spawn log`, `simctl listapps` | pass | `logs` |
+| `systemTray --action open` | pass | not run | `simctl spawn notifyutil` | pass | `global_action` (`notifications`) |
+| `systemTray --action close` | pass | not run | `simctl spawn notifyutil` | pass | `global_action` (`home`) |
+| `openLink --url https://example.com` | pass | not run | `simctl spawn notifyutil`, `simctl openurl` | pass | `open_url` |
+| `rotate --orientation landscape` | pass | not run | `simctl io` | pass | `rotate` |
+| `rotate --orientation portrait` | pass | not run | `simctl io` | pass | `rotate` |
+| `videoRecording --action start` | pass | not run | `simctl io`, `simctl` | pass | `record_start` |
+| `videoRecording --action stop` | pass | not run | none | pass | `record_stop` |
+| `captureAudio --seconds 1` | pass | not run | none | pass | `audio_capture_start`, `audio_capture_stop` |
+| `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | pass | `device_snapshot` |
+| `recentApps` | pass | not run | `simctl spawn notifyutil` | pass | `global_action` (`recents`) |
 
 ### Older runs
 
@@ -300,8 +321,8 @@ re-run on the simctl-booted device failed the same way, with the same error text
 | videoRecording | start (maxDuration 30), drive with `simee swipe` and `simee tap`, stop | pass | MP4 1206x2622, 200 frames, 2.7 MB. simee input during recording was captured. |
 | prototype | `show` text spec, `status`, `dismiss` | pass | Required `launchApp --prototype true`. `observe --layer prototype` saw "Hello simee". |
 | exportPrototypeWeb | `--id simrs` | pass | 26 KB HTML. |
-| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. |
-| rotateCrown | `--delta 0.25` | refused | watchOS only. |
+| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. simee: `focus_navigate` (#2522), on both. |
+| rotateCrown | `--delta 0.25` | refused | watchOS only. simee: `rotary` (in the crown's own units, not turns). |
 
 ### Skipped (24)
 
@@ -358,11 +379,11 @@ Which simee method replaces each platform call AutoMobile makes, read statically
 commit `db8e959e07` (nothing was run for this section; the sweep above is the
 run one). Rows are call families, not every call site. Status: `covered` means the simee method and
 parameters exist (checked against `crates/sim-api/src/methods.rs` and [api.md](api.md)); `partial` says what is
-missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. Only `screenshot` and `key` (`android_keycode`)
-declare two backends today, so for every other method `covered` means the native path; the stock-tool path is
+missing; `gap` has no simee method yet; `unverified` means the mapping was not confirmed. The methods that
+take `backend` in [api.md](api.md) have two paths; for the others `covered` means the native path, and the stock-tool path is
 [#2451](https://github.com/auto-mobile-oss/simee/issues/2451) (iOS) and [#2452](https://github.com/auto-mobile-oss/simee/issues/2452) (Android).
 The daemon's settings are mapped in [farm.md](farm.md#mapping-automobiles-daemon-settings).
-Refreshed 2026-12-10 against `db8e959e07` (no source change since the first pass) and `main` of that day; every request type in
+Rows with a simee method added since were corrected on 2026-12-23. Refreshed 2026-12-10 against `db8e959e07` (no source change since the first pass) and `main` of that day; every request type in
 CtrlProxy's `RequestType.swift` and `WebSocketRequest.kt` is named below. `scripts/check-porting-map.py` (CI's `checks` job)
 fails when a method in a "simee method" column is not in `METHODS`; the status and issue columns are still hand-kept
 (generating them from `METHODS` is [#1764](https://github.com/auto-mobile-oss/simee/issues/1764)).
@@ -376,7 +397,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `adb kill-server`, `wait-for-device` (utils/android-cmdline-tools/AdbServerLifecycle.ts:41) | adb server recovery | `none` (native path needs no adb server) | partial: stock path only needs the adb binary; native adb transport not written | #2237 |
 | `adb root` (utils/android-cmdline-tools/ensureAndroidRoot.ts:12) | root for emulator-only tools | `exec {root: true}` (adbd's root, else `su 0`), `root?` on file methods | partial: stock only (adb), no `adb root` call (it restarts adbd) | #2474 |
 | `adb reverse tcp:D tcp:H`, `--list`, `--remove` (utils/android-cmdline-tools/adbReverse.ts:185) | portReverse | `port_reverse` | covered | |
-| `adb forward` to the CtrlProxy socket (ctrlProxy/foreignForwardError.ts:15) | CtrlProxy transport | `none` | gap | #2457 |
+| `adb forward` to the CtrlProxy socket (ctrlProxy/foreignForwardError.ts:15) | CtrlProxy transport | `ctrlproxy` | covered | #2457 |
 | `adb emu <console command>` (daemon/sessionBroker/androidDeviceStateRevert.ts:287: network delay, speed, gsm data) | emulator console from the daemon | `console` | covered | |
 | `adb emu kill` (server/deviceToolsShutdown.ts:74) | killDevice | `shutdown` | covered | |
 | `adb install -r`, `-d` (features/prototype/disposableApp/android/AndroidDisposableAppInstaller.ts:106) | installApp | `install` (Android: `downgrade?`, `grant_all?`, `test?`, `user?`, `backend?`) | covered |  |
@@ -392,7 +413,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `dumpsys package <pkg>` permission and app state read (server/deviceMutationPermissionPriorReader.ts:137) | getAppPermissions | `privacy` (`action: read`, and each change's read-back per permission) | covered | #2470 |
 | `dumpsys package <pkg>` and `pm dump` for version, SDK, debuggable, signing, activities (features/observe/GetAppMetadata.ts:119; features/action/AndroidLaunchActivity.ts:179) | getAppInfo, inspectPackageSigning | `app_info` (version, SDK, debuggable or entitlements, signing, activities; native and stock) | covered |  |
 | `pm get-app-links`, `set-app-links`, `set-app-links-user-selection`, `verify-app-links`, `reset-app-links` (features/utility/appLinks/AdbAppLinksDevice.ts:25) | getAppLinks, setAppLinks, deep links | `app_links` | done: stock and native (get and set to verified; a user's selection, verify and reset are `pm`'s alone), e2e case and parity check | #2617 |
-| `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (no package kind) | gap | #2514 |
+| `pm disable-user`, `pm enable`, `pm hide` (features/deviceCondition/packageFaultInjectors.ts:33) | package fault injection | `fault` (`package_disable`, `package_hide`) | covered | #2514 |
 | `pm list users`, `am get-current-user`, `am switch-user` (ctrlProxy/setupUser.ts:26) | user targeting, automotive driver user | `users`; `user` on `settings`, `content`, `ime`, `intent`, `app_links`, `install` | partial: listed by stock and native (guest agent, API 30+), e2e case and parity check; no `switch-user`, no `user` on `terminate` or `privacy` | #2474 |
 | `pm has-feature` (utils/android-cmdline-tools/touchscreenFeature.ts:27) | touchscreen, form factor detection | `devices` (carries `form_factor`, `sub_platform`) | unverified | |
 | `am start -n` with component, action, data, extras, flags, `--user` (features/action/AndroidLaunchActivity.ts:149; features/action/androidLaunchIntent.ts:14) | launchApp | `launch` (`activity?`, `extras?`, `flags?`, `user?`, `wait_foreground?`, `backend?`), `intent` (`kind: start` with `component`, `extras`, `flags`, `user`) | covered: `launch` and `intent` both take a component, extras, flags and a user, native and stock | #2439 |
@@ -408,18 +429,18 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `am crash`, crash and background app lifecycle (features/action/CrashApp.ts:73) | crashApp, appLifecycle | `crash_app`, `background_app`, `app_state`, `wait_for_app_state` | covered |  |
 | `am set-standby-bucket`, `am set-inactive`, `dumpsys deviceidle force-idle`, `dumpsys battery`, `cmd thermalservice`, `cmd netpolicy`, `settings put global low_power` (daemon/sessionBroker/androidDeviceStateRevert.ts:93, :123) | power and background-restriction faults | `fault` | covered | |
 | `dumpsys battery set`, `unplug`, `reset` (daemon/sessionBroker/androidDeviceStateRevert.ts:58) | battery state | `battery` | covered | |
-| `cmd app_hibernation`, `appops` kill profiles (features/utility/ApplyKillProfile.ts:150) | killProfile | `none` | gap | #2514 |
+| `cmd app_hibernation`, `appops` kill profiles (features/utility/ApplyKillProfile.ts:150) | killProfile | `fault` (`hibernate`, `kill_profile`), `app_ops` | partial: 4 of the 21 kill profiles | #2514 |
 | `cmd appops set` / `get` (features/utility/ApplyKillProfile.ts:120) | app ops | `app_ops` (any op: read, set and read back; native agent from API 30, or stock `appops`) | covered | |
 | `cmd notification set_dnd`, `allow_dnd`; notification policy access (daemon/sessionBroker/androidDeviceMutationResetPort.ts:534) | DND, notification policy | `notification_policy` (`dnd_access`, `listener_access`), `system` (`dnd`: off, priority, alarms, none) | covered: `system` by both paths (native: the guest agent, #2661) |  |
 | `cmd notification` / `appops` enable or disable an app's notifications (features/action/SetAndroidNotificationsEnabled.ts:245) | setNotificationPolicy | `notification_policy` (`enabled`: `pm grant\|revoke` POST_NOTIFICATIONS from API 33, the POST_NOTIFICATION op below, where `enabled: true` sets `default`; native agent from API 30, or stock) | covered | |
 | `dumpsys notification --noredact`, `cmd statusbar expand-notifications`, swipe shade (features/systemTray/systemTrayNotificationList.ts:352; features/systemTray/AndroidNotificationUIDetector.ts:96) | systemTray, postNotification | `notifications` (the active list), `notification_post` (`cmd notification post`, read back), `global_action` (action `notifications`: opens the shade) | partial: Android list and post, by either path; no tap, dismiss, clear all or iOS Notification Center yet | #2471 |
-| `settings get/put/delete <ns> <key> [--user]` (daemon/sessionBroker/androidDeviceStateRevert.ts:116; daemon/sessionBroker/androidDeviceMutationResetPort.ts:693) | setDeviceState, displayConfig and arbitrary settings | `accessibility`, `content_size` (fixed keys only) | partial: no generic get, put, delete, list | #2444 |
+| `settings get/put/delete <ns> <key> [--user]` (daemon/sessionBroker/androidDeviceStateRevert.ts:116; daemon/sessionBroker/androidDeviceMutationResetPort.ts:693) | setDeviceState, displayConfig and arbitrary settings | `settings`; fixed keys through `accessibility`, `content_size` | covered | #2444 |
 | `settings put system font_scale` (features/utility/DisplayConfig.ts:883) | displayConfig font scale | `content_size`, `accessibility` | covered | |
 | `cmd uimode night yes/no/auto` (features/utility/DisplayConfig.ts:885) | displayConfig theme | `appearance` | covered | |
 | `wm size`, `wm density` (features/utility/DisplayProfile.ts:44; daemon/sessionBroker/androidMutationBaseline.ts:195) | displayProfile, displayConfig | `display_density` | covered | |
 | `cmd overlay enable-exclusive`, `wm overscan`, rotation lock, OEM display profile (features/utility/DisplayProfile.ts:28) | displayProfile, manufacturerProfile | `display_profile`, `rotate` (`lock`, `user_rotation`) | partial: no screen size or posture facets, no OEM Build props (AutoMobile's descriptors are data only too) | #2484 |
 | `settings put system user_rotation`, `wm user-rotation`, accelerometer_rotation (utils/android-cmdline-tools/readWindowManagerRotation.ts:11 reads it) | rotate | `rotate` | covered | |
-| `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `system` (`animation_scale`, `brightness`, `screen_timeout_ms`), `accessibility` (`reduce_motion`) | partial: no stay-on-while-plugged setting | unfiled |
+| `settings` animation scales, brightness, screen_off_timeout (utils/KeepScreenAwakeManager.ts:38) | keep-awake, animation scales, brightness | `screen_awake`; `system` (`animation_scale`, `brightness`, `screen_timeout_ms`), `accessibility` (`reduce_motion`) | covered |  |
 | `svc wifi`, `svc data`, `svc bluetooth`, `cmd connectivity airplane-mode`, `cmd location set-location-enabled` (daemon/sessionBroker/androidDeviceStateRevert.ts:40) | setDeviceState connectivity | `connectivity` | covered | |
 | `date -u @N`, `settings put global auto_time`, `cmd alarm set-timezone` (daemon/sessionBroker/androidDeviceStateRevert.ts:314; features/utility/AndroidDeviceClockAdapter.ts:14) | clock, time zone | `clock` (`time_s?`, `offset_s?`), `locale` (`time_zone`) | covered: `clock` by both paths (native: the guest agent, #2661) |  |
 | `cmd locale set-app-locales`, `get-app-locales`, language, RTL (server/utilityTools.ts:627) | changeLocalization | `locale` | covered | |
@@ -453,27 +474,27 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `logcat -d -v brief --pid`, `-b crash`, `-b all -t`, `logcat -c` (server/AndroidSessionLogProvider.ts:113; features/action/CrashApp.ts:73; features/memory/MemoryMetricsCollector.ts:553) | getLogs | `logs` (Android: `lines?`, `bundle_id?`, `tag?`, `min_level?`, `buffer?`, `clear?`, `since?`, `regex?`, `backend?`) | covered: native (guest agent on logd's sockets, API 30+) and stock (`logcat -d -b`, `-c`) | #2477 |
 | `dumpsys dropbox --print <tag>` (features/crashReports/AndroidDropboxCrashReportFinder.ts:39) | crash reports, ANRs | `crash_reports` | covered | |
 | `getevent` touch track (features/record/android/DualTrackRecorder.ts:187) | recordDeviceGestures | `none` | gap | #2521 |
-| `input tap` then `dumpsys gfxinfo` timing (features/performance/TouchLatencyTracker.ts:211) | touch-to-pixel latency | `none` | gap | #2521 |
+| `input tap` then `dumpsys gfxinfo` timing (features/performance/TouchLatencyTracker.ts:211) | touch-to-pixel latency | `touch_latency` | covered | #2521 |
 | `getprop`, `setprop` (ctrlProxy/AndroidInstallSettleGate.ts:49; features/deviceCondition/integritySignals.ts:104) | boot state, API level, integrity signals | `getprop` (stock and native: simee's own adb client), `exec` | partial: no typed `setprop` | #2474 |
 | `adb shell <argv>` arbitrary command, with timeout (features/deviceCondition/injectorSupport.ts:13) | any in-device program | `exec` | covered | |
-| `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `none` | gap | #2514 |
+| `su`, `setenforce`, planted files for root-state faults (features/deviceCondition/rootStateInjector.ts:25) | rootState fault | `fault` (`selinux_permissive`) | partial: no planted su, build tags or bootloader state | #2514 |
 | `content query --uri` MediaStore (server/sharedStorageService.ts:939) | media index checks | `add_media` (reads MediaStore back), `content` | covered (native and stock) | #2476, #2775 |
 | `content call --uri ... --method` (features/database/DatabaseInspector.ts:198; features/observe/android/CarAppTemplateReader.ts:520) | database inspector, SDK calls | `db_list`, `db_query`, `db_exec`, `content` | covered (native and stock) | #2476, #2775 |
-| `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `none` | gap | #2512 |
+| `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `content` | partial: rows one at a time; no role holder or ready-made contacts, calendar and call log | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
 | `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs`, `alarms` | covered | stock path (adb); the native path is open on #2513 |
-| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession, injectAudioInput | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions or audio injection | #2520 |
-| `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `none` | gap | #2523 |
+| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions | #2520 |
+| `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `wear` | partial: tiles, faces and complications; #2523 lists the rest | #2523 |
 | `cmd car_service inject-vhal-event` (features/deviceCondition/vehicleProperties.ts:8) | vehicle state | `vehicle` | covered | |
-| `am start -a ANDROID_AUTO_SETTINGS`, `svc power stayon`, `install-multiple` Android Auto APKs (features/androidAuto/AndroidAutoPhone.ts:143) | Android Auto phone setup | `car_start`, `car_stop` | partial: no phone-side Android Auto setup | #2523 |
+| `am start -a ANDROID_AUTO_SETTINGS`, `svc power stayon`, `install-multiple` Android Auto APKs (features/androidAuto/AndroidAutoPhone.ts:143) | Android Auto phone setup | `car_prepare`, `car_start`, `car_stop` | covered | #2523 |
 | `dumpsys accessibility`, `settings get secure enabled_accessibility_services`, `dumpsys package` for TalkBack (ctrlProxy/accessibility/AccessibilityDetector.ts:218; features/accessibility/TalkBackToggle.ts:319) | accessibility toggles, TalkBack | `accessibility` (display accommodations) | partial: no TalkBack toggle or screen-reader state | #673 |
-| `dumpsys user`, `settings` for CtrlProxy accessibility service enable (ctrlProxy/AndroidCtrlProxyAccessibility.ts:83) | install and enable CtrlProxy | `none` | gap | #2456 |
+| `dumpsys user`, `settings` for CtrlProxy accessibility service enable (ctrlProxy/AndroidCtrlProxyAccessibility.ts:83) | install and enable CtrlProxy | `ctrlproxy` | covered | #2456 |
 | `am instrument` for pointer dispatch (features/action/pointer/instrumentationDispatch.ts:15) | pointer and hover input | `pointer`, `touch` | covered | |
 | `ps`, `top` host processes; `ps -axo` (daemon/processTable.ts:26) | daemon process table (host, not adb) | `processes` (device), `devices_usage` (host) | unverified | |
 | `emulator -avd <name>` and flags (utils/android-cmdline-tools/EmulatorLauncher.ts:128) | provision and boot emulators | `boot` | partial: no cold, wipe, gpu, memory, cores, lcd, disk options | #2515 |
 | `avdmanager create avd`, `list avd` (utils/android-cmdline-tools/AvdManagerClient.ts:148) | provisionDevice, listDeviceImages | `create`, `devices`, `runtimes`, `device_types` | covered | |
 | `sdkmanager --install` (utils/android-cmdline-tools/SdkManagerClient.ts:134) | system image provisioning | `tooling_check`, `tooling_stage`, `tooling_apply` | unverified | |
-| emulator snapshots, `avd snapshot` (utils/android-cmdline-tools/AvdSnapshotService.ts:57) | boot from snapshot, deviceSnapshot | `clone`, `export`, `import` (whole device) | partial: no app data plus settings snapshot and restore | #2511 |
+| emulator snapshots, `avd snapshot` (utils/android-cmdline-tools/AvdSnapshotService.ts:57) | boot from snapshot, deviceSnapshot | `device_snapshot` (apps, data and settings on both platforms; the whole machine through a stock emulator's `avd snapshot`), `clone`, `export`, `import` (a shut-down device) | partial: no whole-machine snapshot in simee's emu | #173 |
 
 ### simctl, devicectl and other host Apple tools (iOS)
 
@@ -485,7 +506,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl create <name> <type> <runtime>` (`utils/ios-cmdline-tools/SimCtlCreation.ts:41`) | create simulator (incl. Apple TV/Watch/Vision provisioners) | `create` | covered | #2451 |
 | `simctl clone <udid> <name>` (`utils/ios-cmdline-tools/SimCtlCreation.ts:17`) | clone from template | `clone` | covered | #2536 (e2e verify) |
 | `simctl boot <udid>` (`features/utility/ios/IosSimulatorNetworkShaper.ts:508`; boot core in `utils/ios-cmdline-tools/SimCtlBoot.ts`) | boot | `boot` | covered | #2451 |
-| `simctl bootstatus <udid> -b` (`utils/ios-cmdline-tools/SimCtlBoot.ts:508`) | wait for boot completion | `boot` (`timeout_s?`, `settle?`) | partial: first-observable-UI readiness not in boot | #2485 |
+| `simctl bootstatus <udid> -b` (`utils/ios-cmdline-tools/SimCtlBoot.ts:508`) | wait for boot completion | `boot` (`ready: ui`, `timeout_s?`, `settle?`) | covered | #2485 |
 | `simctl shutdown <udid>` (`utils/ios-cmdline-tools/SimCtlShutdown.ts:127`) | shut down | `shutdown` | covered | #2451 |
 | `simctl erase <udid>` (`utils/ios-cmdline-tools/SimCtlShutdown.ts:392`) | factory reset | `erase` | covered | #2451 |
 | `simctl delete <udid>` (`utils/ios-cmdline-tools/SimCtlShutdown.ts:425`) | delete simulator | `delete` | covered | #2451 |
@@ -503,7 +524,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl io <udid> screenshot [--display=] <file>` (`utils/ios-cmdline-tools/SimCtlScreenshot.ts:207`) | screenshot | `screenshot` (`backend: auto\|native\|stock`; stock is `simctl io screenshot`) | partial: stock path shows the main display only; per-display `--display=` not shown in docs/api.md | #2544 |
 | `simctl io <udid> enumerate` (`utils/ios-cmdline-tools/SimCtlClient.ts:922`) | list displays/screens | `screen` (`display?`, `panel?`) | unverified | unfiled |
 | `simctl io <udid> recordVideo [--display=] <file>` (`features/video/FfmpegVideoProcessingBackend.ts:632`) | screen recording to file | `record_start`, `record_stop`, `recording_export` | partial: output is fMP4 segments or WebM (`record_start` `audio?`), not a single MP4 from a recorder file | #161, #2536 |
-| `simctl ui <udid> appearance [light\|dark]` (`utils/ios-cmdline-tools/SimCtlClient.ts:931`) | set and read appearance | `appearance` | partial: `mode` set only, no read param in the table | unfiled |
+| `simctl ui <udid> appearance [light\|dark]` (`utils/ios-cmdline-tools/SimCtlClient.ts:931`) | set and read appearance | `appearance` (no `mode` reads) | covered |  |
 | `simctl ui <udid> content_size [cat]` (`utils/ios-cmdline-tools/iosSettings.ts:54`) | Dynamic Type read/set | `content_size` | partial: `size` set only, no read param in the table | unfiled |
 | `simctl ui <udid> increase_contrast [on\|off]` (`features/utility/AccessibilityDisplayPreferences.ts:394`) | increase contrast read/set | `increase_contrast`, `accessibility` (reads every field back) | covered | none |
 | `simctl privacy <udid> grant\|revoke <service> <bundle>` (`features/deviceCondition/iosSimulatorConditionInjectors.ts:251`) | permissions | `privacy` (`action(grant\|revoke)`, `service`, `bundle_id`) | covered | #2451 |
@@ -512,7 +533,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl push <udid> <bundle> <file>` (`utils/ios-cmdline-tools/SimCtlClient.ts:969`) | push notification payload | `push` | covered | #2451 |
 | `simctl status_bar <udid> override --time ...` (`features/utility/SimctlStatusBarController.ts:23`) | override status bar | `status_bar` | covered | #2451 |
 | `simctl status_bar <udid> clear` (`features/utility/SimctlStatusBarController.ts:60`) | clear overrides | `clear_status_bar` | covered | #2451 |
-| `simctl status_bar <udid> list` (`features/utility/SimctlStatusBarController.ts:69`) | read current overrides | none (no read param on `status_bar`) | gap | #2536 calls it covered but no read exists in docs/api.md; unfiled |
+| `simctl status_bar <udid> list` (`features/utility/SimctlStatusBarController.ts:69`) | read current overrides | `status_bar` (`read`) | covered | #2536 |
 | `simctl location <udid> set <lat>,<lon>` (`features/utility/device-state/LocationOperations.ts:318`) | set location | `location`, `location_route` | covered | #2451 |
 | `simctl location <udid> clear` (`features/utility/MockLocationClear.ts:199`) | clear simulated location | `location` requires `latitude`, `longitude`; iOS arm is `set_location` only (`crates/sim-api/src/ios.rs:4520`) | gap | #2536 calls it covered; unfiled |
 | `simctl addmedia <udid> <paths>` (`server/iosSimulatorMediaClient.ts:17`) | import photos/videos | `add_media` | covered | #2535 (no xcrun) |
@@ -524,7 +545,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl spawn <udid> defaults read\|write\|delete\|export` (`utils/ios-cmdline-tools/iosSettings.ts:112`, `deviceMutationKeyboardPriorReader.ts:77`) | preferences, keyboard prior state | `prefs_read`, `prefs_write`, `prefs_delete`, `prefs_batch` (`defaults_read/write` for device-wide domains) | covered | none |
 | `simctl spawn <udid> notifyutil -p <name>` (`features/action/BiometricAuth.ts:485`) | Darwin notification, biometric match | `notify` (`name`, `state?`), `biometric` | covered | none |
 | `simctl spawn <udid> <program> ...` (`utils/ios/carPlayProjection.ts:72`) | run program in device | `exec` (`program`, `args?`, `env?`) | covered | none |
-| `simctl spawn ... launchctl` for VoiceOver and camera poster (`features/accessibility/VoiceOverToggle.ts:173`) | VoiceOver toggle, camera poster | `accessibility` has no VoiceOver field; `camera_link` for camera | unverified | unfiled |
+| `simctl spawn ... launchctl` for VoiceOver and camera poster (`features/accessibility/VoiceOverToggle.ts:173`) | VoiceOver toggle, camera poster | `accessibility` (`voiceover`); `camera_link` for camera | covered: VoiceOver; the camera poster is unverified |  |
 | `xcrun xctrace record --template ... --attach` (`features/performanceTrace/XctraceRecorder.ts:155`) | on-demand Instruments trace | `perf_record_open` opens a record; `ui_updates` runs xctrace for SwiftUI only | gap | #668 |
 | `xcrun xctrace list templates` / `export --xpath` (`features/performanceTrace/XctraceRecorder.ts:232`, `:463`) | template check, trace summary | none | gap | #668, #739 |
 | `xcrun devicectl list devices --json-output` (`utils/ios-cmdline-tools/DevicectlDeviceLister.ts:572`) | physical device discovery | none | gap | #2505 |
@@ -535,7 +556,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `devicectl device copy from` (`utils/ios-cmdline-tools/DeviceAppManager.ts:428`) | physical app files, crash logs | none | gap | #2509 |
 | `devicectl device capture screenshot --destination` (`utils/ios-cmdline-tools/DevicectlDisplayScreenshot.ts:40`) | physical screenshot per display | none | gap | #2508 |
 | `idevice_id`, `ideviceinstaller`, `iproxy` (`ctrlProxy/ios/IosDeviceDetector.ts:146`, `IosCtrlProxySetup.ts:258`, `IosTunnelClient.ts:198`) | physical discovery, runner install, port tunnel | none | gap | #2505, #2506, #2507 |
-| `xcodebuild test-without-building` (`ctrlProxy/ios/IosCtrlProxyLaunch.ts:309`) | start the XCTest runner (CtrlProxy) | none | gap | #2455, #2458 |
+| `xcodebuild test-without-building` (`ctrlProxy/ios/IosCtrlProxyLaunch.ts:309`) | start the XCTest runner (CtrlProxy) | `ctrlproxy` | covered | #2455, #2458 |
 | `plutil` (`utils/ios-cmdline-tools/PlistClient.ts:61`) | read Info.plist, entitlements | `app_info` (Info.plist version, name, URL schemes, entitlements) | partial: those fields only, no arbitrary plist path | unfiled |
 | `codesign --verify\|--force --sign -` (`server/IosFilesFixtureInstaller.ts:143`, `features/networkFilter/NetworkFilterCodeSignVerifier.ts:51`) | signing check, ad-hoc sign fixture | `app_info` (signing) | partial: signing is read; no ad-hoc sign of a fixture | unfiled |
 | `xcode-select -p`, `ps`, `pgrep`, `lsof -iTCP` (`doctor/checks/ios.ts:177`, `ctrlProxy/ios/IosCtrlProxyProcessClient.ts:185`) | doctor, runner process discovery | `tooling_xcode`, `tooling_check` for Xcode; runner discovery needs `simee` ctrlproxy | unverified | #2458 |
@@ -570,7 +591,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_press_home` (iOS RequestType.swift:30) | Home button | `button` (button `home`) | covered | - |
 | `request_press_back` (iOS RequestType.swift:31) | Back navigation on iOS | `button` | partial: `button` `back` is Android only; what the runner does for iOS back is not checked here | unverified |
 | `request_shake` (iOS RequestType.swift:32) | Shake gesture on iOS | `shake` (iOS: UIKit's shake notification, native or stock) | covered | - |
-| `request_recent_apps` (iOS RequestType.swift:33) | Open the iOS app switcher | `button` (`recents` listed for Android) | partial: no iOS app switcher method | unverified |
+| `request_recent_apps` (iOS RequestType.swift:33) | Open the iOS app switcher | `global_action` (`recents`) | covered | #2429 |
 | `request_action` (Android WebSocketRequest.kt:311; iOS RequestType.swift:36) | Accessibility action on a node (click, long click, scroll, focus, custom, ...) | `act` (Android actions; iOS click, increment, scroll, custom, long press) | covered |  |
 | `request_activate_accessibility_link` (Android WebSocketRequest.kt:340; iOS RequestType.swift:37) | Activate a link inside an accessibility element | `act` (`activate_link {text?, occurrence?}` on iOS) | partial: iOS only | #2429 |
 | `request_click_focused_input` (Android WebSocketRequest.kt:307) | Click the focused input node | `act` with the key of observe's `focus` | partial: composed from `observe` and `act`; no single method | unverified |
@@ -596,9 +617,9 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `get_current_focus` (Android WebSocketRequest.kt:444; iOS RequestType.swift:55) | Current accessibility focus | `observe` (frame `focus`) | covered | - |
 | `get_traversal_order` (Android WebSocketRequest.kt:448; iOS RequestType.swift:56) | Accessibility traversal order | `observe` (node `order`) | covered | - |
 | `add_highlight` (Android WebSocketRequest.kt:456; iOS RequestType.swift:57) | Draw a highlight over the screen | `highlight` (host-drawn shapes: `rect`, `circle`, `hand_drawn_circle`, `label`) | covered: the method exists; its desktop check is open | #2525 |
-| `request_accessibility_focus / request_magic_tap / get_voiceover_state / set_voiceover_state` (iOS RequestType.swift:58) | iOS VoiceOver focus, magic tap and VoiceOver on/off state | none (`accessibility` sets display accommodations, not the reader) | gap | #673 |
-| `request_accessibility_audit` (iOS RequestType.swift:68) | XCUITest accessibility audit | none (`contrast_check` judges pixels only) | gap | #672 |
-| `request_sdk_trigger / request_sdk_observation / request_sdk_action / request_sdk_web_snapshot / request_sdk_web_action / get_sdk_capabilities` (Android WebSocketRequest.kt:688; iOS RequestType.swift:60) | In-app AutoMobile SDK relay: triggers, observations, actions, WebView snapshot and actions, capabilities | none | gap | #2482, #2478 |
+| `request_accessibility_focus / request_magic_tap / get_voiceover_state / set_voiceover_state` (iOS RequestType.swift:58) | iOS VoiceOver focus, magic tap and VoiceOver on/off state | `accessibility` (`voiceover` sets and reads) | partial: no VoiceOver focus or magic tap | #673 |
+| `request_accessibility_audit` (iOS RequestType.swift:68) | XCUITest accessibility audit | `a11y_audit`, `contrast_check` | partial: simee's own rules, not Apple's audit | #672 |
+| `request_sdk_trigger / request_sdk_observation / request_sdk_action / request_sdk_web_snapshot / request_sdk_web_action / get_sdk_capabilities` (Android WebSocketRequest.kt:688; iOS RequestType.swift:60) | In-app AutoMobile SDK relay: triggers, observations, actions, WebView snapshot and actions, capabilities | `sdk_request`, `sdk_capabilities`, `sdk_events` | covered | #2478, #2482 |
 | `request_storekit` (iOS RequestType.swift:66) | StoreKit test session control | none | gap | #2510 |
 | `list_preference_files` (Android WebSocketRequest.kt:645; iOS RequestType.swift:71) | List preference stores of an app | `prefs_stores` | covered | - |
 | `get_preferences / get_preference` (Android WebSocketRequest.kt:652; iOS RequestType.swift:72) | Read all keys or one key of a store | `prefs_read` | covered | - |
@@ -621,8 +642,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `set_recomposition_tracking` (Android WebSocketRequest.kt:812) | Count Compose recompositions | `ui_updates` | covered | - |
 | `set_accessibility_flags` (Android WebSocketRequest.kt:819) | Set CtrlProxy accessibility-service flags (not-important views, view ids, windows) | none | not needed: simee's reader sets its own UiAutomation flags | - |
 | `validate_frame_context` (Android WebSocketRequest.kt:793) | Validate a WebView frame context token | none | unverified | unverified |
-| `reset_keystore / export_attestation / discover_keystore` (Android WebSocketRequest.kt:661) | Android keystore reset, attestation export, key discovery | none | gap | #2517 |
-| `show_prototype / dismiss_prototype / inspect_prototypes / patch_prototype` (Android WebSocketRequest.kt:485) | Prototype window: show, dismiss, inspect, patch | none | gap | #2529 |
+| `reset_keystore / export_attestation / discover_keystore` (Android WebSocketRequest.kt:661) | Android keystore reset, attestation export, key discovery | `sdk_request` (`keystore.reset`) | partial: no attestation export or key discovery | #2517 |
+| `show_prototype / dismiss_prototype / inspect_prototypes / patch_prototype` (Android WebSocketRequest.kt:485) | Prototype window: show, dismiss, inspect, patch | `prototype` | covered | #2529 |
 | `save_prototype / pin_saved_prototype / list_saved_prototypes / delete_saved_prototype / clear_prototype_storage` (Android WebSocketRequest.kt:537) | Saved prototypes | none | gap | #2530 |
 | `put_prototype_asset / put_prototype_asset_begin / put_prototype_asset_chunk / put_prototype_asset_commit / put_prototype_asset_abort / remove_prototype_asset` (Android WebSocketRequest.kt:578) | Prototype assets, whole or chunked | none | gap | #2530 |
 | `advance_prototype_clock` (Android WebSocketRequest.kt:902) | Advance a prototype's clock | none | gap | #2530 |
@@ -630,12 +651,14 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 
 ### Gaps without an issue
 
-Rows marked `unfiled` above. Per the issue's scope no new issues were filed; each needs one before it is worked.
+The gaps in AutoMobile's tools, options and resources have issues, in build order, in
+[#4786](https://github.com/auto-mobile-oss/simee/issues/4786) (2026-12-23). What follows is the smaller rest: rows marked `unfiled`
+above, each needing an issue before it is worked.
 
-- adb: `cmd package compile` for startup measurement; `resolve-activity` and `query-*`; a stay-on setting;
+- adb: `cmd package compile` for startup measurement; `resolve-activity` and `query-*`;
   and the unverified `pm has-feature` mapping.
-- simctl: `simctl io enumerate`, appearance and content-size reads, `status_bar list`, `location clear`, privacy `reset`
-  and the TCC read, the VoiceOver toggle through `launchctl`, `plutil` of an arbitrary path, ad-hoc signing a fixture.
+- simctl: `simctl io enumerate`, content-size reads, `location clear`, privacy `reset`
+  and the TCC read, `plutil` of an arbitrary path, ad-hoc signing a fixture.
 - CtrlProxy: single-key preference clear, per-rule network fault kinds, `validate_frame_context`.
 - Daemon settings ([farm.md](farm.md#mapping-automobiles-daemon-settings)): a derived isolation suffix, PID and lock file
   paths, an HTTP port scan, log directory, format and level, the orphan watchdog and harness-private variables, the

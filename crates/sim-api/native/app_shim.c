@@ -20,7 +20,8 @@
 //
 // A source file is text, one `key value` per line (`sim_audio::mic` writes it): `simee-mic 1`, then
 // `source off|silence|tone|file`, `hz`, `gain`, and for a file `pcm <path>` (mono float32
-// little-endian samples) at `rate`. A queue polls the files four times a second, so a change
+// little-endian samples) at `rate`; `loop 0`, `delay_ms` and `duration_ms` say how it plays, in
+// the frames the app records. A queue polls the files four times a second, so a change
 // reaches a running app within about 250 ms; `off` (or no file) gives the real input back.
 //
 // The I/O cycle allocates nothing, takes no lock and makes no syscall: the poller publishes each
@@ -53,6 +54,10 @@ struct simee_mic_source {
     uint64_t pcm_frames;  // FILE: how many
     uint32_t pcm_rate;    // FILE: their rate
     char pcm_path[1024];  // FILE: where they are (the poller maps it)
+    bool once;            // FILE: silence after its last sample instead of starting again
+    uint64_t delay_ms;    // silence before the first sample
+    uint64_t duration_ms; // how long it plays after the delay; 0 for no limit
+    uint64_t serial;      // rises with every publish: a new source starts at its first sample
 };
 
 // A unit's input format, as much of it as filling a buffer needs.
@@ -126,6 +131,12 @@ static int simee_mic_parse(const char *text, size_t len, struct simee_mic_source
             out->gain = strtof(num, NULL);
         } else if (SIMEE_KEY("rate")) {
             out->pcm_rate = (uint32_t)strtoul(num, NULL, 10);
+        } else if (SIMEE_KEY("loop")) {
+            out->once = SIMEE_VAL("0");
+        } else if (SIMEE_KEY("delay_ms")) {
+            out->delay_ms = strtoull(num, NULL, 10);
+        } else if (SIMEE_KEY("duration_ms")) {
+            out->duration_ms = strtoull(num, NULL, 10);
         } else if (SIMEE_KEY("pcm")) {
             if (vlen >= sizeof(out->pcm_path)) {
                 return -1;
@@ -138,7 +149,7 @@ static int simee_mic_parse(const char *text, size_t len, struct simee_mic_source
 #undef SIMEE_VAL
         p = eol + 1;
     }
-    if (!versioned || !has_source || !(out->gain >= 0.0f && out->gain <= 1.0f)) {
+    if (!versioned || !has_source || !(out->gain >= 0.0f && out->gain <= 10.0f)) {
         return -1;
     }
     if (out->mode == SIMEE_MIC_TONE && !(out->hz > 0.0 && out->hz < 100000.0)) {
@@ -150,25 +161,44 @@ static int simee_mic_parse(const char *text, size_t len, struct simee_mic_source
     return 0;
 }
 
-// The source's mono sample at `frame` of a stream at `rate`.
+// Full scale is the most a sample can be: a file's gain may be over 1.
+static float simee_mic_clip(float v) {
+    return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+}
+
+// The source's mono sample at `frame` of a stream at `rate`, counted from the first frame the app
+// recorded with this source.
 static float simee_mic_sample(const struct simee_mic_source *s, uint64_t frame, double rate) {
+    uint64_t delay = (uint64_t)((double)s->delay_ms * rate / 1000.0);
+    if (frame < delay) {
+        return 0.0f;
+    }
+    frame -= delay;
+    if (s->duration_ms != 0 && (double)frame >= (double)s->duration_ms * rate / 1000.0) {
+        return 0.0f;
+    }
     switch (s->mode) {
     case SIMEE_MIC_TONE: {
         // The phase from the frame number alone (no state), reduced first so hours of frames keep
         // their precision.
         double cycles = fmod((double)frame * s->hz / rate, 1.0);
-        return s->gain * (float)sin(2.0 * M_PI * cycles);
+        return simee_mic_clip(s->gain * (float)sin(2.0 * M_PI * cycles));
     }
     case SIMEE_MIC_FILE: {
         if (s->pcm == NULL || s->pcm_frames == 0) {
             return 0.0f;
         }
-        // Looped, linearly interpolated from the file's rate to the stream's.
-        double pos = fmod((double)frame * (double)s->pcm_rate / rate, (double)s->pcm_frames);
+        // Linearly interpolated from the file's rate to the stream's; looped, or once and then silence.
+        double pos = (double)frame * (double)s->pcm_rate / rate;
+        if (s->once && pos >= (double)s->pcm_frames) {
+            return 0.0f;
+        }
+        pos = fmod(pos, (double)s->pcm_frames);
         uint64_t i = (uint64_t)pos;
         float frac = (float)(pos - (double)i);
-        float a = s->pcm[i % s->pcm_frames], b = s->pcm[(i + 1) % s->pcm_frames];
-        return s->gain * (a + (b - a) * frac);
+        float a = s->pcm[i % s->pcm_frames];
+        float b = s->once && i + 1 >= s->pcm_frames ? 0.0f : s->pcm[(i + 1) % s->pcm_frames];
+        return simee_mic_clip(s->gain * (a + (b - a) * frac));
     }
     default:
         return 0.0f;
@@ -282,6 +312,7 @@ struct simee_mic_proc {
     simee_io_proc_id id;
     _Atomic double rate;
     uint64_t frame;  // the next frame's number, so a tone stays continuous across cycles
+    uint64_t serial; // the source `frame` counts from
     struct {
         UInt32 mNumberBuffers;
         AudioBuffer mBuffers[SIMEE_MIC_BUFFERS];
@@ -321,6 +352,10 @@ static OSStatus simee_mic_io(AudioObjectID device, const AudioTimeStamp *now, co
     }
     if (s == NULL || in == NULL || !simee_mic_fits(in->mNumberBuffers, sizes)) {
         return p->proc(device, now, in, in_time, out, out_time, p->client);
+    }
+    if (p->serial != s->serial) {
+        p->serial = s->serial;
+        p->frame = 0;
     }
     struct simee_mic_format f = {atomic_load_explicit(&p->rate, memory_order_relaxed), 1, 32, true, true};
     uint32_t frames = 0;
@@ -413,6 +448,7 @@ static void simee_mic_publish(const struct simee_mic_source *next) {
     if (next != NULL && next->mode != SIMEE_MIC_OFF) {
         struct simee_mic_source *slot = &g_mic_slots[g_mic_next++ % SIMEE_MIC_SLOTS];
         *slot = *next;
+        slot->serial = g_mic_next;
         now = slot;
     }
     atomic_store_explicit(&g_mic, now, memory_order_release);
@@ -427,7 +463,7 @@ static bool simee_mic_read(const char *path, struct simee_mic_source *src) {
     if (fd < 0) {
         return false;
     }
-    char text[2048];
+    char text[4096];
     ssize_t n = read(fd, text, sizeof(text));
     close(fd);
     if (n <= 0 || simee_mic_parse(text, (size_t)n, src) != 0) {

@@ -37,7 +37,7 @@ to use fewer resources.
 | Wear OS | New AVDs: 512 MB (booted with stock's +512 MB), `hw.mainKeys=yes`, no D-pad, and for round screens `boot.prop`'s `ro.emulator.circular=true`, which reaches the guest as a `qemu-props` property and bootconfig `androidboot.emulator.circular=1`. The rotary turns 15 units (degrees) per click, like stock; the console's `EV_REL:REL_WHEEL:<n>` stays raw |
 | TV | New AVDs: 2 GB, `hw.mainKeys=yes`, `hw.dPad=yes`. The D-pad keys, center included, reach the guest through `qwerty2.kl`; not yet checked on a running TV image |
 | Hardware keys | `qemu.hw.mainkeys` follows the AVD's `hw.mainKeys` (stock's default yes hides the navigation bar); phone, tablet, foldable and automotive AVDs created by simee write `no` |
-| AutoMobile | [The harness score](automobile-tool-matrix.md#harness-score), API 36; open: VM snapshots. The console answers `avd snapshot` the way stock does when it can't snapshot |
+| AutoMobile | [The harness score](automobile-tool-matrix.md#harness-score), API 36. `device_snapshot` saves and restores apps, their data and settings; VM snapshots are open ([#173](https://github.com/auto-mobile-oss/simee/issues/173)). The console answers `avd snapshot` the way stock does when it can't snapshot |
 | Desktop app | simee's window (`desktop/`), shared with iOS devices: AVD list, start/stop, live guest console, live screen with touch and form-factor controls (Back/Home/Recents/Power, rotate, hinge, rotary, D-pad) over `<avd>/simee/display.sock` (on Windows an owner-only named pipe, `\\.\pipe\simee-display-<hash>`; under an AVD home deep enough that this path passes a Unix socket's limit, 103 bytes on macOS and 107 on Linux, emu serves `/tmp/simee-<uid>/<hash>.sock` instead, the hash being the AVD directory's canonical path, so every client computes the same name) |
 
 ## Quick start
@@ -1601,6 +1601,26 @@ and `peak_hz` read from the file. Checked on API 34 and 36 `google_apis` phones 
 release emu, `-no-audio`): a 3 s 1 kHz mono S16 tone played with `su 0 tinyplay` came back as
 48 kHz mono S16, `peak_hz` 999.98, -9.03 dBFS (the tone's level), no frames dropped. A tone played
 through AudioFlinger isn't checked yet: these images have no app for an `audio/wav` VIEW intent.
+
+**The microphone (#2520).** `audio mic <off|silence|tone|file> [hz=] [gain=] [path=] [loop=] [delay_ms=]
+[duration_ms=]` feeds the guest's capture a generated source (`crates/emu-vmm/src/audio/mic.rs`; a path's
+whitespace is `%XX`-escaped), and `audio mic status` says whether an app is recording it and how much
+apps have heard. `mic_source` drives it. The guest pulls it: 300 ms stay queued and more goes in only
+as the card reads, so a source starts at its first sample when an app first records, however long after
+the call, and stands still while nothing does. A source that has ended leaves silence until `off`. It
+shares the one injection slot with gRPC `injectAudio`: whichever runs first refuses the other. The host's
+microphone is never opened. There is no stock path: the stock emulator's `injectAudio` opens the host's
+microphone, and AutoMobile documents it crashing with no guest recorder open. Measured on
+2026-12-23 with `docs/research/mic-input/android` (an app that records with `AudioRecord` and
+writes its samples, read back without simee), debug emu, `-no-audio`, API 36 `google_apis`:
+
+| Source | Heard in 2 s |
+| --- | --- |
+| none, and after `off` | digital silence |
+| tone 1000 Hz, gain 0.5, set 2 s before the app started | 1000.0 Hz, -9.1 dBFS, peak 0.500, from 16 ms to the end |
+| 0.5 s 660 Hz WAV (44.1 kHz stereo), `loop` false, `delay_ms` 300 | 660.0 Hz from 316 ms to 816 ms, then silence |
+| the same WAV, looped | sound throughout |
+| tone, `duration_ms` 700 | sound to 716 ms, then silence |
 
 **The audio tee (#1058).** A recording's Android audio comes from a tee beside the capture: while
 any holder holds it, emu writes what the guest plays to `<avd>/simee/audio-<pid>-tee.ring`

@@ -88,11 +88,9 @@
 
 use serde_json::Value;
 
-use crate::ios_ax::{is_alert_view, is_sheet_type, springboard_hosted};
+use crate::ios_ax::{is_alert_view, is_sheet_type, is_shell, springboard_hosted};
 use crate::keyboard;
 use crate::screen::{IdentityComponents, IdentityConfidence, IdentityPlatform, IdentitySource, ScreenIdentity};
-
-const SPRINGBOARD: &str = crate::ios_ax::SPRINGBOARD;
 
 /// `XCUIElementType` raw values the reference's class names stand for.
 mod xcui {
@@ -298,14 +296,14 @@ fn collect_modals<'a>(n: &'a Value, out: &mut Vec<&'a Value>) {
 /// The app whose read failed and is in front when none was read: the first error's app that isn't
 /// SpringBoard or a process it hosts (`foreground`'s `ios_front`).
 fn failed_app(errors: &[Value]) -> Option<&str> {
-    errors.iter().find_map(|e| e.get("app").and_then(Value::as_str).filter(|a| *a != SPRINGBOARD && !springboard_hosted(a)))
+    errors.iter().find_map(|e| e.get("app").and_then(Value::as_str).filter(|a| !is_shell(a) && !springboard_hosted(a)))
 }
 
 /// The app whose screen it is, and the trees to read for it, in the order the runner's hierarchy has them.
 fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<Root<'a>>)> {
     let readable = |w: &Value| root_of(w).is_some() && matches!(kind_of(w), "app" | "alert");
     let flag = |w: &Value, name: &str| w.get(name).and_then(Value::as_bool).unwrap_or(false);
-    let candidates: Vec<&Value> = windows.iter().filter(|w| readable(w) && app_of(w).is_some_and(|a| a != SPRINGBOARD)).collect();
+    let candidates: Vec<&Value> = windows.iter().filter(|w| readable(w) && app_of(w).is_some_and(|a| !is_shell(a))).collect();
     let layer = |w: &Value| w.get("layer").and_then(Value::as_i64).unwrap_or_default();
     let front = candidates
         .iter()
@@ -320,12 +318,9 @@ fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<R
             // though none of its windows were read. SpringBoard's alerts, appended below, are over it.
             Some(app) => app.to_owned(),
             None => {
-                // No app in front: SpringBoard is the foreground and its own windows are the tree.
-                main.extend(windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && root_of(w).is_some() && kind_of(w) != "keyboard"));
-                if main.is_empty() {
-                    return None;
-                }
-                SPRINGBOARD.to_owned()
+                // No app in front: the shell is the foreground and its own windows are the tree.
+                main.extend(windows.iter().filter(|w| app_of(w).is_some_and(is_shell) && root_of(w).is_some() && kind_of(w) != "keyboard"));
+                main.first().and_then(|w| app_of(w))?.to_owned()
             }
         },
         Some(front) => {
@@ -352,8 +347,8 @@ fn trees<'a>(windows: &'a [Value], errors: &'a [Value]) -> Option<(String, Vec<R
     for root in &roots {
         collect_modals(root.node, &mut modals);
     }
-    if bundle != SPRINGBOARD {
-        for w in windows.iter().filter(|w| app_of(w) == Some(SPRINGBOARD) && kind_of(w) != "keyboard") {
+    if !is_shell(&bundle) {
+        for w in windows.iter().filter(|w| app_of(w).is_some_and(is_shell) && kind_of(w) != "keyboard") {
             root_of(w).iter().for_each(|r| collect_modals(r, &mut modals));
         }
     }

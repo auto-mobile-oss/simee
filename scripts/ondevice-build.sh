@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
 # Builds the on-device projects (ondevice/, #2453) and prints where the artifacts are:
 #
-#   scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [--bazel] [android] [ios | ios:VARIANT,...]   # default: every platform this host can build
+#   scripts/ondevice-build.sh [--out DIR] [--test] [--bazel] [android] [ios | ios:VARIANT,...]   # default: every platform this host can build
 #
-#   android  ondevice/android: `./gradlew assembleDebug`; copies each module's debug APK to
-#            DIR/android/ (a module in a subdirectory by its path: playground/app is
-#            playground-app-debug.apk). Needs a JDK 21 (JAVA_HOME or `java`) and an Android SDK (ANDROID_HOME,
-#            ANDROID_SDK_ROOT, or the SDK Android Studio installs). With --test, also runs the
-#            modules' unit tests (`testDebugUnitTest` for the Android modules, `test` for the JVM ones).
-#            Gradle runs with its daemon, which stays up after the build (`./gradlew --stop` ends it);
-#            with CI set it runs `--no-daemon`.
-#            --bazel builds and tests with Bazel instead (docs/bazel.md "On-device Android"): the
-#            same APKs and tests, Kotlin's incremental persistent workers, and the remote cache
-#            with `--config=cache` in BAZEL_FLAGS, on an Android SDK Bazel downloads itself (no
-#            ANDROID_HOME). Bazel's cache picks the tests to run, so it ignores --changed-since.
-#            --changed-since REF tests only the modules changed since REF (git diff REF...HEAD):
-#            all of them when the build, the catalog or the shared data changed.
+#   android  ondevice/android, with Bazel (docs/bazel.md "On-device Android"): each app's debug APK,
+#            copied to DIR/android/ (an app in a subdirectory by its path: playground/app is
+#            playground-app-debug.apk). Needs `bazel` (or bazelisk under that name) and nothing else: Bazel
+#            downloads the Android SDK, JDK and Kotlin it pins. With --test, also runs the modules'
+#            unit tests; Bazel's cache skips the ones no change reached. BAZEL_FLAGS and
+#            BAZEL_STARTUP_FLAGS add flags to every bazel command (`--config=cache`: the remote cache).
+#            APKs carry Bazel's debug key, the same on every machine. With a release keystore
+#            configured (RELEASE_KEYSTORE_PATH, RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS and
+#            RELEASE_KEY_PASSWORD, in the environment or a gradle.properties), CtrlProxy and the
+#            playground carry that key.
 #   ios      ondevice/ios: `xcodegen generate`, then `xcodebuild build-for-testing` for the
 #            simulator: the placeholder (DIR/ios/DerivedData), and CtrlProxy's XCTest runner
 #            (ondevice/ios/control-proxy, #2455) in its four variants, iphone, tvos, visionos and
@@ -35,7 +32,7 @@
 #            builds as above), the SwiftPM tests as `swift_test` targets, Swift compiled
 #            incrementally in persistent workers, and no xcodegen. It lists each .app and .xctest
 #            bundle; the .xctestrun that `ctrlproxy` reads comes only from xcodebuild. BAZEL_FLAGS
-#            and BAZEL_STARTUP_FLAGS add flags to every bazel command.
+#            and BAZEL_STARTUP_FLAGS add flags to every bazel command. (Android always builds with Bazel.)
 #
 # DIR defaults to ondevice/out (not tracked). Prints one `<kind> <path>` line per artifact on
 # stdout; build output goes to stderr. Exit 2 for a usage error, 1 for a failed or unavailable build.
@@ -45,7 +42,6 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/ondevice/out"
 run_tests=0
 use_bazel=0
-changed_since=
 targets=()
 ios_variants=
 while [[ $# -gt 0 ]]; do
@@ -62,14 +58,6 @@ while [[ $# -gt 0 ]]; do
       run_tests=1
       shift
       ;;
-    --changed-since)
-      [[ $# -ge 2 ]] || {
-        echo "--changed-since needs a git ref" >&2
-        exit 2
-      }
-      changed_since=$2
-      shift 2
-      ;;
     --bazel)
       use_bazel=1
       shift
@@ -84,11 +72,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h | --help)
-      sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test [--changed-since REF]] [--bazel] [android] [ios | ios:VARIANT,...]" >&2
+      echo "usage: scripts/ondevice-build.sh [--out DIR] [--test] [--bazel] [android] [ios | ios:VARIANT,...]" >&2
       exit 2
       ;;
   esac
@@ -100,108 +88,55 @@ fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-# The modules whose unit tests run: every one, or with --changed-since the ones a change since REF
-# touches. A change to the build, the catalog, the shared data or build-logic touches all of them;
-# a module's tests also run when a module it depends on changes.
-test_modules() {
-  local all="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
-  if [[ -z $changed_since ]]; then
-    echo "$all"
+# The modules whose unit tests --test runs.
+ANDROID_TEST_MODULES="protocol test-plan-validation junit-runner prototype-compose prototype-saved prototype-app-shell protoviewer auto-mobile-sdk control-proxy"
+
+# A release signing value: the environment's $1, else a gradle.properties' (the user's, then the
+# project's), where the Gradle build looked for it (automobile.android-app-signing).
+signing_value() {
+  local f
+  if [[ -n ${!1:-} ]]; then
+    printf '%s' "${!1}"
     return
   fi
-  local files m
-  files=$(git -C "$root" diff --name-only "$changed_since...HEAD" -- ondevice scripts/ondevice-build.sh)
-  if grep -qE '^(ondevice/android/(build-logic/|gradle/|[^/]+$)|ondevice/(test|schemas|benchmark)/|scripts/ondevice-build\.sh)' <<<"$files"; then
-    echo "$all"
-    return
-  fi
-  local hit=" "
-  for m in $all; do
-    grep -q "^ondevice/android/$m/" <<<"$files" && hit+="$m "
+  for f in "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties" "$root/ondevice/android/gradle.properties"; do
+    if [[ -f $f ]] && grep -qE "^[[:space:]]*$1[[:space:]]*[=:]" "$f"; then
+      sed -nE "s/^[[:space:]]*$1[[:space:]]*[=:][[:space:]]*//p" "$f" | tail -n 1 | tr -d '\r\n' | sed -E 's/\\(.)/\1/g'
+      return
+    fi
   done
-  # Dependents, to a fixed point. Each "dependency:dependent" is a project(...) edge in a module's
-  # build.gradle.kts (control-proxy's test edges included).
-  local edges="protocol:prototype-compose protocol:prototype-saved protocol:prototype-app-shell protocol:protoviewer protocol:auto-mobile-sdk protocol:control-proxy
-    prototype-compose:prototype-saved prototype-compose:prototype-app-shell prototype-compose:protoviewer
-    prototype-compose:control-proxy prototype-saved:protoviewer prototype-saved:control-proxy
-    auto-mobile-sdk:control-proxy test-plan-validation:junit-runner test-plan-validation:control-proxy
-    junit-runner:control-proxy" e grew=1
-  while ((grew)); do
-    grew=0
-    for e in $edges; do
-      if [[ $hit == *" ${e%%:*} "* && $hit != *" ${e##*:} "* ]]; then
-        hit+="${e##*:} "
-        grew=1
-      fi
-    done
-  done
-  echo "$hit"
 }
 
+# Signs the APKs given with the release key, when a whole one is configured. The key stays out of
+# Bazel's actions and caches: apksigner runs after the build and reads the passwords from its environment.
+release_sign() {
+  local store alias pass key_pass apk
+  store=$(signing_value RELEASE_KEYSTORE_PATH)
+  pass=$(signing_value RELEASE_KEYSTORE_PASSWORD)
+  alias=$(signing_value RELEASE_KEY_ALIAS)
+  key_pass=$(signing_value RELEASE_KEY_PASSWORD)
+  [[ -z $store || $store == /* ]] || store="$root/ondevice/android/$store"
+  [[ -n $store && -f $store && -n $pass && -n $alias && -n $key_pass ]] || return 0
+  for apk in "$@"; do
+    # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
+    (cd "$root" && SIMEE_KS_PASS=$pass SIMEE_KEY_PASS=$key_pass bazel ${BAZEL_STARTUP_FLAGS:-} run --config=android ${BAZEL_FLAGS:-} \
+      --ui_event_filters=-info @androidsdk//:apksigner -- sign --ks "$store" --ks-key-alias "$alias" \
+      --ks-pass env:SIMEE_KS_PASS --key-pass env:SIMEE_KEY_PASS "$apk") >&2
+    echo "android: signed $(basename "$apk") with the release key" >&2
+  done
+}
+
+# The APKs and tests. Each APK is copied under the name the Android Gradle plugin would give it.
 build_android() {
-  # Bazel downloads its own pinned SDK (bazel/android/sdk.bzl); only Gradle needs one installed.
-  if ((use_bazel)); then
-    build_android_bazel
-    return
-  fi
-  if [[ -z ${ANDROID_HOME:-} && -z ${ANDROID_SDK_ROOT:-} ]]; then
-    local d
-    for d in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk"; do
-      if [[ -d $d ]]; then
-        export ANDROID_HOME=$d
-        break
-      fi
-    done
-  fi
-  if [[ -z ${ANDROID_HOME:-} && -z ${ANDROID_SDK_ROOT:-} ]]; then
-    echo "android: no Android SDK: set ANDROID_HOME (docs/development.md \"On-device projects\")" >&2
-    return 1
-  fi
-  local tasks=(assembleDebug)
-  # Debug variants only: the release unit tests run R8 and the baseline-profile checks (minutes).
-  if ((run_tests)); then
-    local m
-    for m in $(test_modules); do
-      case $m in
-        protocol | test-plan-validation | junit-runner) tasks+=(":$m:test") ;;
-        prototype-app-shell) tasks+=(":$m:testBaseDebugUnitTest") ;; # its one flavor, `base`
-        control-proxy | prototype-compose | prototype-saved | protoviewer | auto-mobile-sdk) tasks+=(":$m:testDebugUnitTest") ;;
-        *) ;;
-      esac
-    done
-  fi
-  # versionName is simee's own version, so a checkout's APK passes `ctrlproxy_apk`'s version check (#3332).
-  local version
-  version=$(awk '/^\[workspace.package\]/ {in_pkg = 1; next} /^\[/ {in_pkg = 0} in_pkg && /^version *=/ {gsub(/[" ]/, "", $3); print $3; exit}' "$root/Cargo.toml")
-  [[ -n $version ]] || {
-    echo "android: no version in Cargo.toml's [workspace.package]" >&2
+  command -v bazel >/dev/null || {
+    echo "android: bazel not found (bazelisk provides it: brew install bazelisk)" >&2
     return 1
   }
-  # CI builds with a fresh daemon each time; a local run keeps Gradle's daemon so the next build is warm.
-  local daemon=()
-  [[ -n ${CI:-} ]] && daemon=(--no-daemon)
-  (cd "$root/ondevice/android" && ./gradlew ${daemon[@]+"${daemon[@]}"} --console=plain "-PVERSION_NAME=$version" "${tasks[@]}") >&2
-  mkdir -p "$out/android"
-  # A module in a subdirectory is named for its path with / as -, so `playground/app` is
-  # playground-app-debug.apk and no two modules' `app-debug.apk` collide (#2487); the others keep
-  # the file name Gradle gave them.
-  local apk module name
-  while IFS= read -r apk; do
-    module=${apk#"$root/ondevice/android/"}
-    module=${module%%/build/outputs/apk/*}
-    if [[ $module == */* ]]; then name=${module//\//-}-debug.apk; else name=$(basename "$apk"); fi
-    cp "$apk" "$out/android/$name"
-    echo "android-apk $out/android/$name"
-  done < <(find "$root/ondevice/android" \( -path '*/build/outputs/apk/debug/*.apk' -o -path '*/build/outputs/apk/base/debug/*.apk' \) -type f | sort)
-}
-
-# The APKs and tests with Bazel. Each APK is copied under the name Gradle's build gives it.
-build_android_bazel() {
   local targets=(//ondevice/android:apks) cmd=build m
   if ((run_tests)); then
     cmd='test'
-    targets+=(//bazel/android/testing:runner_test)
-    for m in $(changed_since='' test_modules); do targets+=("//ondevice/android/$m:tests"); done
+    targets+=(//bazel/android/testing:runner_test //bazel/android/testing:host_art_dexer_test)
+    for m in $ANDROID_TEST_MODULES; do targets+=("//ondevice/android/$m:tests"); done
   fi
   # shellcheck disable=SC2086 # BAZEL_STARTUP_FLAGS and BAZEL_FLAGS are lists of flags
   (cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} "$cmd" --config=android ${BAZEL_FLAGS:-} "${targets[@]}") >&2
@@ -219,6 +154,7 @@ build_android_bazel() {
     chmod u+w "$out/android/$name"
     echo "android-apk $out/android/$name"
   done < <(cd "$root" && bazel ${BAZEL_STARTUP_FLAGS:-} cquery --config=android ${BAZEL_FLAGS:-} --output=files //ondevice/android:apks 2>/dev/null | grep '\.apk$' | grep -v '_unsigned\.apk$' | sort)
+  release_sign "$out/android/control-proxy-debug.apk" "$out/android/playground-app-debug.apk"
 }
 
 # The Xcode versions (major.minor) the iOS projects are built and tested with: the runner's

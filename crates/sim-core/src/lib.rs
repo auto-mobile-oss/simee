@@ -144,6 +144,7 @@ pub mod ffmpeg;
 pub mod fingerprint_enroll;
 pub mod focus_identity;
 pub mod focus_nav;
+pub mod focus_walk;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;
@@ -218,6 +219,7 @@ pub mod media_session;
 // Not on wasm: it builds on the perf store's records.
 #[cfg(not(target_family = "wasm"))]
 pub mod mem_artifacts;
+pub mod mic;
 pub mod multitouch;
 pub mod namespace;
 pub mod native_bridge;

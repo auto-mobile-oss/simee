@@ -2809,6 +2809,87 @@
     },
     {
       "deprecated": null,
+      "description": "Save a running device's state under a name and put it back later (#2511). `capture` saves each user app's binary and data (the bundles `app_export` writes; `apps` names some instead, system apps' data included; the AutoMobile driver is left out unless named) and the settings `reset` captures (Android: the system, secure and global rows; iOS: appearance, text size, Increase Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left) in `<state dir>/snapshots/<platform>/<device>/<name>`. app_data or settings false leaves that half out; name defaults to snapshot-<unix ms>, and a name in use is refused. Each app is stopped while it is saved, and on Android the one in front is started again. An app that can't be saved (a release app on an Android image with no root) is listed in `failed`; the capture fails, keeping nothing, when none could be or when `strict` and any couldn't. `restore` checks every archive first, puts back each settings row that changed and deletes each added since, then each saved app (reinstalled when it is gone or was replaced, its data replaced), and on Android starts the app that was in front. A step that fails doesn't stop the rest: `clean` is false and `failed` lists it. Apps installed since stay (`added`); saved in no archive and gone now are `missing`. Rows that identify, lock or give adb to the device are never written. `list` returns the snapshots with their sizes and `delete` removes one, both on a device that is off. Deleting the device deletes them. kind vm saves the whole machine, memory included, through the stock Android emulator's own snapshot (kept in the AVD as `simee.<name>`; timeout_s bounds it), and auto (the default) picks it there unless `apps` or `app_data: false` is given. simee's own emulator can't do that yet (#173) and iOS simulators can't at all: there a snapshot is the apps and settings, not memory, the keychain, media, the permissions of an app that has to be reinstalled, or files outside the apps. One path on each platform: no `backend`; Android's `settings_path` says whether the settings went through simee's agent or adb",
+      "input_schema": {
+        "properties": {
+          "action": {
+            "description": "default list",
+            "enum": [
+              "capture",
+              "restore",
+              "list",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "app_data": {
+            "default": true,
+            "type": "boolean"
+          },
+          "apps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "auto",
+              "data",
+              "vm"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "root": {
+            "description": "Android only",
+            "type": "boolean"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "settings": {
+            "default": true,
+            "type": "boolean"
+          },
+          "strict": {
+            "default": false,
+            "type": "boolean"
+          },
+          "timeout_s": {
+            "default": 30,
+            "description": "seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "device_snapshot",
+      "parameters": "device, action?(capture|restore|list|delete; default list), name?, apps?, app_data?(true), settings?(true), kind?(auto|data|vm), strict?(false), timeout_s?(30); iOS: set?; Android: root?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings provider's system, secure and global rows; iOS: its installed apps, and its appearance, text size, Increase Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows and capture_ms. `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service that acts on them; iOS: through the setter each has). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a default_input_method naming one now, and the rows that go with those: accessibility_enabled, selected_input_method_subtype); a row that named one only at the capture goes back to the baseline's. A step that fails doesn't stop the rest: it is listed in failed. Returns clean (no failure and no baseline app gone), uninstalled, cleared, missing (baseline apps gone, which a reset can't reinstall), settings_put, settings_deleted, ignored (system-managed Android rows that changed on their own, left alone and not counted against clean: `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore scoped to the session's own changes is the mutation journal's (`journal_revert`). App group containers, the keychain and files outside the apps aren't reset: `reset_keychain`, `privacy` and `erase` cover those",
       "input_schema": {
         "properties": {
@@ -5359,7 +5440,7 @@
     },
     {
       "deprecated": null,
-      "description": "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: {status: passed|failed|timeout|exit|crash|no_tests, passed, summary: `OK (3 tests)` or `FAILURES!!! Tests run: 3, Failures: 1`, tests, ok, failures, errors, ignored, assumption_failures, duration_ms (the run by the clock, not a sum of its tests), ending: {kind: completed|timeout|exit|crash, during?: {class, test}}, results: [{class, test, status: ok|failure|error|ignored|assumption_failure, code: 0|-2|-1|-3|-4 (`am instrument`'s status codes), current, duration_ms, stack?}], notes?, backend_used}. A run whose tests fail answers normally with `passed: false`; a test that calls `System.exit`, hangs past `timeout_s` or takes the runtime down is reported as that (`exit`, `timeout`, `crash`, with the test it was in) and never as a pass. A class the process died before, one that can't load and one D8 refused are each an error naming the class (`test` is `<class>`). Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 only; any other host answers `unsupported` and says why). Give it `project` and `module` and it builds the module's tests with Gradle and dexes them itself (python3, a JDK, the SDK's build tools and `platforms;android-35`; `prepare_ms`), with `framework` on for an Android module; or give it `tests`, the dex, jar or APK files holding the test classes (`scripts/host-art/test-dex.py` makes them), and `classpath` the dex the tests need (the app, its libraries, JUnit; a zip of Java class files is refused with the D8 command), `filter` `Class`, `Class#method` or `pkg.*` (`*` any run of characters), `jobs` how many processes share the classes (default: the host's physical cores, 1 for a filter that names one class, and never more than there are classes; above 1, one process lists the classes, then each shard runs side by side with its own deadline), `cwd` where the tests run (a module's own directory, as Gradle runs them). JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts the `api` (35) system image's android.* on the boot classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, about 92 MB of a 979 MB archive) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. Stock is the project's own build tool: `project` (its directory) and `module` (`:protocol`, `:playground:demos`). A module whose directory is a Bazel package runs `bazel test` on its `:tests` target, on a plain JVM with Robolectric (`bazel`: {command, target, test_ms}; `jobs` forces that many shards, else the target's own). Any other module, or a call with a `task`, runs its Gradle unit test task (`gradle`: {command, task, reports}; `task` is by default `testDebugUnitTest` for an Android module, else `test`): it runs `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are given; tests that need Robolectric (#4692) send the whole call to stock, and explicit native refuses them by name. `backend_used` and `fallback_reason` say which ran and why. Runs the code in the files it is given: not a read. Needs no device. Long-running",
+      "description": "Runs an Android module's JUnit tests with no emulator and no KVM (#4486, docs/research/host-art.md) and answers in the shape of an instrumentation run: {status: passed|failed|timeout|exit|crash|no_tests, passed, summary: `OK (3 tests)` or `FAILURES!!! Tests run: 3, Failures: 1`, tests, ok, failures, errors, ignored, assumption_failures, duration_ms (the run by the clock, not a sum of its tests), ending: {kind: completed|timeout|exit|crash, during?: {class, test}}, results: [{class, test, status: ok|failure|error|ignored|assumption_failure, code: 0|-2|-1|-3|-4 (`am instrument`'s status codes), current, duration_ms, stack?}], notes?, backend_used}. A run whose tests fail answers normally with `passed: false`; a test that calls `System.exit`, hangs past `timeout_s` or takes the runtime down is reported as that (`exit`, `timeout`, `crash`, with the test it was in) and never as a pass. A class the process died before, one that can't load and one D8 refused are each an error naming the class (`test` is `<class>`). Two backends: native is host ART, Android's runtime as a process on this host (Linux x86_64 only; any other host answers `unsupported` and says why). Give it `project` and `module` and it builds the module's tests and dexes them itself (`prepare_ms`, `prepared_with`: `bazel`, its `:tests_dex` target, for a module whose Bazel package has `:tests`; else `gradle`, or with a `task`, which also takes python3, a JDK, the SDK's build tools and `platforms;android-35`), with `framework` on for an Android module; or give it `tests`, the dex, jar or APK files holding the test classes (`scripts/host-art/test-dex.py` makes them), and `classpath` the dex the tests need (the app, its libraries, JUnit; a zip of Java class files is refused with the D8 command), `filter` `Class`, `Class#method` or `pkg.*` (`*` any run of characters), `jobs` how many processes share the classes (default: the host's physical cores, 1 for a filter that names one class, and never more than there are classes; above 1, one process lists the classes, then each shard runs side by side with its own deadline), `cwd` where the tests run (a module's own directory, as Gradle runs them). JUnit 3, JUnit 4 and the JUnit Platform's engines run (the test classpath brings JUnit, and the platform launcher for Jupiter). `framework: true` puts the `api` (35) system image's android.* on the boot classpath (`system_image`, else the SDK's `system-images/android-35/*/x86_64`) with layoutlib's native runtime, for tests that touch Uri, Bundle, Parcel, Bitmap and the like. The pinned runtime (R8's host ART 15, about 92 MB of a 979 MB archive) is fetched on the first call that says `install: true`, checked against its pin's size and SHA-256, and kept under `<sdk>/simee/host-art`. Stock is the project's own build tool: `project` (its directory) and `module` (`:protocol`, `:playground:demos`). A module whose directory is a Bazel package runs `bazel test` on its `:tests` target, on a plain JVM with Robolectric (`bazel`: {command, target, test_ms}; `jobs` forces that many shards, else the target's own). Any other module, or a call with a `task`, runs its Gradle unit test task (`gradle`: {command, task, reports}; `task` is by default `testDebugUnitTest` for an Android module, else `test`): it runs `clean<Task>` and the task with the build cache off, and reads the JUnit XML reports it writes (an assumption failure is `ignored` there). `auto` runs native when the host and runtime allow it, else stock when `project` and `module` are given; tests that need Robolectric (#4692) send the whole call to stock, and explicit native refuses them by name. `backend_used` and `fallback_reason` say which ran and why. Runs the code in the files it is given: not a read. Needs no device. Long-running",
       "input_schema": {
         "properties": {
           "api": {
@@ -7766,7 +7847,7 @@
     },
     {
       "deprecated": null,
-      "description": "Override status bar. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name)",
+      "description": "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name)",
       "input_schema": {
         "properties": {
           "battery_level": {
@@ -7798,6 +7879,9 @@
             ],
             "type": "string"
           },
+          "read": {
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -7818,7 +7902,7 @@
         "type": "object"
       },
       "name": "status_bar",
-      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?; iOS: set?",
+      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9307,7 +9391,7 @@
     },
     {
       "deprecated": null,
-      "description": "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` 300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+      "description": "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` 300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade) and voiceover (its service must run, or have ended, within 10 s; the first time iOS shows a \"VoiceOver Gestures\" sheet until OK is pressed); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
       "input_schema": {
         "properties": {
           "bold_text": {
@@ -9361,6 +9445,10 @@
               "object",
               "array"
             ]
+          },
+          "voiceover": {
+            "description": "iOS only",
+            "type": "boolean"
           }
         },
         "required": [
@@ -9369,7 +9457,7 @@
         "type": "object"
       },
       "name": "accessibility",
-      "parameters": "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, magnification?, extra_dim?; iOS: set?",
+      "parameters": "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, magnification?, extra_dim?; iOS: voiceover?, set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9377,7 +9465,7 @@
     },
     {
       "deprecated": null,
-      "description": "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion off) and check each reads as one; answers as accessibility does",
+      "description": "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: voiceover, invert and reduce_motion off) and check each reads as one; answers as accessibility does",
       "input_schema": {
         "properties": {
           "device": {
@@ -11895,7 +11983,7 @@
     },
     {
       "deprecated": null,
-      "description": "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, expand, dismiss... or custom:<label> / custom:<id>) or clear_text; args are the action's own: set_text {text}, set_selection {start, end}, scroll_to_position {row, column}, set_progress {value}, next_at_movement_granularity {granularity, extend_selection?}, scroll_in_direction {direction}. Answers {accepted: whether the framework accepted it, offered: whether the node listed it, window, key, action}. A window or key that is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} acts on the named node itself (#4452). A long press, and the tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) and ax_error. Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its center, long_click holds it 1 s, scroll_forward and scroll_backward swipe across it, set_text and clear_text tap it, press Delete once per character it shows and type with input text (printable ASCII only); other actions answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, and input only when the reader couldn't start on the device. Stock stops simee's reader for its dump and the input and starts it again after, as observe's stock path does (#2114). append_text is iOS's. On both, wait_settled (default: no wait) is tap's: after the action it reads until the tree holds still for 2 reads and adds settle {settled, waited_ms, polls, via} (an act is never retried); system_alerts answers a system alert before and after it by that mode, or the device's `system_alert_policy`, and adds system_alerts {mode, before, after}",
+      "description": "Runs an accessibility action on one node through the device's UI reader (docs/observe.md \"Actions\"), addressed as observe and watch address it: window is the window's id, key the node's key. action is one the node's actions list (click, long_click, focus, accessibility_focus, select, scroll_forward, scroll_backward, set_selection, set_text, expand, dismiss... or custom:<label> / custom:<id>) or clear_text; args are the action's own: set_text {text}, set_selection {start, end}, scroll_to_position {row, column}, set_progress {value}, next_at_movement_granularity {granularity, extend_selection?}, scroll_in_direction {direction}. Answers {accepted: whether the framework accepted it, offered: whether the node listed it, window, key, action}. A window or key that is gone is refused with the code stale and nothing is performed: observe again. A key names a View, and a list that recycles its rows keeps the key when it rebinds the row to other data, so without expect a recycled row is acted on; expect {label?, value?, identifier?} (each a string or null, as observe gave them) is checked on the device first and a node that differs is refused with stale. An action is never sent twice: an error with the code ambiguous (\"ambiguous: the action may or may not have run...\") means the connection failed after it was sent, so observe before sending it again. Errors as observe's, plus stale. tap, swipe and type keep working on coordinates. iOS (#2434) runs set_text, append_text and clear_text on a text field: a tap focuses it, Cmd+A and Delete empty it, the text is typed as type types it, and the answer adds value (read back; null for a secure field), secure and verified (false with a warning when the field holds something else after 3 s); it waits at most 10.2 s in all (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2 and watchOS 27.2, else unsupported; on an Apple TV use focus_navigate): click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} acts on the named node itself (#4452). A long press, and the tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) and ax_error. Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by its window and key (a stock frame's), checks expect, and runs input at its bounds: click and focus tap its center, long_click holds it 1 s, scroll_forward and scroll_backward swipe across it, set_text and clear_text tap it, press Delete once per character it shows and type with input text (printable ASCII only); other actions answer unsupported. Its answer adds via: input, and accepted means the input was delivered. auto runs the reader, and input only when the reader couldn't start on the device. Stock stops simee's reader for its dump and the input and starts it again after, as observe's stock path does (#2114). append_text is iOS's. On both, wait_settled (default: no wait) is tap's: after the action it reads until the tree holds still for 2 reads and adds settle {settled, waited_ms, polls, via} (an act is never retried); system_alerts answers a system alert before and after it by that mode, or the device's `system_alert_policy`, and adds system_alerts {mode, before, after}",
       "input_schema": {
         "properties": {
           "action": {
@@ -11971,7 +12059,7 @@
     },
     {
       "deprecated": null,
-      "description": "Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home only (the Home button; the answer adds via: hid); the others answer unsupported. Errors as observe's",
+      "description": "Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's",
       "input_schema": {
         "properties": {
           "action": {
@@ -12211,6 +12299,82 @@
       },
       "name": "keyboard",
       "parameters": "device, hide?, wait_ms?, backend?(auto|native|stock); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Moves D-pad focus to an element, on Android (Android TV above all) and Apple TV: {success, status (focused, max_steps, stuck), steps, path (the elements that held focus, in order), focused_element, selected, message?, blocked_by? (ime, editable), escapes?}. Name the element by at least one of label (its text or description: the whole of it before a part of it, the smallest box first), element_id (its resource id, accessibility identifier or observe node key), text, content_desc (Android) or resource_id; all given must match. It reads the screen, presses the arrow toward the element and reads again (settle_ms, 0-5000, default 200, after each press), up to max_steps presses (1-100, default 30): a focus engine remembers each row's last item and scrolls rows under focus, so nothing is planned ahead. An arrow that leaves focus where it is, or three that bring it no closer, makes it try the others; an element in no read yet is looked for along the row whose labels are like its own, else downward. direction presses that one every time and stops after two that change nothing. On Android a keyboard over the focused field is hidden with Back and a slider or Compose text field left with Tab, once each. Not reaching it is an answer (success: false, and message says why), not an error. select: true presses select once it has focus. Native reads through the device's UI reader (iOS: the first call starts its helper, about 3 s) and presses as `button` does; Android's stock path is `uiautomator dump` and `input keyevent`. Apple TV has no stock path (simctl neither reads the screen nor presses the remote): backend stock is refused as unsupported, as is any other Apple device, which has no remote",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "content_desc": {
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ],
+            "type": "string"
+          },
+          "element_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_steps": {
+            "type": "integer"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "resource_id": {
+            "type": "string"
+          },
+          "select": {
+            "type": "boolean"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "settle_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "focus_navigate",
+      "parameters": "device, label?, element_id?, text?, content_desc?, resource_id?, direction?(up|down|left|right), max_steps?, settle_ms?, select?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -14117,21 +14281,33 @@
     },
     {
       "deprecated": null,
-      "description": "What an app's microphone hears, without a driver or root (#2948): a tone (hz, default 440; gain 0-1 of full scale, default 0.5), a WAV file on the host (path, absolute; looped; gain default 1), silence, or off (the host's input again). For bundle_id's app, else every app on the device without its own. simee's in-app shim, which `launch` inserts into an app that has a source, hands the app's Core Audio input (AVAudioEngine, voice processing IO, AudioQueue) the source's samples; an app launched with it follows later changes within about 250 ms, one launched without needs a relaunch. Not covered: apps simee doesn't launch, and system processes (Siri, dictation)",
+      "description": "What an app's microphone hears, without a driver or root (#2948, #2520): a tone (hz, default 440; gain 0-1 of full scale, default 0.5), a WAV file on the host (path, absolute; at most 10 min; gain 0-10, default 1, clipped at full scale), silence, or off (the device's own input again). A file loops unless loop is false; delay_ms (to 60000) puts silence first and duration_ms (to 3600000) ends the source; one that has ended leaves silence. All of it runs on the recording app's clock: the first sample is the first one recorded, however long after the call. With no source, reads what is set. Android: every app's microphone, fed in emu's sound card (simee's emu only: the stock emulator's injection opens the host's microphone); also returns state (off, waiting, playing, ended) and heard_ms, how much of the source apps have recorded. iOS: for bundle_id's app, else every app on the device without its own; simee's in-app shim, which `launch` inserts into an app that has a source, hands the app's Core Audio input (AVAudioEngine, voice processing IO, AudioQueue) the source's samples; an app launched with it follows later changes within about 250 ms, one launched without needs a relaunch. Not covered: apps simee doesn't launch, and system processes (Siri, dictation)",
       "input_schema": {
         "properties": {
           "bundle_id": {
+            "description": "iOS only",
             "type": "string"
+          },
+          "delay_ms": {
+            "description": "milliseconds",
+            "type": "integer"
           },
           "device": {
             "description": "UDID, name or `booted`",
             "type": "string"
+          },
+          "duration_ms": {
+            "description": "milliseconds",
+            "type": "integer"
           },
           "gain": {
             "type": "number"
           },
           "hz": {
             "type": "number"
+          },
+          "loop": {
+            "type": "boolean"
           },
           "path": {
             "type": "string"
@@ -14144,6 +14320,7 @@
             "type": "string"
           },
           "set": {
+            "description": "iOS only",
             "type": "string"
           },
           "source": {
@@ -14157,14 +14334,14 @@
           }
         },
         "required": [
-          "device",
-          "source"
+          "device"
         ],
         "type": "object"
       },
       "name": "mic_source",
-      "parameters": "device, source(off|silence|tone|file), bundle_id?, hz?, gain?, path?, set?",
+      "parameters": "device, source?(off|silence|tone|file), hz?, gain?, path?, loop?, delay_ms?, duration_ms?; iOS: bundle_id?, set?",
       "platforms": [
+        "Android",
         "iOS"
       ]
     },
@@ -14922,7 +15099,7 @@
     },
     {
       "deprecated": null,
-      "description": "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors})",
+      "description": "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. reset: true puts the sensor back to what it reads when a device boots (light 400, acceleration 0, 9.80665, 0). With no name, lists the sensors the device has ({sensors})",
       "input_schema": {
         "properties": {
           "device": {
@@ -14940,6 +15117,9 @@
             ],
             "type": "string"
           },
+          "reset": {
+            "type": "boolean"
+          },
           "values": {
             "items": {
               "type": "number"
@@ -14953,7 +15133,7 @@
         "type": "object"
       },
       "name": "sensor",
-      "parameters": "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?",
+      "parameters": "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?, reset?",
       "platforms": [
         "Android"
       ]

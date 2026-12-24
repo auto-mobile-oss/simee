@@ -39,7 +39,7 @@ because `app-debug.apk` would collide.
 
 ```bash
 scripts/ondevice-build.sh android            # every module's debug APK into ondevice/out/android
-(cd ondevice/android && ./gradlew :wear-fixture:assembleDebug)
+bazel build --config=android //ondevice/android/wear-fixture
 ```
 
 CI builds and uploads every APK (`ondevice-android-apks`). The fixtures' own unit tests

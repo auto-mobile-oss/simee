@@ -58,16 +58,22 @@ fn connect(port: u16) -> Result<TcpStream, String> {
 /// Sends `commands` in one session and returns the reply lines, without the banner, the auth
 /// acknowledgement and the `OK`s. A `KO:` reply fails the call with its reason.
 pub fn send(port: u16, commands: &[String]) -> Result<Vec<String>, String> {
+    send_within(port, commands, READ_TIMEOUT)
+}
+
+/// [`send`], waiting up to `timeout` for each reply: a snapshot takes the console seconds.
+pub fn send_within(port: u16, commands: &[String], timeout: Duration) -> Result<Vec<String>, String> {
     let token = auth_token();
-    match send_with(port, commands, token.as_deref()) {
+    match send_with_timeout(port, commands, token.as_deref(), timeout) {
         Err(reason) if is_auth_failure(&reason) => match token.as_deref().and_then(refresh_token) {
-            Some(fresh) => send_with(port, commands, Some(&fresh)),
+            Some(fresh) => send_with_timeout(port, commands, Some(&fresh), timeout),
             None => Err(reason),
         },
         other => other,
     }
 }
 
+#[cfg(test)]
 fn send_with(port: u16, commands: &[String], token: Option<&str>) -> Result<Vec<String>, String> {
     send_with_timeout(port, commands, token, READ_TIMEOUT)
 }

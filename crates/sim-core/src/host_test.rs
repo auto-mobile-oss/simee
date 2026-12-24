@@ -390,8 +390,8 @@ pub fn build(events: Events, ending: Ending) -> Run {
     Run::new(tests, ending, events.unfinished.last().cloned(), notes)
 }
 
-/// The entry of a tests jar that lists the classes D8 refused, as `test-dex.py` writes it
-/// (`crates/emu-hostart/prepare/test-dex.py`).
+/// The entry of a dexed jar that lists the classes D8 refused, as `crates/emu-hostart/prepare/test-dex.py`
+/// and `bazel/android/testing/HostArtDexer.kt` write it.
 pub const REJECTED_ENTRY: &str = "META-INF/simee/rejected.json";
 
 /// A class that isn't in the dex because D8 refused it.

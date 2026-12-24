@@ -64,7 +64,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "icon_drags" => Bool,
         // a11y_audit (#2114): audit the software keyboard's window too.
         "include_keyboard" => Bool,
-        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 1 for full scale.
         "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
         "follow_host" => Bool,
@@ -177,6 +177,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "lens_mm" | "focus_mm" | "f_number" => Num,
         "focus" if method == "scene_set" => Str,
         "flip" | "reset" => Bool,
+        // status_bar: answer what it shows (#4751).
+        "read" => Bool,
         "spin" => Int,
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
@@ -307,6 +309,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
         "keep" if method == "reset" => Strings,
+        // device_snapshot (#2511): the apps to save, and which halves.
+        "apps" if method == "device_snapshot" => Strings,
+        "app_data" | "settings" | "strict" if method == "device_snapshot" => Bool,
         // `reset` leaves the AutoMobile driver alone unless false (#3097).
         "keep_driver" => Bool,
         "keep" => Bool,
@@ -408,7 +413,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,
-        "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
+        "bold_text"
+        | "increase_contrast"
+        | "reduce_motion"
+        | "reduce_transparency"
+        | "invert"
+        | "magnification"
+        | "extra_dim"
+        | "voiceover" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
@@ -425,7 +437,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" => Doc,
         "speed" | "rate" => Num,
         "timestamps" | "loop" | "wait" => Bool,
-        "interval_ms" => Int,
+        "interval_ms" | "delay_ms" => Int,
         // motion_trace (#191): the sensors to record, and the trace to replay.
         "sensors" => Strings,
         // app_export (#174): the parts to export (binary, data, prefs, external).
@@ -605,7 +617,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "runtimes" => Strings,
         // runtimes (#2379): the fix for each unavailable one.
         "explain" if method == "runtimes" => Bool,
-        "select" if method.starts_with("tooling_setup") => Bool,
+        "select" if method.starts_with("tooling_setup") || method == "focus_navigate" => Bool,
+        // focus_navigate (#2522): the element to focus, and the most presses.
+        "content_desc" | "resource_id" | "element_id" if method == "focus_navigate" => Str,
+        "max_steps" => Int,
         // vision (#1134): head turns in degrees, moves in meters.
         "yaw" | "pitch" | "dx" | "dy" | "dz" => Num,
         _ => return None,
@@ -1326,6 +1341,7 @@ mod tests {
             (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
+            (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

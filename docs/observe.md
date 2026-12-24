@@ -79,7 +79,8 @@ Android's reader needs only adb and the shell user, so it runs on any device adb
 - Physical devices are unverified past stock Android: an OEM build whose SELinux policy stops
   shell from running `app_process` out of `/data/local/tmp`, or that changed the hidden
   `UiAutomationConnection`, fails with the reader's own reason ([Errors](#errors)).
-- iOS: simulators simee's backend runs, by UDID, name or `booted`.
+- iOS, tvOS, watchOS and visionOS: simulators simee's backend runs, by UDID, name or `booted`; see
+  [Apple TV, Apple Watch and Vision Pro](#apple-tv-apple-watch-and-vision-pro).
 
 ### Errors
 
@@ -187,7 +188,7 @@ show; a window or key that is gone is `stale`. The names are Android's where iOS
 | `scroll_forward`, `scroll_down`, `page_down` / `scroll_backward`, `scroll_up`, `page_up` / `scroll_right`, `page_right` / `scroll_left`, `page_left` | A page of a scroll view or list (2006 / 2007 / 2008 / 2009): forward moves the content toward its end |
 | `dismiss` | Escape (2013): closes a menu, sheet or popover |
 | `focus` | Native focus (2044); a tap on the node when refused, as for `click` |
-| `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
+| `custom:<name>` | The element's custom action by name (attribute 2036, performed by its identifier with 2021). A name the element gives as `Name:Edit mode\nTarget:0x0\nSelector:(null)` is `Edit mode`. The answer lists `custom_actions`, the names the element has, and `offered: false` when none matches |
 | `activate_link {text?, occurrence?}` | The node itself when it is a link; else the `occurrence`-th link (from 0, in reading order) under it whose label is `text`, case ignored (a WebKit `<a>` and the link inside it count once), activated with 2010. The answer's `link` names it; no match answers `accepted: false, offered: false` |
 | `set_text`, `append_text`, `clear_text` | Text edits through HID (#2434) |
 
@@ -206,7 +207,8 @@ actions, so `backend: stock` answers `unsupported`). `accepted` is the app's ans
 proof the screen changed: observe after it.
 
 simee's presses land only where the node is what a finger touches (`sim_a11y::ios_act::press_point`):
-the node's center, else the point of its visible part nearest the center, where in the same read no
+the node's accessibility activation point when the app gives one other than its center (attribute
+2007: a control in the corner of a larger element, as a widget's), else the node's center, else the point of its visible part nearest the center, where in the same read no
 window above the node's draws (the keyboard's keys, an alert, which blocks everything it spans) and
 no later overlapping element of its own window does (a tab bar, a toolbar, a sheet). Over an app's
 node, SpringBoard's windows count as above it wherever they draw (the status bar, the Dynamic Island,
@@ -236,14 +238,27 @@ answer is the AX one (`accepted: false, via: ax`) with `no_tap` saying why. An a
 a failure after it was sent is `ambiguous`, including a HID press that fails once started. Only the
 numbers above are ever sent, and the helper itself refuses any other number from any client: others
 can crash the app that receives them (2014, scroll to a point, aborts SpringBoard when its value
-isn't a point). The numbers were read from iOS 26.5 and checked on 26.5 and 27.2, so the actions
-they carry answer `unsupported` on a runtime outside iOS 26.5 through 27.2 (`long_click` and
-`press_and_hold`, simee's input, still run there).
+isn't a point). The numbers were read from iOS 26.5 and checked on 26.5 and 27.2, and on
+watchOS 27.2, so the actions they carry answer `unsupported` on any other runtime (`long_click` and
+`press_and_hold`, simee's input, still run there). On an Apple TV and a Vision Pro every node action
+answers `unsupported`: tvOS 26.5's apps refuse activate and escape and take no touches (use
+`focus_navigate` with `select`), and visionOS 27.2's refuse activate, where a node's box isn't in the screen's
+space to press either.
 
-`global_action` on iOS runs `home` (the Home button, `via: hid`). iOS has no back, and the App
-Switcher, Notification Center and Control Center have no accessibility call a simulator process may
-make (AXSpringBoardServer's `openAppSwitcher`, `showNotificationCenter` and `showControlCenter:` do
-nothing from one), so those answer `unsupported`: swipe from the screen's edge instead.
+`global_action` on iOS goes through simee's input (`via: hid`), since the App Switcher, Notification
+Center and Control Center have no accessibility call a simulator process may make
+(AXSpringBoardServer's `openAppSwitcher`, `showNotificationCenter` and `showControlCenter:` do nothing
+from one):
+
+| `action` | What runs |
+| --- | --- |
+| `home` | The Home button (every Apple device that has one) |
+| `recents` | The Home button twice, as AutoMobile opens the App Switcher on a simulator; nothing when it is already up |
+| `notifications` | A swipe down from the top edge, left of the middle |
+| `quick_settings` | A swipe down from the top right corner; up from the bottom edge on an iPhone with a Home button |
+
+The last three run on an iPhone or iPad. iOS has no `back` or other global action: those answer
+`unsupported`. `accepted` means the input was delivered.
 
 ## The stock path (Android)
 
@@ -1486,6 +1501,27 @@ accessibility server not loaded yet, right after boot or launch), the watch read
 resets it (`sim_core::a11y::watch::Retry`, cause `{"source": "retry"}`). The kept windows of the
 failed process ([`keep_failed`](#gaps-in-the-first-cut)) are replaced once it answers.
 
+### Apple TV, Apple Watch and Vision Pro
+
+The same helper, built for each platform's simulator, reads all of them (#2522; checked on tvOS 26.5,
+watchOS 27.2 and visionOS 27.2). A frame has the same fields and `platform: "ios"`; what differs:
+
+- The system's windows come from the platform's shell: PineBoard on tvOS, Carousel on watchOS,
+  SurfBoard on visionOS, SpringBoard on iOS.
+- The home screen is an app there (HeadBoard, the watch face, RealityLauncher), so it comes behind any
+  other app on screen. visionOS's always-present controls (RealityHUD, RealityChrome, the keyboard,
+  notifications) come behind the home view.
+- tvOS: `focus.node` is the focus engine's element, the one Select would press, in the app or in a
+  system overlay such as Control Center. The focused node and the nodes focus can reach are `focusable`.
+  A `click` in a node's `actions` means Select works on it; a tap does nothing on an Apple TV. Use
+  [`focus_navigate`](api/methods/focus_navigate.md) to move focus.
+- visionOS: a node's `bounds` are in its own scene's space, since a window floats in a room and has no
+  fixed place on the screen. Boxes compare within one window only, and aren't points for
+  `vision pinch`.
+- A tvOS, watchOS or visionOS app that was running before accessibility went on answers its first read
+  with no labels, and has them some 0.4 s later. So the first read after the helper turns accessibility
+  on takes about 0.7 s longer there; later ones don't.
+
 ### iOS app order
 
 The helper lists the apps on screen in RunningBoard's order, which doesn't say which is in front.
@@ -1817,7 +1853,8 @@ How simee reaches the Android reader: `crates/sim-android/native/SimeeUi.java` (
 hash and the receiver). The frames on this socket are the v1 frames above; only the transport and the
 reader's own replies are internal.
 
-- Transport: the abstract socket `simee-ui`, reached by `adb forward tcp:0 localabstract:simee-ui`.
+- Transport: the abstract socket `simee-ui`, reached over simee's own adb client on a device simee's emu
+  runs, else by `adb forward tcp:0 localabstract:simee-ui`.
   A frame is a 4-byte big-endian length and that many bytes of UTF-8 JSON, both ways; a client
   refuses a frame over 64 MiB.
 - Requests: `{"op": "observe" | "watch" | "unwatch" | "ping" | "release"}`, and the actions
@@ -1917,5 +1954,6 @@ the read in which a process first failed; one that first fails later starts the 
    iOS](#actions-on-ios)); an element AX refuses is tapped for `click` and `focus`, and the
    simee-installed XCTest runner (#2458) is not a fallback yet. Custom actions aren't listed in a
    node's `actions` (reading them for every node would slow every read): `act` with `custom:<name>`
-   answers the names. `global_action` is `home` only. `hit_test` reads an observe frame, so it works
+   answers the names. `global_action` is `home`, `recents`,
+   `notifications` and `quick_settings`. `hit_test` reads an observe frame, so it works
    on iOS as it does on Android.

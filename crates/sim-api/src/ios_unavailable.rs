@@ -163,6 +163,11 @@ pub(crate) fn global_action(_: &mut Session, _: &str, _: &Value) -> Result<Value
     Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
 }
 
+/// `focus_navigate` asks whether the simulator is an Apple TV (#2522).
+pub(crate) fn form_factor(_: &mut Session, p: &Value) -> Result<Option<sim_core::form_factor::FormFactor>, String> {
+    Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))
+}
+
 /// `rotate`'s prior is read in the simulator (#2462).
 pub(crate) fn turn_now(_: &mut Session, _: &Value) -> Result<&'static str, String> {
     Err(REASON.into())

@@ -1,6 +1,6 @@
-// Used by scripts/ondevice-bazel-pin.py (docs/bazel.md "On-device Android"): writes, for every
-// module, each Maven artifact Gradle resolves on the classpaths the debug APKs and the unit tests
-// use. Bazel pins the same versions.
+// Nothing runs this. It lists, for every module, each Maven artifact Gradle resolves on the classpaths the
+// debug APKs and the unit tests use, to compare with Bazel's (scripts/ondevice-bazel-pin.py took its
+// versions from here before #4732). It goes with the Gradle build.
 allprojects {
   tasks.register("bazelResolvedDeps") {
     notCompatibleWithConfigurationCache("reads configurations at execution time")

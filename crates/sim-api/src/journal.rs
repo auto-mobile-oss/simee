@@ -203,6 +203,7 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
     let mut items = match method {
         _ if platform != Platform::Android => Vec::new(),
         // Demo mode needs this row, and leaving it off again is what the session found.
+        "status_bar" if p.get("read").is_some_and(|r| r == true) => return None,
         "status_bar" => vec![setting(s, "global", DEMO_ALLOWED)],
         "system" => {
             let req = sim_core::device_system::SystemRequest::parse(p).ok()?;

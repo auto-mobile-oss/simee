@@ -689,6 +689,36 @@ enum Cmd {
         #[arg(long)]
         no_keep_driver: bool,
     },
+    /// Save a running device's apps and settings under a name, and put them back later (#2511).
+    /// With no action it lists the device's snapshots.
+    Snapshot {
+        device: String,
+        /// capture, restore, list or delete.
+        action: Option<String>,
+        /// The snapshot; `capture` makes one up without it.
+        name: Option<String>,
+        /// capture: an app to save (default: every user app); repeat for more.
+        #[arg(long)]
+        app: Vec<String>,
+        /// capture: leave the apps out.
+        #[arg(long, conflicts_with = "app")]
+        no_app_data: bool,
+        /// capture: leave the settings out.
+        #[arg(long)]
+        no_settings: bool,
+        /// capture: auto, data (apps and settings) or vm (the whole machine, on a stock Android emulator).
+        #[arg(long)]
+        kind: Option<String>,
+        /// capture: keep nothing unless every app was saved.
+        #[arg(long)]
+        strict: bool,
+        /// How many seconds the stock emulator may take to save or load the machine (default 30).
+        #[arg(long)]
+        timeout: Option<u64>,
+        /// Android: let the call run `adb root` to reach a release app's data.
+        #[arg(long)]
+        root: bool,
+    },
     /// Save the screen as a PNG (full size), or scaled and as JPEG.
     Screenshot {
         device: String,
@@ -2043,6 +2073,9 @@ enum Cmd {
     /// Perform the focused text field's editor action (go, search, send, done, next), as its
     /// return key does; refused when no keyboard is shown or its return key is another action
     ImeAction(observe_cli::ImeActionArgs),
+    /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
+    /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
+    FocusNavigate(observe_cli::FocusNavigateArgs),
     /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
@@ -3904,6 +3937,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 writeln!(out, "nothing changed; to reset the device to its baseline: simee reset {device} apply")?;
             }
         }
+        Cmd::Snapshot { device, action, name, app, no_app_data, no_settings, kind, strict, timeout, root } => {
+            let r = call(
+                "device_snapshot",
+                json!({"device": device, "action": action, "name": name, "apps": (!app.is_empty()).then_some(app),
+                    "app_data": no_app_data.then_some(false), "settings": no_settings.then_some(false), "kind": kind,
+                    "strict": strict.then_some(true), "timeout_s": timeout, "root": root.then_some(true)}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["clean"] == false {
+                return Err(anyhow::anyhow!("some of the snapshot didn't go back: see `failed`"));
+            }
+        }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
         Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
@@ -4788,6 +4833,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {
@@ -8227,6 +8273,10 @@ mod tests {
         assert!(matches!(parse(&["reset", "a", "--keep", "x.y", "--keep", "z.w"]), Ok(Cmd::Reset { ref keep, .. }) if keep.len() == 2));
         assert!(matches!(parse(&["reset", "a", "--no-keep-driver"]), Ok(Cmd::Reset { no_keep_driver: true, .. })));
         assert!(matches!(parse(&["reset", "a"]), Ok(Cmd::Reset { no_keep_driver: false, .. })));
+        assert!(matches!(parse(&["snapshot", "a"]), Ok(Cmd::Snapshot { ref action, ref app, .. }) if action.is_none() && app.is_empty()));
+        assert!(matches!(parse(&["snapshot", "a", "capture", "clean", "--app", "x.y"]),
+            Ok(Cmd::Snapshot { ref name, ref app, .. }) if name.as_deref() == Some("clean") && app.len() == 1));
+        assert!(parse(&["snapshot", "a", "capture", "--app", "x.y", "--no-app-data"]).is_err());
         assert!(matches!(parse(&["device-lease", "a", "acquire", "--ttl", "5"]), Ok(Cmd::DeviceLease { ttl: Some(_), .. })));
         assert!(matches!(parse(&["journal", "a"]), Ok(Cmd::Journal { revert: false, .. })));
         assert!(matches!(parse(&["journal", "a", "--revert", "--to-seq", "3"]), Ok(Cmd::Journal { revert: true, to_seq: Some(3), .. })));

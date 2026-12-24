@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 pub mod host;
 pub mod inject;
+pub mod mic;
 pub mod tap;
 pub mod tee;
 

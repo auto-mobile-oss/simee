@@ -59,6 +59,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "plan_suite",
     // Waits for the app's answer, up to its `timeout_ms` (30 s at most) (#3338).
     "sdk_request",
+    // Reads or writes every user app's binary and data (#2511).
+    "device_snapshot",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
@@ -84,6 +86,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",
+    // Up to 100 presses, each followed by a read and `settle_ms` (#2522).
+    "focus_navigate",
     // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",

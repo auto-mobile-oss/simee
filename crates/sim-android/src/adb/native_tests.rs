@@ -226,11 +226,27 @@ impl Dev {
                 s.package(args.split(' ').collect())?;
             } else if let Some(args) = service.strip_prefix("abb_exec:package\0") {
                 s.package(args.split('\0').collect())?;
+            } else if service == "exec:sh" {
+                s.shell_loop()?;
+            } else if let Some(path) = service.strip_prefix("exec:cat > ") {
+                // What `exec-in` runs: its input until the host closes.
+                while s.need(s.inbox.len() + 1)? {}
+                let bytes = std::mem::take(&mut s.inbox);
+                s.dev.st.lock().expect("state").files.insert(path.to_owned(), (0o600, bytes));
+                // As adbd does for a stream the host closed.
+                self.send(Message::new(wire::A_CLSE, 0, remote, Vec::new()))?;
+                continue;
             } else if let Some(cmd) = service.strip_prefix("exec:") {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
             } else if service == "sync:" {
                 s.sync()?;
+            } else if service == "localabstract:simee-ui" {
+                // The UI server: every request frame is answered with a `pong`, until the host closes.
+                while s.need(s.inbox.len() + 1)? {
+                    s.inbox.clear();
+                    s.write(&sim_a11y::wire::encode_frame(br#"{"t":"pong","up":7}"#)?)?;
+                }
             } else if service.starts_with("localabstract:") {
                 // A one-line agent: it reads a line and answers it upper-cased.
                 while !s.inbox.contains(&b'\n') && s.need(s.inbox.len() + 1)? {}
@@ -298,6 +314,21 @@ struct Svc<'a> {
 }
 
 impl Svc<'_> {
+    /// `sh` reading its input: each line run by the host's shell, until the host closes.
+    fn shell_loop(&mut self) -> Io<()> {
+        loop {
+            while !self.inbox.contains(&b'\n') {
+                if !self.need(self.inbox.len() + 1)? {
+                    return Ok(());
+                }
+            }
+            let end = self.inbox.iter().position(|b| *b == b'\n').unwrap_or_default();
+            let line: Vec<u8> = self.inbox.drain(..=end).collect();
+            let (out, _, _) = self.dev.run(String::from_utf8_lossy(&line).trim());
+            self.write(&out)?;
+        }
+    }
+
     /// Device bytes in the payload size, each after the host's `OKAY` for the last.
     fn write(&mut self, bytes: &[u8]) -> Io<()> {
         for chunk in bytes.chunks(self.dev.max()) {
@@ -784,6 +815,78 @@ fn an_exchange_writes_the_request_and_reads_to_the_close_and_nobody_listening_is
     assert_eq!(adb.exchange("nosuch:simee-settings", b"x\n", LIMIT).expect("refused"), None, "nothing listens");
     assert_eq!(adbd.state().services, ["localabstract:simee-settings", "nosuch:simee-settings"]);
     assert_eq!(adb.exchange("localabstract:again", b"y\n", LIMIT).expect("again").as_deref(), Some(&b"Y\n"[..]), "the connection was kept");
+}
+
+/// #4749: the UI server is reached over simee's own client, with no adb binary at all, and stays
+/// connected from one request to the next.
+#[test]
+fn the_ui_server_is_reached_without_the_adb_binary() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let mut ui = adb.ui_connect().expect("connected");
+    assert_eq!(ui.device, "emulator-test");
+    assert_eq!(ui.ping(), Ok(7));
+    assert_eq!(ui.ping(), Ok(7), "one connection, kept");
+    assert_eq!(adbd.state().services, ["localabstract:simee-ui"]);
+}
+
+/// #4749: so is a screen's dump, whose `exec-out` went to the binary however the device was reached.
+#[test]
+fn an_exec_out_read_needs_no_adb_binary() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    assert_eq!(adb.run(&["exec-out", "echo hi"], LIMIT), Ok((true, "hi\n".to_owned())));
+    assert_eq!(adbd.state().services, ["exec:echo hi"]);
+}
+
+/// #2511: a file written into an app's container went through `adb exec-in`. The device gets every
+/// byte, split to its payload size, and the connection is kept for the next command.
+#[test]
+fn an_exec_in_write_needs_no_adb_binary_and_keeps_its_connection() {
+    let adbd = FakeAdbd::start(Opts { max_payload: 4096, ..Opts::default() });
+    let native = adbd.client();
+    for bytes in [(0..10_000u32).map(|i| i as u8).collect::<Vec<_>>(), Vec::new()] {
+        native.exec_in("cat > /data/f", &bytes, LIMIT).expect("exec-in");
+        assert_eq!(adbd.state().files["/data/f"].1, bytes);
+    }
+    assert_eq!(native.exec_out("echo hi", 64, LIMIT).expect("exec"), b"hi\n");
+    assert_eq!(adbd.state().connections, 1);
+    let ((_, _), port) = refusing_port();
+    assert!(matches!(NativeAdb::new(port, "emulator-test", true).exec_in("cat > /x", b"x", LIMIT), Err(OpError::NotRun(_))));
+}
+
+/// #4749: a recording's log tap and its clock reads ran `adb logcat` and `adb shell`. Over simee's
+/// own client the guest runs them, and stopping one ends its stream.
+#[cfg(unix)] // the fake runs commands in the host's `/bin/sh`
+#[test]
+fn a_live_logcat_and_a_kept_shell_need_no_adb_binary() {
+    use crate::guest_clock::{PersistentShell, ShellRunner};
+    let adbd = FakeAdbd::start(Opts { host_shell: true, ..Opts::default() });
+    let native = NativeAdb { fallback: false, ..adbd.client() };
+    let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+    let mut logcat = adb.logcat_stream().expect("logcat");
+    logcat.handle.stop();
+    logcat.reader.read_to_end(&mut Vec::new()).expect("stopped");
+    let mut shell = PersistentShell::start(&adb).expect("shell");
+    assert_eq!(shell.run("echo one; echo two"), Ok("one\ntwo\n".to_owned()));
+    assert_eq!(shell.run("echo three"), Ok("three\n".to_owned()), "the same shell");
+    let services = adbd.state().services.clone();
+    assert_eq!(services, ["exec:'logcat' '-v' 'threadtime' '-T' '500' '*:I'", "exec:sh"]);
+}
+
+#[test]
+fn a_tunnel_carries_both_ways_ends_with_the_guest_and_is_none_when_nobody_listens() {
+    let adbd = FakeAdbd::start(Opts { max_payload: wire::MAX_PAYLOAD_V1, ..Opts::default() });
+    let adb = adbd.client();
+    let mut stream = adb.tunnel("localabstract:echo", LIMIT).expect("tunnel").expect("listening");
+    let long = format!("{}\n", "x".repeat(100_000));
+    stream.write_all(long.as_bytes()).expect("write");
+    let mut back = String::new();
+    stream.read_to_string(&mut back).expect("the guest's close ends the read");
+    assert_eq!(back, long.to_uppercase(), "split to the device's payload, not cut");
+    assert!(adb.tunnel("nosuch:echo", LIMIT).expect("refused").is_none());
 }
 
 /// #4276: a guest short of memory fails adbd's large writes, and adbd hangs up the connection.

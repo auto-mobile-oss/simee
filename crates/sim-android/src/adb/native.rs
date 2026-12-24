@@ -25,6 +25,9 @@ use emu_proto::adb_wire::{
 use super::key::AdbKey;
 use super::{AdbOps, OpError, Ran};
 
+#[path = "tunnel.rs"]
+mod tunnel;
+
 /// How long connecting and the handshake may take before simee gives up on this way to the device.
 const HANDSHAKE: Duration = Duration::from_secs(3);
 /// Idle connections kept per port and kind.
@@ -215,6 +218,9 @@ impl Chan {
         Ok(true)
     }
 }
+
+/// How long adbd has to answer a stream's close.
+const CLOSE_ANSWER: Duration = Duration::from_secs(2);
 
 impl NativeAdb {
     /// adb at 127.0.0.1:`port` (emu's adb port), for the device `serial`.
@@ -518,6 +524,50 @@ impl NativeAdb {
         }
         self.finish(chan);
         Ok(out)
+    }
+
+    /// `exec:` with `bytes` as the command's input, then end of input (what `adb exec-in` runs).
+    /// Neither the command's status nor its output comes back; a command that stopped reading
+    /// early is no error here either.
+    pub fn exec_in(&self, command: &str, bytes: &[u8], limit: Duration) -> Result<(), OpError> {
+        // The command can hold a random name and quoting: only its verb goes into messages.
+        let what = self.what("exec-in");
+        let deadline = Instant::now() + limit;
+        let mut chan = self.open(Kind::Bulk, &|_: &Device| format!("exec:{command}"), deadline, &what)?;
+        let local = chan.stream.local;
+        let sent = chan.write(bytes).and_then(|open| {
+            if open {
+                let close = chan.stream.close();
+                chan.conn.send(&close, deadline)?;
+                // adbd answers with its own close: dropping the connection sooner could lose the
+                // last bytes. One that doesn't answer has had the time to read them.
+                let answer = deadline.min(Instant::now() + CLOSE_ANSWER);
+                loop {
+                    match chan.conn.recv(answer) {
+                        Ok(msg) if msg.command == wire::A_CLSE && msg.arg1 == local => break,
+                        Ok(_) => {}
+                        Err(_) => {
+                            let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+            Ok(true)
+        });
+        match sent {
+            Ok(answered) => {
+                chan.early.clear();
+                if answered {
+                    self.finish(chan);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let _ = chan.conn.tcp.shutdown(Shutdown::Both);
+                Err(self.failed(&what, limit, e))
+            }
+        }
     }
 
     /// One exchange with a guest socket (a `localabstract:<name>` service): `request` written,

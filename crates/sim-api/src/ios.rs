@@ -2912,6 +2912,11 @@ pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
     s.ctx()?.selection_infos().map_err(err)
 }
 
+/// What kind of device the simulator `device` names is, when its device type says.
+pub(crate) fn form_factor(s: &mut Session, p: &Value) -> Result<Option<FormFactor>, String> {
+    s.device(p).map(|d| d.info().form_factor)
+}
+
 /// A simulator as the camera links (`crate::camera`, #323) see it.
 fn camera_target(d: &Device) -> crate::camera::IosTarget {
     let info = d.info();
@@ -2992,7 +2997,16 @@ pub(crate) fn link_device(s: &mut Session, query: &str) -> Result<Option<crate::
 
 /// Every simulator in the call's set, as a link sees it: for `links` without a device.
 pub(crate) fn link_devices(s: &mut Session) -> Result<Vec<crate::links::Sim>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     Ok(s.ctx()?.devices().map_err(err)?.iter().map(link_sim).collect())
+}
+
+/// Whether the call's device set is a directory `create` has yet to make (a namespace's, before its
+/// first simulator): nothing in it to link, and nothing wrong (#4755).
+fn unmade_set(s: &Session) -> Result<bool, String> {
+    Ok(s.set()?.is_some_and(|set| !std::path::Path::new(&set).exists()))
 }
 
 fn link_sim(d: &Device) -> crate::links::Sim {
@@ -3009,6 +3023,9 @@ pub(crate) fn link_state_dir(s: &mut Session, udid: &str) -> Result<std::path::P
 
 /// Every watch-phone pair in the call's set.
 pub(crate) fn link_pairs(s: &mut Session) -> Result<Vec<sim_core::link::Pair>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     s.ctx()?.device_pairs().map_err(err)
 }
 
@@ -3422,8 +3439,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
-/// `InvertColorsEnabled` and `ReduceMotionEnabled` in the device's `com.apple.Accessibility` domain,
-/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473);
+/// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
+/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
+/// VoiceOver's too, and its service through `launchctl`, #4753);
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
@@ -5612,9 +5630,9 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// The simulator behind `app_export` and `app_import`'s host side.
-struct AppControl(Device);
+struct AppControl<'a>(&'a Device);
 
-impl crate::app_bundle::Control for AppControl {
+impl crate::app_bundle::Control for AppControl<'_> {
     fn install(&self, app: &Path) -> Result<(), String> {
         self.0.install(&app.to_string_lossy()).map_err(err)
     }
@@ -5634,7 +5652,7 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
     use crate::app_bundle::{Files, export_json, import_json, include_param};
     let device = s.device(p)?;
     let udid = device.info().udid;
-    let control = AppControl(device);
+    let control = AppControl(&device);
     let svc = sim_coresim::Bundles(s.ctx()?);
     if method == "app_export" {
         let (id, to) = (need_str(p, "bundle_id")?, need_str(p, "to")?);
@@ -6287,6 +6305,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ok(d.push(bundle, &payload.to_string()))
                 .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
+        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
+            let held = s.device(p)?.status_bar().map_err(err)?;
+            let values = crate::refuse_early::StatusBarValues {
+                data_network: held.data_network,
+                wifi: held.wifi,
+                cellular: held.cellular,
+                battery: held.battery,
+            };
+            Ok(crate::refuse_early::status_bar_answer(held.time.as_deref(), held.operator.as_deref(), &values))
+        }
         "status_bar" => {
             let values = status_bar_values(p)?;
             let overrides = StatusBar {
@@ -6298,20 +6326,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 battery: values.battery,
             };
             s.device(p)?.override_status_bar(&overrides).map_err(err)?;
-            Ok(applied_answer(
-                p,
-                &[
-                    "time",
-                    "data_network",
-                    "wifi_mode",
-                    "wifi_bars",
-                    "cellular_mode",
-                    "cellular_bars",
-                    "operator",
-                    "battery_state",
-                    "battery_level",
-                ],
-            ))
+            Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
@@ -6392,6 +6407,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let d = s.device(p)?;
             let dir = crate::device_reset::default_dir("ios")?;
             crate::device_reset::run(&IosResetTarget { d: &d, set: s.set()?.as_deref() }, "ios", &d.udid(), &dir, p)
+        }
+        // A device's state under a name (#2511); listing and deleting need no booted device.
+        "device_snapshot" => {
+            use crate::device_snapshot as snap;
+            let d = s.device(p)?;
+            let (dir, req) = (snap::default_dir("ios")?, snap::params(p)?);
+            let set = s.set()?;
+            match &req {
+                snap::Request::List => return snap::list(&d.udid(), &dir),
+                snap::Request::Delete { name, .. } => return snap::delete(&d.udid(), &dir, name),
+                _ if d.info().state != DeviceState::Booted => return Err(format!("{} must be booted for this", d.info().name)),
+                _ => {}
+            }
+            let target = IosResetTarget { d: &d, set: set.as_deref() };
+            snap::run(&IosSnapshotSource { target, ctx: s.ctx()? }, "ios", &d.udid(), &dir, &req)
         }
         "memory_warning" => {
             let d = s.device(p)?;
@@ -6736,12 +6766,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "mic_source" => {
             let d = s.device(p)?;
-            let (bundle, source) = crate::app_shim::mic_params(p)?;
+            let (bundle, set) = crate::app_shim::mic_params(p)?;
+            let Some((source, play)) = set else {
+                return crate::app_shim::mic(Path::new(&d.data_path()), bundle);
+            };
             // Built before anything is set, so a device the shim can't be built for says so now.
             if source != sim_audio::mic::Source::Off {
                 app_shim(&d)?;
             }
-            crate::app_shim::set_mic(Path::new(&d.data_path()), bundle, &source)
+            crate::app_shim::set_mic(Path::new(&d.data_path()), bundle, &source, play)
         }
         "network_env" => {
             Ok(shaper_env(&s.device(p)?)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>().into())
@@ -6997,6 +7030,68 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
 struct IosResetTarget<'a> {
     d: &'a Device,
     set: Option<&'a str>,
+}
+
+/// `device_snapshot`'s simulator: `reset`'s rows, and each app's containers on the host.
+struct IosSnapshotSource<'a> {
+    target: IosResetTarget<'a>,
+    ctx: &'a Context,
+}
+
+impl crate::device_reset::Target for IosSnapshotSource<'_> {
+    fn apps(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        self.target.apps()
+    }
+    fn namespaces(&self) -> &'static [&'static str] {
+        self.target.namespaces()
+    }
+    fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
+        self.target.list(namespace)
+    }
+    fn uninstall(&self, app: &str) -> Result<(), String> {
+        self.target.uninstall(app)
+    }
+    fn clear(&self, app: &str) -> Result<(), String> {
+        self.target.clear(app)
+    }
+    fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        self.target.put(namespace, key, value)
+    }
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        self.target.delete(namespace, key)
+    }
+}
+
+impl crate::device_snapshot::Source for IosSnapshotSource<'_> {
+    fn os(&self) -> Result<String, String> {
+        let runtime = self.target.d.info().runtime_id;
+        Ok(sim_trace::xctrace::runtime_version(&runtime).map_or(runtime, |(major, minor)| format!("{major}.{minor}")))
+    }
+
+    fn export(&self, app: &str, binary: bool, to: &Path) -> Result<Option<String>, String> {
+        // Stopped first: a file that changes while it is read fails the export.
+        let _ = self.target.d.terminate(app);
+        let control = AppControl(self.target.d);
+        let include = sim_bundle::app::Include { binary, data: true, ..Default::default() };
+        let ex = sim_bundle::app_ios::export(
+            &sim_coresim::Bundles(self.ctx),
+            &crate::app_bundle::Files(&control),
+            &self.target.d.udid(),
+            app,
+            include,
+            to,
+            &sim_bundle::Options::default(),
+        )
+        .map_err(err)?;
+        Ok(ex.manifest.app.and_then(|a| a.version))
+    }
+
+    fn import(&self, from: &Path) -> Result<(), String> {
+        let control = AppControl(self.target.d);
+        let reader = sim_bundle::Reader::open(from).map_err(err)?;
+        let (svc, files) = (sim_coresim::Bundles(self.ctx), crate::app_bundle::Files(&control));
+        sim_bundle::app_ios::import(&svc, &files, reader, &self.target.d.udid()).map(drop).map_err(err)
+    }
 }
 
 impl crate::device_reset::Target for IosResetTarget<'_> {
@@ -7792,6 +7887,22 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
+    }
+
+    /// #4755: `devices` in a namespace with no simulator yet said "devices' links skipped" on stderr.
+    #[test]
+    fn a_device_set_not_made_yet_has_no_links_and_no_error() {
+        let scratch = sim_core::scratch::Scratch::short("simee-4755");
+        let set = scratch.join("set");
+        let (open, seen) = fake_service();
+        let mut s = Session::with_opener(open);
+        s.use_set(Ok(Some(set.display().to_string())));
+        assert_eq!(link_devices(&mut s).map(|d| d.len()), Ok(0));
+        assert_eq!(link_pairs(&mut s).map(|p| p.len()), Ok(0));
+        assert!(seen.lock().expect("seen").is_empty(), "the service isn't asked");
+        // A set that is there and can't be opened is still an error.
+        std::fs::create_dir_all(&set).expect("set");
+        assert!(link_devices(&mut s).is_err() && link_pairs(&mut s).is_err());
     }
 
     #[test]
