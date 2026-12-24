@@ -54,21 +54,23 @@ ended() {
   echo "$1: exit $rc"
 }
 
-# held <boot>: what emu holds, once the boot has settled a little. The guest's RAM is new each boot,
-# so resident memory apart from it is what a leak would grow.
+# held <boot>: what emu holds, once the boot has settled a little: the guest's RAM (the mappings of
+# 512 MiB and more), which fills as the guest touches it, and everything else, which a leak grows.
 held() {
   sleep 2
-  local shared private threads files
-  private=$(awk '/^RssAnon/ {print int($2 / 1024)}' "/proc/$pid/status")
-  shared=$(awk '/^VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status")
+  local ram rest threads files
+  cp "/proc/$pid/smaps" "$out/smaps.txt"
+  read -r ram rest < <(awk '/^Size:/ {big = $2 >= 524288} /^Rss:/ {if (big) ram += $2; else rest += $2}
+    END {print int(ram / 1024), int(rest / 1024)}' "$out/smaps.txt")
+  if [ $(($1 % 10)) = 1 ]; then cp "$out/smaps.txt" "$out/smaps-$1.txt"; fi
   threads=$(find "/proc/$pid/task" -mindepth 1 -maxdepth 1 | wc -l)
   files=$(find "/proc/$pid/fd" -mindepth 1 | wc -l)
-  echo "$1 $shared $private $threads $files" | tee -a "$out/held.txt"
+  echo "$1 $ram $rest $threads $files" | tee -a "$out/held.txt"
 }
 
 "$adb_bin" start-server
 : >"$out/held.txt"
-echo "::group::$reboots reboots (boot, resident MiB, anonymous MiB, threads, files)"
+echo "::group::$reboots reboots (boot, guest RAM MiB, other memory MiB, threads, files)"
 log=$out/reboots.log
 boot "$log"
 held 0
@@ -84,7 +86,7 @@ import statistics, sys
 rows = [list(map(int, l.split())) for l in open(sys.argv[1])]
 early, late = rows[2:7], rows[-5:]
 bad = []
-for i, (name, slack) in enumerate([("resident MiB", 150), ("anonymous MiB", 150), ("threads", 4), ("files", 4)], 1):
+for i, (name, slack) in enumerate([("other memory MiB", 100), ("threads", 4), ("files", 4)], 2):
     a, b = (statistics.median(r[i] for r in part) for part in (early, late))
     print(f"{name}: {a:g} early, {b:g} late")
     if b > a + slack:

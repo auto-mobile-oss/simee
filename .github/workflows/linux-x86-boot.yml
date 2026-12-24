@@ -211,7 +211,7 @@ jobs:
           {
             echo "## Reboots on simee's own x86 board"
             echo
-            echo "boot, resident MiB, anonymous MiB, threads, files:"
+            echo "boot, guest RAM MiB, other memory MiB, threads, files:"
             echo
             echo '```'
             [ ! -s ends/held.txt ] || cat ends/held.txt
