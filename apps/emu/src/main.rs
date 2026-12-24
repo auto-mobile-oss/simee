@@ -102,7 +102,7 @@ const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The teardown step once the machine is down (`emu_vmm::teardown_step`), and the start of each
 /// of [`exit_after_stop`]'s steps' names (`Shutdown`), so `-verbose` names a slow one (#838).
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 const EXITING: &str = "exiting after the machine stopped";
 
 /// Whether teardown step `step` is the orderly exit's: [`EXITING`] or one of its steps.
@@ -122,8 +122,23 @@ fn overrun_line(step: Option<(String, std::time::Duration)>) -> String {
     }
 }
 
+/// `-verbose`'s lines once a machine has stopped: why, its exit counts and what logcat lost.
+#[cfg(boots)]
+fn print_stopped(out: &emu_vmm::Outcome, logcat: Option<&emu_vmm::virtio::console::Spool>) {
+    eprintln!("emu: stopped after {:.1}s: {:?}", out.uptime.as_secs_f64(), out.reason);
+    for line in exit_lines(&out.exits) {
+        eprintln!("emu: {line}");
+    }
+    if out.kernel_notifies > 0 {
+        eprintln!("emu:   virtio notifies completed in the kernel (ioeventfd): {}", out.kernel_notifies);
+    }
+    if let Some(spool) = logcat {
+        eprintln!("emu:   logcat bytes dropped (its output fell behind): {}", spool.dropped());
+    }
+}
+
 /// `-verbose`'s exit-count lines, one per vCPU, without the zero counters.
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn exit_lines(exits: &[Vec<(&'static str, u64)>]) -> Vec<String> {
     exits
         .iter()
@@ -230,13 +245,9 @@ struct Shutdown<'a> {
 
 #[cfg(boots)]
 impl Shutdown<'_> {
-    /// Marks exit step `what` (with no machine to tear down, as in software mode, there are no
-    /// teardown steps to mark).
+    /// Marks exit step `what`.
     fn step(&self, what: &str) {
-        #[cfg(hv)]
         emu_vmm::teardown_step(Some(&format!("{EXITING}: {what}")), self.verbose);
-        #[cfg(not(hv))]
-        let _ = (what, self.verbose);
     }
 }
 
@@ -262,7 +273,6 @@ impl Exiting for Shutdown<'_> {
     }
     fn exit(&mut self, code: i32) -> ! {
         // Ends the last step, so a slow one is printed (stderr is unbuffered).
-        #[cfg(hv)]
         emu_vmm::teardown_step(None, self.verbose);
         emu_hvf::host::exit_now(code)
     }
@@ -938,16 +948,7 @@ fn boot(
             inst.audio_tap.stop();
         }
         if opts.verbose {
-            eprintln!("emu: stopped after {:.1}s: {:?}", out.uptime.as_secs_f64(), out.reason);
-            for line in exit_lines(&out.exits) {
-                eprintln!("emu: {line}");
-            }
-            if out.kernel_notifies > 0 {
-                eprintln!("emu:   virtio notifies completed in the kernel (ioeventfd): {}", out.kernel_notifies);
-            }
-            if let Some(spool) = &inst.logcat {
-                eprintln!("emu:   logcat bytes dropped (its output fell behind): {}", spool.dropped());
-            }
+            print_stopped(&out, inst.logcat.as_ref());
         }
         if !matches!(out.reason, emu_vmm::StopReason::Reset) || stop.load(Ordering::SeqCst) {
             // What runs from here to the exit: the logs flushed, the advertisement and display

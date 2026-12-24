@@ -58,7 +58,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "kill" if method == "background_app" => Bool,
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
-        // drag_and_drop's press and target are {x, y}.
+        // A gesture aimed at an element (#4767): selectors, and how long to look and swipe for one.
+        "selector" if method == "wait_for" => Obj,
+        "for" if method == "wait_for" => Str,
+        "poll_ms" if method == "wait_for" => Int,
+        "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
+        "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
+        "ensure_checked" if method == "tap" => Bool,
+        // drag_and_drop's press and target are {x, y}, or a selector.
         "from" | "to" if method == "drag_and_drop" => Obj,
         // iOS drag_and_drop (#1841): clear SpringBoard's icon-view pause so home-screen icons drag.
         "icon_drags" => Bool,
@@ -1168,7 +1175,7 @@ mod tests {
     #[test]
     fn required_optional_and_typed() {
         let tap = schema("tap");
-        assert_eq!(tap["required"], json!(["device", "x", "y"]));
+        assert_eq!(tap["required"], json!(["device"]), "a point or a selector");
         assert_eq!(tap["properties"]["x"]["type"], "number");
         assert_eq!(tap["properties"]["hold_ms"]["type"], "integer");
         assert_eq!(tap["properties"]["display"]["enum"], json!(["main", "outer", "inner", "carplay", "car"]));
@@ -1255,7 +1262,8 @@ mod tests {
         assert_eq!(one_of("console"), [["command", "commands"]]);
         assert_eq!(one_of("write"), [["text", "base64"]]);
         // `text? | base64?` are both optional, and a lone name or a quoted word is no group.
-        assert!(parse("device, text? | base64?").1.is_empty() && one_of("audio_route").is_empty() && one_of("tap").is_empty());
+        assert!(parse("device, text? | base64?").1.is_empty() && one_of("audio_route").is_empty() && one_of("button").is_empty());
+        assert_eq!(one_of("tap"), [["x", "selector"]]);
     }
 
     #[test]
@@ -1406,6 +1414,12 @@ mod tests {
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
+            (_, "wait_for") => {
+                let mut p = p.clone();
+                p.as_object_mut().and_then(|o| o.remove("text"));
+                p["for"] = json!("stable");
+                text(crate::wait_for::Request::parse(&p))
+            }
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();
                 p["bundle_id"] = json!("com.example.app");

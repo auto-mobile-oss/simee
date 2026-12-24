@@ -40,24 +40,35 @@ impl Slots {
 pub struct Vm {
     pub(crate) fd: VmFd,
     slots: Mutex<Slots>,
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) routes: Mutex<crate::irqchip::Routes>,
 }
 
 impl Vm {
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
-        Vm { fd, slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }) }
+        Vm {
+            fd,
+            slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }),
+            #[cfg(target_arch = "x86_64")]
+            routes: Mutex::default(),
+        }
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Maps `ram` into the guest at its base address, readable, writable and executable, with
+    /// Maps `ram` into the guest at its base address (a slot for each of its regions: nothing is
+    /// mapped at a hole, so an access there exits as MMIO), readable, writable and executable, with
     /// dirty logging off. The caller keeps `ram` alive as long as the VM (the machine holds an
     /// `Arc`). Pages `ram` gives back to the host ([`GuestRam::discard`]) stay correct: KVM
     /// follows the host mapping through its MMU notifier.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
-        let host = ram.host_range(ram.base(), ram.len() as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
-        self.map_raw(host, ram.base())
+        for (gpa, len) in ram.regions() {
+            let host = ram.host_range(gpa, len as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
+            self.map_raw(host, gpa)?;
+        }
+        Ok(())
     }
 
     /// The guest's stage-2 translation granule in KiB. KVM builds stage 2 with the host kernel's
@@ -218,7 +229,7 @@ impl Vgic {
 
 /// An eventfd KVM signals ([`Vm::ioeventfd`]) or listens on ([`Vm::irqfd`]). Poll its fd
 /// (`AsFd`) for readability.
-pub struct Notifier(EventFd);
+pub struct Notifier(pub(crate) EventFd);
 
 impl Notifier {
     /// Consumes pending signals; true if there were any. Never blocks.

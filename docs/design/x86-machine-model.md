@@ -16,6 +16,7 @@ prompt) boots under WHPX on Windows, with the boot time measured.
 | Host | x86_64 guest | How |
 | --- | --- | --- |
 | Linux x86_64 | yes | software mode (`emu-vmm/src/soft.rs`): QEMU runs the CPU (KVM or TCG) on stock's `pc` board, emu serves the devices over vhost-user and vfio-user |
+| Linux x86_64, `EMU_X86_BOARD=native` | to an adb shell | this design on KVM (`emu-vmm/src/x86/android.rs`): an AVD's disks, input, network, vsock and console on virtio-pci at the slots QEMU has them at (`layout::x86::virtio_slot`); no graphics yet (#4803) |
 | Windows x86_64 | no | nothing runs a guest |
 | Intel Mac | no | |
 
@@ -112,12 +113,13 @@ interrupt controller and boot state swapped:
 | `create_gic(dist, redist) -> GicInfo` | `interrupt_controller() -> ApicInfo`: whether the local APIC is the hypervisor's, and the base the VMM's IOAPIC and HPET raise through |
 | `spi(intid) -> Arc<dyn IrqLine>` | `gsi(n) -> Arc<dyn IrqLine>`: a line into the VMM's IOAPIC, which injects a message through `inject(vector, dest)` |
 | `start_vcpus(cpus, entry, dtb)` | `start_vcpus(cpus, state: &LongModeState)` |
-| `map_ram(&GuestRam)` | `map_ram(&GuestRam)` over `boot::ram_regions` (two regions around the hole) |
+| `map_ram(&GuestRam)` | `map_ram(&GuestRam)`: one `GuestRam::split` over `boot::ram_regions`, a mapping for each region, nothing at the hole |
 | MMIO exits as a syndrome | MMIO and port-I/O exits, decoded by the backend; the VMM serves both through `bus.rs` (port I/O is a second bus) |
 
-The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64, set by `build.rs`) and later
-`hv_vmx` (Intel macOS) next to `hv_hvf` and `hv_kvm`. `hv` stays the arm64 machine's cfg, because
-`machine.rs` is the arm64 machine; the `hv` module is built for `hv_whpx` too, and the x86 machine
+The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64), `hv_kvm_x86` (Linux x86_64) and later
+`hv_vmx` (Intel macOS) next to `hv_hvf` and `hv_kvm`, all set by `build.rs`. `hv` stays the arm64
+machine's cfg, because `machine.rs` is the arm64 machine; `hv_x86` is set for any x86 backend, the
+`hv` module is built for it too, and the x86 machine
 (`x86/machine.rs`) is its consumer.
 
 What `x86/machine.rs` does today: `load` lays out the kernel, initrd, command line, ACPI tables,
@@ -127,6 +129,21 @@ IOAPIC and HPET on the MMIO bus, with each ISA IRQ wired to the 8259 and to the 
 same number (IRQ 0 to GSI 2); `Timers` is the thread that polls the PIT, RTC and HPET when they ask;
 `start` maps RAM, writes the image and runs one vCPU. The 8259's output isn't delivered (Linux masks
 it before enabling interrupts), and application processors (INIT/SIPI) aren't started yet.
+
+### KVM (`crates/emu-kvm`, `hv/kvm_x86.rs`)
+
+On x86_64 Linux the kernel has the local APICs, their timers, IPIs, INIT/SIPI and `hlt`; the IOAPIC,
+PIC, PIT, HPET, RTC and PM block are emu's (`KVM_CAP_SPLIT_IRQCHIP`), the same models as on WHPX.
+
+- The IOAPIC and MSIs send with `KVM_SIGNAL_MSI` from the thread that raises them. An eventfd can
+  send a message with no thread at all (`Vm::msi_line`), which per-queue MSI-X will use (#4807).
+- KVM reports the end of a level-triggered interrupt only for vectors in its GSI route table, so the
+  IOAPIC announces each unmasked level entry (`Inject::route`) before it can deliver. A masked entry
+  keeps its route, since an interrupt it sent may still be in service: losing that EOI leaves
+  remote IRR set, and the line never interrupts again.
+- CPUID is the host's list with the topology rewritten to one package of single-threaded cores whose
+  APIC IDs match the MADT (`emu-kvm/src/cpuid.rs`).
+- `.github/workflows/linux-x86-boot.yml` boots `kernel-ranchu` on it, with the same checks as Windows.
 
 ### WHPX (`crates/emu-whpx`)
 

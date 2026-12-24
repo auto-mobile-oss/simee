@@ -278,6 +278,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | n/a | n/a |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
+| `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
 | `app_state`, `wait_for_app_state` | one `adb shell` of `pidof`, the process's `cgroup.freeze` and `dumpsys activity activities`, over simee's own adb client | the same over `adb` | the process by its launchd label (libproc), its threads' run state, `foreground`'s native read | `simctl spawn` `launchctl list`, the host's `ps -o stat=`, `foreground`'s stock read |
 | `background_app` | `input keyevent 3` and `am kill` over simee's own adb client, reads as `app_state` | the same over `adb` | the HID's Home, SIGKILL with kill(2) | missing (simctl has no Home) |
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
@@ -354,6 +355,7 @@ has none). The dispatcher sets it in one place, from what the method reports:
 | --- | --- |
 | `wait_idle` | the input it waited to see drawn never produced a frame (`first_frame_ms` is null) |
 | `wait_for_app_state` | `matched` is false |
+| `wait_for` | `matched` is false |
 | `audio_wait` | `matched` is false |
 | `prototype` (`await_event`) | `timed_out` is true |
 | `plan_run` | `status` is anything but `passed` or `skipped` (a plan whose `requires:` the device doesn't meet isn't a failure) |
@@ -427,6 +429,75 @@ Not done yet: backends still produce their failures as text, so the codes of a d
 mid-call, a dead control connection (`control_connection_lost`) and an app's install or launch
 failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
 table, and no test walks `METHODS` yet.
+
+## Gestures on an element (`selector`, `direction`, `look_for`)
+
+`tap`, `type`, `swipe`, `scroll` and `drag_and_drop` take an element instead of pixels (#4767). simee reads the main display
+(`observe`; on Android with the call's `backend`), finds the element, and sends the same call in pixels, so every other
+parameter (`hold_ms`, `wait_settled`, `backend`, ...) works as it does with pixels. An element that isn't there sends nothing, and the error
+names the first texts on the screen. `display: outer`, `inner`, `car` and `carplay` take pixels only.
+
+A selector is an object, with the keys and the rules a plan step has (AutoMobile's):
+
+| Key | What it matches |
+| --- | --- |
+| `text`, `textAny` | An element's text, content description, label or value; `textAny` a list, any of which will do. |
+| `contentDescription` | The content description or label alone. |
+| `elementId`, `testTag` | A resource id (whole, or its last part), an accessibility identifier, a Compose test tag. |
+| `className` | The Android or UIKit class, whole. |
+| `match`, `exactText`, `caseSensitive` | `exact`, `contains` or `regex`. Without `match` an exact text wins over one that contains it; case is ignored. |
+| `index`, `selectionStrategy` | Which of several: the `index`th, the best (`first`), or an error when there are two (`unique`). |
+| `container`, `sibling` | A selector for what holds the element, or stands beside it. |
+
+- `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
+- `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
+  `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
+- `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
+- `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
+- `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
+  screen. `scroll {direction}` names the way the content goes: `down` shows what is below.
+- `look_for` goes on until the element shows, turning back once at the end of the list, and answers `{found, swipes, moved_swipes,
+  reached_end, elapsed_ms, element}`. It is an error after `max_time_ms` (15000), after `max_swipes` (no cap by default), or once
+  `max_unchanged_swipes` (2) in a row moved nothing in both directions.
+
+```bash
+simee tap booted --on "Save"
+simee tap booted --on '{"elementId": "wifi_switch"}' --ensure-checked true
+simee type booted "Ada" --on "Name"
+simee swipe booted --direction up --look-for "About phone"
+simee drag-and-drop booted --from "Milk" --to "Done"
+```
+
+## Waiting for the screen (`wait_for`)
+
+One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {waitFor, settled}`. simee reads the main display every
+`poll_ms` (150) and answers as soon as the condition holds.
+
+| `for` | Holds when |
+| --- | --- |
+| `appear` (default) | `selector` matches an element. |
+| `disappear` | Nothing matches `selector`, in a read that shows a screen: a failed or empty read never counts. |
+| `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
+| `focused` | The element has the input focus; without `selector`, anything has. |
+| `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
+| `count_stable` | The number of matches stayed the same for `quiet_ms`. |
+| `stable` | Everything on screen stayed the same for `quiet_ms`; no `selector`. |
+
+- `selector` takes the keys listed under "Gestures on an element".
+- `quiet_ms` on any condition asks that it held, with nothing on screen changing, for that long. It is 300 for `count_stable` and `stable`, else 0.
+- It answers `{for, matched, waited_ms, polls, target?, count?}`; `target`'s `x`, `y` is where a `tap` would land.
+- The time counts from the end of the first read, which can take seconds when it starts the device's reader.
+- After `timeout_ms` (5000, at most 60000) `matched` is false with the `reason` and the first texts `on_screen`, and the CLI exits non-zero.
+  A first read that fails is an error at once.
+- `wait_idle` watches pixels instead, so it also sees an animation that no element shows.
+
+```bash
+simee wait-for booted "Order placed"
+simee wait-for booted "Loading" --for disappear --timeout-ms 20000
+simee wait-for booted '{"elementId": "total"}' --for text_equals --text '$12'
+simee wait-for booted --for stable
+```
 
 ## Typing text (`type`)
 

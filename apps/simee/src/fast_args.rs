@@ -56,6 +56,9 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "device num_args=1 action=Set index=1",
             "x num_args=1 action=Set index=2",
             "y num_args=1 action=Set index=3",
+            "on long=on num_args=1 action=Set",
+            "search_ms long=search-ms num_args=1 action=Set",
+            "ensure_checked long=ensure-checked num_args=1 action=Set",
             "hold long=hold num_args=1 action=Set",
             "display long=display default=main num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
@@ -69,7 +72,12 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "y1 num_args=1 action=Set index=3",
             "x2 num_args=1 action=Set index=4",
             "y2 num_args=1 action=Set index=5",
-            "duration long=duration default=300 num_args=1 action=Set",
+            "direction long=direction num_args=1 action=Set",
+            "container long=container num_args=1 action=Set",
+            "look_for long=look-for num_args=1 action=Set",
+            "max_swipes long=max-swipes num_args=1 action=Set",
+            "max_time_ms long=max-time-ms num_args=1 action=Set",
+            "duration long=duration num_args=1 action=Set",
             "settle long=settle default=false num_args=0 action=SetTrue",
             "display long=display default=main num_args=1 action=Set",
             "edge long=edge num_args=1 action=Set",
@@ -87,7 +95,13 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
     ),
     (
         "type",
-        &["device num_args=1 action=Set index=1", "text num_args=1 action=Set index=2", "help long=help short=h num_args=0 action=Help"],
+        &[
+            "device num_args=1 action=Set index=1",
+            "text num_args=1 action=Set index=2",
+            "on long=on num_args=1 action=Set",
+            "search_ms long=search-ms num_args=1 action=Set",
+            "help long=help short=h num_args=0 action=Help",
+        ],
     ),
     (
         "key",
@@ -171,20 +185,30 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             severity: None,
             backend: None,
         },
-        ["tap", device, x, y] => Cmd::Tap { device: s(device), x: f(x)?, y: f(y)?, hold: None, display: main() },
+        ["tap", device, x, y] => Cmd::Tap {
+            device: s(device),
+            x: Some(f(x)?),
+            y: Some(f(y)?),
+            on: None,
+            search_ms: None,
+            ensure_checked: None,
+            hold: None,
+            display: main(),
+        },
         ["swipe", device, x1, y1, x2, y2] => Cmd::Swipe {
             device: s(device),
-            x1: f(x1)?,
-            y1: f(y1)?,
-            x2: f(x2)?,
-            y2: f(y2)?,
-            duration: 300,
+            x1: Some(f(x1)?),
+            y1: Some(f(y1)?),
+            x2: Some(f(x2)?),
+            y2: Some(f(y2)?),
+            toward: crate::Toward::default(),
+            duration: None,
             settle: false,
             display: main(),
             edge: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
-        ["type", device, text] => Cmd::Type { device: s(device), text: s(text) },
+        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None },
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
@@ -227,12 +251,14 @@ mod tests {
                     "screenshot {device} {path} {display} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
-            Cmd::Tap { device, x, y, hold, display } => format!("tap {device} {x:?} {y:?} {hold:?} {display}"),
-            Cmd::Swipe { device, x1, y1, x2, y2, duration, settle, display, edge } => {
-                format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {duration} {settle} {display} {edge:?}")
+            Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
+                format!("tap {device} {x:?} {y:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
+            }
+            Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge } => {
+                format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?}")
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
-            Cmd::Type { device, text } => format!("type {device} {text}"),
+            Cmd::Type { device, text, on, search_ms } => format!("type {device} {text} {on:?} {search_ms:?}"),
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }

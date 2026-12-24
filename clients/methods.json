@@ -5909,7 +5909,7 @@
     },
     {
       "deprecated": null,
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
+      "description": "Tap at pixels, or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
       "input_schema": {
         "properties": {
           "backend": {
@@ -5934,6 +5934,9 @@
               "car"
             ],
             "type": "string"
+          },
+          "ensure_checked": {
+            "type": "boolean"
           },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused; Android only",
@@ -5961,6 +5964,14 @@
           "retry_if_no_change": {
             "type": "boolean"
           },
+          "search_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "selector": {
+            "description": "give one of `x`, `selector`",
+            "type": "object"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -5982,7 +5993,7 @@
             ]
           },
           "x": {
-            "description": "device pixels",
+            "description": "device pixels; give one of `x`, `selector`",
             "type": "number"
           },
           "y": {
@@ -5990,14 +6001,12 @@
           }
         },
         "required": [
-          "device",
-          "x",
-          "y"
+          "device"
         ],
         "type": "object"
       },
       "name": "tap",
-      "parameters": "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x | selector, y?, search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6005,7 +6014,7 @@
     },
     {
       "deprecated": null,
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
       "input_schema": {
         "properties": {
           "backend": {
@@ -6017,8 +6026,15 @@
             ],
             "type": "string"
           },
+          "container": {
+            "type": "object"
+          },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "direction": {
+            "description": "give one of `x1`, `direction`",
             "type": "string"
           },
           "display": {
@@ -6047,6 +6063,19 @@
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused; Android only",
             "type": "string"
+          },
+          "look_for": {
+            "type": "object"
+          },
+          "max_swipes": {
+            "type": "integer"
+          },
+          "max_time_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "max_unchanged_swipes": {
+            "type": "integer"
           },
           "panel": {
             "description": "iOS only",
@@ -6081,7 +6110,7 @@
             "type": "string"
           },
           "x1": {
-            "description": "device pixels",
+            "description": "device pixels; give one of `x1`, `direction`",
             "type": "number"
           },
           "x2": {
@@ -6095,16 +6124,12 @@
           }
         },
         "required": [
-          "device",
-          "x1",
-          "y1",
-          "x2",
-          "y2"
+          "device"
         ],
         "type": "object"
       },
       "name": "swipe",
-      "parameters": "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+      "parameters": "device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6112,11 +6137,18 @@
     },
     {
       "deprecated": null,
-      "description": "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main screen scrolls as a trackpad does instead, with the pointer moved to (x, y); an iPhone's strokes stay above a shown software keyboard (a point on it moves up), so none is swipe-typed, when the device's UI reader is running (an observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
+      "description": "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main screen scrolls as a trackpad does instead, with the pointer moved to (x, y); an iPhone's strokes stay above a shown software keyboard (a point on it moves up), so none is swipe-typed, when the device's UI reader is running (an observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel). direction (down shows what is below) instead of pixels scrolls the container; look_for and the limits are swipe's",
       "input_schema": {
         "properties": {
+          "container": {
+            "type": "object"
+          },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "direction": {
+            "description": "give one of `x`, `direction`",
             "type": "string"
           },
           "display": {
@@ -6136,6 +6168,19 @@
           "dy": {
             "description": "device pixels",
             "type": "number"
+          },
+          "look_for": {
+            "type": "object"
+          },
+          "max_swipes": {
+            "type": "integer"
+          },
+          "max_time_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "max_unchanged_swipes": {
+            "type": "integer"
           },
           "panel": {
             "description": "iOS only",
@@ -6157,7 +6202,7 @@
             "type": "string"
           },
           "x": {
-            "description": "device pixels",
+            "description": "device pixels; give one of `x`, `direction`",
             "type": "number"
           },
           "y": {
@@ -6165,14 +6210,12 @@
           }
         },
         "required": [
-          "device",
-          "x",
-          "y"
+          "device"
         ],
         "type": "object"
       },
       "name": "scroll",
-      "parameters": "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
+      "parameters": "device, x | direction, y?, dx?, dy?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
       "platforms": [
         "Android",
         "iOS"
@@ -6417,7 +6460,7 @@
     },
     {
       "deprecated": null,
-      "description": "Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
+      "description": "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting SpringBoard once, until false or shutdown)",
       "input_schema": {
         "properties": {
           "device": {
@@ -6467,6 +6510,10 @@
             "description": "iOS only",
             "type": "boolean"
           },
+          "search_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -6483,7 +6530,7 @@
         "type": "object"
       },
       "name": "drag_and_drop",
-      "parameters": "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+      "parameters": "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
       "platforms": [
         "Android",
         "iOS"
@@ -6641,7 +6688,7 @@
     },
     {
       "deprecated": null,
-      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
       "input_schema": {
         "properties": {
           "backend": {
@@ -6686,6 +6733,13 @@
           "restore_clipboard": {
             "type": "boolean"
           },
+          "search_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "selector": {
+            "type": "object"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -6703,7 +6757,7 @@
         "type": "object"
       },
       "name": "type",
-      "parameters": "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
+      "parameters": "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
       "platforms": [
         "Android",
         "iOS"
@@ -12185,6 +12239,78 @@
       },
       "name": "hit_test",
       "parameters": "device, x, y, display?; iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
+      "description": "Waits for a condition on the main display, reading it as observe does every poll_ms (150): an element appears (the default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most 60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "for": {
+            "enum": [
+              "appear",
+              "disappear",
+              "clickable",
+              "focused",
+              "text_equals",
+              "count_stable",
+              "stable"
+            ],
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "poll_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "quiet_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "selector": {
+            "type": "object"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device"
+        ],
+        "type": "object"
+      },
+      "name": "wait_for",
+      "parameters": "device, for?(appear|disappear|clickable|focused|text_equals|count_stable|stable), selector?, text?, timeout_ms?, poll_ms?, quiet_ms?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"

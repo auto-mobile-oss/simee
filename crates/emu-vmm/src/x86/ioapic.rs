@@ -64,6 +64,17 @@ fn locked(m: &Mutex<State>) -> MutexGuard<'_, State> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The interrupt redirection entry `e` sends.
+fn message(e: u64) -> Interrupt {
+    Interrupt {
+        vector: (e & VECTOR) as u8,
+        dest: (e >> 56) as u8,
+        logical: e & DEST_LOGICAL != 0,
+        delivery: Delivery::from_bits((e >> 8) as u8),
+        level: e & TRIGGER_LEVEL != 0,
+    }
+}
+
 impl State {
     /// Delivers what is pending and deliverable: an unmasked input with its line raised, and
     /// for a level entry no remote IRR outstanding. Edge inputs are consumed; level entries
@@ -87,13 +98,7 @@ impl State {
             } else {
                 self.irr &= !bit;
             }
-            out.push(Interrupt {
-                vector: (e & VECTOR) as u8,
-                dest: (e >> 56) as u8,
-                logical: e & DEST_LOGICAL != 0,
-                delivery: Delivery::from_bits((e >> 8) as u8),
-                level,
-            });
+            out.push(message(e));
         }
     }
 
@@ -109,9 +114,13 @@ impl State {
         }
     }
 
-    fn write_reg(&mut self, v: u32) {
+    /// Writes the selected register; the input whose redirection entry that was, if one.
+    fn write_reg(&mut self, v: u32) -> Option<usize> {
         match self.regsel {
-            REG_ID => self.id = ((v >> 24) & 0xf) as u8,
+            REG_ID => {
+                self.id = ((v >> 24) & 0xf) as u8;
+                None
+            }
             r if r >= REG_REDTBL && usize::from(r - REG_REDTBL) < 2 * PINS => {
                 let pin = usize::from(r - REG_REDTBL) / 2;
                 let old = self.redtbl[pin];
@@ -130,8 +139,9 @@ impl State {
                     self.irr = (self.irr & !bit) | (self.lines & bit);
                 }
                 self.redtbl[pin] = e;
+                Some(pin)
             }
-            _ => {}
+            _ => None,
         }
     }
 
@@ -224,7 +234,14 @@ impl MmioDevice for Ioapic {
             let mut s = locked(&self.state);
             match offset {
                 IOREGSEL => s.regsel = v as u8,
-                IOWIN => s.write_reg(v),
+                IOWIN => {
+                    if let Some(pin) = s.write_reg(v)
+                        && s.redtbl[pin] & MASKED == 0
+                    {
+                        let irq = message(s.redtbl[pin]);
+                        self.out.route(pin as u32, irq.level.then_some(irq));
+                    }
+                }
                 EOI => s.eoi(v as u8),
                 _ => return,
             }
@@ -377,6 +394,22 @@ mod tests {
         io.eoi(0x42);
         assert_ne!(io.entry(11) & REMOTE_IRR, 0);
         assert!(rec.take().is_empty());
+    }
+
+    #[test]
+    fn an_unmasked_level_entry_is_routed_and_masking_keeps_its_route() {
+        let (io, rec) = ioapic();
+        program(&io, 9, MASKED as u32 | TRIGGER_LEVEL as u32 | 0x29, 0);
+        assert!(rec.take_routes().is_empty(), "masked: nothing to expect yet");
+        program(&io, 9, TRIGGER_LEVEL as u32 | 0x29, 0);
+        assert_eq!(rec.take_routes(), vec![(9, Some(0x29))]);
+        // Masked with the interrupt in service: its EOI must still come back.
+        io.gsi(9).set(true);
+        write_reg(&io, REG_REDTBL + 18, MASKED as u32 | TRIGGER_LEVEL as u32 | 0x29);
+        assert!(rec.take_routes().is_empty());
+        // An edge entry has no EOI to report.
+        program(&io, 4, 0x24, 0);
+        assert_eq!(rec.take_routes().last(), Some(&(4, None)));
     }
 
     #[test]

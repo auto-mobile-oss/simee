@@ -494,7 +494,7 @@ impl Instance {
     }
 
     /// The GPU this boot gets, if any (`emu_vmm::start_renderer` takes it early, `run` again).
-    #[cfg(hv)]
+    #[cfg(boots)]
     pub fn gpu_spec(&self, opts: &Opts) -> Option<emu_vmm::GpuSpec> {
         self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::GpuSpec {
             lib64: lib64.clone(),
@@ -513,7 +513,7 @@ impl Instance {
     }
 
     /// `launched`: when the process started, for `-verbose` launch timings.
-    #[cfg(hv)]
+    #[cfg(boots)]
     pub fn machine_config(&self, opts: &Opts, launched: std::time::Instant) -> Result<emu_vmm::MachineConfig> {
         let plan = self.plan(opts);
         if let Some(missing) = plan.missing().first() {
@@ -681,6 +681,24 @@ fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
 
 #[cfg(soft)]
 impl Instance {
+    /// An x86_64 host runs only x86_64 images, on either board.
+    pub fn refuse_arm64_image(&self) -> Result<()> {
+        if !self.avd.is_x86_64() {
+            bail!(
+                "{}: this host runs x86_64 images, on an x86 board; this AVD's image is arm64 (create one from an x86_64 image)",
+                self.avd.name
+            );
+        }
+        Ok(())
+    }
+
+    /// Boots without the renderer and the display it draws, whatever the SDK has: simee's own x86
+    /// board has no graphics yet (#4803).
+    pub fn without_graphics(&mut self) {
+        self.gpu_lib64 = None;
+        self.display = None;
+    }
+
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
     /// (`emu_vmm::soft`). The renderer runs on simee's lavapipe where it is installed and loads
     /// ([`soft_gpu`]), else on SwiftShader.
@@ -692,12 +710,7 @@ impl Instance {
         child_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
     ) -> Result<emu_vmm::soft::Config> {
         let mut plan = self.plan(opts);
-        if !plan.x86 {
-            bail!(
-                "{}: software mode runs x86_64 images on stock's x86 board; this AVD's image is arm64 (create one from an x86_64 image)",
-                self.avd.name
-            );
-        }
+        self.refuse_arm64_image()?;
         if let Some(missing) = plan.missing().first() {
             bail!("missing {}", missing.display());
         }
@@ -1584,7 +1597,7 @@ fn simulated_mic(api: Option<u32>, hda: bool) -> bool {
 
 /// Whether `-allow-host-audio` asks for something the Intel HDA card can't do yet: its capture
 /// stream has no host microphone source (#2269), only injected audio or silence.
-#[cfg(any(hv, test))]
+#[cfg(any(boots, test))]
 fn hda_ignores_host_audio(hda: bool, opts: &Opts) -> bool {
     hda && opts.allow_host_audio && !opts.no_audio
 }
@@ -2234,7 +2247,7 @@ fn guest_graphics(egl: &str, image: AngleImage) -> Vec<(&'static str, String)> {
 /// (`VulkanVirtualQueue`, `emu_vmm::GpuSpec::virtual_queue`), which HWUI on Vulkan needs: only
 /// when the guest is on ANGLE (so [`guest_graphics`] gives it `skiavk`) and its image
 /// advertises the feature.
-#[cfg_attr(not(hv), allow(dead_code))]
+#[cfg_attr(not(boots), allow(dead_code))]
 fn virtual_queue(egl: &str, image: AngleImage) -> bool {
     egl == "angle" && image.virtual_queue
 }

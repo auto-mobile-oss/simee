@@ -490,3 +490,19 @@ fn directions_parse_and_turn_around() {
     }
     assert_eq!(Direction::parse("sideways"), None);
 }
+
+/// iOS gives a scroll view's box with its whole content; a swipe from there would start off the
+/// screen or on the status bar, which opens the notification shade.
+#[test]
+fn a_container_is_the_part_a_finger_can_swipe() {
+    let mut f = one_window(vec![scroller("android.widget.ScrollView", &SCROLLABLE, [0, -600, 1000, 3000], vec![])]);
+    let all = pick_container(&f, Direction::Down, None, None).expect("container");
+    assert_eq!(all, Bounds { x: 0, y: 0, width: 1000, height: 2000 });
+    f.displays[0].safe_area =
+        serde_json::from_value(json!({"source": "measured", "insets": {"top": 180, "bottom": 100, "left": 0, "right": 0}})).ok();
+    let clear = pick_container(&f, Direction::Down, None, None).expect("container");
+    assert_eq!(clear, Bounds { x: 0, y: 180, width: 1000, height: 1720 });
+    // A box wholly under a bar is still on the screen.
+    let bar = pick_container(&f, Direction::Down, None, Some(Bounds { x: 0, y: 0, width: 1000, height: 90 }));
+    assert_eq!(bar.expect("container").height, 1720, "the list, not the last known box");
+}

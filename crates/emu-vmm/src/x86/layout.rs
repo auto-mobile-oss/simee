@@ -38,6 +38,9 @@ pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
 
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;
+/// Four pages below the BIOS area that KVM keeps for itself on Intel hosts (QEMU's address for
+/// them). Nothing the guest is told about sits there.
+pub const KVM_RESERVED_BASE: u64 = 0xfffb_c000;
 /// The IOAPIC's ID, and how many global system interrupts it routes.
 pub const IOAPIC_ID: u8 = 0;
 pub const IOAPIC_GSIS: u32 = 24;
@@ -133,7 +136,7 @@ mod tests {
 
     #[test]
     fn the_device_windows_sit_in_the_hole() {
-        for base in [LAPIC_BASE, IOAPIC_BASE, HPET_BASE] {
+        for base in [LAPIC_BASE, IOAPIC_BASE, HPET_BASE, KVM_RESERVED_BASE] {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
         const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };

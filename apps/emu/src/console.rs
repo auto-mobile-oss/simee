@@ -1251,9 +1251,9 @@ fn session(stream: TcpStream, info: &ConsoleInfo, token_file: Option<&std::path:
                 if let Some(fold) = &info.fold {
                     fold.release();
                 }
-                #[cfg(hv)]
+                #[cfg(boots)]
                 emu_vmm::request_stop(&info.stop);
-                #[cfg(not(hv))]
+                #[cfg(not(boots))]
                 info.stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Ok(());
             }

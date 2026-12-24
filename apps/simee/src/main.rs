@@ -772,11 +772,23 @@ enum Cmd {
         #[arg(long)]
         max_size: Option<u64>,
     },
-    /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it).
+    /// Tap at a point, in pixels from the top-left of the upright screen (as a screenshot shows it),
+    /// or on the element --on names.
     Tap {
         device: String,
-        x: f64,
-        y: f64,
+        #[arg(required_unless_present = "on")]
+        x: Option<f64>,
+        #[arg(required_unless_present = "on")]
+        y: Option<f64>,
+        /// The element to tap: its text, or a selector as JSON ('{"elementId": "save", "index": 1}').
+        #[arg(long, value_parser = element, conflicts_with = "x")]
+        on: Option<Value>,
+        /// How long to look for it, in milliseconds (default 0: once).
+        #[arg(long, requires = "on")]
+        search_ms: Option<u64>,
+        /// Tap a switch or checkbox only if it isn't in this state yet, and check that it got there.
+        #[arg(long, requires = "on")]
+        ensure_checked: Option<bool>,
         /// Hold time in milliseconds (default: the platform's, Android 8, iOS 10).
         #[arg(long)]
         hold: Option<u64>,
@@ -784,16 +796,22 @@ enum Cmd {
         #[arg(long, default_value = "main")]
         display: String,
     },
-    /// Swipe between two points, in pixels.
+    /// Swipe between two points, in pixels, or --direction across a list, until --look-for shows.
     Swipe {
         device: String,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        /// Duration in milliseconds.
-        #[arg(long, default_value_t = 300)]
-        duration: u64,
+        #[arg(required_unless_present = "direction")]
+        x1: Option<f64>,
+        #[arg(required_unless_present = "direction")]
+        y1: Option<f64>,
+        #[arg(required_unless_present = "direction")]
+        x2: Option<f64>,
+        #[arg(required_unless_present = "direction")]
+        y2: Option<f64>,
+        #[command(flatten)]
+        toward: Toward,
+        /// Duration in milliseconds (default 300).
+        #[arg(long)]
+        duration: Option<u64>,
         /// Pause at the end before lifting (a drag rather than a flick).
         #[arg(long)]
         settle: bool,
@@ -811,8 +829,12 @@ enum Cmd {
     #[command(allow_negative_numbers = true)]
     Scroll {
         device: String,
-        x: f64,
-        y: f64,
+        #[arg(required_unless_present = "direction")]
+        x: Option<f64>,
+        #[arg(required_unless_present = "direction")]
+        y: Option<f64>,
+        #[command(flatten)]
+        toward: Toward,
         /// Pixels to scroll down (negative: up).
         #[arg(long)]
         dy: Option<f64>,
@@ -904,14 +926,27 @@ enum Cmd {
         display: String,
     },
     /// Drag and drop: press at FROM_X FROM_Y long enough to pick the item up, drag to TO_X TO_Y,
-    /// pause, release (in pixels).
+    /// pause, release (in pixels), or from the element --from names to --to.
     #[command(allow_negative_numbers = true)]
     DragAndDrop {
         device: String,
-        from_x: f64,
-        from_y: f64,
-        to_x: f64,
-        to_y: f64,
+        #[arg(required_unless_present = "from")]
+        from_x: Option<f64>,
+        #[arg(required_unless_present = "from")]
+        from_y: Option<f64>,
+        #[arg(required_unless_present = "from")]
+        to_x: Option<f64>,
+        #[arg(required_unless_present = "from")]
+        to_y: Option<f64>,
+        /// What to pick up: an element's text, a selector as JSON, or a point as X,Y.
+        #[arg(long, value_parser = place, requires = "to", conflicts_with = "from_x")]
+        from: Option<Value>,
+        /// Where to drop it, as --from.
+        #[arg(long, value_parser = place, requires = "from")]
+        to: Option<Value>,
+        /// How long to look for the elements, in milliseconds (default 0: once).
+        #[arg(long, requires = "from")]
+        search_ms: Option<u64>,
         /// The press before the drag (600-3000, default 600).
         #[arg(long)]
         hold_ms: Option<u64>,
@@ -939,8 +974,17 @@ enum Cmd {
         #[arg(long)]
         hold: Option<u64>,
     },
-    /// Type text on the hardware keyboard (US layout).
-    Type { device: String, text: String },
+    /// Type text on the hardware keyboard (US layout), into the focused field or the one --on names.
+    Type {
+        device: String,
+        text: String,
+        /// The field to type into, tapped first unless it has the focus: its text, or a selector as JSON.
+        #[arg(long, value_parser = element)]
+        on: Option<Value>,
+        /// How long to look for it, in milliseconds (default 0: once).
+        #[arg(long, requires = "on")]
+        search_ms: Option<u64>,
+    },
     /// Press a key: a number is a HID usage (page 7), e.g. 40 for Return; on Android a name is a
     /// KEYCODE_* (WAKEUP, APP_SWITCH, MEDIA_NEXT) or a combination (CTRL+C, META+A).
     Key {
@@ -1297,6 +1341,32 @@ enum Cmd {
         /// How long to wait, in milliseconds (default 5000, at most 60000).
         #[arg(long)]
         timeout_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Wait for the screen: an element to appear (the default), disappear, be clickable or focused, or show a text, or
+    /// everything to stop changing; prints the answer as JSON and exits non-zero if it never came.
+    WaitFor {
+        device: String,
+        /// The element: a text on it, or a selector as JSON.
+        #[arg(value_parser = element)]
+        on: Option<Value>,
+        /// appear, disappear, clickable, focused, text_equals, count_stable or stable.
+        #[arg(long = "for")]
+        what: Option<String>,
+        /// The exact text `text_equals` waits for.
+        #[arg(long)]
+        text: Option<String>,
+        /// How long to wait, in milliseconds (default 5000, at most 60000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Time between reads, in milliseconds (default 150).
+        #[arg(long)]
+        poll_ms: Option<u64>,
+        /// How long the condition has to hold with nothing on screen changing, in milliseconds.
+        #[arg(long)]
+        quiet_ms: Option<u64>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -4020,19 +4090,37 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}x{}, {}", r["width"], r["height"], r["label"].as_str().unwrap_or_default())?;
         }
-        Cmd::Tap { device, x, y, hold, display } => {
-            call("tap", json!({"device": device, "x": x, "y": y, "hold_ms": hold, "display": display}))?;
+        Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {
+            let mut params = json!({"device": device, "display": display});
+            let element = [("selector", json!(on)), ("search_ms", json!(search_ms)), ("ensure_checked", json!(ensure_checked))];
+            put(&mut params, [("x", json!(x)), ("y", json!(y)), ("hold_ms", json!(hold))].into_iter().chain(element));
+            let r = call("tap", params)?;
+            if r.get("skipped").is_some() {
+                writeln!(out, "already {}: not tapped", if r["checked"] == true { "on" } else { "off" })?;
+            }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, duration, settle, display, edge } => {
-            let params = json!({"device": device, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "duration_ms": duration, "settle": settle,
-                "display": display, "edge": edge});
-            call("swipe", params)?;
+        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge } => {
+            // A search times its own swipes.
+            let duration = duration.or(toward.look_for.is_none().then_some(300));
+            let mut params = json!({"device": device, "settle": settle, "display": display});
+            put(
+                &mut params,
+                [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
+            );
+            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
+            let r = call("swipe", params)?;
+            if let Some(line) = found_line(&r) {
+                writeln!(out, "{line}")?;
+            }
             input = true;
         }
-        Cmd::Scroll { device, x, y, dy, dx, display } => {
-            let r = call("scroll", scroll_params(&device, x, y, dx, dy, &display))?;
+        Cmd::Scroll { device, x, y, toward, dy, dx, display } => {
+            let mut params = json!({"device": device, "display": display});
+            put(&mut params, [("x", json!(x)), ("y", json!(y)), ("dx", json!(dx)), ("dy", json!(dy))].into_iter().chain(toward.fields()));
+            let r = call("scroll", params)?;
             match r["via"].as_str() {
+                _ if found_line(&r).is_some() => writeln!(out, "{}", found_line(&r).unwrap_or_default())?,
                 Some("wheel") => writeln!(out, "scrolled as a trackpad")?,
                 _ => writeln!(out, "{}", strokes_text(&r["strokes"]))?,
             }
@@ -4056,13 +4144,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("drag_path", drag_path_params(&device, &points, segment_ms, hold_ms, release_hold_ms, &display)?)?;
             input = true;
         }
-        Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display, icon_drags } => {
-            let mut params = json!({
-                "device": device, "from": {"x": from_x, "y": from_y}, "to": {"x": to_x, "y": to_y}, "display": display,
-            });
+        Cmd::DragAndDrop {
+            device,
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            from,
+            to,
+            search_ms,
+            hold_ms,
+            duration_ms,
+            release_hold_ms,
+            display,
+            icon_drags,
+        } => {
+            let from = from.unwrap_or_else(|| json!({"x": from_x, "y": from_y}));
+            let to = to.unwrap_or_else(|| json!({"x": to_x, "y": to_y}));
+            let mut params = json!({"device": device, "from": from, "to": to, "display": display});
             put(
                 &mut params,
                 [
+                    ("search_ms", json!(search_ms)),
                     ("hold_ms", json!(hold_ms)),
                     ("duration_ms", json!(duration_ms)),
                     ("release_hold_ms", json!(release_hold_ms)),
@@ -4084,8 +4187,9 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             call("button", json!({"device": device, "button": button, "hold_ms": hold}))?;
             input = true;
         }
-        Cmd::Type { device, text } => {
-            let params = json!({"device": device, "text": text});
+        Cmd::Type { device, text, on, search_ms } => {
+            let mut params = json!({"device": device, "text": text});
+            put(&mut params, [("selector", json!(on)), ("search_ms", json!(search_ms))]);
             let said = text_out::summary("type", &params);
             call("type", params)?;
             if let Some(said) = said {
@@ -4334,6 +4438,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
             if r["matched"] != json!(true) {
                 anyhow::bail!("{bundle_id} wasn't {state} within the timeout (it is {})", text(&r["state"]));
+            }
+        }
+        Cmd::WaitFor { device, on, what, text: exact, timeout_ms, poll_ms, quiet_ms, backend } => {
+            let mut p = json!({"device": device, "for": what, "text": exact, "timeout_ms": timeout_ms, "poll_ms": poll_ms,
+                "quiet_ms": quiet_ms, "backend": backend});
+            if let Some(on) = on {
+                p["selector"] = on;
+            }
+            let r = call("wait_for", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["matched"] != json!(true) {
+                anyhow::bail!("{} didn't come within the timeout: {}", text(&r["for"]), text(&r["reason"]));
             }
         }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
@@ -5869,14 +5985,61 @@ fn strokes_text(strokes: &Value) -> String {
     }
 }
 
-fn scroll_params(device: &str, x: f64, y: f64, dx: Option<f64>, dy: Option<f64>, display: &str) -> Value {
-    let mut params = json!({"device": device, "x": x, "y": y, "display": display});
-    for (key, value) in [("dx", dx), ("dy", dy)] {
-        if let Some(v) = value {
-            params[key] = json!(v);
-        }
+/// `swipe` and `scroll` without pixels (#4767).
+#[derive(clap::Args, Debug, Default)]
+struct Toward {
+    /// up, down, left or right: across --container, or the innermost list that scrolls that way.
+    /// For swipe the way the finger moves; for scroll the way the content goes.
+    #[arg(long, value_parser = ["up", "down", "left", "right"])]
+    direction: Option<String>,
+    /// The list to scroll: its text, or a selector as JSON.
+    #[arg(long, value_parser = element, requires = "direction")]
+    container: Option<Value>,
+    /// Go on until this element shows, then back from the end: its text, or a selector as JSON.
+    #[arg(long, value_parser = element, requires = "direction")]
+    look_for: Option<Value>,
+    /// The most swipes a search sends (default: no cap).
+    #[arg(long, requires = "look_for")]
+    max_swipes: Option<u32>,
+    /// The longest a search runs, in milliseconds (default 15000).
+    #[arg(long, requires = "look_for")]
+    max_time_ms: Option<u32>,
+}
+
+impl Toward {
+    fn fields(&self) -> [(&'static str, Value); 5] {
+        [
+            ("direction", json!(self.direction)),
+            ("container", json!(self.container)),
+            ("look_for", json!(self.look_for)),
+            ("max_swipes", json!(self.max_swipes)),
+            ("max_time_ms", json!(self.max_time_ms)),
+        ]
     }
-    params
+}
+
+/// An element on the command line: a selector as JSON, else its text.
+fn element(s: &str) -> Result<Value, String> {
+    if s.trim_start().starts_with('{') {
+        return serde_json::from_str(s).map_err(|e| format!("not a selector's JSON: {e}"));
+    }
+    if s.trim().is_empty() { Err("name an element: its text, or a selector as JSON".into()) } else { Ok(json!({"text": s})) }
+}
+
+/// One end of a drag: `X,Y` in pixels, else an [`element`].
+fn place(s: &str) -> Result<Value, String> {
+    match s.split_once(',').map(|(x, y)| (x.trim().parse::<f64>(), y.trim().parse::<f64>())) {
+        Some((Ok(x), Ok(y))) => Ok(json!({"x": x, "y": y})),
+        _ => element(s),
+    }
+}
+
+/// What a search for an element came to.
+fn found_line(r: &Value) -> Option<String> {
+    (r["found"] == true).then(|| {
+        let e = &r["element"];
+        format!("found after {} swipes at {},{} ({}x{})", r["swipes"], e["x"], e["y"], e["width"], e["height"])
+    })
 }
 
 /// `simee pinch`'s options (#1802).
@@ -6792,15 +6955,10 @@ mod tests {
     fn scroll_parses_and_sends_only_the_axes_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let up = parse(&["scroll", "Pixel", "540", "1200", "--dy", "-300"]);
-        assert!(matches!(up, Ok(Cmd::Scroll { x: 540.0, y: 1200.0, dy: Some(-300.0), dx: None, .. })), "scroll --dy -300");
+        assert!(matches!(up, Ok(Cmd::Scroll { x: Some(540.0), y: Some(1200.0), dy: Some(-300.0), dx: None, .. })), "scroll --dy -300");
         let both = parse(&["scroll", "Pixel", "540", "1200", "--dx", "80", "--dy", "20", "--display", "inner"]);
         assert!(matches!(both, Ok(Cmd::Scroll { dx: Some(80.0), dy: Some(20.0), ref display, .. }) if display == "inner"), "both axes");
         assert!(parse(&["scroll", "Pixel", "540"]).is_err(), "a point needs its y");
-        assert_eq!(
-            scroll_params("Pixel", 540.0, 1200.0, None, Some(300.0), "main"),
-            json!({"device": "Pixel", "x": 540.0, "y": 1200.0, "dy": 300.0, "display": "main"})
-        );
-        assert_eq!(scroll_params("Pixel", 1.0, 2.0, Some(-5.0), None, "main")["dx"], json!(-5.0));
     }
 
     /// #1802: `simee pinch` and `simee multi-touch` parse their options and send only those given.
@@ -7181,12 +7339,12 @@ mod tests {
     #[test]
     fn drag_and_drop_parses() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
-        let Ok(Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display, icon_drags }) =
+        let Ok(Cmd::DragAndDrop { device, from_x, from_y, to_x, to_y, hold_ms, duration_ms, release_hold_ms, display, icon_drags, .. }) =
             parse(&["drag-and-drop", "Pixel", "100", "200", "100", "-5", "--hold-ms", "800", "--display", "inner"])
         else {
             panic!("drag-and-drop didn't parse");
         };
-        assert_eq!((device.as_str(), from_x, from_y, to_x, to_y), ("Pixel", 100.0, 200.0, 100.0, -5.0));
+        assert_eq!((device.as_str(), from_x, from_y, to_x, to_y), ("Pixel", Some(100.0), Some(200.0), Some(100.0), Some(-5.0)));
         assert_eq!((hold_ms, duration_ms, release_hold_ms, display.as_str(), icon_drags), (Some(800), None, None, "inner", None));
         // #1841: iOS 27.2's home-screen icons drag with the shim in.
         let Ok(Cmd::DragAndDrop { icon_drags, .. }) = parse(&["drag-and-drop", "iPhone", "1", "2", "3", "4", "--icon-drags", "true"])
@@ -7195,6 +7353,37 @@ mod tests {
         };
         assert_eq!(icon_drags, Some(true));
         assert!(parse(&["drag-and-drop", "Pixel", "1", "2", "3"]).is_err(), "a target needs its Y");
+        let Ok(Cmd::DragAndDrop { from, to, .. }) = parse(&["drag-and-drop", "Pixel", "--from", "Milk", "--to", "40, 60"]) else {
+            panic!("elements didn't parse");
+        };
+        assert_eq!((from, to), (Some(json!({"text": "Milk"})), Some(json!({"x": 40.0, "y": 60.0}))));
+        assert!(parse(&["drag-and-drop", "Pixel", "--from", "Milk"]).is_err(), "an element needs somewhere to go");
+    }
+
+    #[test]
+    fn gestures_take_an_element_instead_of_pixels() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
+        let Ok(Cmd::Tap { x: None, on: Some(on), ensure_checked, .. }) =
+            parse(&["tap", "Pixel", "--on", r#"{"elementId": "wifi", "index": 1}"#, "--ensure-checked", "true"])
+        else {
+            panic!("tap --on didn't parse");
+        };
+        assert_eq!((on, ensure_checked), (json!({"elementId": "wifi", "index": 1}), Some(true)));
+        let Ok(Cmd::Swipe { toward, .. }) = parse(&["swipe", "Pixel", "--direction", "up", "--look-for", "About phone"]) else {
+            panic!("swipe --direction didn't parse");
+        };
+        assert_eq!((toward.direction.as_deref(), toward.look_for), (Some("up"), Some(json!({"text": "About phone"}))));
+        for wrong in [
+            &["tap", "Pixel"][..],
+            &["tap", "Pixel", "1"],
+            &["tap", "Pixel", "1", "2", "--on", "Save"],
+            &["tap", "Pixel", "--on", "{nope"],
+            &["swipe", "Pixel", "1", "2", "3"],
+            &["swipe", "Pixel", "1", "2", "3", "4", "--look-for", "Save"],
+            &["scroll", "Pixel", "--direction", "north"],
+        ] {
+            assert!(parse(wrong).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]
@@ -7276,6 +7465,7 @@ mod tests {
             "app_info",
             "app_state",
             "wait_for_app_state",
+            "wait_for",
             "background_app",
             "crash_app",
             "appearance",

@@ -155,6 +155,38 @@ pub mod x86 {
             _ => None,
         }
     }
+
+    /// The PCI slot of the virtio device that has [`slots`](super::slots) number `slot` on arm64:
+    /// the disks and the rng as above, then what QEMU gives the devices emu serves it in software
+    /// mode, in the order it starts them (the first free slot is 2; 9 is the goldfish address
+    /// space's). The guest names input devices and NICs in slot order. `None`: no such device.
+    pub fn virtio_slot(slot: u32) -> Option<u8> {
+        use super::slots::*;
+        Some(match slot {
+            VSOCK => 2,
+            SYSTEM => 3,
+            CACHE => 4,
+            USERDATA => 5,
+            METADATA => 6,
+            VENDOR => 7,
+            RNG => RNG_SLOT,
+            VPORTS => 10,
+            NET => 11,
+            TOUCH => 12,
+            KEYBOARD => 13,
+            ROTARY => 14,
+            GPU => 15,
+            // Not in software mode yet.
+            SOUND => 16,
+            WIFI => 17,
+            SEGMENT => 18,
+            BALLOON => 19,
+            MOUSE => 20,
+            TOUCHPAD => 21,
+            STYLUS => 22,
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +202,26 @@ mod tests {
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|w| w[0] != w[1]) && all.iter().all(|s| *s < 32), "{all:?}");
+    }
+
+    #[test]
+    fn every_device_has_its_own_x86_pci_slot_and_disks_have_software_modes() {
+        let placed: Vec<u8> = (0..VIRTIO_MMIO_SLOTS).filter_map(x86::virtio_slot).collect();
+        let mut unique = placed.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!((placed.len(), unique.len()), (20, 20), "every number in `slots`, once");
+        // 0 and 1 are the host and ISA bridges, 9 the goldfish address space.
+        assert!(placed.iter().all(|s| ![0, 1, 9, x86::PIPE_SLOT].contains(s) && *s < 32), "{placed:?}");
+        for (n, serial) in [
+            (slots::SYSTEM, "system"),
+            (slots::CACHE, "cache"),
+            (slots::USERDATA, "userdata"),
+            (slots::METADATA, "metadata"),
+            (slots::VENDOR, "vendor"),
+        ] {
+            assert_eq!(x86::virtio_slot(n), x86::disk_slot(serial), "{serial}");
+        }
     }
 
     #[test]

@@ -7658,6 +7658,8 @@ mod tests {
                     p["button"] = json!("primary");
                     p.as_object_mut().map(|o| (o.remove("to_x"), o.remove("to_y")));
                 }
+                // In pixels, or toward an element (#4767): this sweep gives pixels.
+                "swipe" | "scroll" => drop(p.as_object_mut().map(|o| o.remove("direction"))),
                 "contrast_check" => p["appearance"] = json!("both"),
                 "watch_gesture" => p["gesture"] = json!("double-tap"),
                 "privacy" => p["action"] = json!("grant"),
@@ -7666,6 +7668,10 @@ mod tests {
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
+                "wait_for" => {
+                    p["for"] = json!("stable");
+                    p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
                 "wait_for_app_state" => p["state"] = json!("running"),
                 "crash_app" => p["signal"] = json!("SIGABRT"),
                 // Names its app as `app` (`a11y_tree`'s `app` instead picks a window, so every_param has none).

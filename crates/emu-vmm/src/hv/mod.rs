@@ -17,8 +17,8 @@
 //!   renderer's host-visible blobs) mapped into the guest from any thread.
 //! - `Error` and `HostRange`.
 //!
-//! The x86 backend (`hv_whpx`, the Windows Hypervisor Platform) exports the x86 shape of the
-//! same contract (`docs/design/x86-machine-model.md` "The hypervisor seam"): `Hypervisor` with
+//! The x86 backends (`hv_whpx`, the Windows Hypervisor Platform; `hv_kvm_x86`, KVM on x86_64
+//! Linux) export the x86 shape of the same contract (`docs/design/x86-machine-model.md` "The hypervisor seam"): `Hypervisor` with
 //! `new(cpus)`, `map_ram(&Arc<GuestRam>)`, `interrupt_controller() -> ApicInfo`, `injector()`
 //! (what the IOAPIC delivers through, [`crate::x86::inject::Inject`]) and
 //! `start_vcpus(&Arc<Self>, &Arc<Cpus>, &LongModeState, eoi)`, also implementing `ForceExit`; the
@@ -36,6 +36,10 @@ pub use hvf::*;
 mod kvm;
 #[cfg(hv_kvm)]
 pub use kvm::*;
+#[cfg(hv_kvm_x86)]
+mod kvm_x86;
+#[cfg(hv_kvm_x86)]
+pub use kvm_x86::*;
 #[cfg(hv_whpx)]
 mod whpx;
 #[cfg(hv_whpx)]
@@ -68,8 +72,12 @@ pub struct GicInfo {
     pub spi_count: u32,
 }
 
+/// What an x86 backend calls with the vector of a level-triggered interrupt the guest has EOI'd.
+#[cfg(hv_x86)]
+pub type Eoi = Arc<dyn Fn(u8) + Send + Sync>;
+
 /// The x86 interrupt controller a backend provides: where the local APIC is and whether the
-/// hypervisor emulates it (WHPX does; VMX on Intel Macs will need the VMM's own, #242).
+/// hypervisor emulates it (WHPX and KVM do; VMX on Intel Macs will need the VMM's own, #242).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ApicInfo {
     pub lapic_base: u64,

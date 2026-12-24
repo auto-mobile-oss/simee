@@ -1477,22 +1477,27 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "tap",
-        "device, x, y, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Tap at pixels, held hold_ms (default: iOS 10, Android 8).",
+        "device, x | selector, y?, search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+        "Tap at pixels, or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, \
+         testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh \
+         observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped",
     ),
     (
         "swipe",
-        "device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center)",
+        "device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). \
+         direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that \
+         scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
     ),
     (
         "scroll",
-        "device, x, y, dx?, dy?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
+        "device, x | direction, y?, dx?, dy?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?; iOS: set?, panel?, display?(main|outer|inner|carplay), repair?",
         "Scroll what is at pixel (x, y) by (dx, dy) pixels (each default 0, one of them non-zero; dy > 0 scrolls down, as a wheel does) \
          with touch drags that rest before each lift (no fling), starting again near (x, y) when one would run far from it; an iPad's main \
          screen scrolls as a trackpad does instead, with the pointer moved to (x, y); an iPhone's strokes stay above a shown \
          software keyboard (a point on it moves up), so none is swipe-typed, when the device's UI reader is running (an \
-         observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel)",
+         observe, keyboard or ime_action started it); display carplay (iOS) drags on the car screen in its pixels. Answers {strokes, via} (via: drag or wheel). \
+         direction (down shows what is below) instead of pixels scrolls the container; look_for and the limits are swipe's",
     ),
     (
         "pinch",
@@ -1512,9 +1517,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "drag_and_drop",
-        "device, from, to, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
-        "Press from {x, y} for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to {x, y} over \
-         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. iOS icon_drags: true \
+        "device, from, to, search_ms?, hold_ms?, duration_ms?, release_hold_ms?; iOS: set?, panel?, display?(main|outer|inner), repair?, icon_drags?",
+        "Press `from` for hold_ms (600-3000, default 600: past the long press that starts a drag), drag to `to` over \
+         duration_ms (300-2000, default 500), pause release_hold_ms (100-3000, default 200), release. Each end is {x, y} or \
+         a selector, as tap's (both on one screen; looked for search_ms). iOS icon_drags: true \
          first lets home-screen icons drag (iOS 27.2 SpringBoard pauses them; a shim in SpringBoard clears that, restarting \
          SpringBoard once, until false or shutdown)",
     ),
@@ -1531,8 +1537,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "type",
-        "device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
-        "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
+        "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
+        "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
          stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected \
          hardware keyboard for the call, and `hardware_keyboard` says so",
@@ -2616,6 +2622,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          default), from one observe read: the topmost window holding the pixel, then its deepest node holding it that is \
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
          nulls when no node is there. Pass window and key to act (iOS: its text edits). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
+    ),
+    // AutoMobile's `observe {waitFor, settled}` (#4768).
+    (
+        "wait_for",
+        "device, for?(appear|disappear|clickable|focused|text_equals|count_stable|stable), selector?, text?, timeout_ms?, poll_ms?, \
+         quiet_ms?, backend?(auto|native|stock); iOS: set?",
+        "Waits for a condition on the main display, reading it as observe does every poll_ms (150): an element appears (the \
+         default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
+         exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
+         whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
@@ -3853,6 +3872,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // A wait on observe's reads (#4768).
+    "wait_for",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -6407,6 +6428,34 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
 /// goes straight through.
 fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // A wait on the screen (#4768): reads by this session's `observe`.
+    if method == "wait_for" {
+        let req = crate::wait_for::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::wait_for::run(&mut live, &req);
+    }
+    // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
+    if crate::by_selector::wanted(method, p) {
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
+        return crate::by_selector::run(&mut live, platform, method, p);
+    }
+    crate::by_selector::check_points(method, p)?;
     if !crate::act_around::wanted(method, p) {
         return routed(s, method, p);
     }
@@ -9742,6 +9791,10 @@ pub(crate) mod tests {
             "reclaim" => vec![("platform", json!("android")), ("broken", json!(true))],
             // A pinch needs one of direction, scale or both distances; none is required alone.
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
+            // Pixels: an element would be read through the UI reader (by_selector_tests.rs does, on a fake screen).
+            "tap" => vec![("x", json!(1)), ("y", json!(1))],
+            "scroll" => vec![("x", json!(1)), ("y", json!(1)), ("dy", json!(9))],
+            "swipe" => vec![("x1", json!(1)), ("y1", json!(1)), ("x2", json!(1)), ("y2", json!(9)), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
             "drag_and_drop" => vec![
                 ("from", json!({"x": 10, "y": 10})),
@@ -9925,6 +9978,10 @@ pub(crate) mod tests {
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "wait_for",
+            "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
         ),
         (
             "hit_test",
