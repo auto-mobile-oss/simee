@@ -482,12 +482,11 @@ A resource is served only when the server serves the tool it reads through (`pro
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
 toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
-toolset has it. `simee://outputs/{id}` is served by every
-server, to the client that made the call. `resources/list` includes each device's resources that apply to it (screens for a booted device,
-its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` all
-fifteen templates. Preferences and database queries are templates only, since every app has some. Android has no log or
-process resource (its console is the `console` tool) and no preferences yet (they answer as
-not found, like the tools' "not yet available"). A device that doesn't exist is the
+toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
+`resources/list` includes each device's resources that apply to it (screens for a booted device,
+its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
+templates. Preferences, database queries and an app's details are templates only, since every app
+has some. (An emulator's console is the `console` tool.) A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
 ones); one that isn't running is an internal error that says so.
 
@@ -527,6 +526,7 @@ state at that moment:
 | `screen`, `screenshot` | 1 s (`SIMEE_MCP_SCREEN_FPS`, above 0 and up to 30 frames a second) | The device's frame differs; an unchanged frame isn't shrunk or sent |
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
+| `tree` | 1 s | A window, a node or the focus differs; when the tree was read and how long it took don't count |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | `prefs` (an app's stores, or one) | 1 s, a poll of the app's change feed (`prefs_watch`, which reads nothing on the device); 2 s re-reads when there is no feed | A key changed (the feed lists a change, or dropped some, or restarted); with no feed, the bytes differ |
