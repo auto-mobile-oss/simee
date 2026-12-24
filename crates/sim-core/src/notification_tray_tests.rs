@@ -62,7 +62,9 @@ fn a_listed_notification_finds_its_own_row() {
 #[test]
 fn a_whole_title_wins_over_a_part() {
     let titles = ["Build done", "Build", "Sync"];
-    let view = |t: &&'static str| Item { key: Some("k"), app: Some("a.b"), title: Some(*t), text: Some("Twelve  tests") };
+    fn view<'a>(t: &'a &'static str) -> Item<'a> {
+        Item { key: Some("k"), app: Some("a.b"), title: Some(*t), text: Some("Twelve  tests") }
+    }
     let ask = |w: Wanted| w.pick(&titles, view).into_iter().copied().collect::<Vec<_>>();
     let some = |s: &str| Some(s.to_owned());
     assert_eq!(ask(Wanted { title: some("build"), ..Wanted::default() }), ["Build"]);
