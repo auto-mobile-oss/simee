@@ -288,6 +288,12 @@ pub(crate) fn location_request(p: &Value) -> Result<Option<(f64, f64)>, String> 
         let alone = ["latitude", "longitude"].iter().all(|k| p.get(k).is_none_or(Value::is_null));
         return if alone { Ok(None) } else { Err("give `clear: true` alone, or a `latitude` and `longitude`".into()) };
     }
+    if p.get("latitude").is_none_or(Value::is_null) {
+        return Err("give `latitude` and its longitude, or `clear`".into());
+    }
+    if p.get("longitude").is_none_or(Value::is_null) {
+        return Err("a `latitude` needs its `longitude`".into());
+    }
     let (latitude, longitude) = (need_f64(p, "latitude")?, need_f64(p, "longitude")?);
     sim_core::input_check::location(latitude, longitude)?;
     Ok(Some((latitude, longitude)))
