@@ -5,6 +5,7 @@
 pub mod agtrace;
 pub mod androidmem;
 pub mod art_trace;
+pub mod capture;
 pub mod choreographer;
 pub mod compose_trace;
 pub mod frames;
@@ -16,3 +17,4 @@ pub mod query;
 pub mod swift_symbols;
 pub mod xctrace;
 pub mod xctrace_profile;
+pub mod xctrace_stream;

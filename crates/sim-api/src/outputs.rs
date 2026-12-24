@@ -597,6 +597,18 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{baselines: [{name: string, device: string, app: string|null, from: number, to: number, created: number, updated: number,
             expires: number, expired: boolean, runs: number, metrics: [string]}]} | {name: string, device: string, metrics: object}"#,
     ),
+    (
+        "trace_start",
+        r#"{trace_id: string, device: string, platform: "ios"|"android", app: string|null, state: string, started_ms: number|null,
+            max_s: number, buffer_mb?: number, template?: string, categories?: [string], backend_used: string, fallback_reason?: string}"#,
+    ),
+    ("trace_stop", "{...@perf_record}"),
+    ("trace", "{...@perf_record, backend_used?: string, fallback_reason?: string}"),
+    (
+        "traces",
+        r#"{traces: [{trace_id: string, device: string, platform: "ios"|"android", app: string|null, state: string,
+            started_ms: number|null, max_s: number, buffer_mb?: number, template?: string, categories?: [string], backend_used: string}]}"#,
+    ),
     ("screen", "{width: number, height: number}"),
     (
         "safe_area",

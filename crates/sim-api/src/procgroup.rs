@@ -38,6 +38,18 @@ impl Group {
         self.id
     }
 
+    /// Asks the group to finish, as Ctrl-C does (`xctrace` stops recording and saves on SIGINT). Only
+    /// call it while the leader is unreaped, as [`Group::kill`]. Windows has no such signal: it kills.
+    pub(crate) fn interrupt(&self) -> bool {
+        #[cfg(unix)]
+        return i32::try_from(self.id)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|pid| rustix::process::kill_process_group(pid, rustix::process::Signal::INT).is_ok());
+        #[cfg(windows)]
+        return self.kill();
+    }
+
     /// Kills every process in the group; whether that was delivered. Only call it while the
     /// leader is unreaped: on unix a reaped leader's id can be reused by another group.
     pub(crate) fn kill(&self) -> bool {

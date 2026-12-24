@@ -653,6 +653,10 @@ fn finish(
     if record.state != State::Open {
         return Err(format!("session `{session}` is already {}", serde_json::to_value(record.state).unwrap_or_default()));
     }
+    // Before the reset, which a recorder would slow or outlive (#668).
+    if record.remote.is_none() {
+        crate::trace::end_device(&record.device);
+    }
     // A hosted device isn't reset: giving it back to its provider is the disposition.
     let reset = match &record.remote {
         Some(_) => Ok(Value::Null),
