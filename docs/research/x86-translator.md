@@ -2,7 +2,7 @@
 
 Measurements for [design/x86-translator.md](../design/x86-translator.md) (#4827), taken 2026-12-24. An inline software TLB
 or guest pages mapped into the host's address space? The TLB: a mapped load costs nothing extra, but every page that
-isn't mapped yet costs 2.9 to 9.2 µs, and the TLB costs 0.2 to 0.3 ns a load when loads don't depend on each other.
+isn't mapped yet costs 2.9 to 8.6 µs, and the TLB costs 0.2 to 0.3 ns a load when loads don't depend on each other.
 
 [x86-translator/costs.rs](x86-translator/costs.rs) has every arm: the machine code a translator would emit, written by
 hand, with no translator behind it. `.github/workflows/x86-translator-lab.yml` runs it on a GitHub-hosted `ubuntu-24.04`
@@ -12,7 +12,7 @@ runner. These aren't benchmarks: the runners are shared VMs with no quiet gate, 
 
 | Column | CPU | Runs |
 |---|---|---|
-| EPYC 9V74 | AMD EPYC 9V74 (Zen 4), kernel 7.0 | [51664017435](https://github.com/auto-mobile-oss/simee/actions/runs/51664017435); 51663166140 and 51664252963 agree in cycles |
+| EPYC 9V74 | AMD EPYC 9V74 (Zen 4), kernel 7.0 | [51664017435](https://github.com/auto-mobile-oss/simee/actions/runs/51664017435); 51664252963 repeats it, every median within about 10% |
 | EPYC 7763 | AMD EPYC 7763 (Zen 3), kernel 7.0 | [51664837293](https://github.com/auto-mobile-oss/simee/actions/runs/51664837293) |
 | Xeon 6975P-C | Intel Xeon 6975P-C, kernel 7.0 | [51664992283](https://github.com/auto-mobile-oss/simee/actions/runs/51664992283) |
 
