@@ -177,7 +177,7 @@ pub fn ram_regions(ram: u64) -> Result<Vec<RamRegion>, BootError> {
 }
 
 /// The e820 map for `ram` bytes of RAM: conventional memory below the video window, the window
-/// reserved (its top, from [`ACPI_ADDR`], the ACPI tables), then RAM from 1 MiB, and whatever is
+/// reserved (its top, from `ACPI_ADDR`, the ACPI tables), then RAM from 1 MiB, and whatever is
 /// above the hole.
 pub fn e820(ram: u64) -> Result<Vec<E820Entry>, BootError> {
     let kind = |k| match k {
