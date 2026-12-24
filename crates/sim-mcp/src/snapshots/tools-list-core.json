@@ -703,7 +703,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Tap at pixels, held hold_ms (default: iOS 10, Android 8). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x, y, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Tap at pixels, or on the element `selector` names, held hold_ms (default: iOS 10, Android 8). A selector is {text, elementId, testTag, contentDescription or className, plus match?, index?, container?} (docs/api.md), looked for search_ms (default 0) in a fresh observe; no match sends nothing. ensure_checked taps a switch or checkbox only when it isn't in that state, and checks that it flipped. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x | selector, y?, search_ms?, ensure_checked?, hold_ms?, display?(main|outer|inner|carplay|car), wait_settled?, retry_if_no_change?, system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -729,6 +729,9 @@
             ],
             "type": "string"
           },
+          "ensure_checked": {
+            "type": "boolean"
+          },
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
@@ -753,6 +756,14 @@
           "retry_if_no_change": {
             "type": "boolean"
           },
+          "search_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "selector": {
+            "description": "give one of `x`, `selector`",
+            "type": "object"
+          },
           "set": {
             "type": "string"
           },
@@ -773,7 +784,7 @@
             ]
           },
           "x": {
-            "description": "device pixels",
+            "description": "device pixels; give one of `x`, `selector`",
             "type": "number"
           },
           "y": {
@@ -781,9 +792,7 @@
           }
         },
         "required": [
-          "device",
-          "x",
-          "y"
+          "device"
         ],
         "type": "object"
       },
@@ -793,8 +802,20 @@
           "backend_used": {
             "type": "string"
           },
+          "checked": {
+            "type": "boolean"
+          },
           "fallback_reason": {
             "type": "string"
+          },
+          "skipped": {
+            "enum": [
+              "already-checked"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "type": "object"
           }
         },
         "type": "object"
@@ -808,7 +829,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1, y1, x2, y2, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -820,8 +841,15 @@
             ],
             "type": "string"
           },
+          "container": {
+            "type": "object"
+          },
           "device": {
             "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "direction": {
+            "description": "give one of `x1`, `direction`",
             "type": "string"
           },
           "display": {
@@ -850,6 +878,19 @@
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
+          },
+          "look_for": {
+            "type": "object"
+          },
+          "max_swipes": {
+            "type": "integer"
+          },
+          "max_time_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "max_unchanged_swipes": {
+            "type": "integer"
           },
           "panel": {
             "type": "boolean"
@@ -881,7 +922,7 @@
             "type": "string"
           },
           "x1": {
-            "description": "device pixels",
+            "description": "device pixels; give one of `x1`, `direction`",
             "type": "number"
           },
           "x2": {
@@ -895,11 +936,7 @@
           }
         },
         "required": [
-          "device",
-          "x1",
-          "y1",
-          "x2",
-          "y2"
+          "device"
         ],
         "type": "object"
       },
@@ -909,8 +946,29 @@
           "backend_used": {
             "type": "string"
           },
+          "elapsed_ms": {
+            "type": "number"
+          },
+          "element": {
+            "type": "object"
+          },
           "fallback_reason": {
             "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "moved_swipes": {
+            "type": "number"
+          },
+          "reached_end": {
+            "type": "boolean"
+          },
+          "swipes": {
+            "type": "number"
+          },
+          "target": {
+            "type": "object"
           }
         },
         "type": "object"
@@ -1007,7 +1065,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock). Toolsets: core, input.",
       "inputSchema": {
         "properties": {
           "backend": {
@@ -1050,6 +1108,13 @@
           },
           "restore_clipboard": {
             "type": "boolean"
+          },
+          "search_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          },
+          "selector": {
+            "type": "object"
           },
           "set": {
             "type": "string"

@@ -432,7 +432,7 @@ impl Search<'_> {
 }
 
 /// The swipe that goes `way` across `container` and covers `travel` of it.
-fn plan_move(container: Bounds, way: Direction, travel: f64) -> Move {
+pub fn plan_move(container: Bounds, way: Direction, travel: f64) -> Move {
     let (ux, uy) = way.unit();
     let extent = if way.vertical() { container.height } else { container.width };
     let distance = (f64::from(extent) * travel) as i64;
@@ -473,7 +473,24 @@ fn find(frame: &ObserveFrame, target: &Query, container: Bounds) -> Result<Optio
 
 /// The box a swipe goes across: the node `explicit` selects, else the scrollable
 /// `auto_container` picks, else `fallback` (the last frame's), else the screen.
+///
+/// Only the part a finger can swipe: a list's box may reach past the screen (iOS gives a scroll
+/// view's whole content) or under the status bar, where a swipe opens the notification shade.
 pub fn pick_container(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>, fallback: Option<Bounds>) -> Result<Bounds, Error> {
+    container_box(frame, way, explicit, fallback).map(|b| swipeable(frame, b))
+}
+
+/// `b` inside the screen less its system insets (AutoMobile's `insetSwipeBounds`); inside the screen
+/// when nothing of it is clear of them.
+fn swipeable(frame: &ObserveFrame, b: Bounds) -> Bounds {
+    let (Some(screen), Some(display)) = (screen_bounds(frame), frame.displays.first()) else { return b };
+    let insets =
+        display.insets.as_ref().map(|i| i.system_bars.visible).or(display.safe_area.as_ref().map(|s| s.insets)).unwrap_or_default();
+    let clear = Bounds::from_corners(insets.left, insets.top, screen.width - insets.right, screen.height - insets.bottom);
+    [clear, screen].iter().map(|area| b.intersection(area)).find(|part| part.width > 0 && part.height > 0).unwrap_or(b)
+}
+
+fn container_box(frame: &ObserveFrame, way: Direction, explicit: Option<&Query>, fallback: Option<Bounds>) -> Result<Bounds, Error> {
     if let Some(q) = explicit {
         return match resolve(frame, q, Intent::Inspect) {
             Ok(r) => Ok(r.bounds),
