@@ -15,11 +15,17 @@ on:
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
       - crates/emu-netpkt/**
+      - crates/emu-pciaddr/**
+      - crates/emu-rammap/**
+      - crates/emu-ticks/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
+      - crates/emu-lapic/**
+      - crates/emu-x86walk/**
       - crates/emu-vsockcredit/**
+      - crates/emu-x86math/**
       - verify/**
       - scripts/verify.sh
       - rust-toolchain.toml
@@ -34,11 +40,17 @@ on:
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
       - crates/emu-netpkt/**
+      - crates/emu-pciaddr/**
+      - crates/emu-rammap/**
+      - crates/emu-ticks/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
+      - crates/emu-lapic/**
+      - crates/emu-x86walk/**
       - crates/emu-vsockcredit/**
+      - crates/emu-x86math/**
       - verify/**
       - scripts/verify.sh
       - .github/workflows/verify.yml

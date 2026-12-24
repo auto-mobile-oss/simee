@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::layout::{PM_TMR, PM_TMR_HZ, PM1A_CNT, PM1A_EVT, RESET_PORT, SLP_TYP_S5};
-use super::pio::{GuestNanos, PioDevice, ns_to_ticks};
+use super::pio::{GuestNanos, PioDevice};
 use crate::irq::IrqLine;
 use crate::vcpu::StopReason;
 
@@ -64,7 +64,7 @@ impl Pm {
 
     /// The PM timer's value now: 24 bits, the upper byte reading zero.
     pub fn timer(&self) -> u32 {
-        ns_to_ticks(self.time.now_ns(), u64::from(PM_TMR_HZ)) as u32 & PM_TMR_MASK
+        emu_ticks::pm_timer(self.time.now_ns(), u64::from(PM_TMR_HZ))
     }
 
     /// Sets PM1 status bits (a host-side event such as a power-button press), raising the SCI
@@ -153,7 +153,8 @@ mod tests {
     use super::*;
     use crate::irq::CountLine;
     use crate::x86::layout::RESET_VALUE;
-    use crate::x86::pio::{ManualNanos, PioBus, Widths, ticks_to_ns};
+    use crate::x86::pio::{ManualNanos, PioBus, Widths};
+    use emu_ticks::ticks_to_ns;
 
     struct Board {
         bus: PioBus,
