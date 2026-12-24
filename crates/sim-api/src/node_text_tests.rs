@@ -104,12 +104,6 @@ impl Editor for Fake {
         for k in keys {
             match (k.usage, k.direction) {
                 (0xe3, d) => self.gui = d == Direction::Down,
-                (0x04, Direction::Down) if self.gui => {
-                    self.log.push("select all".into());
-                    if !self.ignores_select_all {
-                        self.text.clear();
-                    }
-                }
                 (0x2a, Direction::Down) => {
                     self.text.pop();
                 }
@@ -117,6 +111,16 @@ impl Editor for Fake {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), String> {
+        self.keyed = true;
+        self.log.push("select all".into());
+        if !self.ignores_select_all {
+            self.text.clear();
+        }
+        self.text.pop();
         Ok(())
     }
 

@@ -695,6 +695,7 @@ fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)
     let udid = d.udid();
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
+        .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
 }
@@ -3150,7 +3151,8 @@ fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), St
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
 /// parameter (`hold_ms`, `duration_ms`, ...) it names, and a pause per character of `text`.
 /// `hold_ms` and `duration_ms` have no upper bound, so the wait follows them. `type` waits
-/// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run.
+/// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run, for the
+/// most runs a keyboard layout can make of the text.
 fn input_allowance(method: &str, p: &Value) -> Duration {
     let ms: u64 = p.as_object().map_or(0, |o| {
         o.iter()
@@ -3161,7 +3163,7 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
     let text = str_param(p, "text");
     let typed = text.map_or(0, |t| t.chars().count() as u64 * 50);
     let settle = opt_u64(p, "clipboard_settle_ms").unwrap_or(paste::PASTE_SETTLE.as_millis() as u64);
-    let settled = text.map_or(0, |t| sim_core::paste::pasted_runs(t) as u64).saturating_mul(settle);
+    let settled = text.map_or(0, |t| sim_core::paste::most_pastes(t) as u64).saturating_mul(settle);
     // A repair (`repair_input`, or `repair: true` on an input call) restarts backboardd and waits
     // for SpringBoard (#1177).
     // A scroll's strokes aren't parameters: allow the longest plan.
@@ -3261,7 +3263,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                     |_| Ok(()),
                     |input, ()| {
                         let set = input.set.clone();
-                        let device = match sim_core::paste::pasted_runs(text) {
+                        let keyboards = input.on_device(udid, |d| Ok(keyboards(Path::new(&d.data_path()))))?;
+                        let runs = paste::runs(&keyboards, text);
+                        let pastes = sim_core::paste::pasted_in(&runs);
+                        let device = match pastes {
                             0 => None,
                             _ => connect_on(input.open.as_ref(), set.as_deref()).ok().and_then(|ctx| ctx.device(udid).ok()),
                         };
@@ -3273,15 +3278,18 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                         let type_it = |input: &mut Input| {
                             input.run(udid, false, |hid, _| {
                                 if clear {
-                                    send_keys(hid, &sim_core::textedit::ios_clear_events())?;
+                                    let a_types_a = sim_core::keyboard_layout::types_as_given(&keyboards, "a");
+                                    send_chords(hid, &sim_core::textedit::ios_select_all(a_types_a))?;
+                                    sleep(paste::SELECT_SETTLE);
+                                    send_keys(hid, &sim_core::textedit::ios_delete_selected(text))?;
                                 }
-                                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &*board, &mut |keys| {
+                                paste::type_text(&runs, restore, &mut || std::thread::sleep(settle), &*board, &mut |keys| {
                                     send_keys(hid, keys)
                                 })
                             })
                         };
                         // Cmd+A and Cmd+V need the hardware keyboard connected; plain keys don't (#4737).
-                        let (restored, left) = if clear || sim_core::paste::pasted_runs(text) > 0 {
+                        let (restored, left) = if clear || pastes > 0 {
                             input.with_chords(udid, type_it)?
                         } else {
                             (type_it(input)?, hardware_kb::Left::AsFound)
@@ -3298,7 +3306,6 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // Extends the selection in the focused field with key chords (#2435).
         "select" => {
             let (extent, count) = select_request(p)?;
-            let keys = sim_core::textedit::ios_select_events(extent, count);
             crate::backend::run(
                 "select",
                 sim_core::platform::Platform::Ios,
@@ -3308,7 +3315,15 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 (
                     |_| Ok(()),
                     |input, ()| {
-                        let ((), left) = input.with_chords(udid, |input| input.run(udid, false, |hid, _| send_keys(hid, &keys)))?;
+                        let keyboards = input.on_device(udid, |d| Ok(keyboards(Path::new(&d.data_path()))))?;
+                        // Cmd+A is another chord where the A key types another letter (#4851).
+                        let keys = match extent {
+                            sim_core::textedit::Extent::All => {
+                                sim_core::textedit::ios_select_all(sim_core::keyboard_layout::types_as_given(&keyboards, "a"))
+                            }
+                            _ => vec![sim_core::textedit::ios_select_events(extent, count)],
+                        };
+                        let ((), left) = input.with_chords(udid, |input| input.run(udid, false, |hid, _| send_chords(hid, &keys)))?;
                         Ok(left.report(Value::Null))
                     },
                 ),
@@ -3556,6 +3571,39 @@ fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibil
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
+    }
+}
+
+/// The keyboards a simulator lists (`AppleKeyboards`), read from its global preferences on the host's
+/// disk (#4851): a `type` call can't afford a program in the device, and the device writes them there
+/// within a second of a change ([`keyboard_saved`] waits for that). A device that lists none has its own
+/// language's; one whose preferences can't be read has none, which reads as a US keyboard.
+fn keyboards(data: &Path) -> Vec<String> {
+    use crate::prefs::plist::{Plist, decode};
+    use sim_core::keyboard_layout as kl;
+    let Some(global) = std::fs::read(data.join("Library/Preferences/.GlobalPreferences.plist")).ok().and_then(|b| decode(&b).ok()) else {
+        return Vec::new();
+    };
+    let strings = |key: &str| match global.get(key) {
+        Some(Plist::Array(items)) => Some(items.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect::<Vec<_>>()),
+        Some(v) => v.as_str().map(|s| vec![s.to_owned()]),
+        None => None,
+    };
+    strings(kl::APPLE_KEYBOARDS).filter(|k| !k.is_empty()).unwrap_or_else(|| {
+        vec![kl::device_language(strings(sim_core::locale::APPLE_LOCALE).as_deref(), strings(sim_core::locale::APPLE_LANGUAGES).as_deref())]
+    })
+}
+
+/// How long `keyboard_language` waits for the device to save its keyboards: 0.5 to 1 s on iOS 27.2.
+const KEYBOARD_SAVED_WITHIN: Duration = Duration::from_secs(3);
+
+/// Waits until the device's saved keyboards list one for `language`, so the next `type` knows of it.
+fn keyboard_saved(data: &Path, language: &str) {
+    let of = |s: &str| s.replace('-', "_").to_ascii_lowercase();
+    let wanted = of(language);
+    let end = Instant::now() + KEYBOARD_SAVED_WITHIN;
+    while Instant::now() < end && !keyboards(data).iter().any(|k| of(sim_core::keyboard_layout::locale_of(k)).starts_with(&wanted)) {
+        sleep(Duration::from_millis(50));
     }
 }
 
@@ -4591,6 +4639,17 @@ fn send_keys(hid: &Hid, keys: &[KeyEvent]) -> Result<(), String> {
             None => Ok(()),
         },
     )
+}
+
+/// Sends each of `chords`, [`sim_core::textedit::IOS_CHORD_GAP`] apart.
+fn send_chords(hid: &Hid, chords: &[Vec<KeyEvent>]) -> Result<(), String> {
+    for (i, chord) in chords.iter().enumerate() {
+        if i > 0 {
+            sleep(sim_core::textedit::IOS_CHORD_GAP);
+        }
+        send_keys(hid, chord)?;
+    }
+    Ok(())
 }
 
 /// The wait before each of `keys` reports and one more `gap` after the last, so the next call's
@@ -6508,7 +6567,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "keyboard_language" => {
             let language = need_str(p, "language")?;
             sim_core::ios_error_text::check_keyboard_language(language)?;
-            ok(s.device(p)?.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))
+            let d = s.device(p)?;
+            let set =
+                ok(d.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))?;
+            keyboard_saved(Path::new(&d.data_path()), language);
+            Ok(set)
         }
         "hardware_keyboard" => {
             let on = need_bool(p, "on")?;
@@ -8791,7 +8854,8 @@ mod tests {
         assert_eq!(allow(serde_json::json!({"text": "é", "clipboard_settle_ms": 700})), Duration::from_millis(50 + 700));
         assert_eq!(allow(serde_json::json!({"text": "é a é", "clipboard_settle_ms": 700})), Duration::from_millis(5 * 50 + 2 * 700));
         assert_eq!(allow(serde_json::json!({"text": "é"})), Duration::from_millis(50 + 500));
-        assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200));
+        // Plain text too: under a keyboard that would change it, it is pasted (#4851).
+        assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200 + 500));
         assert_eq!(allow(serde_json::json!({"hold_ms": u64::MAX, "duration_ms": 5})), Duration::from_millis(u64::MAX));
         // A dtuhidd repair restarts backboardd and waits up to 30 s for SpringBoard (#1177).
         assert_eq!(allow(serde_json::json!({"repair": true})), Duration::from_secs(45));
