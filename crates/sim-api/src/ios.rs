@@ -2912,6 +2912,11 @@ pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
     s.ctx()?.selection_infos().map_err(err)
 }
 
+/// What kind of device the simulator `device` names is, when its device type says.
+pub(crate) fn form_factor(s: &mut Session, p: &Value) -> Result<Option<FormFactor>, String> {
+    s.device(p).map(|d| d.info().form_factor)
+}
+
 /// A simulator as the camera links (`crate::camera`, #323) see it.
 fn camera_target(d: &Device) -> crate::camera::IosTarget {
     let info = d.info();

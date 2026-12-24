@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use sim_a11y::A11yNode;
 use sim_a11y::ios_act::{self, IosAct, Plan};
 use sim_a11y::ios_ax::{self, AppOrder, Observation, Panel, Screen, Turn};
 use sim_a11y::ios_wire::{self, Read};
@@ -314,7 +315,7 @@ fn ios_error(e: Error) -> String {
 /// be, `unsupported` on a runtime it isn't built for.
 fn program(device: &Device) -> Result<PathBuf, String> {
     crate::observe::check_ios_reader_runtime(&device.info().runtime_id)?;
-    let sdk = sim_netshape::Sdk::for_runtime(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
+    let sdk = sim_netshape::Sdk::for_helper(&device.info().runtime_id).map_err(|e| coded(code::UNSUPPORTED, e))?;
     let built = || {
         let dir = sim_netshape::cache_dir();
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -598,7 +599,10 @@ impl Reader for IosReader {
                 acted.press = Some(match server.observe() {
                     Ok(mut again) => {
                         h.arrange(&mut again, &shown);
-                        ios_act::fallback_point(&o, &again, act.window, act.press_key(acted.owner.as_ref()), screen, rotation)
+                        let key = act.press_key(acted.owner.as_ref());
+                        let node = ios_wire::locate(&again, act.window, key).map(|(_, n)| n);
+                        let activation = node.and_then(|n| activation_point(server, n));
+                        ios_act::fallback_point(&o, &again, act.window, key, activation, screen, rotation)
                     }
                     Err(e) => Err(format!("the read after the app refused the action failed, so no tap was sent: {}", ios_error(e))),
                 });
@@ -616,6 +620,11 @@ impl Reader for IosReader {
         // The helper stops as the last handle on it goes, here: the feed let go of it first.
         Ok(IOS_CONNS.close_with(device, || ()).0)
     }
+}
+
+/// Where the app wants `node`, of `server`'s last read, pressed (`ios_act::press_point_at`).
+fn activation_point(server: &mut AxServer, node: &A11yNode) -> Option<(f64, f64)> {
+    server.activation_point(node.native.get("ax_id")?.as_str()?)
 }
 
 /// `act` on the node `act` names in the read `o`, through `server` (whose last read `o` is): the
@@ -642,7 +651,8 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
     let link = matches!(act.plan, Plan::Link { .. }).then(|| target.label.clone()).flatten();
     if let Plan::Hold(_) = act.plan {
         // Where the press lands: a point of the node on the screen with nothing drawn over it.
-        let press = ios_act::press_point(o, act.window, target, screen, rotation).map_err(|b| b.reason());
+        let activation = activation_point(server, target);
+        let press = ios_act::press_point_at(o, act.window, target, activation, screen, rotation).map_err(|b| b.reason());
         return Ok(IosActed { offered, press: Some(press), owner, ..IosActed::default() });
     }
     let ax_id = target
@@ -650,12 +660,20 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         .get("ax_id")
         .and_then(Value::as_str)
         .ok_or_else(|| coded(code::EXTRACT, "the node has no accessibility identity in this read: observe again"))?;
-    let request = ios_act::request(ax_id, &act.plan)?;
-    let acted = server.act(request.to_string().as_bytes()).map_err(|e| match e {
-        Error::Service { op: "act", message } => message,
-        Error::Service { message, .. } if message.starts_with("ambiguous: ") => coded(code::AMBIGUOUS, message),
-        e => ios_error(e),
-    })?;
+    let mut send = |plan: &Plan| {
+        let request = ios_act::request(ax_id, plan)?;
+        server.act(request.to_string().as_bytes()).map_err(|e| match e {
+            Error::Service { op: "act", message } => message,
+            Error::Service { message, .. } if message.starts_with("ambiguous: ") => coded(code::AMBIGUOUS, message),
+            e => ios_error(e),
+        })
+    };
+    let mut acted = send(&act.plan)?;
+    if let Plan::Custom(name) = &act.plan
+        && let Some(listed) = ios_act::listed_as(name, &acted)
+    {
+        acted = send(&Plan::Custom(listed.to_owned()))?;
+    }
     if let Some(udid) = server.udid() {
         pokes::poke(udid, Cause::simee("act"));
     }
@@ -663,7 +681,7 @@ fn act_on(server: &mut AxServer, o: &Observation, act: &IosAct, screen: Screen, 
         accepted: acted.accepted,
         offered: acted.offered.unwrap_or(offered),
         ax_error: Some(acted.ax_error),
-        custom_actions: acted.custom_actions,
+        custom_actions: acted.custom_actions.map(|names| names.iter().map(|n| ios_act::custom_name(n).to_owned()).collect()),
         press: None,
         link,
         owner,

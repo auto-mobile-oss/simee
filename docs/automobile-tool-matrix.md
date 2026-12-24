@@ -300,8 +300,8 @@ re-run on the simctl-booted device failed the same way, with the same error text
 | videoRecording | start (maxDuration 30), drive with `simee swipe` and `simee tap`, stop | pass | MP4 1206x2622, 200 frames, 2.7 MB. simee input during recording was captured. |
 | prototype | `show` text spec, `status`, `dismiss` | pass | Required `launchApp --prototype true`. `observe --layer prototype` saw "Hello simee". |
 | exportPrototypeWeb | `--id simrs` | pass | 26 KB HTML. |
-| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. |
-| rotateCrown | `--delta 0.25` | refused | watchOS only. |
+| focusNavigate | `--until {"text":"Biometrics"}` | refused | Android and tvOS only. simee: `focus_navigate` (#2522), on both. |
+| rotateCrown | `--delta 0.25` | refused | watchOS only. simee: `rotary` (in the crown's own units, not turns). |
 
 ### Skipped (24)
 
@@ -570,7 +570,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `request_press_home` (iOS RequestType.swift:30) | Home button | `button` (button `home`) | covered | - |
 | `request_press_back` (iOS RequestType.swift:31) | Back navigation on iOS | `button` | partial: `button` `back` is Android only; what the runner does for iOS back is not checked here | unverified |
 | `request_shake` (iOS RequestType.swift:32) | Shake gesture on iOS | `shake` (iOS: UIKit's shake notification, native or stock) | covered | - |
-| `request_recent_apps` (iOS RequestType.swift:33) | Open the iOS app switcher | `button` (`recents` listed for Android) | partial: no iOS app switcher method | unverified |
+| `request_recent_apps` (iOS RequestType.swift:33) | Open the iOS app switcher | `global_action` (`recents`) | covered | #2429 |
 | `request_action` (Android WebSocketRequest.kt:311; iOS RequestType.swift:36) | Accessibility action on a node (click, long click, scroll, focus, custom, ...) | `act` (Android actions; iOS click, increment, scroll, custom, long press) | covered |  |
 | `request_activate_accessibility_link` (Android WebSocketRequest.kt:340; iOS RequestType.swift:37) | Activate a link inside an accessibility element | `act` (`activate_link {text?, occurrence?}` on iOS) | partial: iOS only | #2429 |
 | `request_click_focused_input` (Android WebSocketRequest.kt:307) | Click the focused input node | `act` with the key of observe's `focus` | partial: composed from `observe` and `act`; no single method | unverified |

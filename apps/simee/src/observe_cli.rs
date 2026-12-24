@@ -181,6 +181,43 @@ pub struct ImeActionArgs {
     pub backend: Option<String>,
 }
 
+/// `simee focus-navigate`'s arguments.
+#[derive(clap::Args)]
+pub struct FocusNavigateArgs {
+    /// A UDID, AVD name, adb serial or `booted`.
+    pub device: String,
+    /// The element's text or description, resolved as a tap would: an exact one first.
+    #[arg(long)]
+    pub label: Option<String>,
+    /// Its resource id, accessibility identifier or observe node key.
+    #[arg(long)]
+    pub element_id: Option<String>,
+    /// In its text, ignoring case.
+    #[arg(long)]
+    pub text: Option<String>,
+    /// Android: in its content description, ignoring case.
+    #[arg(long)]
+    pub content_desc: Option<String>,
+    /// Its whole resource id or accessibility identifier.
+    #[arg(long)]
+    pub resource_id: Option<String>,
+    /// Press this every time instead of steering: up, down, left or right.
+    #[arg(long)]
+    pub direction: Option<String>,
+    /// The most presses (1-100, default 30).
+    #[arg(long)]
+    pub max_steps: Option<u32>,
+    /// The wait after each press before the next read (0-5000 ms, default 200).
+    #[arg(long)]
+    pub settle_ms: Option<u64>,
+    /// Press select once the element has focus.
+    #[arg(long)]
+    pub select: bool,
+    /// auto (default), native (the UI reader and simee's input) or stock (Android's `uiautomator dump` and `input keyevent`).
+    #[arg(long)]
+    pub backend: Option<String>,
+}
+
 /// `simee system-alert`'s arguments.
 #[derive(clap::Args)]
 pub struct SystemAlertArgs {
@@ -402,6 +439,40 @@ pub fn ime_action(a: ImeActionArgs, call: Call<'_>, out: &mut dyn Write) -> Resu
     Ok(())
 }
 
+/// Prints the answer, then fails when the element didn't get focus.
+pub fn focus_navigate(a: FocusNavigateArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
+    let mut params = json!({"device": a.device});
+    let named = [
+        ("label", a.label),
+        ("element_id", a.element_id),
+        ("text", a.text),
+        ("content_desc", a.content_desc),
+        ("resource_id", a.resource_id),
+        ("direction", a.direction),
+        ("backend", a.backend),
+    ];
+    for (name, value) in named {
+        if let Some(v) = value {
+            params[name] = v.into();
+        }
+    }
+    if let Some(n) = a.max_steps {
+        params["max_steps"] = n.into();
+    }
+    if let Some(ms) = a.settle_ms {
+        params["settle_ms"] = ms.into();
+    }
+    if a.select {
+        params["select"] = true.into();
+    }
+    let answer = call("focus_navigate", params)?;
+    writeln!(out, "{}", serde_json::to_string(&answer)?)?;
+    if answer["success"] != true {
+        bail!("{}", answer["message"].as_str().unwrap_or("the element didn't get focus"));
+    }
+    Ok(())
+}
+
 pub fn system_alert(a: SystemAlertArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()> {
     let mut params = json!({"device": a.device});
     if let Some(p) = a.press {
@@ -478,6 +549,7 @@ mod tests {
         HitTest(HitArgs),
         Keyboard(KeyboardArgs),
         ImeAction(ImeActionArgs),
+        FocusNavigate(FocusNavigateArgs),
         SystemAlert(SystemAlertArgs),
         SystemAlertPolicy(SystemAlertPolicyArgs),
     }
@@ -512,6 +584,7 @@ mod tests {
                 Sub::HitTest(a) => hit_test(a, &mut call, &mut out)?,
                 Sub::Keyboard(a) => keyboard(a, &mut call, &mut out)?,
                 Sub::ImeAction(a) => ime_action(a, &mut call, &mut out)?,
+                Sub::FocusNavigate(a) => focus_navigate(a, &mut call, &mut out)?,
                 Sub::SystemAlert(a) => system_alert(a, &mut call, &mut out)?,
                 Sub::SystemAlertPolicy(a) => system_alert_policy(a, &mut call, &mut out)?,
             }
@@ -700,6 +773,20 @@ mod tests {
             s.calls[0].1,
             json!({"device": "iphone", "window": 3, "key": "k", "action": "append_text", "args": {"text": "fi"}, "backend": "native"})
         );
+    }
+
+    #[test]
+    fn focus_navigate_prints_the_answer_and_fails_when_the_element_was_not_reached() {
+        let stuck = json!({"success": false, "status": "stuck", "message": "focus did not move after 4 presses"});
+        let mut s = Script::new(vec![Ok(json!({"success": true, "status": "focused"})), Ok(stuck)]);
+        s.run(&["focus-navigate", "tv", "--label", "Settings", "--max-steps", "9", "--settle-ms", "50", "--select"]).expect("reached");
+        assert_eq!(
+            s.calls[0],
+            ("focus_navigate".to_owned(), json!({"device": "tv", "label": "Settings", "max_steps": 9, "settle_ms": 50, "select": true}))
+        );
+        let e = s.run(&["focus-navigate", "tv", "--element-id", "a", "--direction", "down"]).expect_err("stuck").to_string();
+        assert_eq!(e, "focus did not move after 4 presses");
+        assert_eq!(s.calls[1].1, json!({"device": "tv", "element_id": "a", "direction": "down"}));
     }
 
     #[test]

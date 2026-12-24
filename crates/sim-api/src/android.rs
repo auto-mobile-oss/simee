@@ -1469,6 +1469,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("app_links", |p| sim_core::app_links::Call::parse(p).map(drop)),
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
     ("button", button_early),
+    ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
     ("clone", |p| crate::refuse_early::clone_name(p).map(drop)),
     ("fold", |p| fold_request(p).map(drop)),
     // With a head unit the DHU's console reads `property` and `value` only; the area is read after.
@@ -3005,7 +3006,7 @@ mod tests {
                 )
                 // Their native path is the UI reader, which the fake emulator doesn't run:
                 // `keyboard_tests.rs` drives both paths on a fake reader and a fake guest.
-                || matches!(*method, "keyboard" | "ime_action" | "system_alert")
+                || matches!(*method, "keyboard" | "ime_action" | "focus_navigate" | "system_alert")
                 // Reads the host's SDK channel, which no fake emulator opens: `sdk_events/tests.rs` runs it on a fake SDK.
                 || crate::sdk_events::is_method(method)
                 || crate::app_state::METHODS.contains(method)

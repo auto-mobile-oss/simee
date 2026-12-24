@@ -144,6 +144,7 @@ pub mod ffmpeg;
 pub mod fingerprint_enroll;
 pub mod focus_identity;
 pub mod focus_nav;
+pub mod focus_walk;
 pub mod fold;
 pub mod foreground;
 pub mod form_factor;

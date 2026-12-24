@@ -84,6 +84,8 @@ pub const LONG_RUNNING: &[&str] = &[
     // iOS: a cold first call starts observe's helper, as `foreground`'s does; a hide waits up to 2 s more (#2436).
     "keyboard",
     "ime_action",
+    // Up to 100 presses, each followed by a read and `settle_ms` (#2522).
+    "focus_navigate",
     // An app's lifecycle (#2442): a wait of up to 60 s, Home then up to 5 s twice, a crash's report up to 180 s;
     // iOS native's app_state reads `foreground`, whose cold first call starts observe's helper (up to ~35 s).
     "app_state",

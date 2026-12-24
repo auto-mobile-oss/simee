@@ -12,7 +12,8 @@
 //! checks, on the frame after the presses, that the target holds focus.
 //!
 //! After each press the caller re-observes and re-plans if focus didn't land where `next`
-//! predicted (the API's loop, #2522). Pure logic over [`ObserveFrame`]; it needs no device.
+//! predicted. The API's `focus_navigate` steers by [`crate::focus_walk`] instead: it presses, reads
+//! and learns, for screens whose focus engine doesn't follow geometry. Pure logic over [`ObserveFrame`]; it needs no device.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -25,7 +26,7 @@ use sim_a11y::wire::{Node, ObserveFrame, Window};
 pub const DEFAULT_MAX_PRESSES: usize = 40;
 
 /// A D-pad or remote direction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
     Up,
