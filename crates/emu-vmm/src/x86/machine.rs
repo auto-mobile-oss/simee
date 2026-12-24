@@ -525,6 +525,75 @@ mod tests {
         b
     }
 
+    /// The machine on real KVM with a guest that isn't Linux: it never starts its other CPUs, so
+    /// they wait in the kernel for an INIT and SIPI that don't come.
+    #[cfg(hv_kvm_x86)]
+    mod kvm {
+        use std::sync::mpsc::{Sender, channel};
+        use std::time::{Duration, Instant};
+
+        use super::super::{Running, X86Config, start};
+        use super::bzimage;
+        use crate::vcpu::StopReason;
+
+        struct Console(Sender<u8>);
+
+        impl std::io::Write for Console {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                for &b in b {
+                    let _ = self.0.send(b);
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Boots `cpus` CPUs into `code` at the 64-bit entry point and waits for the byte it prints on
+        /// COM1.
+        fn boot(cpus: u32, code: &[u8]) -> Running {
+            let mut kernel = bzimage(0x1000);
+            let entry = 512 * 32 + 0x200;
+            kernel[entry..entry + code.len()].copy_from_slice(code);
+            let (tx, rx) = channel();
+            let cfg = X86Config { kernel, initrd: None, cmdline: String::new(), ram: 64 << 20, cpus, console: Box::new(Console(tx)) };
+            let running = start(cfg).expect("start");
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
+            running
+        }
+
+        /// Stops `running` and answers why it stopped, checking that every thread is gone at once.
+        fn stop(running: Running) -> StopReason {
+            let asked = Instant::now();
+            let reason = running.stop(StopReason::Requested);
+            assert!(asked.elapsed() < Duration::from_secs(1), "took {:?} to stop", asked.elapsed());
+            reason
+        }
+
+        /// mov dx, 0x3f8; mov al, '\n'; out dx, al (COM1 passes output on at the end of a line)
+        const PRINT: [u8; 7] = [0x66, 0xba, 0xf8, 0x03, 0xb0, b'\n', 0xee];
+
+        #[test]
+        #[ignore = "needs /dev/kvm (x86_64)"]
+        fn it_stops_at_once_with_cpus_the_guest_never_started() {
+            // A CPU halted for good and one that never leaves the guest, each with idle siblings.
+            for (cpus, park) in [(1, [0xf4, 0xeb, 0xfd]), (8, [0xf4, 0xeb, 0xfd]), (8, [0x90, 0xeb, 0xfe])] {
+                assert_eq!(stop(boot(cpus, &[&PRINT[..], &park].concat())), StopReason::Requested, "{cpus} CPUs");
+            }
+        }
+
+        #[test]
+        #[ignore = "needs /dev/kvm (x86_64)"]
+        fn the_guests_reset_stops_every_cpu() {
+            // mov dx, 0xcf9; mov al, 6; out dx, al; hlt; jmp $-1
+            let reset = [0x66, 0xba, 0xf9, 0x0c, 0xb0, 0x06, 0xee, 0xf4, 0xeb, 0xfd];
+            let running = boot(4, &[&PRINT[..], &reset].concat());
+            assert_eq!(running.wait_stop(Duration::from_secs(5)), Some(StopReason::Reset));
+            assert_eq!(stop(running), StopReason::Reset);
+        }
+    }
+
     fn u32_at(b: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"))
     }
