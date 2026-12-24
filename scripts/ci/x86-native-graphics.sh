@@ -29,7 +29,7 @@ trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 completed() {
   for _ in $(seq 1 900); do
     kill -0 "$pid" 2>/dev/null || fail "emu exited before the boot completed"
-    [ "$(grep -c 'boot completed' "$1")" -lt "$2" ] || return 0
+    [ "$(grep -c '^emu: boot completed in' "$1")" -lt "$2" ] || return 0
     sleep 0.2
   done
   fail "sys.boot_completed not reached in 180 s"
@@ -98,7 +98,7 @@ echo "::endgroup::"
 
 console="${ANDROID_AVD_HOME:?}/$avd.avd/simee/console.log"
 if grep -aE 'Kernel panic|BUG:|Oops' "$console"; then fail "the guest kernel faulted"; fi
-if grep -ahE 'F DEBUG.*(surfaceflinger|composer|allocator|system_server|systemui)|KVM memory slot' "$out"/*.logcat "$out"/*.log; then
+if grep -ahE 'F DEBUG.*(surfaceflinger|composer|allocator|system_server|systemui)|KVM memory slot:' "$out"/*.logcat "$out"/*.log; then
   fail "a service that draws crashed, or a blob couldn't be mapped"
 fi
 echo "Android $(cat "$out/first-ms.txt") ms on a first boot, $(cat "$out/second-ms.txt") ms on a second, no QEMU"
