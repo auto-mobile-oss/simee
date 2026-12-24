@@ -1850,9 +1850,9 @@ class Methods:
         params.update(extra)
         return self.call("memory", {k: v for k, v in params.items() if v is not None})
 
-    def sensor(self, *, device: str, name: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, values: Optional[List[Any]] = None, **extra: Any) -> Any:
-        """The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors}) Platforms: Android."""
-        params: Dict[str, Any] = {"device": device, "name": name, "platform": platform, "values": values}
+    def sensor(self, *, device: str, name: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, reset: Optional[bool] = None, values: Optional[List[Any]] = None, **extra: Any) -> Any:
+        """The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. reset: true puts the sensor back to what it reads when a device boots (light 400, acceleration 0, 9.80665, 0). With no name, lists the sensors the device has ({sensors}) Platforms: Android."""
+        params: Dict[str, Any] = {"device": device, "name": name, "platform": platform, "reset": reset, "values": values}
         params.update(extra)
         return self.call("sensor", {k: v for k, v in params.items() if v is not None})
 
