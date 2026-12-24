@@ -7658,6 +7658,8 @@ mod tests {
                     p["button"] = json!("primary");
                     p.as_object_mut().map(|o| (o.remove("to_x"), o.remove("to_y")));
                 }
+                // In pixels, or toward an element (#4767): this sweep gives pixels.
+                "swipe" | "scroll" => drop(p.as_object_mut().map(|o| o.remove("direction"))),
                 "contrast_check" => p["appearance"] = json!("both"),
                 "watch_gesture" => p["gesture"] = json!("double-tap"),
                 "privacy" => p["action"] = json!("grant"),

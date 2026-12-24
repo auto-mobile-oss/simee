@@ -185,7 +185,7 @@ missing; `scripts/bench/cloud-host.sh` runs it before its build rounds and exits
 can't be had.
 
 Instead of building, `emu -provision` fetches the prebuilt, patched QEMU 11.1.3 of auto-mobile-oss/qemu's
-release `simee-2026.12.19` (about 52 MB, SHA-256 checked against `crates/emu-sdk/qemu-pin.txt`) into
+release `simee-2026.12.24` (about 52 MB, SHA-256 checked against `crates/emu-sdk/qemu-pin.txt`) into
 `<sdk>/simee/qemu/`, when no usable QEMU is found; `emu` uses it when `EMU_QEMU` is unset and no new enough
 QEMU is on the `PATH`, and passes its `share/qemu` with `-L`. It needs x86_64 Linux and glibc 2.35 or newer
 (Ubuntu 22.04's); on an older or musl host provisioning says so and the build above is the way.

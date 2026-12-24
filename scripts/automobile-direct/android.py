@@ -19,7 +19,6 @@ from core import (
     recording_segments,
     require,
     run_tool,
-    shift,
     until,
 )
 
@@ -196,13 +195,15 @@ def home(d):
     until(lambda: LAUNCHER in d.top(), "the launcher in front")
 
 
-@rows("swipeOn --direction up", "swipe")
+@rows("swipeOn --direction up", "swipe (`direction`)")
 def swipe(d):
     d.settings_page()
     before = d.still()
-    d.simee("swipe", x1=360, y1=1000, x2=360, y2=500, duration_ms=300)
-    moved = shift(before, d.still())
-    require(moved > 100, f"read back: the list moved up {moved} px")
+    d.simee("swipe", direction="up")
+    # Most of a page, so too few rows stay to measure a shift by: the last touches the dispatcher kept, and that the page changed.
+    ys = [points[0][1] for _, points in d.motions() if points]
+    require(ys and ys[0] - ys[-1] > 200, f"read back: the finger moved up from {ys[:1]} to {ys[-1:]}")
+    require(d.still() != before, "read back: the page changed")
 
 
 @rows("tapAt --x 540 --y 1200", "tap")

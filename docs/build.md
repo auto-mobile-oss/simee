@@ -320,6 +320,51 @@ fallback until the key next changes. `cargo doc` still documents every crate: ca
 HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
 directory comes back on every restore, which costs minutes (next section, #3309).
 
+## Wall time before and after (2026-12-24)
+
+GitHub and Namespace runners, not quiet-host. Wall time runs from a run's first job to `ci-ok`; successful runs only.
+Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 from 12:53Z for main and from 04:14Z to 13:45Z for
+pull requests; #4789, #4848, #4869 and #4872 landed during the second.
+
+| Pushes to main | runs | median | p90 |
+|---|---|---|---|
+| before | 47 | 17m03s | 20m44s |
+| after (51589186945, 51589717654, 51592103032, 51595122118) | 4 | 8m56s | 9m41s |
+
+| Pull requests, by the most expensive job the change reaches | before: runs | median | p90 | after: runs | median |
+|---|---|---|---|---|---|
+| Windows | 3 | 14m25s | 16m48s | 1 | 10m04s |
+| macOS | 50 | 5m08s | 9m20s | 1 | 4m19s |
+| Rust, Linux jobs only | 43 | 4m09s | 7m11s | 10 | 3m34s |
+| scripts and docs | 6 | 2m00s | 2m48s | 4 | 2m17s |
+| all | 102 | 4m39s | 9m37s | | |
+
+Main's gain is far outside the runs' spread. The pull requests' is not shown yet: ten Rust runs range from 2m18s to
+7m48s, by how much each changes and whether Namespace had a place, so 3m34s against 4m09s may be chance. Run the commands
+below again after a week. The Rust and macOS rows after hold ordinary pull requests only (macOS: 51596610972); the other two are these changes' own.
+What one change costs is clearer, with one comment line added to one crate (#4863):
+
+| crate changed | run | wall | `linux` | runners |
+|---|---|---|---|---|
+| `apps/simee` | 51590330429 | 2m24s | 93 s | Namespace |
+| `crates/sim-api` | 51589510382 | 2m57s | 136 s | Namespace |
+| `crates/sim-core` | 51588302950 | 6m00s | 318 s | GitHub's (Namespace's four places were taken) |
+
+What changed: the Windows jobs start beside Linux's (#4761) and test in two halves (#4789), main saves fresh entries
+(#4787, #4869), the Mac's lints and browser tests moved (#4764), 16 test threads and one more place on Namespace
+(#4762, #4765), and entries that pushed others out of the cache are gone (#4760, #4848, #4872).
+No check was removed or made optional. The price is main's `linux`, which now builds the whole workspace: a median of 466 s
+where it was 216 s. It runs beside the longer Windows jobs.
+
+```sh
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z   # main, before
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z                                # main, after
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z                # pull requests, before
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T04:14:00Z                                             # pull requests, after
+```
+
+A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted (51585733885: the Windows row's 10m04s is its first attempt, whose only failure was a rate-limited download, #4860).
+
 ## A fresh entry on every push to main (2026-12-23)
 
 A pull request that changed no Rust still compiled the whole workspace in `linux`, and 31 to 80 workspace
@@ -1054,9 +1099,8 @@ change to CI's build:
    prints each run's wall time, the job that finished last, and every job's queue wait and run time
    with the median and p90. It uses the definitions above: wall time runs from the run's first job
    created to `ci-ok` completed, skipped jobs are left out, and `plan`, `mac-route`, `checks`,
-   `mac-runner-*` and `ci-ok` are never named last or longest. It reads `pull_request` runs only: for
-   a main `push` run, `gh run view <id> --repo auto-mobile-oss/simee --json jobs` gives each job's
-   `startedAt` and `completedAt`. Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
+   `mac-runner-*` and `ci-ok` are never named last or longest. `--event push` reads main's runs instead.
+   Per step, `gh api repos/auto-mobile-oss/simee/actions/runs/<id>/jobs`
    gives `started_at` and `completed_at`, and `gh run view --job <job id> --log | grep 'Finished'`
    splits a step into compiling and running.
 3. Report the median of the three per job, before and after, with the run ids, labeled "GitHub
