@@ -71,6 +71,8 @@ for _ in 1 2 3 4 5; do adb shell 'input swipe 360 1000 360 400 200; input swipe 
 adb shell 'input keyevent HOME; dumpsys SurfaceFlinger --latency-clear; dumpsys gfxinfo com.android.launcher3 | sed -n 1,30p' \
   >"$out/gfxinfo.txt" 2>&1 || true
 adb shell 'getprop ro.hardware.egl; getprop sys.boot_completed; ip -o -4 addr show eth0' | tr -d '\r' | tee "$out/guest.txt"
+# The address is the mobile data call's (#4908).
+adb logcat -b radio -d >"$out/radio.txt" || true
 grep -q '10\.0\.2\.' "$out/guest.txt" || fail "eth0 has no address"
 # Settings' list of all apps is Compose, and opens for root only.
 adb root >/dev/null || true
