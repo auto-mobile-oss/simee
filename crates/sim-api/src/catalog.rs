@@ -316,6 +316,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "haptics" => Set,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
+        "keyboard_profiles" => Set,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
         "wake_and_unlock" => Set,
         // Copies a file over the one at the destination (#2475): the device's for push_file, the host's for pull_file.
@@ -441,6 +442,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     if method == "prototype"
         && matches!(params.get("action").and_then(serde_json::Value::as_str), Some("status" | "inspect" | "await_event"))
     {
+        return Some(Effect::Read);
+    }
+    if method == "keyboard_profiles" && params.get("set").is_none_or(serde_json::Value::is_null) {
         return Some(Effect::Read);
     }
     // `privacy {action: read}` only reads the app's permission states.
@@ -780,6 +784,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_lock" => Settings,
         "haptics" => Debug,
         "prototype" => Debug,
+        "keyboard_profiles" => Input,
         // Beside `type`, which pastes through the same clipboard.
         "clipboard_get" | "clipboard_set" => Input,
         "locale" => Settings,
