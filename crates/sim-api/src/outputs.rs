@@ -760,7 +760,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
             surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("apps", "[string]"),
+    ("apps", "[string]|{apps: [object], installed: number, backend_used: string}"),
     (
         "users",
         r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",

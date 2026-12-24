@@ -6,7 +6,6 @@
       "mcp__hive__hive_workers",
       "Bash(actionlint)",
       "mcp__claude-in-chrome__find",
-      "Bash(fly logs *)",
       "mcp__ccd_session_mgmt__list_sessions",
       "mcp__hive__hive_list_snapshots",
       "mcp__claude-in-chrome__get_page_text",

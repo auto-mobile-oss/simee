@@ -1642,7 +1642,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
-    ("apps", "device; iOS: set?; all?", "Installed bundle ids (third-party apps; all adds the system's)"),
+    (
+        "apps",
+        "device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?",
+        "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
+         [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels",
+    ),
     (
         "app_info",
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
