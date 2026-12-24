@@ -22,6 +22,7 @@ on:
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
+      - crates/emu-lapic/**
       - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh
@@ -44,6 +45,7 @@ on:
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
       - crates/emu-ioapic/**
+      - crates/emu-lapic/**
       - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh

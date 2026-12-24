@@ -456,10 +456,12 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}` | The device's info (`info`): identity, form factor, sub-platform, profile, paths |
 | `simee://devices/{device}/screen` | The screen now, a PNG shrunk so its longest side is at most 1024 px (a 1206×2622 iPhone is 402×874): what an agent reads (a booted device) |
 | `simee://devices/{device}/screenshot` | The screen now, a PNG at the device's own size (a booted device) |
-| `simee://devices/{device}/logs` | The newest 200 lines of the last 5 seconds of the unified log (`text/plain`; iOS) |
+| `simee://devices/{device}/logs` | The newest 200 lines of the last 5 seconds of the log, the unified log or logcat (`text/plain`; a booted device) |
 | `simee://devices/{device}/network` | The requests the device's proxy has logged, as `network_flows` lists them by default: no bodies, credential headers redacted (a booted device; iOS and Android; needs the `network_flows` tool's toolset) |
-| `simee://devices/{device}/apps` | Installed bundle ids (iOS) |
-| `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; iOS) |
+| `simee://devices/{device}/apps` | Installed third-party apps, by bundle id or package name (`apps`) |
+| `simee://devices/{device}/apps/{bundle_id}` | One app's version and build, signing, entry points and deep links (`app_info`) |
+| `simee://devices/{device}/tree` | Every window's accessibility tree now (`observe`; a booted device); a subscription says when what is on the screen changed |
+| `simee://devices/{device}/processes` | The device's processes with CPU and memory (`processes`; a booted device) |
 | `simee://devices/{device}/prefs/{bundle_id}` | Every key of an app's preference stores, typed (`prefs_read`, read fresh); a subscription follows the app's change feed (`prefs_watch`) |
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
@@ -484,12 +486,11 @@ A resource is served only when the server serves the tool it reads through (`pro
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
 toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
-toolset has it. `simee://outputs/{id}` is served by every
-server, to the client that made the call. `resources/list` includes each device's resources that apply to it (screens for a booted device,
-logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
-thirteen templates. Preferences and database queries are templates only, since every app has some. Android has no log or
-process resource (its console is the `console` tool) and no preferences yet (they answer as
-not found, like the tools' "not yet available"). A device that doesn't exist is the
+toolset has it. `simee://outputs/{id}` is served by every server, to the client that made the call.
+`resources/list` includes each device's resources that apply to it (screens for a booted device,
+its tree, logs, processes and apps too, and the apps of a simulator that is off), and `resources/templates/list` the
+templates. Preferences, database queries and an app's details are templates only, since every app
+has some. (An emulator's console is the `console` tool.) A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
 ones); one that isn't running is an internal error that says so.
 
@@ -529,6 +530,7 @@ state at that moment:
 | `screen`, `screenshot` | 1 s (`SIMEE_MCP_SCREEN_FPS`, above 0 and up to 30 frames a second) | The device's frame differs; an unchanged frame isn't shrunk or sent |
 | `logs` | 1 s, through the device's log stream (the first read starts it; later reads spawn no `log show`) | A new newest line: lines aging out of the window say nothing, and a burst is one notification |
 | `network` | 1 s | A request was logged (the newest `seq` moves, or a request's `proxy_id` is not the one you last saw: a proxy restart, which asks you to read from 0); the log aging out says nothing, and a burst is one notification. Read `network_flows` with `since` (the last `seq` seen) for what is new, `seq` for one request |
+| `tree` | 1 s | A window, a node or the focus differs; when the tree was read and how long it took don't count |
 | `processes` | 2 s | A process starts or exits (its pid and path); CPU and memory moving don't count |
 | `devices` and the resource list (`resourcesListChanged`, a server that serves `devices`) | 1 s | A device appears, disappears, or starts or stops running (`notifications/resources/list_changed`) |
 | `prefs` (an app's stores, or one) | 1 s, a poll of the app's change feed (`prefs_watch`, which reads nothing on the device); 2 s re-reads when there is no feed | A key changed (the feed lists a change, or dropped some, or restarted); with no feed, the bytes differ |
@@ -612,6 +614,24 @@ things the oldest notification is dropped (each is only "something changed"; the
 state when it next looks), so a stalled client never holds up the watcher. Two messages are never
 dropped or merged: a `subscriptions/listen`'s acknowledgement, which comes first, and a request's
 response, which comes after the notifications queued before it.
+
+
+### Large results and host files
+
+A result over 64 KiB of JSON (`SIMEE_MCP_INLINE_MAX_BYTES`; `0` sends everything inline) is kept as a
+file. The answer is then one line of text with the size, a `resource_link` to `simee://outputs/{id}`
+and the file's path on the host, and `structuredContent` with every list emptied and long texts cut,
+still what the tool's output schema says. A result that names a file simee wrote or found
+(`recording_export`, `perf_record_stop`, `network_har`, `app_export`, `pull_file`,
+`audio_capture_stop`, `audio_synthesize`, `crash_reports`, `crash_app`, `screenshot_compare`'s
+`diff_path`) carries a link to it as well, so a client on another machine can read what it can't open.
+
+Read an output with `resources/read`: at most 1 MiB, or `length` bytes (up to 8 MiB) from `offset`.
+`_meta` `simee/range` says `{offset, length, size, next_offset}`, `next_offset` being null at the end.
+JSON and text come as `text`, never cut inside a character; the rest as `blob`. An output belongs to
+the client whose call made it and lasts an hour; each read asks the policy again whether that call is
+allowed, and one that has expired says so. Clients of revision 2025-03-26, which has no
+`resource_link`, are sent everything inline.
 
 ## Prompts
 
