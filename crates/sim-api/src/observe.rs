@@ -155,19 +155,21 @@ pub fn coded(code: &str, why: impl Into<String>) -> String {
 }
 
 /// Whether iOS's in-device reader is built for the runtime `runtime_id`
-/// (`com.apple.CoreSimulator.SimRuntime.watchOS-27-2`): iOS and tvOS only. Any other runtime is
-/// `unsupported` and says so, rather than borrowing another feature's refusal.
+/// (`com.apple.CoreSimulator.SimRuntime.watchOS-27-2`): iOS, tvOS, watchOS and visionOS (#2522).
+/// Any other runtime is `unsupported` and says so, rather than borrowing another feature's refusal.
 // Only macOS's `observe_ios` calls it; its tests run everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn check_ios_reader_runtime(runtime_id: &str) -> Result<(), String> {
     let name = runtime_id.rsplit('.').next().unwrap_or(runtime_id);
-    if name.starts_with("iOS-") || name.starts_with("tvOS-") {
+    if ["iOS-", "tvOS-", "watchOS-", "xrOS-"].iter().any(|os| name.starts_with(os)) {
         return Ok(());
     }
     let os = name.split('-').next().filter(|o| !o.is_empty()).unwrap_or(runtime_id);
     Err(coded(
         code::UNSUPPORTED,
-        format!("native observation isn't built for {os} (`{runtime_id}`): the accessibility helper runs on iOS, iPadOS and tvOS"),
+        format!(
+            "native observation isn't built for {os} (`{runtime_id}`): the accessibility helper runs on iOS, iPadOS, tvOS, watchOS and visionOS"
+        ),
     ))
 }
 

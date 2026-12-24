@@ -10,13 +10,14 @@
 //! that answered a failure may still have run. Otherwise nothing is pressed: a long press is
 //! refused naming what covers the node, and a refused `click` answers `no_tap` with why. The
 //! action numbers are sent only on the runtimes they were checked on
-//! (`ios_act::runtime_refusal`). `global_action` runs `home` (the Home button); iOS has no back,
-//! and the App Switcher, Notification Center and Control Center have no accessibility call a
-//! simulator process may make. `simctl` has no element actions, so `backend: stock` answers
+//! (`ios_act::runtime_refusal`). `global_action` runs through the HID input too: the App
+//! Switcher, Notification Center and Control Center have no accessibility call a simulator process
+//! may make ([`sim_a11y::ios_act::global`]). `simctl` has no element actions, so `backend: stock` answers
 //! `unsupported`.
 
 use serde_json::{Value, json};
-use sim_a11y::ios_act::{self, IosAct, Plan};
+use sim_a11y::ios_act::{self, Global, IosAct, Plan};
+use sim_core::form_factor::FormFactor;
 use sim_core::platform::Platform;
 
 use super::{Session, input};
@@ -26,10 +27,9 @@ use crate::params::{need_str, str_param};
 /// Why `backend: stock` can't act on a node.
 const NO_STOCK: &str = "act has no stock path on iOS: simctl has no accessibility actions; use backend native or auto";
 
-/// The global actions iOS runs, and why the others it is asked for can't.
-const GLOBAL_HOME: &str = "home";
-const NO_GLOBAL: &str = "iOS runs global_action home only: iOS has no back, and the App Switcher, Notification Center and Control \
-                         Center have no accessibility call a simulator process may make (swipe from the screen's edge instead)";
+/// Why a global action iOS has no counterpart of can't run.
+const NO_GLOBAL: &str = "iOS runs global_action home, recents (the App Switcher), notifications (Notification Center) and \
+                         quick_settings (Control Center); it has no back or other global action";
 
 /// `act` on a node of the iOS device `udid` (every action but the text edits), read and performed
 /// through `reader` (the session's iOS observe reader).
@@ -51,11 +51,14 @@ pub(crate) fn act_node(s: &mut Session, reader: &mut dyn Reader, udid: &str, p: 
 }
 
 fn perform(s: &mut Session, reader: &mut dyn Reader, udid: &str, act: &IosAct) -> Result<Value, String> {
-    if !matches!(act.plan, Plan::Hold(_)) {
-        let runtime = s.device(&json!({"device": udid}))?.info().runtime_id;
-        if let Some(why) = ios_act::runtime_refusal(&runtime) {
-            return Err(coded(code::UNSUPPORTED, why));
-        }
+    let runtime = s.device(&json!({"device": udid}))?.info().runtime_id;
+    if let Some(why) = ios_act::platform_refusal(&runtime) {
+        return Err(coded(code::UNSUPPORTED, why));
+    }
+    if !matches!(act.plan, Plan::Hold(_))
+        && let Some(why) = ios_act::runtime_refusal(&runtime)
+    {
+        return Err(coded(code::UNSUPPORTED, why));
     }
     let acted = reader.act_ios(udid, act)?;
     // simee's input: a failure once the press may have reached the device is `ambiguous`.
@@ -125,14 +128,55 @@ fn answer(act: &IosAct, acted: &IosActed, accepted: bool, via: &str) -> Value {
     out
 }
 
-/// `global_action` on the iOS device `udid`: `home` presses the Home button.
+/// `global_action` on the iPhone or iPad `udid`, through simee's input ([`ios_act::global`]).
 pub(crate) fn global(s: &mut Session, udid: &str, p: &Value) -> Result<Value, String> {
     let action = need_str(p, "action")?;
-    if action != GLOBAL_HOME {
+    let device = json!({"device": udid});
+    let form = super::form_factor(s, &device)?;
+    global_refusal(action, form)?;
+    // Only Control Center is opened differently on an iPhone with a Home button, whose apps have
+    // no bottom inset.
+    let home_button = action == "quick_settings"
+        && form == Some(FormFactor::Phone)
+        && super::safe_area(s, &device)?.pointer("/insets/bottom").and_then(Value::as_f64) == Some(0.0);
+    match ios_act::global(action, home_button) {
+        Some(Global::Home) => {
+            input(s, "button", &json!({"device": udid, "button": "home"}))?;
+        }
+        // Home twice closes an App Switcher that is already up.
+        Some(Global::HomeTwice) if switcher_up(s, udid, form) => {}
+        Some(Global::HomeTwice) => {
+            for _ in 0..2 {
+                input(s, "button", &json!({"device": udid, "button": "home"}))?;
+            }
+        }
+        Some(Global::Swipe { edge, from, to }) => {
+            let (w, h) = super::screen_size(s, &device)?;
+            let at = |(x, y): (f64, f64)| (x * f64::from(w.saturating_sub(1)), y * f64::from(h.saturating_sub(1)));
+            let ((x1, y1), (x2, y2)) = (at(from), at(to));
+            input(s, "swipe", &json!({"device": udid, "x1": x1, "y1": y1, "x2": x2, "y2": y2, "edge": edge, "duration_ms": 300}))?;
+        }
+        None => return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}"))),
+    }
+    Ok(json!({"accepted": true, "action": action, "via": "hid"}))
+}
+
+/// Whether the App Switcher is on the screen; a failed read counts as not.
+fn switcher_up(s: &Session, udid: &str, form: Option<FormFactor>) -> bool {
+    let read = s.set().and_then(|set| crate::observe_ios::on_screen(set, udid));
+    read.is_ok_and(|o| sim_core::foreground::app_switcher(&o, form))
+}
+
+/// Why `action` doesn't run on a device of `form`: iOS has no such action, or the device is a
+/// watch, a TV or a headset, where only the Home button is the same.
+fn global_refusal(action: &str, form: Option<FormFactor>) -> Result<(), String> {
+    if ios_act::global(action, false).is_none() {
         return Err(coded(code::UNSUPPORTED, format!("`{action}`: {NO_GLOBAL}")));
     }
-    input(s, "button", &json!({"device": udid, "button": "home"}))?;
-    Ok(json!({"accepted": true, "action": action, "via": "hid"}))
+    if action != "home" && !matches!(form, Some(FormFactor::Phone | FormFactor::Tablet)) {
+        return Err(coded(code::UNSUPPORTED, format!("`{action}` runs on an iPhone or iPad; other Apple devices run home only")));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -150,6 +194,15 @@ mod tests {
         let act = IosAct::parse(&json!({"window": 3, "key": "k", "action": "custom:Today"})).expect("custom");
         let acted = IosActed { offered: false, ax_error: Some(0), custom_actions: Some(vec!["Edit mode".into()]), ..IosActed::default() };
         assert_eq!(answer(&act, &acted, false, "ax")["custom_actions"], json!(["Edit mode"]));
+    }
+
+    #[test]
+    fn a_global_action_runs_where_the_device_has_it() {
+        for action in ios_act::GLOBALS {
+            assert_eq!(global_refusal(action, Some(FormFactor::Phone)), Ok(()));
+            assert_eq!(global_refusal(action, Some(FormFactor::Watch)).is_ok(), action == "home", "{action}");
+        }
+        assert!(global_refusal("back", Some(FormFactor::Phone)).expect_err("back").starts_with("unsupported: "));
     }
 
     #[test]

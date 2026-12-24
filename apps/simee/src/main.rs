@@ -2043,6 +2043,9 @@ enum Cmd {
     /// Perform the focused text field's editor action (go, search, send, done, next), as its
     /// return key does; refused when no keyboard is shown or its return key is another action
     ImeAction(observe_cli::ImeActionArgs),
+    /// Move D-pad focus to an element (Android TV, Apple TV), pressing the remote's arrows and reading
+    /// the screen after each; prints the path as one JSON line and exits 1 when it wasn't reached
+    FocusNavigate(observe_cli::FocusNavigateArgs),
     /// Android: the system alert on top of the screen (an ANR or crash dialog, a permission prompt)
     /// as one JSON line, or `null`; `--press accept|deny|<label>` presses its button. An ANR of a
     /// system process is only ever answered with Wait
@@ -4784,6 +4787,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Keyboard(a) => observe_cli::keyboard(a, &mut call, out)?,
         Cmd::ImeAction(a) => observe_cli::ime_action(a, &mut call, out)?,
+        Cmd::FocusNavigate(a) => observe_cli::focus_navigate(a, &mut call, out)?,
         Cmd::SystemAlert(a) => observe_cli::system_alert(a, &mut call, out)?,
         Cmd::SystemAlertPolicy(a) => observe_cli::system_alert_policy(a, &mut call, out)?,
         Cmd::PrototypeLaunch { device, bundle_id, env, backend, args } => {

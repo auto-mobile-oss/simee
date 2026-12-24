@@ -45,6 +45,7 @@ simee rotary Watch 3                         # the Digital Crown (--delta for ra
 simee watch-gesture Watch double-tap         # or wrist-flick
 simee button TV select                       # the Siri Remote: select, menu, home, play-pause, arrows
 simee remote-swipe TV left                   # its touch surface
+simee focus-navigate TV --label Settings --select   # arrow presses until Settings has focus, then select (Android TV too)
 simee swipe iPad 1032 2748 1032 1600 --duration 150 --edge bottom   # home (slower: the app switcher)
 simee swipe iPad 1960 4 1960 1200 --edge top # Control Center (top right), Notification Center (top left)
 simee pointer iPad 500 520                   # the iPad's pointer: hover there (pixels)

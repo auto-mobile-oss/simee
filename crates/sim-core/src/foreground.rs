@@ -264,7 +264,7 @@ pub const IOS_LOCKSTATE: &str = "com.apple.springboard.lockstate";
 /// SpringBoard's screen blanking, a Darwin notification state: 1 while the screen is off.
 pub const IOS_BLANKED: &str = "com.apple.springboard.hasBlankedScreen";
 /// SpringBoard's bundle id: the foreground app when no app is in front.
-pub use crate::a11y::ios_ax::SPRINGBOARD;
+pub use crate::a11y::ios_ax::{SPRINGBOARD, is_shell, shell_of_process};
 
 /// The app in front of an iOS observation whose windows are front to back
 /// ([`crate::a11y::ios_ax::AppOrder::apply`]): the first app window's process, else an app on
@@ -275,13 +275,13 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
     let app = o.windows.iter().find(|w| w.kind == WindowKind::Application && !w.bundle_id.as_deref().is_some_and(springboard_hosted));
     if app.is_none()
         && let Some((bundle, pid)) = o.errors.iter().find_map(|e| {
-            let bundle = e.bundle_id.as_deref().filter(|b| *b != SPRINGBOARD && !springboard_hosted(b))?;
+            let bundle = e.bundle_id.as_deref().filter(|b| !is_shell(b) && !springboard_hosted(b))?;
             Some((bundle.to_owned(), e.pid))
         })
     {
         return Some((bundle, pid));
     }
-    let front = app.or_else(|| o.windows.iter().find(|w| w.bundle_id.as_deref() == Some(SPRINGBOARD)))?;
+    let front = app.or_else(|| o.windows.iter().find(|w| w.bundle_id.as_deref().is_some_and(is_shell)))?;
     let bundle = front.bundle_id.clone().or_else(|| app.is_none().then(|| SPRINGBOARD.to_owned()))?;
     Some((bundle, front.pid))
 }
@@ -296,9 +296,9 @@ pub fn ios_front(o: &Observation) -> Option<(String, i32)> {
 /// as one ([`crate::a11y::finish`]), in the helper's order. An error says why there is no tree: nothing on screen, or the front app's read failed.
 pub fn ios_front_tree(o: &Observation, screen: Bounds) -> Result<A11yNode, String> {
     let (bundle, pid) = ios_front(o).ok_or("nothing is on screen: the helper read no windows")?;
-    let springboard = bundle == SPRINGBOARD;
+    let springboard = is_shell(&bundle);
     let own = |w: &&Window| {
-        if springboard { w.bundle_id.as_deref().is_some_and(|b| b == SPRINGBOARD || springboard_hosted(b)) } else { w.pid == pid }
+        if springboard { w.bundle_id.as_deref().is_some_and(|b| is_shell(b) || springboard_hosted(b)) } else { w.pid == pid }
     };
     let mut windows: Vec<&Window> = o.windows.iter().filter(own).collect();
     if windows.is_empty() {
@@ -423,7 +423,7 @@ pub fn ios(
 /// the lock screen); `keyguard_showing` is `lockstate` alone. Without a front app, a set
 /// `lockstate` counts as locked.
 fn ios_lock(f: &mut Foreground, lockstate: Option<u64>, blanked: Option<u64>) {
-    let over = f.bundle_id.as_deref().is_some_and(|b| b != SPRINGBOARD);
+    let over = f.bundle_id.as_deref().is_some_and(|b| !is_shell(b));
     f.keyguard_showing = lockstate.map(|s| s != 0);
     f.locked = f.keyguard_showing.map(|showing| showing && !over);
     f.screen_on = blanked.map(|s| s == 0);
@@ -457,13 +457,15 @@ pub fn notify_states(out: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// The running apps and SpringBoard of a simulator's `launchctl list` (`PID\tStatus\tLabel`).
+/// The running apps and the shell (SpringBoard; another platform's of `ios_ax::SHELLS`) of a simulator's `launchctl list` (`PID\tStatus\tLabel`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchdApps {
     /// Each running `UIKitApplication:<bundle id>[<hash>][...]` job: its pid and bundle id.
     pub apps: Vec<(i32, String)>,
-    /// `com.apple.SpringBoard`'s pid.
+    /// The shell's pid (`com.apple.SpringBoard`'s on iOS).
     pub springboard: Option<i32>,
+    /// The shell's bundle id.
+    pub shell: Option<&'static str>,
 }
 
 /// Every job of `launchctl list`: its label and pid (`None` for `-`, loaded and not running).
@@ -487,8 +489,9 @@ pub fn launchd_apps(out: &str) -> LaunchdApps {
         let (Some(pid), Some(_), Some(label)) = (cols.next(), cols.next(), cols.next()) else { continue };
         let Ok(pid) = pid.trim().parse::<i32>() else { continue };
         let label = label.trim();
-        if label == "com.apple.SpringBoard" {
+        if let Some(shell) = label.strip_prefix("com.apple.").and_then(shell_of_process) {
             found.springboard = Some(pid);
+            found.shell = Some(shell);
         } else if let Some(rest) = label.strip_prefix("UIKitApplication:") {
             let bundle = rest.split('[').next().unwrap_or(rest);
             if !bundle.is_empty() {
@@ -524,7 +527,7 @@ pub fn ios_focal(apps: &LaunchdApps, priorities: &[(i32, i32)]) -> Option<(Strin
         .filter_map(|(pid, b)| pri(*pid).filter(|p| *p > DEFAULT_PRIORITY).map(|p| (p, *pid, b.as_str())))
         .collect();
     if up.is_empty() {
-        return Some((SPRINGBOARD.to_owned(), apps.springboard));
+        return Some((apps.shell.unwrap_or(SPRINGBOARD).to_owned(), apps.springboard));
     }
     if up.iter().any(|(p, _, _)| *p > MAX_USER_PRIORITY) {
         return None;
@@ -879,7 +882,8 @@ mod tests {
             assert_eq!(tree.native.get("bundle_id").and_then(Value::as_str), Some(front), "{name}: a11y_tree");
         }
         // The stock path: on the Home Screen RunningBoard makes the service focal, not an app.
-        let apps = LaunchdApps { apps: vec![(92297, DOCK.into()), (16855, FILES.into())], springboard: Some(75209) };
+        let apps =
+            LaunchdApps { apps: vec![(92297, DOCK.into()), (16855, FILES.into())], springboard: Some(75209), shell: Some(SPRINGBOARD) };
         assert_eq!(ios_focal(&apps, &[(92297, 47), (16855, 4)]), Some((SPRINGBOARD.to_owned(), Some(75209))));
         assert_eq!(ios_focal(&apps, &[(92297, 46), (16855, 47)]), Some((FILES.to_owned(), Some(16855))));
     }
@@ -1004,7 +1008,7 @@ mod tests {
             (Some("com.apple.camera"), Some(true), Some(false), Some(true))
         );
         // Stock: Camera focal while lockstate is 1.
-        let apps = LaunchdApps { apps: vec![(900, "com.apple.camera".into())], springboard: Some(40) };
+        let apps = LaunchdApps { apps: vec![(900, "com.apple.camera".into())], springboard: Some(40), shell: Some(SPRINGBOARD) };
         let states = [(IOS_LOCKSTATE.to_owned(), 1), (IOS_BLANKED.to_owned(), 0)];
         let f = ios_stock(Some(&states), Some(&apps), Some(&[(900, FOCAL_PRIORITY)]));
         assert_eq!((f.bundle_id.as_deref(), f.keyguard_showing, f.locked), (Some("com.apple.camera"), Some(true), Some(false)));
@@ -1081,6 +1085,7 @@ mod tests {
                 (900, "com.apple.MobileSMS".into()),
             ],
             springboard: Some(40),
+            shell: Some(SPRINGBOARD),
         }
     }
 
