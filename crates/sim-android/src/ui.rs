@@ -142,6 +142,11 @@ pub fn answer_limit() -> Duration {
 /// How long a stopped server gets to exit.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
+/// How long a server asked to stop has to answer before its process is looked at instead: an
+/// answer takes about 20 ms.
+const RELEASE_ANSWER: Duration = Duration::from_millis(400);
+/// How many looks, [`POLL`] apart, a server that gave no answer gets to exit before it is killed.
+const RELEASE_POLLS: u32 = 40;
 /// How long one `observe` may take, and the base frame of a `watch`.
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(15);
 /// The lowest API the server runs on (`d8 --min-api`).
@@ -903,7 +908,7 @@ impl Adb {
     }
 
     /// Stops the UI server if one runs: asks it to release UiAutomation and exit, and kills it when it
-    /// doesn't answer (only the process the pid file names, and only if it is a `SimeeUi` server).
+    /// neither answers nor exits (only the process the pid file names, and only if it is a `SimeeUi` server).
     /// `true` when one was running.
     pub fn ui_stop(&self) -> Result<bool, String> {
         let query = self.deadlines.query;
@@ -912,7 +917,11 @@ impl Adb {
             let _ = self.shell(&format!("rm -f {PID_FILE}"), query);
             return Ok(false);
         };
-        let released = self.ui_connect().and_then(|mut c| c.release()).is_ok();
+        // On API 30 one exit in two brings neither the answer nor the end of the connection
+        // (#4864), so past a moment the process is what says whether it stopped.
+        let asked = self.ui_connect().and_then(|mut c| c.release_within(RELEASE_ANSWER));
+        let released = asked.is_ok()
+            || self.shell(&stop_wait_script(pid, RELEASE_POLLS), query).is_ok_and(|out| out.contains("gone"));
         if !released {
             self.shell(&kill_script(pid), query)?;
         }
@@ -1184,15 +1193,20 @@ impl UiClient {
 
     /// Asks the server to release UiAutomation and exit.
     pub fn release(&mut self) -> Result<(), String> {
+        self.release_within(ANSWER_LIMIT)
+    }
+
+    /// [`Self::release`], waiting `limit` for the answer.
+    fn release_within(&mut self, limit: Duration) -> Result<(), String> {
         self.send(Request::Release)?;
-        let deadline = Instant::now() + ANSWER_LIMIT;
+        let deadline = Instant::now() + limit;
         loop {
             match self.recv(deadline) {
                 Ok(Some(Message::Released)) => return Ok(()),
                 // The server exits right after answering; a close that wins the race is the same answer.
                 Err(e) if e.contains("closed the connection") => return Ok(()),
                 Ok(Some(_)) => {}
-                Ok(None) => return Err(format!("the UI server didn't answer `release` within {ANSWER_LIMIT:?}")),
+                Ok(None) => return Err(format!("the UI server didn't answer `release` within {limit:?}")),
                 Err(e) => return Err(e),
             }
         }

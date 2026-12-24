@@ -669,6 +669,9 @@ fn attempt_once(
     results: &mut Vec<ExpectationRecord>,
     last_output: &mut String,
 ) -> Result<(), PortError> {
+    if let Some(name) = no_value(step, &opts.params) {
+        return Err(PortError::Failed(format!("`${{{name}}}` has no value: give `{name}` in the run's parameters")));
+    }
     let mut output = Vec::new();
     for (i, c) in step.calls.iter().enumerate() {
         port.surrounded_by(i.checked_sub(1).map(|j| step.calls[j].method), step.calls.get(i + 1).map(|n| n.method));
@@ -780,6 +783,40 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
         }
         other => Err(ExpectationError::Invalid(format!("unknown expectation type `{other}`"))),
     }
+}
+
+/// The first `${name}` in what a step sends or checks that no parameter fills (#4855): the step would
+/// type or look for the placeholder itself.
+fn no_value(step: &MappedStep, params: &BTreeMap<String, String>) -> Option<String> {
+    let map = |m: &Map<String, Value>| m.values().find_map(|v| unfilled(v, params));
+    step.calls
+        .iter()
+        .find_map(|c| {
+            map(&c.args).or_else(|| match c.resolve.as_ref()? {
+                Resolve::Element { selector, .. } | Resolve::Wait { selector, .. } | Resolve::ShapeBounds { selector } => map(selector),
+                Resolve::Gesture { direction, container, look_for, .. } => {
+                    first_unfilled(direction, params).or_else(|| container.iter().chain(look_for).find_map(map))
+                }
+            })
+        })
+        .or_else(|| step.expectations.iter().find_map(|e| unfilled(e, params)))
+}
+
+fn unfilled(v: &Value, params: &BTreeMap<String, String>) -> Option<String> {
+    match v {
+        Value::String(s) => first_unfilled(s, params),
+        Value::Array(a) => a.iter().find_map(|x| unfilled(x, params)),
+        Value::Object(o) => o.values().find_map(|x| unfilled(x, params)),
+        _ => None,
+    }
+}
+
+/// The first placeholder of `s` named like a parameter (letters, digits, `_`, `-` and `.`) with no value.
+fn first_unfilled(s: &str, params: &BTreeMap<String, String>) -> Option<String> {
+    s.split("${").skip(1).filter_map(|tail| tail.split_once('}')).map(|(name, _)| name).find_map(|name| {
+        let named = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        (named && !params.contains_key(name)).then(|| name.to_owned())
+    })
 }
 
 /// The arguments a call goes out with: placeholders filled, then the port's resolution.

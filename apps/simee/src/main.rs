@@ -4292,8 +4292,12 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
         Cmd::Uninstall { device, bundle_id } => {
-            call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
-            writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            let r = call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
+            if r["already"] == true {
+                writeln!(out, "{bundle_id} wasn't installed on {device}")?;
+            } else {
+                writeln!(out, "uninstalled {bundle_id} from {device}")?;
+            }
         }
         Cmd::Launch {
             device,

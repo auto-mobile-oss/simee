@@ -913,8 +913,73 @@ const OWN_REFUSAL: &[(&str, &[&str])] = &[
 /// every flag they have, set or not. A method not in [`METHODS`] is left to its own
 /// dispatcher, and a call whose params aren't an object has none to check.
 pub fn check_known(method: &str, p: &Value) -> Result<(), String> {
-    let Some(given) = p.as_object() else { return Ok(()) };
+    match input_schema(method) {
+        Some(schema) => check_names(method, &schema, p),
+        None => Ok(()),
+    }
+}
+
+/// [`check_known`], then that each parameter given has the type the schema publishes: a value of
+/// another type was read as if it were absent, and the call ran with the default (#4846).
+pub fn check_params(method: &str, p: &Value) -> Result<(), String> {
     let Some(schema) = input_schema(method) else { return Ok(()) };
+    check_names(method, &schema, p)?;
+    let Some(given) = p.as_object() else { return Ok(()) };
+    for (key, value) in given.iter().filter(|(_, v)| !v.is_null()) {
+        if let Some(want) = schema["properties"].get(key).and_then(|prop| mistyped(prop, value)) {
+            let quoted = if value.is_number() && want == "a string" { format!(" (write it as \"{value}\")") } else { String::new() };
+            return Err(format!("`{key}` must be {want}, not {value}{quoted}"));
+        }
+    }
+    Ok(())
+}
+
+/// What `value` should have been, when its type isn't one that `prop` (a parameter's schema) takes.
+fn mistyped(prop: &Value, value: &Value) -> Option<String> {
+    let types: Vec<&str> = match &prop["type"] {
+        Value::String(t) => vec![t],
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => return None,
+    };
+    if !types.iter().any(|t| is_a(value, t)) {
+        return Some(types.iter().map(|t| type_words(t, prop)).collect::<Vec<_>>().join(" or "));
+    }
+    let item = prop["items"]["type"].as_str()?;
+    value.as_array()?.iter().any(|v| !is_a(v, item)).then(|| type_words("array", prop))
+}
+
+fn is_a(v: &Value, ty: &str) -> bool {
+    match ty {
+        "string" => v.is_string(),
+        "number" => v.is_number(),
+        "integer" => v.is_i64() || v.is_u64(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    }
+}
+
+fn type_words(ty: &str, prop: &Value) -> String {
+    let range = match (&prop["minimum"], &prop["maximum"]) {
+        (Value::Number(min), Value::Number(max)) => format!(" from {min} to {max}"),
+        _ => String::new(),
+    };
+    match ty {
+        "string" => "a string".into(),
+        "number" => format!("a number{range}"),
+        "integer" => format!("a whole number{range}"),
+        "boolean" => "true or false".into(),
+        "array" => match prop["items"]["type"].as_str() {
+            Some(item) => format!("a list of {item}s"),
+            None => "a list".into(),
+        },
+        _ => "an object".into(),
+    }
+}
+
+fn check_names(method: &str, schema: &Value, p: &Value) -> Result<(), String> {
+    let Some(given) = p.as_object() else { return Ok(()) };
     let known = &schema["properties"];
     let unknown: Vec<&String> = given
         .iter()
@@ -1125,6 +1190,29 @@ mod tests {
 
     use super::*;
     use sim_core::platform::Platform;
+
+    /// Every typed parameter of every method refuses a value of another type, by its name (#4846).
+    #[test]
+    fn a_value_of_the_wrong_type_is_refused_on_every_method() {
+        let mut checked = 0;
+        for (method, ..) in METHODS {
+            let schema = input_schema(method).expect("a schema");
+            for (name, prop) in schema["properties"].as_object().expect("properties") {
+                let Some(ty) = prop["type"].as_str() else { continue };
+                let wrong = if ty == "string" { json!(26.5) } else { json!("banana") };
+                let err = check_params(method, &json!({name.as_str(): wrong})).expect_err("the wrong type");
+                assert!(err.starts_with(&format!("`{name}` must be ")), "{method}: {err}");
+                assert_eq!(sim_core::error_detail::classify(&err).code, "bad_request", "{method}: {err}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        let said = |method: &str, p: Value| check_params(method, &p).expect_err("refused");
+        assert_eq!(said("create", json!({"runtime": 26.5})), "`runtime` must be a string, not 26.5 (write it as \"26.5\")");
+        assert!(said("wait_idle", json!({"timeout_ms": "banana"})).contains("number"));
+        assert!(said("exec", json!({"program": "id", "args": [1]})).contains("a list of strings"));
+        assert_eq!(check_params("wait_idle", &json!({"timeout_ms": null})), Ok(()));
+    }
 
     fn schema(method: &str) -> Value {
         input_schema(method).unwrap_or_else(|| panic!("{method} is a method"))

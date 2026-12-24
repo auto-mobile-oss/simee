@@ -234,7 +234,7 @@ fn an_ios_bar_container_over_the_window_is_not_what_is_hit() {
     assert_eq!(hit(&ios, 20), Some("row".into()));
     assert_eq!(hit(&ios, 190), Some("field".into()), "what is on the bar is hit");
     assert_eq!(hit(&ios, 100), Some("host".into()), "where nothing else is, as before");
-    assert_eq!(hit(&page("ios", "UIView"), 20), Some("host".into()), "a view that takes the touch");
+    assert_eq!(hit(&page("ios", "UIView"), 20), Some("row".into()), "an empty view that says nothing, as `a11y_element` has it");
     assert_eq!(hit(&page("ios", "UIView"), 5), Some("row".into()), "a container as large as the window");
     assert_eq!(hit(&page("android", "_UIFloatingBarContainerView"), 5), Some("over".into()), "Android's order is what is hit");
 }

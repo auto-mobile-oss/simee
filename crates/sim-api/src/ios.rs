@@ -1207,6 +1207,24 @@ fn button_hold(button: Button, form_factor: Option<FormFactor>) -> Duration {
         _ => UNMEASURED_BUTTON_HOLD,
     }
 }
+/// How long after a press that locks an unlocked device `button` waits for SpringBoard to say it is
+/// locked. It takes 1 to 3 s (iOS 27.2), and a call answered before then lets the next one, such as
+/// `wake_and_unlock`, read "unlocked" from a device about to lock (#4853).
+const LOCK_LIMIT: Duration = Duration::from_secs(5);
+const LOCK_POLL: Duration = Duration::from_millis(50);
+/// A press at least this long asks for something else (Siri, the power-off slider).
+const LONG_PRESS: Duration = Duration::from_millis(400);
+
+/// Whether pressing `button` for `hold` locks an unlocked device.
+fn locks_screen(button: Button, hold: Option<Duration>) -> bool {
+    matches!(button, Button::Lock | Button::Side) && hold.is_none_or(|h| h < LONG_PRESS)
+}
+
+/// SpringBoard's lock state (0 is unlocked); `None` where there is none to read.
+fn lock_state(input: &mut Input, udid: &str) -> Option<u64> {
+    input.on_device(udid, |d| d.notification_state(sim_core::foreground::IOS_LOCKSTATE)).ok()
+}
+
 /// The time between key reports when typing or pressing a key, sent against deadlines from the
 /// first. A 41-character mixed-case string with punctuation typed the same, autocorrected the same,
 /// 10 of 10 times at every gap from 1 ms to 5 ms, quiet and loaded; at 0 ms one run in 10 lost
@@ -2388,6 +2406,9 @@ fn settle_foreground(
     app
 }
 
+/// What `open_url` adds for a link of an app's own scheme (#4858).
+const ASKS_FIRST: &str = "iOS may ask `Open in <app>?` before a link of an app's own scheme reaches it: read it with system_alert and answer with press accept";
+
 /// `open_url` on iOS (#3052): `route` auto opens the URL as the system routes it; app approves
 /// `bundle_id`'s associated domain for the URL's host in swcd first (`app_links set verified`,
 /// unless approved already), so the link reaches the app as a universal link with no
@@ -2421,6 +2442,10 @@ fn open_url(s: &mut Session, p: &Value) -> Result<Value, String> {
     let mut out = json!({"url": url, "route": route.name(), "app": app});
     if !links.is_null() {
         out["links"] = links;
+    }
+    let web = url.split(':').next().is_some_and(|s| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"));
+    if !web && app.is_none() {
+        out["note"] = json!(ASKS_FIRST);
     }
     Ok(out)
 }
@@ -2541,10 +2566,25 @@ fn wait_app_gone(device: &Device, bundle: &str) -> Result<(), String> {
             return Err(format!("{bundle} (pid {pid}) was terminated but still ran {} s later", APP_GONE_TIMEOUT.as_secs()));
         }
         if crate::call_canceled() {
-            return Err("canceled: startup_time was canceled".to_owned());
+            return Err("canceled: the call was canceled".to_owned());
         }
         sleep(Duration::from_millis(20));
     }
+}
+
+/// Stops `app` and empties its data container (#4890): AutoMobile's `clearAppData`. The app stays
+/// installed and keeps its permission grants, which live outside the container.
+fn clear_app_data(d: &Device, app: &str) -> Result<Value, String> {
+    let root = d.data_path();
+    let base = Path::new(&root).join("Containers/Data/Application");
+    let container = crate::db::find_container(&base, app).ok_or_else(|| format!("`{app}` isn't installed on this device, or has no data yet"))?;
+    let name = container.file_name().ok_or("the container has no name")?.to_string_lossy();
+    if d.info().state == "Booted" {
+        sim_core::already::settle(ok(d.terminate(app)), terminate_found_nothing)?;
+        wait_app_gone(d, app)?;
+    }
+    sim_debug::storage::clear_container(Path::new(&root), &format!("Containers/Data/Application/{name}"))?;
+    Ok(Value::Null)
 }
 
 /// `startup_time`'s `settle_ms` (default 500) and `timeout_ms` (default 15 s).
@@ -3106,6 +3146,7 @@ pub(crate) fn link_unpair(s: &mut Session, id: &str) -> Result<(), String> {
 
 /// Runs an input method on its device's worker.
 fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    sim_core::form_factor::refuse_touch(method, s.device(p)?.info().form_factor)?;
     // Before the drag, and off the input worker: a SpringBoard restart can take seconds (#1841).
     if method == "drag_and_drop"
         && let Some(on) = opt_bool(p, "icon_drags")?
@@ -3217,6 +3258,8 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             let samples = pencil_samples(p)?;
             null(input.run(udid, true, |hid, screen| {
                 let screen = screen.ok_or("no screen size")?;
+                let (size, first) = (screen.size(), samples.first().ok_or("no point to touch")?.point);
+                sim_core::input_check::point_on_screen(first.x, first.y, size.width, size.height)?;
                 paced(&samples, |s| hid.pencil(screen.on_panel(s.point, None).0, s.phase).map_err(err))
             }))
         }
@@ -3239,6 +3282,8 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
             crate::backend::refuse_on_bypass("button", p, "on iOS")?;
             let (button, given) = (button(p, Duration::ZERO)?.0, opt_u64(p, "hold_ms").map(Duration::from_millis));
             input.pressing = Some(button);
+            // Unlocked before the press: a short one locks, which SpringBoard says only later.
+            let locks = locks_screen(button, given) && lock_state(input, udid) == Some(0);
             let result = input.run(udid, false, |hid, _| {
                 let hold = given.unwrap_or_else(|| button_hold(button, hid.form_factor()));
                 hid.button(button, Direction::Down).map_err(err)?;
@@ -3246,6 +3291,12 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 hid.button(button, Direction::Up).map_err(err)
             });
             input.pressing = None;
+            if locks && result.is_ok() {
+                let until = Instant::now() + LOCK_LIMIT;
+                while lock_state(input, udid) == Some(0) && Instant::now() < until {
+                    sleep(LOCK_POLL);
+                }
+            }
             null(result)
         }
         // US ASCII as key reports; other text pasted through the pasteboard with Cmd+V (#1121);
@@ -4442,6 +4493,8 @@ fn pointer_marked(input: &mut Input, udid: &str, p: &Value, mark: &mut PointerMa
         // The pointer moves in the interface's frame, so its points and the edges it homes
         // against are the upright screen's (#943).
         let screen = screen.size();
+        // A drag may end past an edge; where it starts, or a click, is on the screen (#4858).
+        sim_core::input_check::point_on_screen(at.x, at.y, screen.width, screen.height)?;
         let scale = if hid.scale() > 0.0 { hid.scale() } else { 1.0 };
         let points = Size::new(screen.width / scale, screen.height / scale);
         let in_points = |p: Point| Point::new(p.x.clamp(0.0, screen.width) / scale, p.y.clamp(0.0, screen.height) / scale);
@@ -6494,27 +6547,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ok(d.push(bundle, &payload.to_string()))
                 .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
-        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
-            let held = s.device(p)?.status_bar().map_err(err)?;
-            let values = crate::refuse_early::StatusBarValues {
-                data_network: held.data_network,
-                wifi: held.wifi,
-                cellular: held.cellular,
-                battery: held.battery,
-            };
-            Ok(crate::refuse_early::status_bar_answer(held.time.as_deref(), held.operator.as_deref(), &values))
-        }
         "status_bar" => {
-            let values = status_bar_values(p)?;
+            let read = crate::refuse_early::status_bar_read(p)?;
+            let device = s.device(p)?;
+            let now = device.status_bar().map_err(err)?;
+            let held = crate::refuse_early::StatusBarValues {
+                data_network: now.data_network,
+                wifi: now.wifi,
+                cellular: now.cellular,
+                operator: now.operator,
+                battery: now.battery,
+            };
+            if read {
+                return Ok(crate::refuse_early::status_bar_answer(now.time.as_deref(), &held));
+            }
+            let values = status_bar_values(p, &held)?;
             let overrides = StatusBar {
                 time: str_param(p, "time").map(str::to_owned),
                 data_network: values.data_network,
                 wifi: values.wifi,
                 cellular: values.cellular,
-                operator: str_param(p, "operator").map(str::to_owned),
+                operator: values.operator,
                 battery: values.battery,
             };
-            s.device(p)?.override_status_bar(&overrides).map_err(err)?;
+            device.override_status_bar(&overrides).map_err(err)?;
             Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
@@ -6565,8 +6621,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"on": on, "backend_used": "native"}))
         }
         "keyboard_language" => {
-            let language = need_str(p, "language")?;
-            sim_core::ios_error_text::check_keyboard_language(language)?;
+            let language = &sim_core::ios_error_text::keyboard_locale(need_str(p, "language")?)?;
             let d = s.device(p)?;
             let set =
                 ok(d.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))?;
@@ -6731,7 +6786,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "clear_container" => {
             let root = s.device(p)?.data_path();
-            let rel = need_str(p, "path")?;
+            let rel = match crate::refuse_early::container_to_clear(p)? {
+                crate::refuse_early::ToClear::Path(rel) => rel,
+                crate::refuse_early::ToClear::App(app) => return clear_app_data(&s.device(p)?, app),
+            };
             // Checked on the resolved path: a symlink under Containers/ must not lead elsewhere in the device.
             let containers = std::fs::canonicalize(Path::new(&root).join("Containers")).map_err(|e| format!("Containers/: {e}"))?;
             let resolved = sim_debug::storage::confine(Path::new(&root), rel)?;
@@ -6954,7 +7012,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 "input" => false,
                 other => return Err(format!("scope must be input or output, not `{other}`")),
             };
-            sim_audio::set_route(Path::new(&s.device(p)?.data_path()), output, need_str(p, "uid")?).map(|()| Value::Null)
+            let uid = need_str(p, "uid")?;
+            if let Ok(devices) = sim_audio::host_devices() {
+                sim_audio::check_route(&devices, uid)?;
+            }
+            sim_audio::set_route(Path::new(&s.device(p)?.data_path()), output, uid).map(|()| Value::Null)
         }
         "audio_capture_start" => {
             let udid = s.device(p)?.info().udid;
@@ -7038,8 +7100,8 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
             (
                 |_: &mut ()| Ok(()),
                 |_: &mut (), ()| {
-                    let out = device.exec("log", &args, &[]).map_err(err)?;
-                    Ok(crate::ios_logs::result(out.stdout.lines().map(str::to_owned).collect(), re.as_ref()))
+                    let lines = log_lines(device.exec("log", &args, &[]).map_err(err)?)?;
+                    Ok(crate::ios_logs::result(lines, re.as_ref()))
                 },
             ),
             (
@@ -7071,6 +7133,16 @@ fn logs(s: &mut Session, p: &Value) -> Result<Value, String> {
     };
     let lines = sim_core::log_query::without_log_header(lines);
     Ok(crate::ios_logs::answer(sim_core::log_query::matching(lines, re.as_ref()), stopped))
+}
+
+/// What `log show` printed, or why it printed nothing: a predicate it can't parse (#4858).
+fn log_lines(out: sim_coresim::ExecOutput) -> Result<Vec<String>, String> {
+    match out.status {
+        Some(status) if status != 0 && out.stdout.trim().is_empty() && !out.stderr.trim().is_empty() => {
+            Err(format!("log show: {}", out.stderr.trim()))
+        }
+        _ => Ok(out.stdout.lines().map(str::to_owned).collect()),
+    }
 }
 
 /// `logs_watch` (#4020): the device's kept `log stream` as a feed by cursor, so a follower reads
@@ -7226,8 +7298,7 @@ impl LogSource for DeviceLog<'_> {
 
     fn show(&self, last: &str, predicate: Option<&str>) -> Result<Vec<String>, String> {
         let args = crate::ios_logs::show_args(last, None, predicate);
-        let out = self.0.exec("log", &args, &[]).map_err(err)?;
-        Ok(out.stdout.lines().map(str::to_owned).collect())
+        log_lines(self.0.exec("log", &args, &[]).map_err(err)?)
     }
 }
 
@@ -7676,6 +7747,15 @@ mod tests {
             assert_eq!(super::button_hold(Button::Home, f), Duration::from_millis(80), "{f:?}: unmeasured, as before");
         }
         assert!(super::TAP_HOLD <= Duration::from_millis(20) && super::BUTTON_HOLD <= Duration::from_millis(20));
+    }
+
+    /// Only a short press of the side button locks, so only that waits for the lock to show (#4853).
+    #[test]
+    fn a_short_press_of_the_lock_button_locks() {
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert!(super::locks_screen(Button::Lock, None) && super::locks_screen(Button::Side, ms(10)));
+        assert!(!super::locks_screen(Button::Lock, ms(2000)), "the power-off slider");
+        assert!(!super::locks_screen(Button::Home, None));
     }
 
     /// `screen`, `tap`, `swipe`, `touch` and `stylus` take the upright screen's pixels, the

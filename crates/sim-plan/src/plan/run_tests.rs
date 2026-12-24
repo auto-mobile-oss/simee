@@ -377,8 +377,16 @@ fn unknown_placeholders_stay_and_resolve_fills_the_arguments() {
     let mut port = Filling(log.clone());
     let mut ports = Ports { default: &mut port, devices: BTreeMap::new() };
     let rec = run(&s, &RunOptions::default(), &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
+    // A name with no value fails the step before anything is sent (#4855).
+    assert_eq!(rec.outcome, Outcome::Failed);
+    assert!(log.borrow().is_empty());
+    assert!(format!("{rec:?}").contains("`${nope}` has no value"), "{rec:?}");
+    let with = RunOptions { params: [("nope".to_string(), "Login".to_string())].into(), ..RunOptions::default() };
+    let rec = run(&s, &with, &mut ports, &mut FakeClock::default(), &AtomicBool::new(false));
     assert_eq!(rec.outcome, Outcome::Passed);
     assert_eq!(log.borrow()[0].1["x"], 5);
+    // What isn't a parameter's name is text.
+    assert_eq!(first_unfilled("a ${b c} ${} ${", &BTreeMap::new()), None);
     assert_eq!(fill("a ${nope} ${", &BTreeMap::new()), "a ${nope} ${");
 }
 

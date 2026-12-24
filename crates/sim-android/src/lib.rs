@@ -2519,11 +2519,27 @@ impl Device {
     /// The focused field's text, from a `uiautomator dump` and the input method's EditorInfo
     /// ([`textedit::android_focused_text_command`], [`textedit::focused_text`]): about 2 s on API
     /// 33, which is why only a no-Ctrl `clear` reads it. The dump's file is this call's own.
+    ///
+    /// While simee's reader runs it holds the device's one UiAutomation connection and a dump is
+    /// killed (#4865), so a reader that answers is read instead.
     fn focused_text(adb: &apps::Adb) -> Result<String, String> {
+        if let Some(read) = Self::focused_text_by_reader(adb) {
+            return read;
+        }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let file = format!("/data/local/tmp/simee-clear-{}-{n}.xml", std::process::id());
         textedit::focused_text(&adb.shell(&textedit::android_focused_text_command(&file), adb.deadlines.query)?)
+    }
+
+    /// The focused field's text from the UI server when one runs (none is started); `None` when none
+    /// does or its frame names no focused field.
+    fn focused_text_by_reader(adb: &apps::Adb) -> Option<Result<String, String>> {
+        if !adb.ui_running().unwrap_or(false) {
+            return None;
+        }
+        let frame = adb.ui_connect().and_then(|mut c| c.observe()).ok()?;
+        textedit::focused_text_in(&frame)
     }
 
     /// [`Self::clear_text`], finishing below API 34 with [`textedit::clear_rest`]'s bounded line

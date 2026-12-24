@@ -25,19 +25,17 @@ pub struct Session {
     /// ([`Session::with`]) is a front end's test of its own code, which makes AVDs of either
     /// architecture on any host, so it doesn't. A `boot_many` worker's session copies its caller's.
     pub(crate) check_guest: bool,
-    /// What `prototype` shows keeps between calls (#3330): revisions, events and connections.
-    pub(crate) prototype: crate::android_prototype::State,
 }
 
 impl Default for Session {
     fn default() -> Self {
-        Session { android: None, check_guest: true, prototype: Default::default() }
+        Session { android: None, check_guest: true }
     }
 }
 
 impl Session {
     pub fn with(android: Android) -> Session {
-        Session { android: Some(android), check_guest: false, prototype: Default::default() }
+        Session { android: Some(android), check_guest: false }
     }
 
     /// Whether an image this host can't run is refused ([`Android::create_blocker`]).
@@ -359,9 +357,14 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             let adb = d.adb(android)?;
             adb.open_url(url)?;
             // The app that received the URL (#3135): the resumed activity's package, read once
-            // with no wait (`am start` returns once the activity is started). A read that fails or
-            // finds nothing resumed names no app; the URL was opened either way.
-            let app = adb.foreground_package_if_any().ok().flatten();
+            // with no wait (`am start` returns once the activity is started). Reads that fail or
+            // find nothing resumed name no app; the URL was opened either way.
+            let read = || adb.foreground_package_if_any().ok().flatten();
+            // Between two activities nothing is resumed: one more look, a moment later (#4868).
+            let app = read().or_else(|| {
+                sleep(Duration::from_millis(500));
+                read()
+            });
             Ok(json!({"url": url, "app": app}))
         }
     }
@@ -1108,7 +1111,12 @@ impl crate::a11y_audit::Target for AuditTarget<'_> {
     }
 
     fn capture(&mut self) -> Result<sim_core::frame::Frame, String> {
-        self.0.d.screenshot()
+        // The stock emulator's console has no PNG screenshot; `screencap` is its path (#4868).
+        self.0.d.screenshot().or_else(|native| {
+            let adb = self.0.d.adb(self.0.android).map_err(|_| native.clone())?;
+            let (_, _, png) = adb.screencap_png(None).map_err(|stock| format!("{native}; screencap: {stock}"))?;
+            sim_core::frame::decode_png(&png)
+        })
     }
 
     fn scale(&mut self) -> Option<f64> {
@@ -1275,6 +1283,15 @@ struct InputRun {
 /// [`refuse_early`] reads it too, so a bad tap is refused alike before and after a device unparks.
 fn tap_request(p: &Value) -> Result<(Vec<sim_core::gesture::Sample>, (String, Duration)), String> {
     Ok((tap_samples(p, TAP_HOLD)?, tap_stock_command(p)?))
+}
+
+/// Refuses a tap no rotation of the screen has a place for (#4868), as iOS refuses one off the
+/// screen. The longer side bounds both coordinates: asking the guest its rotation costs every tap a
+/// round trip. A device whose size isn't known is left to refuse it.
+fn tap_on_screen(d: &sim_android::Device, samples: &[sim_core::gesture::Sample]) -> Result<(), String> {
+    let Ok((w, h)) = d.screen_size() else { return Ok(()) };
+    let side = f64::from(w.max(h));
+    samples.iter().try_for_each(|s| sim_core::input_check::point_on_screen(s.point.x, s.point.y, side, side))
 }
 
 /// What `type` reads from its parameters, checked before anything reaches the device.
@@ -1917,8 +1934,20 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 p,
                 &mut (),
                 |_| None,
-                (|_: &mut ()| d.check_display_input(), |_: &mut (), ()| d.play(&samples).map(|()| json!({}))),
-                (|_: &mut ()| input_stock_check(&d, &android, true, Ok(stock)), |_: &mut (), c| input_stock(&c)),
+                (
+                    |_: &mut ()| {
+                        tap_on_screen(&d, &samples)?;
+                        d.check_display_input()
+                    },
+                    |_: &mut (), ()| d.play(&samples).map(|()| json!({})),
+                ),
+                (
+                    |_: &mut ()| {
+                        tap_on_screen(&d, &samples)?;
+                        input_stock_check(&d, &android, true, Ok(stock))
+                    },
+                    |_: &mut (), c| input_stock(&c),
+                ),
             )
         }
         "swipe" => {
@@ -2180,7 +2209,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // Vibrations apps asked for (#2954): `dumpsys vibrator_manager` over simee's adb client or the `adb` binary.
         m if crate::android_haptics::METHODS.contains(&m) => crate::android_haptics::call(&android, &d, p),
         // A prototype shown, patched and read over CtrlProxy's WebSocket (#3330).
-        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, &mut s.prototype, p),
+        m if crate::android_prototype::METHODS.contains(&m) => crate::android_prototype::call(&android, &d, p),
         // Audio focus taken and given back (#2953): the guest agent's AudioService calls.
         m if crate::android_audio_event::METHODS.contains(&m) => crate::android_audio_event::call(&android, &d, p),
         // Two backends (#2589): native is `cmd activity compat` over simee's adb client, stock `am compat` through adb.

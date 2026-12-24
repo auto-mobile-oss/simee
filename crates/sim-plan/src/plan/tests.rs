@@ -102,8 +102,8 @@ fn launch_maps_to_launch_and_clears_data_first() {
     let e = Plan::parse("name: t\nplatform: ios\nsteps:\n  - tool: launchApp\n    appId: com.a\n    clearAppData: true\n")
         .unwrap()
         .map(None)
-        .unwrap_err();
-    assert_eq!((e.line, &e.kind), (4, &ErrorKind::Unsupported { tool: "launchApp".into() }));
+        .unwrap();
+    assert_eq!((e[0].calls[0].method, &e[0].calls[0].args), ("clear_container", &args(json!({"bundle_id": "com.a"}))));
 }
 
 #[test]
@@ -130,6 +130,14 @@ fn a_selectors_matching_keys_go_with_it_beside_the_tool_or_beside_its_mapping() 
     // With no selector the keys are not a selector's: coordinates take no `index`.
     let m = mapped("  - tool: tapOn\n    x: 1\n    y: 2\n    index: 3\n");
     assert_eq!(m[0].ignored, ["index"]);
+}
+
+/// #4855: a misspelled selector key beside a good one used to be dropped, and the tap went elsewhere.
+#[test]
+fn a_tap_with_a_key_it_doesnt_know_is_refused_naming_it() {
+    let plan = Plan::parse("name: t\nsteps:\n  - tool: tapOn\n    text: Save\n    indx: 2\n").expect("parses");
+    let e = plan.map(None).expect_err("refused");
+    assert!(e.line == 3 && e.to_string().contains("`indx`"), "{e}");
 }
 
 #[test]
@@ -418,11 +426,12 @@ fn the_target_platform_is_the_fallback_for_rotate() {
     // The plan's own platform wins over the target's.
     let m = Plan::parse(&format!("platform: ios\n{yaml}")).unwrap().map(Some(PlanPlatform::Android)).unwrap();
     assert_eq!(m[0].calls[0].args, args(json!({"orientation": "landscape"})));
-    // `clearAppData` agrees: the target's iOS refuses it.
+    // `clearAppData` agrees: iOS names the app, Android its data dir, which is also the unknown platform's.
     let clear = Plan::parse("name: t\nsteps:\n  - tool: launchApp\n    appId: a.b\n    clearAppData: true\n").unwrap();
-    assert!(clear.map(Some(PlanPlatform::Ios)).is_err());
-    assert!(clear.map(Some(PlanPlatform::Android)).is_ok());
-    assert!(clear.map(None).is_ok());
+    let of = |p| clear.map(p).unwrap()[0].calls[0].args.clone();
+    let android = args(json!({"path": "data/data/a.b", "pm_clear": true}));
+    assert_eq!(of(Some(PlanPlatform::Ios)), args(json!({"bundle_id": "a.b"})));
+    assert_eq!((of(Some(PlanPlatform::Android)), of(None)), (android.clone(), android));
 }
 
 #[test]
