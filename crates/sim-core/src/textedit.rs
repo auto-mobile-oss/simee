@@ -485,11 +485,37 @@ pub fn ios_select_events(extent: Extent, count: u32) -> Vec<KeyEvent> {
     out
 }
 
-/// Empties the focused field on an iOS device (#2435): Cmd+A, then Backspace. An empty field
-/// selects nothing and Backspace deletes nothing.
-pub fn ios_clear_events() -> Vec<KeyEvent> {
-    let mut out = ios_select_events(Extent::All, 1);
-    tap(&mut out, KEY_BACKSPACE);
+/// Selects all of the focused field on an iOS device: Cmd+A, or where `a_types_a` says the keyboard
+/// has another letter on the US layout's A key (#4851: Cmd+A is Cmd+Q on a French one, which closes
+/// the app), Cmd+Down to the end, then Cmd+Shift+Up to the start. The arrows are where they are on
+/// every layout. The chords go [`IOS_CHORD_GAP`] apart.
+pub fn ios_select_all(a_types_a: bool) -> Vec<Vec<KeyEvent>> {
+    if a_types_a {
+        return vec![ios_select_events(Extent::All, 1)];
+    }
+    [(&[KEY_LEFT_GUI][..], KEY_DOWN), (&[KEY_LEFT_GUI, KEY_LEFT_SHIFT][..], KEY_UP)]
+        .into_iter()
+        .map(|(mods, key)| {
+            let mut chord: Vec<KeyEvent> = mods.iter().map(|&usage| KeyEvent { usage, direction: Direction::Down }).collect();
+            tap(&mut chord, key);
+            chord.extend(mods.iter().rev().map(|&usage| KeyEvent { usage, direction: Direction::Up }));
+            chord
+        })
+        .collect()
+}
+
+/// The wait between two of [`ios_select_all`]'s chords: sent at once, a page just loaded in Safari
+/// moved to the end and dropped the selection back to the start (1 of 3, iOS 27.2, #4851).
+pub const IOS_CHORD_GAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What deletes the text [`ios_select_all`] selected, before `text` is entered: a Backspace, or
+/// nothing where `text` starts with a character that takes the selection's place itself (#4851).
+/// An empty field selects nothing and Backspace deletes nothing.
+pub fn ios_delete_selected(text: &str) -> Vec<KeyEvent> {
+    let mut out = Vec::new();
+    if text.chars().next().is_none_or(char::is_control) {
+        tap(&mut out, KEY_BACKSPACE);
+    }
     out
 }
 
@@ -1027,11 +1053,16 @@ mod tests {
     }
 
     #[test]
-    fn ios_clears_with_cmd_a_then_backspace() {
-        assert_eq!(
-            shape(&ios_clear_events()),
-            [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false), (KEY_BACKSPACE, true), (KEY_BACKSPACE, false)]
-        );
-        assert_eq!(ios_clear_events(), crate::node_text::select_all_delete(), "the same chord act's clear_text sends");
+    fn ios_selects_all_with_cmd_a_or_the_arrows_then_deletes_unless_the_text_replaces_it() {
+        assert_eq!(ios_select_all(true), [ios_select_events(Extent::All, 1)]);
+        assert_eq!(shape(&ios_select_all(true).concat()), [(KEY_LEFT_GUI, true), (KEY_A, true), (KEY_A, false), (KEY_LEFT_GUI, false)]);
+        assert_eq!(ios_select_all(false).len(), 2, "two chords, a gap apart");
+        let by_arrows = shape(&ios_select_all(false).concat());
+        let pressed: Vec<u32> = by_arrows.iter().filter(|&&(_, down)| down).map(|&(usage, _)| usage).collect();
+        assert_eq!(pressed, [KEY_LEFT_GUI, KEY_DOWN, KEY_LEFT_GUI, KEY_LEFT_SHIFT, KEY_UP], "no letter");
+        assert_eq!(pressed.len() * 2, by_arrows.len(), "every key is released");
+        for (text, deletes) in [("", true), ("\n", true), ("\u{8}a", true), ("a\n", false), ("\u{e9}", false)] {
+            assert_eq!(shape(&ios_delete_selected(text)).contains(&(KEY_BACKSPACE, true)), deletes, "{text:?}");
+        }
     }
 }

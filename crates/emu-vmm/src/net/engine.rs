@@ -17,6 +17,7 @@ use super::packet::{self, Frame, Link};
 use super::redirect::{self, Listener, Redirects, Sock};
 use super::shape::{self, Bucket, Downlink, Loss};
 use crate::notify::Wakeup;
+use sim_core::net_fail::Kind;
 use sim_core::network::Conditions;
 
 use super::{Config, Shared, TO_GUEST, lock};
@@ -249,6 +250,16 @@ impl Emitter {
         packet::ipv4_frames(&mut self.frames, link, src, dst, proto, self.ip_id, l4);
         wire.push_all(&mut self.frames);
     }
+}
+
+/// What [`Engine::fails`] is asked about.
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
+    Tcp,
+    /// The first datagram of an HTTP/3 connection.
+    Quic,
+    /// A DNS query.
+    Query(&'a [u8]),
 }
 
 pub struct Engine {
@@ -742,6 +753,11 @@ impl Engine {
             self.wire.rx.push_back(syn);
             return;
         };
+        // A refused connection is one no socket answers (#4769).
+        if sdk.is_none() && self.fails(Kind::Refused, *key.1.ip(), Attempt::Tcp) {
+            self.wire.rx.push_back(syn);
+            return;
+        }
         // The guest's socket exists from this SYN on, whether or not the host's connect succeeds.
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         self.cfg.flows.lock().unwrap_or_else(|p| p.into_inner()).opened_tcp(key.0, key.1, ms);
@@ -1060,6 +1076,36 @@ impl Engine {
         });
     }
 
+    /// Whether `network fail` fails this attempt at `dst`.
+    fn fails(&mut self, kind: Kind, dst: Ipv4Addr, attempt: Attempt<'_>) -> bool {
+        let mut flows = lock(&self.cfg.flows);
+        if flows.fail.as_ref().is_none_or(|f| f.fail.kind != kind) {
+            return false;
+        }
+        let addr = dst.to_string();
+        let (host, part) = match attempt {
+            Attempt::Query(q) => match sim_core::dns::parse(q) {
+                Ok(sim_core::dns::Message { response: false, question: Some((name, t)), .. }) => (name, t.to_string()),
+                _ => return false,
+            },
+            // The name the guest looked the address up by, as far as the log goes back.
+            Attempt::Tcp | Attempt::Quic => {
+                let lookups = self.dns.snapshot().lookups();
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                let names = sim_core::dns::NameMap::from_lookups(&lookups);
+                (
+                    names.name(dst.into(), now).unwrap_or(&addr).to_owned(),
+                    if matches!(attempt, Attempt::Quic) { format!("udp {addr}") } else { addr.clone() },
+                )
+            }
+        };
+        let now = Instant::now();
+        let Some(f) = &mut flows.fail else { return false };
+        // A rule that names the address itself matches whatever name it was reached by.
+        let host = if kind == Kind::Refused && f.fail.host.as_deref() == Some(&*addr) { addr } else { host };
+        f.take(kind, &host, &part, now)
+    }
+
     fn udp_out(&mut self, src: SocketAddrV4, dst: SocketAddrV4, payload: &[u8]) {
         let key = (src, dst);
         let now = Instant::now();
@@ -1070,6 +1116,22 @@ impl Engine {
         {
             f.deadline = now + UDP_IDLE;
             let _ = f.sock.send_to(payload, f.client);
+            return;
+        }
+        if dst.port() == 53
+            && self.fails(Kind::Dns, *dst.ip(), Attempt::Query(payload))
+            && let Some(answer) = sim_core::net_fail::no_such_name(payload)
+        {
+            log_dns(&self.dns, src, false, payload);
+            log_dns(&self.dns, src, true, &answer);
+            let mut d = vec![0; packet::UDP_HDR];
+            d.extend_from_slice(&answer);
+            packet::udp_header(&mut d, dst, src);
+            self.out.emit(&mut self.wire, *dst.ip(), *src.ip(), packet::PROTO_UDP, &d);
+            return;
+        }
+        // HTTP/3, which a client races with TCP to the same host.
+        if dst.port() == 443 && !self.udp.contains_key(&key) && self.fails(Kind::Refused, *dst.ip(), Attempt::Quic) {
             return;
         }
         if !self.udp.contains_key(&key) {

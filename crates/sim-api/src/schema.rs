@@ -63,6 +63,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "for" if method == "wait_for" => Str,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
+        "search" if method == "apps" => Str,
         "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
         "ensure_checked" if method == "tap" => Bool,
         // drag_and_drop's press and target are {x, y}, or a selector.
@@ -146,6 +147,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "system_alerts" => Str,
         "retry_if_no_change" => Bool,
         "match" if method == "system_alert_policy" => Objects,
+        // network_shape (#4769): what fails, for whom and how long.
+        "fail" => Obj,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.

@@ -144,6 +144,32 @@ pub struct Profile {
     pub port_count: u16,
     /// Per-host overrides, first match wins.
     pub rules: Vec<Rule>,
+    /// Calls the injected shaper fails (#4769).
+    #[serde(skip)]
+    pub fail: Option<ProfileFail>,
+}
+
+/// A [`Fail`](sim_core::net_fail::Fail) as a profile keeps it: from when, on the wall clock every
+/// process of the device shares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileFail {
+    pub what: sim_core::net_fail::Fail,
+    /// When it was set, in Unix milliseconds: what tells it from the one before it.
+    pub since_ms: u64,
+}
+
+impl ProfileFail {
+    /// When it ends, in Unix milliseconds; 0 for never.
+    fn until_ms(&self) -> u64 {
+        self.what.duration_s.map_or(0, |s| self.since_ms + s * 1000)
+    }
+
+    fn from_conf(rest: &str) -> Option<ProfileFail> {
+        let [kind, host, limit, until, since] = rest.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+        let (until, since_ms): (u64, u64) = (until.parse().ok()?, since.parse().ok()?);
+        let seconds = (until.saturating_sub(since_ms) / 1000).to_string();
+        Some(ProfileFail { what: sim_core::net_fail::Fail::from_words(&[kind, host, limit, &seconds]).ok()?, since_ms })
+    }
 }
 
 /// The largest `loss_pct`.
@@ -254,6 +280,10 @@ impl Profile {
         let _ = writeln!(s, "loss_pct={}", self.loss_pct.min(100));
         let _ = writeln!(s, "port_base={}", self.port_base);
         let _ = writeln!(s, "port_count={}", self.port_count);
+        if let Some(f) = &self.fail {
+            let host = f.what.host.as_deref().unwrap_or("*");
+            let _ = writeln!(s, "fail {} {host} {} {} {}", f.what.kind.as_str(), f.what.limit.unwrap_or(0), f.until_ms(), f.since_ms);
+        }
         for r in &self.rules {
             if r.pattern.trim().is_empty() || r.pattern.contains(char::is_whitespace) {
                 continue;
@@ -282,6 +312,10 @@ impl Profile {
     pub fn from_conf(text: &str) -> Self {
         let mut p = Profile::default();
         for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("fail ") {
+                p.fail = ProfileFail::from_conf(rest);
+                continue;
+            }
             if let Some(rest) = line.strip_prefix("rule ") {
                 let mut parts = rest.split_whitespace();
                 let Some(pattern) = parts.next() else { continue };
@@ -338,7 +372,7 @@ pub fn profile_path(udid: &str) -> PathBuf {
 /// Removes a device's profile (and the one an older simee wrote in the cache directory); a file
 /// that isn't there is fine.
 pub fn remove_profile(udid: &str) -> Result<(), String> {
-    for path in [profile_path(udid), cache_dir().join(format!("{udid}.conf"))] {
+    for path in [profile_path(udid), cache_dir().join(format!("{udid}.conf")), hits_path(udid)] {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -359,6 +393,32 @@ pub fn write_profile(udid: &str, profile: &Profile) -> Result<PathBuf, String> {
     std::fs::write(&tmp, profile.to_conf()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+/// Where the shaper counts the calls a profile's `fail` failed: a byte each.
+fn hits_path(udid: &str) -> PathBuf {
+    profiles_dir().join(format!("{udid}.conf.hits"))
+}
+
+/// Starts a device's count of failed calls again: for a `fail` just set.
+pub fn reset_hits(udid: &str) -> Result<(), String> {
+    let path = hits_path(udid);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
+}
+
+/// How a profile's `fail` stands: the calls it failed, and whether it is over at `now_ms`.
+pub fn fail_report(udid: &str, fail: &ProfileFail, now_ms: u64) -> sim_core::net_fail::Report {
+    let calls = std::fs::metadata(hits_path(udid)).map_or(0, |m| m.len());
+    let (until, limit) = (fail.until_ms(), fail.what.limit);
+    sim_core::net_fail::Report {
+        fail: fail.what.clone(),
+        // The shaper counts a call before it knows it is past the limit.
+        hits: limit.map_or(calls, |l| calls.min(l)),
+        ended: (until > 0 && now_ms >= until) || limit.is_some_and(|l| calls >= l),
+    }
 }
 
 /// Reads a device's current profile (default when none was written).
@@ -462,6 +522,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_fail_reads_back_from_the_conf_and_reports_its_hits() {
+        let what = sim_core::net_fail::Fail::from_words(&["dns", "a.test", "2", "30"]).expect("fail");
+        let fail = ProfileFail { what, since_ms: 1_000 };
+        let p = Profile { latency_ms: 5, fail: Some(fail.clone()), ..Profile::default() };
+        assert!(p.to_conf().contains("\nfail dns a.test 2 31000 1000\n"), "{}", p.to_conf());
+        assert_eq!(Profile::from_conf(&p.to_conf()), p);
+        let udid = "no-such-device-fail-report";
+        assert_eq!(fail_report(udid, &fail, 30_999).line(), "dns a.test 2 30 0 active");
+        assert!(fail_report(udid, &fail, 31_000).ended);
+    }
+
+    #[test]
     fn loss_over_100_and_a_rule_without_a_pattern_are_refused() {
         assert!(Profile { loss_pct: 100, ..Profile::default() }.check().is_ok());
         let err = Profile { loss_pct: 150, ..Profile::default() }.check().expect_err("150");
@@ -547,6 +619,7 @@ mod tests {
             port_base: 40000,
             port_count: 500,
             rules: vec![Rule { pattern: "example.com".into(), offline: Some(true), latency_ms: Some(900), ..Rule::default() }],
+            fail: None,
         };
         let back = Profile::from_conf(&p.to_conf());
         assert_eq!(back, Profile { loss_pct: 100, ..p });

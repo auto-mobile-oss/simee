@@ -67,6 +67,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `app_info` (#2443, #2643). Native: simee's own adb client to adbd (no `adb` binary or
     // server; devices simee's emu runs). Stock: the `adb` binary. Both read `dumpsys package`,
     // `pm path` and the base APK's signing block (three small `exec-out` ranges).
+    // The answer with details (#4770); the ids alone have one path.
+    ("apps", Platform::Android, Support::Since(30), Support::All),
+    ("apps", Platform::Ios, Support::All, Support::All),
     ("app_info", Platform::Android, Support::All, Support::All),
     // Native: the bundle container found on the host by its metadata, or a system app's bundle in
     // the runtime root by its Info.plist (#3188). Stock: `xcrun simctl get_app_container`. Both

@@ -819,9 +819,18 @@ pub(crate) fn focus(windows: &mut [Window]) -> Option<Focus> {
 pub struct AppOrder {
     /// The pids of the apps on screen at the last read, frontmost first.
     front: Vec<i32>,
+    /// The app a caller has just launched ([`AppOrder::launched`]), until a read shows it.
+    launched: Option<i32>,
 }
 
 impl AppOrder {
+    /// `pid` was just launched, so it is the one in front of the next read that shows it, whatever
+    /// the reads before saw (#4849): the app it replaces stays on screen for about a second, and
+    /// when no read came since that one was opened, both are new here.
+    pub fn launched(&mut self, pid: i32) {
+        self.launched = Some(pid);
+    }
+
     /// Puts `o`'s apps front to back: each app process's windows (its keyboard and alerts too) move
     /// as one, in the slots app windows held, the apps new on screen first (in the helper's order),
     /// then the others as they were. SpringBoard's windows keep their places. The focus is found
@@ -839,6 +848,10 @@ impl AppOrder {
         let failed = |pid: &i32| o.errors.iter().any(|e| e.pid == *pid);
         let mut front: Vec<i32> = apps.iter().copied().filter(|p| !self.front.contains(p)).collect();
         front.extend(self.front.iter().copied().filter(|p| apps.contains(p) || failed(p)));
+        if let Some(i) = self.launched.and_then(|pid| front.iter().position(|&p| p == pid)) {
+            front[..=i].rotate_right(1);
+            self.launched = None;
+        }
         if let Some(i) = ranks.focused().and_then(|pid| front.iter().position(|&p| p == pid)) {
             front[..=i].rotate_right(1);
         }

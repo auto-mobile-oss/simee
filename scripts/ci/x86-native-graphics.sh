@@ -5,7 +5,7 @@
 #   scripts/ci/x86-native-graphics.sh <emu> <adb> <avd> <output dir>
 #
 # 1. A first boot to `sys.boot_completed`, the launcher drawn in a screenshot, swipes that change
-#    the screen, and a guest reboot that completes too.
+#    the screen, a list drawn with Compose scrolled, and a guest reboot that completes too.
 # 2. A stop on SIGINT, in order, and a second boot timed from launch.
 # No boot may crash an Android service that draws, or fault the guest kernel.
 set -euo pipefail
@@ -72,6 +72,22 @@ adb shell 'input keyevent HOME; dumpsys SurfaceFlinger --latency-clear; dumpsys 
   >"$out/gfxinfo.txt" 2>&1 || true
 adb shell 'getprop ro.hardware.egl; getprop sys.boot_completed; ip -o -4 addr show eth0' | tr -d '\r' | tee "$out/guest.txt"
 grep -q '10\.0\.2\.' "$out/guest.txt" || fail "eth0 has no address"
+# Settings' list of all apps is Compose, and opens for root only.
+adb root >/dev/null || true
+for _ in $(seq 1 50); do
+  [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" != 0 ] || break
+  sleep 0.2
+done
+adb shell am start -W -n com.android.settings/.spa.SpaActivity -e spaActivityDestination AllAppList
+sleep 3
+adb shell dumpsys activity activities | grep ResumedActivity | tee "$out/compose.txt"
+grep -q SpaActivity "$out/compose.txt" || fail "the Compose list isn't in front"
+shot "$out/compose.png" 20000
+for _ in 1 2 3 4 5; do adb shell 'input swipe 360 1000 360 300 150'; done
+sleep 1
+shot "$out/compose-scrolled.png" 20000
+if python3 -I "$here/png-drawn.py" "$out/compose-scrolled.png" 0 "$out/compose.png"; then fail "the Compose list didn't scroll"; fi
+adb shell 'dumpsys gfxinfo com.android.settings | sed -n 1,30p; input keyevent HOME' >"$out/gfxinfo-compose.txt" 2>&1 || true
 echo "::endgroup::"
 
 echo "::group::A guest reboot"

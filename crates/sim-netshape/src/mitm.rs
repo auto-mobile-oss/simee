@@ -213,6 +213,44 @@ pub(crate) fn intercept(
     s.record(flow);
 }
 
+/// Opens the tunnel and fails the app's TLS handshake (#4769): with an alert, or with a certificate
+/// nobody trusts where the inspector says so. `rest` is what the app sent past its `CONNECT`,
+/// and `opened` what says its tunnel is open.
+pub(crate) fn fail_handshake(ins: &Inspector, client: &mut TcpStream, rest: &[u8], host: &str, opened: &[u8]) {
+    let _ = client.set_read_timeout(Some(HANDSHAKE));
+    if client.write_all(opened).is_err() {
+        return;
+    }
+    if ins.untrusted {
+        // The app's refusal is the point: how the handshake ended is nothing to report.
+        let _ = show_stranger(ins, client, rest, host);
+    } else {
+        let mut hello = [0u8; 16 * 1024];
+        if !rest.is_empty() || client.read(&mut hello).is_ok_and(|n| n > 0) {
+            let _ = client.write_all(&[21, 3, 3, 0, 2, 2, 40]);
+        }
+    }
+    let _ = client.shutdown(Shutdown::Both);
+}
+
+/// Handshakes with a self-signed certificate until the app gives up on it.
+fn show_stranger(ins: &Inspector, client: &mut TcpStream, mut rest: &[u8], host: &str) -> Result<(), String> {
+    let config = ServerConfig::builder_with_provider(ins.provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Fixed(ins.stranger(host)?)));
+    let mut conn = rustls::ServerConnection::new(Arc::new(config)).map_err(|e| e.to_string())?;
+    while !rest.is_empty() {
+        conn.read_tls(&mut rest).map_err(|e| e.to_string())?;
+        conn.process_new_packets().map_err(|e| e.to_string())?;
+    }
+    while conn.is_handshaking() {
+        conn.complete_io(client).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// simee's TLS to the origin over `tcp`, checked against the inspector's roots.
 fn origin_tls(ins: &Inspector, name: &str, alpn: Vec<Vec<u8>>, mut tcp: TcpStream) -> Result<(ClientConnection, TcpStream), String> {
     let mut config = ClientConfig::builder_with_provider(ins.provider.clone())
@@ -1395,6 +1433,41 @@ mod tests {
             [(Some("/mocked"), Some(404), Some("gone")), (Some("/rewritten"), Some(200), Some("rw")), (Some("/plain"), Some(200), None)]
         );
         assert_eq!(flows[1].response_body.as_ref().map(|b| b.data.as_str()), Some("changed"), "the log shows what the app got");
+        std::fs::remove_dir_all(&r.dir).ok();
+    }
+
+    /// #4769: a `fail: tls` rule ends the handshake with an alert, once; the next one succeeds, and
+    /// a `limit` lets a request rule's host answer again.
+    #[test]
+    fn a_failed_handshake_and_a_spent_rule_let_the_next_call_through() {
+        let r = rig("mock-fail", 1024, true);
+        let port = serve(&r.origin, &[b"http/1.1"]);
+        mocks(
+            &r,
+            serde_json::json!([
+                {"id": "hs", "match": {"host": "127.0.0.1"}, "fail": "tls", "limit": 1},
+                {"id": "once", "respond": {"status": 503, "body": "down"}, "limit": 1},
+            ]),
+        );
+        let Err(why) = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]) else { panic!("the handshake went through") };
+        let why = why.to_string();
+        assert!(why.contains("HandshakeFailure"), "{why}");
+        assert!(tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).is_err(), "the call's own retry");
+        let mut tls = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]).expect("the next handshake");
+        tls.write_all(b"GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        read_until(&mut tls, |g| g.ends_with(b"down"));
+        tls.write_all(b"GET /b HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("request");
+        read_until(&mut tls, |g| has(g, br#"{"path":"/b"}"#));
+        let seen: Vec<_> = settle(&r.proxy, 4).iter().map(|f| (f.status, f.mocked.clone())).collect();
+        assert_eq!(seen, [(None, Some("hs".into())), (None, Some("hs".into())), (Some(503), Some("once".into())), (Some(200), None)]);
+        assert_eq!(r.proxy.mocks().0.hits(), [("hs", 1, true), ("once", 1, true)]);
+        // Android's way: a certificate nobody trusts, and no retry to allow for.
+        let ins = Inspector::with_roots(r.ca.clone(), 1024, RootCertStore::empty()).failing_untrusted(true);
+        r.proxy.set_inspector(Some(Arc::new(ins)));
+        mocks(&r, serde_json::json!([{"id": "hs", "fail": "tls", "limit": 1}]));
+        let Err(why) = tunnel_tls(r.proxy.port, port, &[ca_der(&r.ca)], &[b"http/1.1"]) else { panic!("the handshake went through") };
+        assert!(why.to_string().contains("certificate"), "{why}");
+        assert_eq!(r.proxy.mocks().0.hits(), [("hs", 1, true)]);
         std::fs::remove_dir_all(&r.dir).ok();
     }
 

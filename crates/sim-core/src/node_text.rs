@@ -14,7 +14,6 @@ use serde_json::Value;
 
 use crate::hid::{Direction, KEY_LEFT_GUI, KeyEvent};
 
-const KEY_A: u32 = 0x04;
 const KEY_BACKSPACE: u32 = 0x2a;
 const KEY_DOWN: u32 = 0x51;
 /// The bullet UIKit shows (and reads out as the value) for each character of a secure field.
@@ -224,13 +223,6 @@ fn chord(modifier: u32, usage: u32) -> Vec<KeyEvent> {
     let mut out = vec![KeyEvent { usage: modifier, direction: Direction::Down }];
     out.extend(press(usage));
     out.push(KeyEvent { usage: modifier, direction: Direction::Up });
-    out
-}
-
-/// Cmd+A, then Delete: a native field emptied in two presses.
-pub fn select_all_delete() -> Vec<KeyEvent> {
-    let mut out = chord(KEY_LEFT_GUI, KEY_A);
-    out.extend(press(KEY_BACKSPACE));
     out
 }
 

@@ -277,7 +277,7 @@ below, and `core`'s tools, are generated from `sim_api::catalog` (`cargo xtask d
 {"mcpServers": {"simee": {"command": "simee", "args": ["mcp"], "env": {"SIMEE_MCP_TOOLSETS": "core,debug,prefs"}}}}
 ```
 
-`type` pastes text the US keyboard lacks through the device's clipboard (emu's clipboard pipe and
+`type` pastes text the US keyboard lacks (on iOS also what a non-US keyboard would change) through the device's clipboard (emu's clipboard pipe and
 KEYCODE_PASTE over adb on Android, the pasteboard and Cmd+V on iOS), which then holds that text unless
 `restore_clipboard` is set (see `docs/api.md`). A `type` call takes at most 5,000 characters (Android
 presses a key every 5 ms, so a call can run for tens of seconds) and is a task for a client with the tasks
@@ -315,7 +315,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (34,600 bytes, about 8,650 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (35,300 bytes, about 8,825 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -328,8 +328,9 @@ fails on either rule:
   "upright", and "device pixels" is said on a point's first coordinate (`x`, `x1`), not on each of `y`, `x2` and `y2`
   as well; #4614: #4605 and #4591 each fit alone and not together (32,918), so a tool's `title` is said once
   (on the tool for 2025-06-18 on, in its annotations for 2025-03-26, which has none on the tool), not in both: the list
-  stands at 32,534, 366 under it; and by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
-  `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap);
+  stands at 32,534, 366 under it; by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
+  `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap;
+  and by 700 for `apps`' `type`, `search` and `backend`, #4770, which bring it to 35,215: an agent finds an app by its name in one call);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

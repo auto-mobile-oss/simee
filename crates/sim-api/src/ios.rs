@@ -455,11 +455,17 @@ fn boot_injected(device: &Device) -> bool {
     })
 }
 
+/// Now, as the shaper's processes read it: the wall clock, in milliseconds.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
 /// (~1 ms); the in-device `launchctl` (hundreds of ms) only when the host's service lacks it.
 fn launchd_injected(device: &Device) -> bool {
     sim_core::device_getenv::injected(
         || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+        || device.getenv(sim_netshape::PROFILE_ENV).ok(),
         || {
             let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
             crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
@@ -689,6 +695,7 @@ fn launch_app(d: &Device, bundle: &str, args: &[String], env: &[(String, String)
     let udid = d.udid();
     let boot = || sim_coresim::procs::launchd_sim(&udid);
     d.launch_with(bundle, args, env, restart)
+        .inspect(|&pid| crate::observe_ios::launched(&udid, pid))
         .inspect_err(|e| with_being_updated(|b| b.note(&udid, bundle, e, Instant::now(), boot)))
         .map_err(err)
 }
@@ -2298,6 +2305,25 @@ fn simctl_resolution(code: Option<i32>, stdout: &str) -> Result<String, String> 
 
 /// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
 /// device's own set), then the bundle it names read as the native path reads it.
+/// `simctl listapps`' records: an old-style property list, read through `plutil`.
+fn stock_app_records(d: &Device) -> Result<Vec<Value>, String> {
+    let mut cmd = simctl_for(d);
+    cmd.args(["listapps", &d.info().udid]);
+    let out = crate::memtools::run_command(cmd, "xcrun simctl listapps", Duration::from_secs(30))?;
+    if out.code != Some(0) {
+        return Err(format!("simctl listapps: {}", out.stderr.trim()));
+    }
+    let dir = sim_core::scratch::Scratch::new("simee-listapps");
+    let path = dir.join("apps.plist");
+    std::fs::write(&path, &out.stdout).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut cmd = std::process::Command::new("/usr/bin/plutil");
+    cmd.args(["-convert", "json", "-o", "-"]).arg(&path);
+    let out = crate::memtools::run_command(cmd, "plutil", Duration::from_secs(30))?;
+    let apps: serde_json::Map<String, Value> =
+        serde_json::from_str(&out.stdout).map_err(|e| format!("simctl listapps' property list: {e} {}", out.stderr.trim()))?;
+    Ok(apps.into_iter().map(|(_, v)| v).collect())
+}
+
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
     let mut cmd = simctl_for(d);
@@ -3125,7 +3151,8 @@ fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), St
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
 /// parameter (`hold_ms`, `duration_ms`, ...) it names, and a pause per character of `text`.
 /// `hold_ms` and `duration_ms` have no upper bound, so the wait follows them. `type` waits
-/// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run.
+/// `clipboard_settle_ms` after every paste run, not once, so that one is counted per run, for the
+/// most runs a keyboard layout can make of the text.
 fn input_allowance(method: &str, p: &Value) -> Duration {
     let ms: u64 = p.as_object().map_or(0, |o| {
         o.iter()
@@ -3136,7 +3163,7 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
     let text = str_param(p, "text");
     let typed = text.map_or(0, |t| t.chars().count() as u64 * 50);
     let settle = opt_u64(p, "clipboard_settle_ms").unwrap_or(paste::PASTE_SETTLE.as_millis() as u64);
-    let settled = text.map_or(0, |t| sim_core::paste::pasted_runs(t) as u64).saturating_mul(settle);
+    let settled = text.map_or(0, |t| sim_core::paste::most_pastes(t) as u64).saturating_mul(settle);
     // A repair (`repair_input`, or `repair: true` on an input call) restarts backboardd and waits
     // for SpringBoard (#1177).
     // A scroll's strokes aren't parameters: allow the longest plan.
@@ -3236,7 +3263,10 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                     |_| Ok(()),
                     |input, ()| {
                         let set = input.set.clone();
-                        let device = match sim_core::paste::pasted_runs(text) {
+                        let keyboards = input.on_device(udid, |d| Ok(keyboards(Path::new(&d.data_path()))))?;
+                        let runs = paste::runs(&keyboards, text);
+                        let pastes = sim_core::paste::pasted_in(&runs);
+                        let device = match pastes {
                             0 => None,
                             _ => connect_on(input.open.as_ref(), set.as_deref()).ok().and_then(|ctx| ctx.device(udid).ok()),
                         };
@@ -3248,15 +3278,18 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                         let type_it = |input: &mut Input| {
                             input.run(udid, false, |hid, _| {
                                 if clear {
-                                    send_keys(hid, &sim_core::textedit::ios_clear_events())?;
+                                    let a_types_a = sim_core::keyboard_layout::types_as_given(&keyboards, "a");
+                                    send_chords(hid, &sim_core::textedit::ios_select_all(a_types_a))?;
+                                    sleep(paste::SELECT_SETTLE);
+                                    send_keys(hid, &sim_core::textedit::ios_delete_selected(text))?;
                                 }
-                                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &*board, &mut |keys| {
+                                paste::type_text(&runs, restore, &mut || std::thread::sleep(settle), &*board, &mut |keys| {
                                     send_keys(hid, keys)
                                 })
                             })
                         };
                         // Cmd+A and Cmd+V need the hardware keyboard connected; plain keys don't (#4737).
-                        let (restored, left) = if clear || sim_core::paste::pasted_runs(text) > 0 {
+                        let (restored, left) = if clear || pastes > 0 {
                             input.with_chords(udid, type_it)?
                         } else {
                             (type_it(input)?, hardware_kb::Left::AsFound)
@@ -3273,7 +3306,6 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
         // Extends the selection in the focused field with key chords (#2435).
         "select" => {
             let (extent, count) = select_request(p)?;
-            let keys = sim_core::textedit::ios_select_events(extent, count);
             crate::backend::run(
                 "select",
                 sim_core::platform::Platform::Ios,
@@ -3283,7 +3315,15 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 (
                     |_| Ok(()),
                     |input, ()| {
-                        let ((), left) = input.with_chords(udid, |input| input.run(udid, false, |hid, _| send_keys(hid, &keys)))?;
+                        let keyboards = input.on_device(udid, |d| Ok(keyboards(Path::new(&d.data_path()))))?;
+                        // Cmd+A is another chord where the A key types another letter (#4851).
+                        let keys = match extent {
+                            sim_core::textedit::Extent::All => {
+                                sim_core::textedit::ios_select_all(sim_core::keyboard_layout::types_as_given(&keyboards, "a"))
+                            }
+                            _ => vec![sim_core::textedit::ios_select_events(extent, count)],
+                        };
+                        let ((), left) = input.with_chords(udid, |input| input.run(udid, false, |hid, _| send_chords(hid, &keys)))?;
                         Ok(left.report(Value::Null))
                     },
                 ),
@@ -3531,6 +3571,39 @@ fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibil
     match req {
         Some(req) => a::apply(&mut sh, sim_core::platform::Platform::Ios, 0, &req),
         None => a::reset(&mut sh, sim_core::platform::Platform::Ios, 0),
+    }
+}
+
+/// The keyboards a simulator lists (`AppleKeyboards`), read from its global preferences on the host's
+/// disk (#4851): a `type` call can't afford a program in the device, and the device writes them there
+/// within a second of a change ([`keyboard_saved`] waits for that). A device that lists none has its own
+/// language's; one whose preferences can't be read has none, which reads as a US keyboard.
+fn keyboards(data: &Path) -> Vec<String> {
+    use crate::prefs::plist::{Plist, decode};
+    use sim_core::keyboard_layout as kl;
+    let Some(global) = std::fs::read(data.join("Library/Preferences/.GlobalPreferences.plist")).ok().and_then(|b| decode(&b).ok()) else {
+        return Vec::new();
+    };
+    let strings = |key: &str| match global.get(key) {
+        Some(Plist::Array(items)) => Some(items.iter().filter_map(|i| i.as_str().map(str::to_owned)).collect::<Vec<_>>()),
+        Some(v) => v.as_str().map(|s| vec![s.to_owned()]),
+        None => None,
+    };
+    strings(kl::APPLE_KEYBOARDS).filter(|k| !k.is_empty()).unwrap_or_else(|| {
+        vec![kl::device_language(strings(sim_core::locale::APPLE_LOCALE).as_deref(), strings(sim_core::locale::APPLE_LANGUAGES).as_deref())]
+    })
+}
+
+/// How long `keyboard_language` waits for the device to save its keyboards: 0.5 to 1 s on iOS 27.2.
+const KEYBOARD_SAVED_WITHIN: Duration = Duration::from_secs(3);
+
+/// Waits until the device's saved keyboards list one for `language`, so the next `type` knows of it.
+fn keyboard_saved(data: &Path, language: &str) {
+    let of = |s: &str| s.replace('-', "_").to_ascii_lowercase();
+    let wanted = of(language);
+    let end = Instant::now() + KEYBOARD_SAVED_WITHIN;
+    while Instant::now() < end && !keyboards(data).iter().any(|k| of(sim_core::keyboard_layout::locale_of(k)).starts_with(&wanted)) {
+        sleep(Duration::from_millis(50));
     }
 }
 
@@ -4566,6 +4639,17 @@ fn send_keys(hid: &Hid, keys: &[KeyEvent]) -> Result<(), String> {
             None => Ok(()),
         },
     )
+}
+
+/// Sends each of `chords`, [`sim_core::textedit::IOS_CHORD_GAP`] apart.
+fn send_chords(hid: &Hid, chords: &[Vec<KeyEvent>]) -> Result<(), String> {
+    for (i, chord) in chords.iter().enumerate() {
+        if i > 0 {
+            sleep(sim_core::textedit::IOS_CHORD_GAP);
+        }
+        send_keys(hid, chord)?;
+    }
+    Ok(())
 }
 
 /// The wait before each of `keys` reports and one more `gap` after the last, so the next call's
@@ -6332,6 +6416,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         // An app that isn't running is already stopped (#4205).
         "terminate" => sim_core::already::settle(ok(s.device(p)?.terminate(bundle_id(p)?)), terminate_found_nothing),
         // The user's apps; `all` adds the runtime's system apps (#4207).
+        "apps" if crate::app_list::wanted(p) => crate::backend::run(
+            "apps",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (
+                |s: &mut Session| {
+                    let d = s.device(p)?;
+                    Ok((crate::app_list::query(p)?, d))
+                },
+                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| {
+                    let records: Vec<Value> = d.installed_app_records().map_err(err)?.into_iter().map(|r| json!(r)).collect();
+                    Ok(crate::app_list::ios(&records, &q))
+                },
+            ),
+            (
+                |s: &mut Session| {
+                    let d = booted_with_simctl(s, p)?;
+                    Ok((crate::app_list::query(p)?, d))
+                },
+                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| Ok(crate::app_list::ios(&stock_app_records(&d)?, &q)),
+            ),
+        ),
         "apps" => {
             let d = s.device(p)?;
             let mut apps = d.installed_apps().map_err(err)?;
@@ -6459,7 +6567,11 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "keyboard_language" => {
             let language = need_str(p, "language")?;
             sim_core::ios_error_text::check_keyboard_language(language)?;
-            ok(s.device(p)?.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))
+            let d = s.device(p)?;
+            let set =
+                ok(d.set_keyboard_language(language)).map_err(|e| sim_core::ios_error_text::keyboard_language_failed(language, &e))?;
+            keyboard_saved(Path::new(&d.data_path()), language);
+            Ok(set)
         }
         "hardware_keyboard" => {
             let on = need_bool(p, "on")?;
@@ -6675,8 +6787,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(true);
+            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let fail = crate::params::network_fail(p)?;
+            let failing = fail.as_ref().is_some_and(Option::is_some);
+            let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6685,6 +6801,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
+            if failing {
+                if crate::inspect::state(&udid).0 {
+                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                }
+                if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
+                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
+                        call network_clear, then network_shape with `inject`"
+                        .into());
+                }
+                let now = injection_of(&d, false);
+                if inject_mode == "none" && !now.injected && !now.boot_injected {
+                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                        now on) or \"boot\""
+                        .into());
+                }
+            }
+            if let Some(fail) = fail {
+                sim_netshape::reset_hits(&udid)?;
+                profile.fail = fail.map(|what| sim_netshape::ProfileFail { what, since_ms: unix_ms() });
+            }
             let (mut path, mut port) = (std::path::PathBuf::new(), None);
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
@@ -6714,10 +6850,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             // The answer is the device's, read after the change: `inject: false` leaves what was there.
             let now = injection_of(&d, inject_mode == "none");
-            Ok(json!({
+            let mut out = json!({
                 "profile": profile, "proxy_port": port, "injected": now.injected, "inject_mode": inject_mode,
                 "boot_injected": now.boot_injected, "reboot_required": now.reboot_required, "profile_path": path
-            }))
+            });
+            if let Some(fail) = &profile.fail {
+                out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
+            }
+            Ok(out)
         }
         "network_state" => {
             let udid = s.device(p)?.info().udid;
@@ -6726,7 +6866,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
             // host's service lacks it.
             let inject = launchd_injected(&device);
-            let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            let profile = sim_netshape::read_profile(&udid);
+            let mut out =
+                json!({"profile": profile, "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            if let Some(fail) = &profile.fail {
+                out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
+            }
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
             }
@@ -8705,7 +8850,8 @@ mod tests {
         assert_eq!(allow(serde_json::json!({"text": "é", "clipboard_settle_ms": 700})), Duration::from_millis(50 + 700));
         assert_eq!(allow(serde_json::json!({"text": "é a é", "clipboard_settle_ms": 700})), Duration::from_millis(5 * 50 + 2 * 700));
         assert_eq!(allow(serde_json::json!({"text": "é"})), Duration::from_millis(50 + 500));
-        assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200));
+        // Plain text too: under a keyboard that would change it, it is pasted (#4851).
+        assert_eq!(allow(serde_json::json!({"text": "abcd"})), Duration::from_millis(200 + 500));
         assert_eq!(allow(serde_json::json!({"hold_ms": u64::MAX, "duration_ms": 5})), Duration::from_millis(u64::MAX));
         // A dtuhidd repair restarts backboardd and waits up to 30 s for SpringBoard (#1177).
         assert_eq!(allow(serde_json::json!({"repair": true})), Duration::from_secs(45));
