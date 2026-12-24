@@ -304,11 +304,20 @@ On iPhone and iPad, `button siri` is refused on the legacy input path (Unsupport
 
 Android `install` options (#2441): `downgrade` (`-d`), `grant_all` (`-g`), `test` (`-t`, a testOnly build), `user` (an id,
 `current` or `all`), `paths` (more APKs of one app: a base and its splits, `install-multiple`), and `existing` (a package name
-instead of `path`: `pm install-existing`, the package another user has, for `user`). An `.aab` goes through bundletool alone,
-without options. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
+instead of `path`: `pm install-existing`, the package another user has, for `user`). A `path` that is a directory is
+every .apk in it, the base first. An `.aab` or a bundletool `.apks` set installs alone, for every user, through `bundletool` on
+the PATH, which is the stock path; `downgrade`, `grant_all` and `test` are its flags there, and `bundle: {keystore?: {path, alias,
+store_password, key_password?}, modules?, local_testing?}` signs an `.aab`'s APKs with a key of yours (bundletool reads the
+passwords from files only you can read, never its command line) and names the feature modules to install. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
-simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why. Not run on a
-device yet: the native session against a real guest's `pm` (the unit tests drive it against a fake device).
+simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
+
+Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
+signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
+(`install` of an app that isn't there goes ahead; `uninstall` of one is refused). `install {allow_destructive_recovery: true}`
+gets past a refused downgrade or another signing key: it uninstalls the app, with its data, for every user, installs once more and
+answers `recovered: {from, bundle_id, data_kept: false}`. Without it such a refusal changes nothing. `uninstall {keep_data: true}`
+is `pm uninstall -k`: the app goes, its data and cache wait for its next install, and the answer is `{data_kept: true}`.
 
 Coverage (counted from the method table below on 2026-12-12; recount with
 `git grep -l 'backend?' docs/api/methods | wc -l`): 63 of the 301 methods take
