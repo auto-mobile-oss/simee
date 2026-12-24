@@ -54,11 +54,20 @@ const FILES: &[(&str, Option<&[&str]>)] = &[
     ("audio_synthesize", Some(&["path"])),
     ("crash_app", Some(&["report"])),
     ("crash_reports", None),
+    ("demo_render", Some(&["path"])),
+    ("mem_artifact", Some(&["path"])),
     ("network_har", Some(&["path"])),
-    ("perf_record_stop", Some(&["path"])),
+    ("perf_record", Some(&["path"])),
+    ("plan_suite", Some(&["report"])),
+    ("profile_vm", Some(&["raw", "folded", "trace"])),
     ("pull_file", Some(&["host_path"])),
     ("recording_export", Some(&["path"])),
+    ("recording_frame", Some(&["path"])),
+    ("scene_record", Some(&["path"])),
+    ("screenshot", Some(&["path"])),
     ("screenshot_compare", Some(&["diff_path"])),
+    ("signposts", Some(&["trace_file"])),
+    ("wait_idle", Some(&["path"])),
 ];
 
 struct Kept {

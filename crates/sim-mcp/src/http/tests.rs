@@ -836,7 +836,8 @@ fn a_big_result_a_crash_report_and_a_recording_are_read_over_http_by_who_made_th
     let mut read = |uri: &str| alice.call("resources/read", json!({"uri": uri}));
     let whole = read(&big);
     let text = whole["result"]["contents"][0]["text"].as_str().expect("text").to_owned();
-    assert_eq!(serde_json::from_str::<Value>(&text).expect("json"), json!(rows));
+    // This revision wraps a list.
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("json"), json!({"result": rows}));
     assert_eq!(read(&crash)["result"]["contents"][0]["text"], "{\"app\": \"Form\"}");
     let part = read(&format!("{export}?offset=2997&length=100"));
     let part = &part["result"]["contents"][0];
