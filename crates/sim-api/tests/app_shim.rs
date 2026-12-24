@@ -9,10 +9,18 @@ use std::process::Command;
 
 use sim_audio::mic::{Source, config};
 
+/// Cargo's scratch directory for these tests. Cargo makes it when it builds them, so one restored
+/// from a cache without it (#4350) has none: made here.
+fn tmp() -> &'static Path {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    dir
+}
+
 /// Builds the C test as `name` (one per test: they run at once).
 fn build(name: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/app_shim_test.c");
-    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let out = tmp().join(name);
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let built = Command::new(&cc).args(["-std=gnu11", "-O2", "-Wall", "-Wextra", "-o"]).arg(&out).arg(&src).arg("-lm").output();
     let built = built.unwrap_or_else(|e| panic!("{cc}: {e}"));
@@ -29,7 +37,7 @@ fn the_shims_core_passes_its_tests() {
 #[test]
 fn the_shim_reads_every_source_simee_writes() {
     let bin = build("app_shim_parse");
-    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("app_shim_source.mic");
+    let file = tmp().join("app_shim_source.mic");
     let parse = |text: &str| {
         std::fs::write(&file, text).expect("write");
         let out = Command::new(&bin).arg("parse").arg(&file).output().expect("parse");

@@ -362,7 +362,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             Ok(()) => "OK".to_owned(),
                             Err(why) => format!("KO: invalid <loss> argument: {why}; use <percent> or <up>:<down>"),
                         },
-                        ["power" | "gsm" | "sensor", ..] => hardware.lock().expect("hardware").answer(&line),
+                        ["power" | "gsm" | "sensor" | "rotate", ..] => hardware.lock().expect("hardware").answer(&line),
                         ["memory", ..] if stock || no_loss => "KO: 'memory' is not implemented in simee yet".to_owned(),
                         ["memory", "resident"] => emu_proto::memory::resident_line(Some(FAKE_GUEST_RESIDENT)),
                         ["memory", ..] => {
@@ -624,6 +624,13 @@ impl Hardware {
             },
             ["sensor", "status"] => "acceleration: enabled.\r\nlight: enabled.\r\nOK".to_owned(),
             ["sensor", "get", "acceleration"] => format!("acceleration = {}\r\nOK", self.acceleration),
+            // A quarter turn clockwise, as the emulator's virtual accelerometer takes it.
+            ["rotate"] => {
+                let mut v = self.acceleration.split(':').map(|n| n.parse::<f64>().unwrap_or_default());
+                let (x, y) = (v.next().unwrap_or_default(), v.next().unwrap_or_default());
+                self.acceleration = format!("{}:{x}:0", -y);
+                ok
+            }
             ["sensor", "get", "light"] => "light = 400\r\nOK".to_owned(),
             ["sensor", "set", "acceleration", v] => {
                 self.acceleration = (*v).to_owned();
@@ -1337,11 +1344,13 @@ case "$2" in
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
-    # `start.times` (beside the script), COLD and 812 where there are none.
+    # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
       n=$(( $(cat "$d/start.n" 2>/dev/null || echo 0) + 1 )); echo $n > "$d/start.n"
       st=$(sed -n "${n}p" "$d/start.states" 2>/dev/null); tt=$(sed -n "${n}p" "$d/start.times" 2>/dev/null)
-      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\nTotalTime: %s\nWaitTime: %s\nComplete\n' "${st:-COLD}" "${tt:-812}" "$(( ${tt:-812} + 8 ))";;
+      printf 'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] cmp=com.example.app/.MainActivity }\nStatus: ok\nLaunchState: %s\nActivity: com.example.app/.MainActivity\n' "${st:-COLD}"
+      if [ "$tt" = none ]; then printf 'WaitTime: 8\nComplete\n'
+      else printf 'TotalTime: %s\nWaitTime: %s\nComplete\n' "${tt:-812}" "$(( ${tt:-812} + 8 ))"; fi;;
     "am force-stop com.example.hang") echo $$ > "${0%/*}/hang.pid"; exec sleep 10;;
     "am force-stop "*) ;;
     # `debuggerd -b <pid>` as root (#2972): `stacks.txt` beside the script is what it prints

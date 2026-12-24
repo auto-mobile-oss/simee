@@ -148,19 +148,19 @@ pub fn content_ready<'a>(
 pub struct AmStart {
     /// `COLD`, `WARM` or `HOT`; `None` on an Android version that prints no `LaunchState`.
     pub state: Option<String>,
-    /// `TotalTime`: the start to the first frame, as the logcat `Displayed` line gives it.
-    pub total_ms: u64,
+    /// `TotalTime`: the start to the first frame, as the logcat `Displayed` line gives it. `None`
+    /// when `am` saw no first frame, as for an activity brought back before it had stopped.
+    pub total_ms: Option<u64>,
     /// `WaitTime`: that and the activity manager's own bookkeeping, as `am` waited for it.
     pub wait_ms: Option<u64>,
     /// `ThisTime`, on the versions that print it: the last activity's share.
     pub this_ms: Option<u64>,
 }
 
-/// The numbers in `am start -W`'s output. An `Error` line or a start that printed no `TotalTime`
-/// (the activity never drew: `Status: timeout`, or a start that only fronted a task) is an error.
+/// The numbers in `am start -W`'s output. An `Error` line or a `Status` other than `ok` (`timeout`:
+/// the activity never drew) is an error.
 pub fn parse_am_start(out: &str) -> Result<AmStart, String> {
-    let mut start = AmStart { state: None, total_ms: 0, wait_ms: None, this_ms: None };
-    let mut total = None;
+    let mut start = AmStart { state: None, total_ms: None, wait_ms: None, this_ms: None };
     for line in out.lines().map(str::trim) {
         if line.starts_with("Error") && !line.starts_with("Error type") {
             return Err(line.to_owned());
@@ -169,15 +169,35 @@ pub fn parse_am_start(out: &str) -> Result<AmStart, String> {
         let value = value.trim();
         match key {
             "LaunchState" => start.state = Some(value.to_owned()),
-            "TotalTime" => total = value.parse().ok(),
+            "TotalTime" => start.total_ms = value.parse().ok(),
             "WaitTime" => start.wait_ms = value.parse().ok(),
             "ThisTime" => start.this_ms = value.parse().ok(),
             "Status" if value != "ok" => return Err(format!("`am start -W` status `{value}`")),
             _ => {}
         }
     }
-    start.total_ms = total.ok_or("`am start -W` printed no TotalTime (the activity drew no frame)")?;
+    if start.state.is_none() && start.total_ms.is_none() && start.wait_ms.is_none() {
+        return Err("`am start -W` printed no report of the start".into());
+    }
     Ok(start)
+}
+
+/// Whether an activity of `package` is still on its way out in `dumpsys activity activities`' output
+/// (paused, stopping), or in front: a start now brings it back without a first frame to time.
+/// Each `Hist` line names an activity, and the first `state=` after it is that activity's.
+pub fn leaving(dump: &str, package: &str) -> bool {
+    let mut ours = false;
+    for line in dump.lines().map(str::trim) {
+        if line.starts_with("* Hist") {
+            ours = line.split_whitespace().any(|w| w.strip_prefix(package).is_some_and(|rest| rest.starts_with('/')));
+        } else if let Some(state) = line.strip_prefix("state=").filter(|_| ours) {
+            ours = false;
+            if !matches!(state.split_whitespace().next(), Some("STOPPED" | "DESTROYED")) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The median and p90 of a set of runs, in milliseconds.
@@ -269,10 +289,10 @@ mod tests {
     #[test]
     fn am_start_reports_are_read() {
         let cold = parse_am_start(COLD).expect("cold");
-        assert_eq!((cold.state.as_deref(), cold.total_ms, cold.wait_ms, cold.this_ms), (Some("COLD"), 522, Some(522), None));
-        assert_eq!(parse_am_start(HOT).expect("hot").total_ms, 12);
+        assert_eq!((cold.state.as_deref(), cold.total_ms, cold.wait_ms, cold.this_ms), (Some("COLD"), Some(522), Some(522), None));
+        assert_eq!(parse_am_start(HOT).expect("hot").total_ms, Some(12));
         let warm = parse_am_start(WARM_THIS).expect("warm");
-        assert_eq!((warm.total_ms, warm.this_ms), (431, Some(400)));
+        assert_eq!((warm.total_ms, warm.this_ms), (Some(431), Some(400)));
     }
 
     #[test]
@@ -282,8 +302,22 @@ mod tests {
         let timeout = "Status: timeout\nLaunchState: UNKNOWN (0)\nActivity: a/.M\nWaitTime: 30000\nComplete\n";
         assert!(parse_am_start(timeout).expect_err("timeout").contains("timeout"));
         let fronted = "Warning: Activity not started, its current task has been brought to the front\nStatus: ok\nLaunchState: UNKNOWN (0)\nComplete\n";
-        assert!(parse_am_start(fronted).expect_err("no frame").contains("no TotalTime"));
+        assert_eq!(parse_am_start(fronted).expect("no frame, not a failure").total_ms, None);
         assert!(parse_am_start("").is_err());
+    }
+
+    #[test]
+    fn an_app_is_leaving_until_its_own_activities_have_stopped() {
+        // API 36, `dumpsys activity activities` 0.3 s after Home, cut to the lines read.
+        let dump = |state: &str| {
+            format!(
+                "      * Hist  #1: ActivityRecord{{9351670 u0 com.google.android.apps.nexuslauncher/.NexusLauncherActivity t6}}\n        state=RESUMED delayedResume=false finishing=false\n    * Hist  #0: ActivityRecord{{160501875 u0 com.google.android.dialer/.extensions.GoogleDialtactsActivity t62}}\n      state={state} delayedResume=false finishing=false\n      mOtherState=1\n      state=PAUSED\n"
+            )
+        };
+        assert!(leaving(&dump("PAUSED"), "com.google.android.dialer") && leaving(&dump("STOPPING"), "com.google.android.dialer"));
+        assert!(!leaving(&dump("STOPPED"), "com.google.android.dialer"));
+        assert!(!leaving(&dump("PAUSED"), "com.google.android"), "a prefix is another app");
+        assert!(!leaving("", "com.google.android.dialer"), "no activity is left after Back");
     }
 
     #[test]

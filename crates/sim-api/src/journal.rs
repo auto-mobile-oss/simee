@@ -4,8 +4,9 @@
 //! `force`, its connection closing, its ttl) or `journal_revert` runs, the priors go back, newest
 //! first, each compared against the device before it is written.
 //!
-//! Which setters journal is [`COVERAGE`]: data, one row per method. The first slice is Android's
-//! `settings` (`put` and `delete`, #2444), whose prior reader is its own `get` on the path the
+//! Which setters journal is [`COVERAGE`]: data, one row per method. `rotate` records how the device was
+//! held, on both platforms (Android by its accelerometer, turned back by quarters). The prior
+//! reader of Android's `settings` (`put` and `delete`, #2444) is its own `get` on the path the
 //! setter runs on (`backend` is passed through, so a native setter reads natively and a stock one
 //! over adb). A revert tries the path the setter ran on and falls back to `auto` when that path
 //! has gone, and each row says which ran. The other setters are listed `Pending`: a test keeps
@@ -19,6 +20,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde_json::{Value, json};
 use sim_core::journal::{Change, Decision, Entry, Journal, Prior, State, Superseded};
 use sim_core::platform::Platform;
+use sim_core::rotation::Rotation;
 
 use crate::methods::Session;
 use crate::params::{opt_bool, opt_u64, str_param};
@@ -48,7 +50,7 @@ pub const COVERAGE: &[(&str, Coverage)] = &[
     ("network_shape", Coverage::Pending),
     ("privacy", Coverage::Pending),
     ("ime", Coverage::Journaled("ime:<current|enabled>", "ime current")),
-    ("rotate", Coverage::Journaled("setting:system:<accelerometer_rotation|user_rotation>", "settings get")),
+    ("rotate", Coverage::Journaled("turn, or setting:system:<accelerometer_rotation|user_rotation>", "settings get")),
     ("system", Coverage::Pending),
     ("display_profile", Coverage::Pending),
     ("app_links", Coverage::Pending),
@@ -109,6 +111,8 @@ struct Item {
     target: Value,
 }
 
+/// How a device is held: Android's degrees clockwise by its accelerometer, iOS's orientation name.
+const TURN: &str = "turn";
 const ENABLED: &str = "ime:enabled";
 const CURRENT: &str = "ime:current";
 const ROTATION_LOCK: &str = "accelerometer_rotation";
@@ -124,16 +128,28 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
     let method = match method {
         "settings" if matches!(str_param(p, "action"), Some("put" | "delete")) => "settings",
         "ime" if matches!(str_param(p, "action"), Some("set" | "enable" | "disable" | "reset")) => "ime",
-        "rotate" if matches!(crate::android_display_profile::rotation_request(p), Ok(Some(_))) => "rotate",
+        "rotate" => "rotate",
         _ => return None,
     };
     let device = crate::lease::device_key(s, p).ok()?;
     let owner = crate::lease::holder(&device)?;
     let (platform, id) = crate::methods::resolve(s, p).ok()?;
-    if platform != Platform::Android {
+    let turns = method == "rotate" && matches!(crate::android_display_profile::rotation_request(p), Ok(None));
+    if platform != Platform::Android && !turns {
         return None;
     }
-    let mut base = json!({"device": id, "platform": "android"});
+    let mut base = json!({"device": id, "platform": platform.as_str()});
+    if let Some(set) = p.get("set").filter(|set| !set.is_null()) {
+        base["set"] = set.clone();
+    }
+    if turns {
+        let prior = match crate::lease::trusted(|| turn_now(s, &base)) {
+            Ok(held) => Prior::Value(held),
+            Err(why) => Prior::Unobservable(why),
+        };
+        let item = Item { kind: TURN.into(), key: TURN.into(), prior, target: base };
+        return Some(Pending { device, owner, method, items: vec![item], delete: false });
+    }
     if let Some(user) = p.get("user").filter(|u| !u.is_null()) {
         base["user"] = user.clone();
     }
@@ -204,6 +220,34 @@ pub(crate) fn before(s: &mut Session, method: &str, p: &Value) -> Option<Pending
     Some(Pending { device, owner, method, items, delete })
 }
 
+/// How `target` is held now: iOS's orientation, or an Android device's turn from its accelerometer
+/// (the display's own rotation stays when the app in front doesn't turn).
+fn turn_now(s: &mut Session, target: &Value) -> Result<String, String> {
+    if target["platform"] == "ios" {
+        return crate::ios::turn_now(&mut s.ios, target).map(str::to_owned);
+    }
+    let mut q = target.clone();
+    q["name"] = json!("acceleration");
+    let got = crate::methods::call(s, "sensor", &q)?;
+    let axis = |i: usize| got["values"][i].as_f64().unwrap_or(f64::NAN);
+    let held = Rotation::from_gravity(axis(0), axis(1)).ok_or("the device lies flat: it has no side to go back to")?;
+    Ok(held.degrees().to_string())
+}
+
+/// Turns `target` from `now` to `back`: at once on iOS, by quarters clockwise on Android.
+fn turn_back(s: &mut Session, target: &Value, back: &str, now: &str) -> Result<(), String> {
+    let mut q = target.clone();
+    if target["platform"] == "ios" {
+        q["orientation"] = json!(back);
+        return crate::methods::call(s, "rotate", &q).map(drop);
+    }
+    let quarters = |d: &str| d.parse().ok().and_then(Rotation::from_degrees).map(Rotation::quarters).ok_or(format!("`{d}` isn't a turn"));
+    for _ in 0..(4 + quarters(back)? - quarters(now)?) % 4 {
+        crate::methods::call(s, "rotate", &q)?;
+    }
+    Ok(())
+}
+
 /// An `enabled` array as the journal keeps it: the ids, sorted, joined with `:` as Android does.
 fn joined(list: &Value) -> Option<String> {
     let mut ids: Vec<&str> = list.as_array()?.iter().filter_map(Value::as_str).collect();
@@ -216,6 +260,11 @@ fn applied(pending: &Pending, item: &Item, made: &Value) -> Option<String> {
     match (pending.method, item.kind.as_str()) {
         ("ime", ENABLED) => joined(&made["enabled"]),
         ("ime", _) => made["current"].as_str().map(str::to_owned),
+        // iOS says the orientation; Android's console turns a quarter clockwise, whatever the display shows.
+        ("rotate", TURN) => made["orientation"].as_str().map(str::to_owned).or_else(|| match &item.prior {
+            Prior::Value(was) => Some(Rotation::from_degrees(was.parse().ok()?)?.clockwise().degrees().to_string()),
+            _ => None,
+        }),
         ("rotate", _) if item.key == ROTATION_LOCK => made["locked"].as_bool().map(|l| if l { "0" } else { "1" }.to_owned()),
         ("rotate", _) => made[USER_ROTATION].as_u64().map(|r| r.to_string()),
         _ => (!pending.delete).then(|| made["value"].as_str().map(str::to_owned)).flatten(),
@@ -337,6 +386,9 @@ fn request(e: &Entry, action: &str, path: Option<&str>, extra: Option<(&str, Val
 /// input method, or the enabled set (sorted, joined with `:`).
 fn read_now(s: &mut Session, e: &Entry, path: Option<&str>) -> Result<(Option<String>, Option<String>), String> {
     let used = |got: &Value| got["backend_used"].as_str().map(str::to_owned);
+    if e.kind == TURN {
+        return Ok((Some(turn_now(s, &e.target)?), None));
+    }
     if e.kind == CURRENT || e.kind == ENABLED {
         let got = crate::methods::call(s, "ime", &request(e, "current", path, None))?;
         let value = if e.kind == CURRENT {
@@ -362,6 +414,7 @@ fn write_back(
     let used = |got: &Value| got["backend_used"].as_str().map(str::to_owned);
     let mut done = None;
     match e.kind.as_str() {
+        TURN => turn_back(s, &e.target, back.as_deref().unwrap_or_default(), current.unwrap_or_default())?,
         ENABLED => {
             let split =
                 |list: Option<&str>| list.unwrap_or_default().split(':').filter(|i| !i.is_empty()).map(str::to_owned).collect::<Vec<_>>();
@@ -415,7 +468,7 @@ pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Ve
         }
         // A device that was deleted has nothing to put back and never will: drop what waits on it.
         let target = &plan[0].target;
-        if crate::methods::resolve(s, &json!({"device": target["device"], "platform": target["platform"]})).is_err() {
+        if crate::methods::resolve(s, target).is_err() {
             let dropped = journal().forget_device(&key, &owner);
             rows.push(
                 json!({"device": key, "restored": [], "unfollowed": false, "dropped": dropped, "error": "the device no longer exists"}),
@@ -671,13 +724,38 @@ mod tests {
     }
 
     #[test]
+    fn plain_turns_are_put_back_to_the_side_the_device_was_held_on() {
+        let (mut s, root, _adb, _emulator, _agent) = session("turn");
+        let held = |s: &mut Session| run(s, "sensor", json!({"name": "acceleration"})).expect("sensor")["values"].clone();
+        run(&mut s, "rotate", json!({})).expect("before the lease");
+        let before = held(&mut s);
+        lease(&mut s);
+        run(&mut s, "rotate", json!({})).expect("rotate");
+        run(&mut s, "rotate", json!({})).expect("rotate");
+        assert_ne!(held(&mut s), before);
+        let shown = run(&mut s, "journal", json!({"reveal": true})).expect("journal");
+        let rows: Vec<_> = shown["entries"].as_array().expect("entries").iter().map(|e| (&e["kind"], &e["prior"], &e["applied"])).collect();
+        assert_eq!(rows, [(&json!("turn"), &json!({"value": "90"}), &json!({"value": "270"}))], "{shown}");
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        assert_eq!((out["reverted"].clone(), held(&mut s)), (json!(1), before), "{out}");
+        // A turn someone else made since is theirs.
+        run(&mut s, "rotate", json!({})).expect("rotate");
+        {
+            let _other = Reverting::enter();
+            run(&mut s, "rotate", json!({})).expect("someone else's");
+        }
+        let out = run(&mut s, "journal_revert", json!({})).expect("revert");
+        assert_eq!(out["steps"][0]["outcome"], "diverged", "{out}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_rotate_that_fails_or_changes_no_lock_records_nothing() {
         let (mut s, root, _adb, _emulator, _agent) = session("rotnone");
         lease(&mut s);
         let pending = rotate_hook(&mut s, json!({"lock": true}));
         assert!(pending.is_some(), "a lock change is read");
         after(pending, &Err("the rotation lock reads None after setting it true".into()));
-        assert!(rotate_hook(&mut s, json!({})).is_none(), "a turn by the console changes no setting");
         assert_eq!(run(&mut s, "journal", json!({})).expect("journal")["count"], 0);
         let _ = std::fs::remove_dir_all(root);
     }

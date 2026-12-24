@@ -509,7 +509,7 @@ fn a_query_refuses_what_it_does_not_know() {
     assert!(query_ok(json!({"contentDescription": "wi-fi", "exactText": false})));
     assert!(query_ok(json!({"textAny": ["a"], "exactText": true})), "textAny keeps its fallback and takes the flag");
     assert!(err(json!({"text": "x", "textAny": ["y"]})).contains("not several"), "text and textAny are not combined either");
-    assert!(err(json!({"text": "x", "sibling": {"text": "y"}})).contains("sibling"));
+    assert!(err(json!({"text": "x", "sibling": "y"})).contains("sibling"));
     assert!(err(json!({"text": "x", "selectionStrategy": "random"})).contains("random"));
     assert!(err(json!({"text": "x", "match": "fuzzy"})).contains("match"));
     assert!(err(json!({"text": "x", "index": -1})).contains("index"));
