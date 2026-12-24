@@ -859,9 +859,12 @@ jobs:
       # --jobs=64: a warm run is about 5,600 remote cache lookups, and at one per core (4) they took
       # 3.5 minutes; each waits on the network, not the runner.
       # Bazel's output base, the SDK and the Maven jars need more room than the image leaves free:
-      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB.
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL && df -h /
+      # drop toolchains this job doesn't use (.NET, Haskell, CodeQL), about 10 GB. Beside the build, which
+      # fills the disk over minutes: the deletion took 21 s (median of 21 runs, 2026-12-24) in front of it.
+      - name: Free disk space in the background
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 </dev/null &
         if: steps.scope.outputs.run == 'true'
       - name: Build the debug APKs and run the unit tests
         timeout-minutes: 45
