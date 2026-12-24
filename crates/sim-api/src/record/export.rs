@@ -4,7 +4,7 @@
 //! [`FORMATS`] is the registry: a format is a name and the function that writes it. `har` is the
 //! recording's network flows as HAR 1.2 ([`sim_recording::recording::har`]); `perfetto` (#1068) is the
 //! whole timeline as a Perfetto trace ([`sim_recording::recording::perfetto_export`]); `automobile_plan` (#1070) is the input events as an AutoMobile plan ([`sim_recording::recording::plan_export`]); `webm` (#1067, `export_webm.rs`) is the
-//! transcoded video trimmed to the range; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
+//! transcoded video trimmed to the range; `mp4` (#4771, `export_mp4.rs`) is one progressive H.264 file; `bundle` (#1051, `export_bundle.rs`) is a redacted copy of
 //! the whole recording as one tar archive.
 //!
 //! Rows leave redacted unless `reveal`, by the rules `recording_events` applies to a flow
@@ -24,6 +24,7 @@ use sim_recording::recording::plan_export;
 use sim_recording::recording::track::TrackReader;
 
 use super::export_bundle::write_bundle;
+use super::export_mp4::write_mp4;
 use super::export_webm::write_webm;
 use super::read::{inside, redact_flow_row};
 use super::{Recorders, need_id};
@@ -76,6 +77,7 @@ const FORMATS: &[(&str, Writer)] = &[
     ("perfetto", write_perfetto),
     ("automobile_plan", write_automobile_plan),
     ("webm", write_webm),
+    ("mp4", write_mp4),
     ("bundle", write_bundle),
 ];
 

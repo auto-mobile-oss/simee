@@ -81,6 +81,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "act" => &["args", "expect"],
         // What a field is waited to show, which is often what was typed into it (#4768).
         "wait_for" => &["text"],
+        // The values typed into a form (#4776).
+        "set_ui_state" => &["fields"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
         "screen_lock" => &["pin", "password", "old"],
@@ -108,6 +110,7 @@ pub const REVIEWED: &[(&str, &str, &str)] = &[
     ("focus_navigate", "text", "the text of the element to focus: what the screen shows, not what is typed"),
     ("recording", "label", "a name that picks a recording"),
     ("recording_events", "q", "a search term over events that are redacted where they are read (docs/design/record-playback.md)"),
+    ("plan_runs", "plan", "the name of the plan whose runs to list, not a plan's text"),
     ("gym_check", "answer", "an agent's answer to a gym task, not text typed on a device"),
     ("gym_check", "params", "the values a task's generator drew, a test fixture"),
     (

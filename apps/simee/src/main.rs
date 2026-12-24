@@ -727,6 +727,12 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
+        /// Only this part: X,Y,WIDTH,HEIGHT in the units `tap` takes, an element's text, or a selector as JSON.
+        #[arg(long, value_parser = part)]
+        crop: Option<Value>,
+        /// Widen `--crop` by this much on every side (0-1000).
+        #[arg(long, requires = "crop")]
+        padding: Option<u32>,
         /// Shrink each side by this factor (over 0, at most 1).
         #[arg(long, conflicts_with = "max_size", value_parser = sim_core::screenshot::parse_scale)]
         scale: Option<f64>,
@@ -1140,8 +1146,24 @@ enum Cmd {
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
     Apps {
         device: String,
+        /// The system's too.
         #[arg(long)]
         all: bool,
+        /// Each app's name, type (user or system), whether it can be launched, and its version.
+        #[arg(long, short = 'l')]
+        details: bool,
+        /// With details: launchable (the default), user, system or all.
+        #[arg(long = "type", conflicts_with = "all")]
+        kind: Option<String>,
+        /// With details: part of an id or a name, in any case.
+        #[arg(long)]
+        search: Option<String>,
+        /// With details: auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        /// Print the details as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// One installed app as JSON: version and build, install time, debuggable, signing (Android:
     /// each certificate's SHA-256; iOS: team, cdhash, entitlements), launcher activities and intent
@@ -1201,6 +1223,27 @@ enum Cmd {
     },
     /// A plan run's record as JSON: `running`, `passed`, `failed`, `canceled` or `interrupted`.
     PlanStatus { run: String },
+    /// The plan runs this host kept, with each plan's and step's times and pass rate and what keeps failing, as JSON.
+    PlanRuns {
+        /// Only the plan with this `name:`.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Only runs on this device id.
+        #[arg(long)]
+        device: Option<String>,
+        /// Only runs that are or ended so: running, passed, failed, canceled, interrupted or skipped.
+        #[arg(long)]
+        status: Option<String>,
+        /// How many days back to look (30).
+        #[arg(long)]
+        days: Option<u64>,
+        /// Only each plan's newest run.
+        #[arg(long)]
+        latest: bool,
+        /// At most this many runs (100).
+        #[arg(long)]
+        limit: Option<u64>,
+    },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },
     /// Each device pool's members and states, the host verdict and what the next pass plans, as JSON.
@@ -1367,6 +1410,26 @@ enum Cmd {
         /// How long the condition has to hold with nothing on screen changing, in milliseconds.
         #[arg(long)]
         quiet_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
+    /// Set a form's fields, switches and pickers: what already has its value is left alone, and what is changed is read back.
+    /// Prints the answer as JSON and exits non-zero unless every field is as asked.
+    SetUiState {
+        device: String,
+        /// Each field as `<text on it>=<value>`, in order: `Newsletter=on` and `=off` set a switch.
+        #[arg(value_parser = form_field)]
+        fields: Vec<Value>,
+        /// The fields as JSON: a list of {selector, value} or {selector, selected}, after any given above.
+        #[arg(long, value_parser = form_fields)]
+        json: Option<Value>,
+        /// Where to scroll first for a field that isn't on screen: down (default) or up.
+        #[arg(long)]
+        direction: Option<String>,
+        /// No field is started after this many milliseconds (default 45000, at most 120000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
         /// auto (default), native or stock.
         #[arg(long)]
         backend: Option<String>,
@@ -4020,7 +4083,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
+        Cmd::Screenshot { device, path, display, crop, padding, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -4029,6 +4092,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let mut params = json!({"device": device, "display": display});
             for (key, value) in [
+                ("crop", json!(crop)),
+                ("padding", json!(padding)),
                 ("scale", json!(scale)),
                 ("max_size", json!(max_size)),
                 ("format", json!(format)),
@@ -4379,6 +4444,10 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         Cmd::PlanStatus { run } => writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_status", json!({"run": run}))?)?)?,
+        Cmd::PlanRuns { plan, device, status, days, latest, limit } => {
+            let p = json!({"plan": plan, "device": device, "status": status, "days": days, "latest": latest, "limit": limit});
+            writeln!(out, "{}", serde_json::to_string_pretty(&call("plan_runs", p)?)?)?
+        }
         Cmd::Pools { name } => writeln!(out, "{}", serde_json::to_string_pretty(&call("pools", json!({"name": name}))?)?)?,
         Cmd::PoolSet { name, platform, candidates, warm_min, max, idle_ttl_s, max_uses, park, quarantine_after } => {
             let mut params = json!({"name": name, "platform": platform, "warm_min": warm_min, "max": max, "idle_ttl_s": idle_ttl_s,
@@ -4452,6 +4521,17 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 anyhow::bail!("{} didn't come within the timeout: {}", text(&r["for"]), text(&r["reason"]));
             }
         }
+        Cmd::SetUiState { device, mut fields, json, direction, timeout_ms, backend } => {
+            fields.extend(json.as_ref().and_then(Value::as_array).into_iter().flatten().cloned());
+            let r = call(
+                "set_ui_state",
+                json!({"device": device, "fields": fields, "direction": direction, "timeout_ms": timeout_ms, "backend": backend}),
+            )?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["set"] != json!(true) {
+                anyhow::bail!("the form isn't as asked");
+            }
+        }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
@@ -4463,7 +4543,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             )?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
-        Cmd::Apps { device, all } => {
+        Cmd::Apps { device, all, details, kind, search, backend, json } => {
+            if details || json || kind.is_some() || search.is_some() || backend.is_some() {
+                let kind = kind.unwrap_or_else(|| if all { "all" } else { "launchable" }.to_owned());
+                let mut params = json!({"device": device});
+                put(&mut params, [("type", json!(kind)), ("search", json!(search)), ("backend", json!(backend))]);
+                let r = call("apps", params)?;
+                if json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                    return Ok(());
+                }
+                for a in items(&r["apps"]) {
+                    let icon = if a["launchable"] == json!(true) { "" } else { "  (no icon)" };
+                    let label = a["label"].as_str().unwrap_or("-");
+                    let version = a["version"].as_str().unwrap_or("-");
+                    writeln!(out, "{}  {label}  {version}  {}{icon}", text(&a["bundle_id"]), text(&a["type"]))?;
+                }
+                return Ok(());
+            }
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             let apps = call("apps", params)?;
             if items(&apps).is_empty() {
@@ -6026,10 +6123,37 @@ fn element(s: &str) -> Result<Value, String> {
     if s.trim().is_empty() { Err("name an element: its text, or a selector as JSON".into()) } else { Ok(json!({"text": s})) }
 }
 
+/// A form's field on the command line: `<text on it>=<value>`, where `on` and `off` set a switch.
+fn form_field(s: &str) -> Result<Value, String> {
+    // A selector's JSON may hold a `=` of its own.
+    let at = if s.starts_with('{') { s.find("}=").map(|i| i + 1) } else { s.find('=') };
+    let (name, value) = s.split_at(at.ok_or("write a field as `<text on it>=<value>`")?);
+    let value = &value[1..];
+    let selector = element(name)?;
+    Ok(match value {
+        "on" | "off" => json!({"selector": selector, "selected": value == "on"}),
+        _ => json!({"selector": selector, "value": value}),
+    })
+}
+
+fn form_fields(s: &str) -> Result<Value, String> {
+    let v: Value = serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))?;
+    if v.is_array() { Ok(v) } else { Err("it is a list of {selector, value} or {selector, selected}".into()) }
+}
+
 /// One end of a drag: `X,Y` in pixels, else an [`element`].
 fn place(s: &str) -> Result<Value, String> {
     match s.split_once(',').map(|(x, y)| (x.trim().parse::<f64>(), y.trim().parse::<f64>())) {
         Some((Ok(x), Ok(y))) => Ok(json!({"x": x, "y": y})),
+        _ => element(s),
+    }
+}
+
+/// A part of the screen on the command line: `X,Y,WIDTH,HEIGHT`, else an element.
+pub(crate) fn part(s: &str) -> Result<Value, String> {
+    let sides: Vec<_> = s.split(',').map(|n| n.trim().parse::<i32>()).collect();
+    match sides.as_slice() {
+        [Ok(x), Ok(y), Ok(width), Ok(height)] => Ok(json!({"x": x, "y": y, "width": width, "height": height})),
         _ => element(s),
     }
 }
@@ -7224,6 +7348,30 @@ mod tests {
             launch_params(&device, &bundle_id, ui_trace, nav_reader, malloc_stack_logging),
             json!({"device": "iPhone", "bundle_id": "com.example", "nav_reader": true})
         );
+    }
+
+    #[test]
+    fn a_form_is_written_as_name_equals_value() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["simee", "set-ui-state", "booted"], args].concat()).map(|c| c.command);
+        let Ok(Cmd::SetUiState { fields, json, .. }) = parse(&[
+            "Name=Ada = 1",
+            "Newsletter=on",
+            r#"{"elementId":"a=b"}=off"#,
+            "--json",
+            r#"[{"selector":{"text":"Size"},"value":"on"}]"#,
+        ]) else {
+            panic!("the form didn't parse");
+        };
+        assert_eq!(
+            fields,
+            [
+                json!({"selector": {"text": "Name"}, "value": "Ada = 1"}),
+                json!({"selector": {"text": "Newsletter"}, "selected": true}),
+                json!({"selector": {"elementId": "a=b"}, "selected": false}),
+            ]
+        );
+        assert_eq!(json, Some(json!([{"selector": {"text": "Size"}, "value": "on"}])));
+        assert!(parse(&["Name"]).is_err() && parse(&["=x"]).is_err() && parse(&["--json", "{}"]).is_err());
     }
 
     #[test]

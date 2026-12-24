@@ -2,7 +2,9 @@
 //! query and headers, and answers it with a canned response (status, headers, a body or a body
 //! file) instead of the origin, waits before answering or forwarding it, or rewrites the request
 //! on its way out or the response on its way back. The first rule that matches a request decides
-//! it; a request no rule matches goes to the origin untouched.
+//! it; a request no rule matches goes to the origin untouched. A rule can also fail the request
+//! ([`Fail`], #4769), and any rule can end after `limit` hits or `duration_s`, so a test can fail
+//! twice and then recover.
 //!
 //! Rules live in a JSON file (an array of [`Rule`]) the proxy re-reads when it changes, as it does
 //! its shaping profile ([`File`]); `network_mock` writes one, or points the proxy at a file a person
@@ -12,6 +14,7 @@
 //! that applies them is `mock_h1.rs` (HTTP/1.1) and `mock_h2.rs` (HTTP/2).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -25,6 +28,22 @@ pub const MAX_BODY: usize = 16 << 20;
 pub const MAX_RULES_FILE: usize = MAX_BODY;
 /// The longest a rule may wait.
 pub const MAX_DELAY_MS: u64 = 120_000;
+
+/// The longest a rule may last.
+pub const MAX_DURATION_S: u64 = 86_400;
+
+/// A failure an app meets in place of an answer. Only these two can be had from a proxy: an app
+/// whose proxy can't be reached, or refuses its `CONNECT`, reports a proxy error (iOS) or goes
+/// direct (Android's `HttpURLConnection`), never a refused connection or an unknown host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fail {
+    /// No answer comes, until the app's own timeout (or [`MAX_DELAY_MS`], then a 504).
+    Timeout,
+    /// The TLS handshake fails: with an alert, or an untrusted certificate on Android. Decided as the app connects, before it asks for
+    /// anything, so only the host can be matched.
+    Tls,
+}
 
 /// One mock rule.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -47,6 +66,15 @@ pub struct Rule {
     /// Change the origin's response before the app gets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewrite_response: Option<ResponseRewrite>,
+    /// Fail the request instead (#4769).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail: Option<Fail>,
+    /// The rule ends after deciding this many requests (`fail: tls`: connections).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+    /// The rule ends this long after the rules were set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<u64>,
 }
 
 /// Reads header fields written as a list of `[name, value]` pairs (order and duplicates kept) or
@@ -287,10 +315,35 @@ impl Rule {
                 return Err(format!("rule `{id}`: rewrite_response can't change the length or the framing headers (a new body sets them)"));
             }
         }
+        if self.limit == Some(0) {
+            return Err(format!("rule `{id}`: limit is 1 or more"));
+        }
+        if self.duration_s.is_some_and(|s| s == 0 || s > MAX_DURATION_S) {
+            return Err(format!("rule `{id}`: duration_s is 1 to {MAX_DURATION_S}"));
+        }
+        if let Some(f) = self.fail {
+            if self.respond.is_some() || self.delay_ms > 0 || self.rewrite_request.is_some() || self.rewrite_response.is_some() {
+                return Err(format!("rule `{id}`: `fail` is all a rule does: no `respond`, `delay_ms` or rewrite with it"));
+            }
+            if f == Fail::Tls && self.when != (Match { host: self.when.host.clone(), ..Match::default() }) {
+                return Err(format!("rule `{id}`: `fail: tls` is decided before the app asks for anything: it can match `host` only"));
+            }
+            return Ok(());
+        }
         if self.respond.is_none() && self.delay_ms == 0 && self.rewrite_request.is_none() && self.rewrite_response.is_none() {
-            return Err(format!("rule `{id}`: say what it does: `respond`, `delay_ms`, `rewrite_request` or `rewrite_response`"));
+            return Err(format!("rule `{id}`: say what it does: `respond`, `delay_ms`, `rewrite_request`, `rewrite_response` or `fail`"));
         }
         Ok(())
+    }
+
+    /// The rule as the relays carry it out: a `timeout` is an answer the app doesn't wait for.
+    fn acting(&self) -> Rule {
+        if self.fail != Some(Fail::Timeout) {
+            return self.clone();
+        }
+        let body = format!("simee mock rule `{}`: timeout\n", self.id);
+        let respond = Respond { status: 504, headers: Vec::new(), body: Some(body.into()), body_file: None };
+        Rule { respond: Some(respond), delay_ms: MAX_DELAY_MS, ..self.clone() }
     }
 
     /// The wait before it acts.
@@ -305,9 +358,30 @@ fn pseudo_or_framing(name: &str) -> bool {
         || ["content-length", "transfer-encoding", "host", "connection", "upgrade"].iter().any(|h| name.eq_ignore_ascii_case(h))
 }
 
+/// What a list of rules has done since it was set: shared by its clones, and no part of what
+/// makes two lists equal.
+#[derive(Clone, Debug, Default)]
+struct Uses {
+    since: Option<Instant>,
+    hits: Arc<Vec<AtomicU64>>,
+    /// Hosts whose failed handshake the client may still retry, and until when.
+    retries: Arc<Mutex<Vec<(String, Instant)>>>,
+}
+
+/// How soon a client that retries a failed handshake by itself does so (`URLSession`: 3 ms).
+#[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+const RETRY: Duration = Duration::from_millis(250);
+
+impl PartialEq for Uses {
+    fn eq(&self, _: &Uses) -> bool {
+        true
+    }
+}
+
 /// A checked list of rules.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
+    uses: Uses,
     pub rules: Vec<Rule>,
     /// Where `body_file`s are found when relative: the rules file's directory.
     pub base: Option<PathBuf>,
@@ -331,16 +405,66 @@ impl Rules {
                 return Err(format!("two mock rules are called `{}`: ids are unique", r.id));
             }
         }
-        Ok(Rules { rules, base })
+        let uses = Uses {
+            since: Some(Instant::now()),
+            hits: Arc::new(rules.iter().map(|_| AtomicU64::new(0)).collect()),
+            retries: Arc::default(),
+        };
+        Ok(Rules { uses, rules, base })
     }
 
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
 
-    /// The first rule that matches `r`.
-    pub fn find(&self, r: &Request<'_>) -> Option<&Rule> {
-        self.rules.iter().find(|rule| rule.when.matches(r))
+    /// The rule that decides `r`, counted as a hit: the first that matches it and hasn't ended.
+    pub fn take(&self, r: &Request<'_>) -> Option<Rule> {
+        self.take_first(|rule| rule.fail != Some(Fail::Tls) && rule.when.matches(r)).map(Rule::acting)
+    }
+
+    /// The `fail: tls` rule for a connection to `host`, counted as a hit. With `retried`, the
+    /// client tries a failed handshake once more within the same call (`URLSession` does, always),
+    /// so the next connection to the host fails too and isn't counted: a hit is a call.
+    #[cfg_attr(not(feature = "inspect"), allow(dead_code))]
+    pub(crate) fn take_tls(&self, host: &str, retried: bool) -> Option<&Rule> {
+        let fits = |rule: &Rule| rule.fail == Some(Fail::Tls) && rule.when.host.as_deref().is_none_or(|h| glob(h, host, true));
+        let mut retries = self.uses.retries.lock().ok()?;
+        let now = Instant::now();
+        retries.retain(|(_, until)| *until > now);
+        if let Some(i) = retries.iter().position(|(h, _)| h.eq_ignore_ascii_case(host)) {
+            retries.remove(i);
+            return self.rules.iter().find(|r| fits(r));
+        }
+        let rule = self.take_first(fits)?;
+        if retried {
+            retries.push((host.to_owned(), now + RETRY));
+        }
+        Some(rule)
+    }
+
+    fn take_first(&self, fits: impl Fn(&Rule) -> bool) -> Option<&Rule> {
+        let age = self.age();
+        self.rules.iter().enumerate().filter(|(_, rule)| fits(rule)).find(|(i, _)| self.count(*i, age)).map(|(_, rule)| rule)
+    }
+
+    fn age(&self) -> Duration {
+        self.uses.since.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// Counts a hit on rule `i` unless it has ended, `age` after the rules were set.
+    fn count(&self, i: usize, age: Duration) -> bool {
+        let (Some(rule), Some(hits)) = (self.rules.get(i), self.uses.hits.get(i)) else { return false };
+        rule.duration_s.is_none_or(|s| age < Duration::from_secs(s))
+            && hits.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (rule.limit.is_none_or(|l| n < l)).then_some(n + 1)).is_ok()
+    }
+
+    /// Each rule's id, how many requests it decided since the rules were set, and whether it has
+    /// ended (its `limit` or its `duration_s`).
+    pub fn hits(&self) -> Vec<(&str, u64, bool)> {
+        let age = self.age();
+        let ended = |r: &Rule, n: u64| r.limit.is_some_and(|l| n >= l) || r.duration_s.is_some_and(|s| age >= Duration::from_secs(s));
+        let rows = self.rules.iter().zip(self.uses.hits.iter());
+        rows.map(|(r, n)| (r, n.load(Ordering::Relaxed))).map(|(r, n)| (r.id.as_str(), n, ended(r, n))).collect()
     }
 
     /// A body's bytes: `body` as text or JSON, or `body_file` read now. The second value is the
@@ -698,7 +822,7 @@ mod tests {
         )
         .expect("rules");
         let json = [("Content-Type".to_owned(), "application/json; charset=utf-8".to_owned())];
-        let find = |m, h, t, hs: &[(String, String)]| rules.find(&req(m, h, t, hs)).map(|r| r.id.clone());
+        let find = |m, h, t, hs: &[(String, String)]| rules.take(&req(m, h, t, hs)).map(|r| r.id);
         assert_eq!(find("post", "API.example.com", "/login", &json).as_deref(), Some("login-fails"));
         assert_eq!(find("POST", "api.example.com", "/login", &[]).as_deref(), Some("all"), "the header must be there");
         assert_eq!(find("GET", "x", "/items?sort=new&page=2", &[]).as_deref(), Some("page-2"));
@@ -725,6 +849,39 @@ mod tests {
         assert!(bad(json!([{"id": "a", "rewrite_response": {"remove_headers": ["Content-Length"]}}])).contains("framing"));
         assert!(bad(json!([{"id": "a", "delay_ms": 1, "mtach": {}}])).contains("unknown field"));
         assert!(bad(json!([{"id": "a", "delay_ms": MAX_DELAY_MS + 1}])).contains("delay_ms"));
+    }
+
+    #[test]
+    fn a_rule_ends_after_its_limit_or_its_time_and_the_next_one_decides() {
+        let list = json!([{"id": "twice", "match": {"path": "/a"}, "respond": {"status": 503}, "limit": 2},
+            {"id": "brief", "match": {"path": "/b"}, "fail": "timeout", "duration_s": 5}, {"id": "rest", "respond": {}}]);
+        let rules = Rules::parse(&list.to_string(), None).expect("rules");
+        let took = |t: &str| rules.take(&req("GET", "x", t, &[])).map(|r| r.id).expect("a rule");
+        assert_eq!([took("/a"), took("/a"), took("/a"), took("/b")], ["twice", "twice", "rest", "brief"]);
+        assert_eq!(rules.hits(), [("twice", 2, true), ("brief", 1, false), ("rest", 1, false)]);
+        assert!(rules.count(1, Duration::from_millis(4_999)) && !rules.count(1, Duration::from_secs(5)), "its time is up");
+        assert_eq!(rules, Rules::parse(&list.to_string(), None).expect("rules"), "hits are no part of the rules");
+    }
+
+    #[test]
+    fn a_rule_can_fail_a_request_or_a_handshake() {
+        let list = json!([{"id": "t", "match": {"path": "/slow"}, "fail": "timeout"}, {"id": "h", "match": {"host": "*.test"}, "fail": "tls", "limit": 1}]);
+        let rules = Rules::parse(&list.to_string(), None).expect("rules");
+        let slow = rules.take(&req("GET", "a.test", "/slow", &[])).expect("the timeout");
+        assert_eq!((slow.delay(), rules.answer(&slow).status), (Duration::from_millis(MAX_DELAY_MS), 504));
+        assert!(rules.take(&req("GET", "a.test", "/", &[])).is_none(), "a handshake's rule decides no request");
+        assert!(rules.take_tls("a.example", false).is_none());
+        assert_eq!(rules.take_tls("a.test", true).map(|r| r.id.as_str()), Some("h"));
+        assert!(rules.take_tls("b.test", true).is_none(), "its limit is reached");
+        assert!(rules.take_tls("a.test", true).is_some(), "the same call's retry fails too");
+        assert!(rules.take_tls("a.test", true).is_none(), "once");
+        assert_eq!(rules.hits()[1], ("h", 1, true));
+        let bad = |v: serde_json::Value| Rules::parse(&json!([v]).to_string(), None).expect_err("refused");
+        assert!(bad(json!({"id": "a", "fail": "tls", "match": {"path": "/x"}})).contains("`host` only"));
+        assert!(bad(json!({"id": "a", "fail": "timeout", "delay_ms": 5})).contains("all a rule does"));
+        assert!(bad(json!({"id": "a", "fail": "dns"})).contains("unknown variant"));
+        assert!(bad(json!({"id": "a", "respond": {}, "limit": 0})).contains("limit"));
+        assert!(bad(json!({"id": "a", "respond": {}, "duration_s": 0})).contains("duration_s"));
     }
 
     #[test]

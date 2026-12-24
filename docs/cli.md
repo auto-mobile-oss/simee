@@ -329,7 +329,7 @@ command takes `--json`, except `watch`. Details in [streaming.md](streaming.md).
 ## Recordings
 
 ```bash
-simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--audio] [--no-keep]   # records here until Ctrl-C, then stops and prints the id
+simee record start booted [--fps 30] [--max-size 1280] [--bitrate 2500000] [--quality low|medium|high] [--max-duration S] [--audio] [--no-keep]   # records here until Ctrl-C (or S seconds), then stops and prints the id
 simee record start booted --detach [--lease 120]                                         # a running `simee serve` holds it; prints the id and lease token
 simee record status <id> [--lease-token T]     # state, time, segments written; with the token it renews the lease
 simee record status --device booted            # every recording running on the device (in the process asked)
@@ -341,8 +341,8 @@ simee recording keep <id> [--unpin]            # pin against pruning, or not
 simee recording events <id> --track events|logs|network|perf [--source S] [--from-ns N] [--to-ns N] [-q TEXT] [--limit N] [--cursor C] [--reverse] [--reveal]
                                                   # a page of rows, one JSON object a line, then `more: --cursor C`; redacted unless --reveal
 simee recording frame <id> <t_ns> [-o out.png] [--max-size N]   # the screen at or before that time (nanoseconds on the recording clock)
-simee recording export <id> --format har|perfetto|automobile_plan|webm|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
-                                                  # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted), or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
+simee recording export <id> --format har|perfetto|automobile_plan|webm|mp4|bundle [-o out] [--from-ns N] [--to-ns N] [--reveal]
+                                                  # the flows as HAR, the timeline as a Perfetto trace for ui.perfetto.dev, the input as an AutoMobile plan, the video as a WebM (a range is a keyframe-aligned copy; never redacted) or as one H.264 MP4 any player opens, or a bundle: a tar of the manifest, the tracks and the video, attachments only with --reveal; redacted unless --reveal; a recording still running is refused
 simee recording rm <id>                        # delete (a running one is refused)
 ```
 

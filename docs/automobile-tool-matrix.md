@@ -473,7 +473,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `adb install -r`, `-d` (features/prototype/disposableApp/android/AndroidDisposableAppInstaller.ts:106) | installApp | `install` (Android: `downgrade?`, `grant_all?`, `test?`, `user?`, `backend?`) | covered |  |
 | `adb install-multiple -r` and bundletool .aab (features/androidAuto/AndroidAutoPhone.ts:98; server/appToolsSchemas.ts:212) | installApp with split APKs | `install` (`paths?` for split APKs, `.aab` through bundletool, `existing`) | covered |  |
 | `pm uninstall` (ctrlProxy/AndroidCtrlProxyApkInstaller.ts:281) | uninstallApp | `uninstall` | partial: no `--user`, keep-data | #2441 |
-| `pm list packages [--user N] [-3 or -s]` (features/action/InstallApp.ts:605) | listApps, installed checks | `apps` (Android: `all?`) | covered | |
+| `pm list packages [--user N] [-3 or -s]` (features/action/InstallApp.ts:605) | listApps, installed checks | `apps` (`type?`, `search?`: names, type, launchable, version) | covered | |
 | `pm path <pkg>` (ctrlProxy/AndroidCtrlProxyApkInstaller.ts:713) and `adb pull` of an APK (utils/AndroidApkContentHasher.ts:125) | APK location, content hash | `pull_file` (`apks?`: an installed app's APKs, then hashable on the host) | covered |  |
 | `adb push` to shared storage, then media scan (server/sharedStorageService.ts:345; server/AndroidAppFileProvider.ts:422) | putAppFile, seedContent, shared storage | `push_file` (any device path, shared storage), `write` (app container), `add_media` (media) | covered |  |
 | `adb pull` for recordings and traces (daemon/videoRecordingManager.ts:1230) | fetch files off the device | `pull_file` (`device_path?`, `bundle_id?`), `read` (container files) | covered |  |
@@ -593,7 +593,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl get_app_container <udid> <bundle> app\|data` (`utils/ios-cmdline-tools/DeviceAppManager.ts:946`) | app bundle and data paths | `containers` (`sizes?`) | covered | none |
 | `simctl io <udid> screenshot [--display=] <file>` (`utils/ios-cmdline-tools/SimCtlScreenshot.ts:207`) | screenshot | `screenshot` (`backend: auto\|native\|stock`; stock is `simctl io screenshot`) | partial: stock path shows the main display only; per-display `--display=` not shown in docs/api.md | #2544 |
 | `simctl io <udid> enumerate` (`utils/ios-cmdline-tools/SimCtlClient.ts:922`) | list displays/screens | `screen` (`display?`, `panel?`) | unverified | unfiled |
-| `simctl io <udid> recordVideo [--display=] <file>` (`features/video/FfmpegVideoProcessingBackend.ts:632`) | screen recording to file | `record_start`, `record_stop`, `recording_export` | partial: output is fMP4 segments or WebM (`record_start` `audio?`), not a single MP4 from a recorder file | #161, #2536 |
+| `simctl io <udid> recordVideo [--display=] <file>` (`features/video/FfmpegVideoProcessingBackend.ts:632`) | screen recording to file | `record_start`, `record_stop`, `recording_export` | covered: `recording_export {format: mp4}` writes one MP4, with sound when `record_start` had `audio` | #161, #2536 |
 | `simctl ui <udid> appearance [light\|dark]` (`utils/ios-cmdline-tools/SimCtlClient.ts:931`) | set and read appearance | `appearance` (no `mode` reads) | covered |  |
 | `simctl ui <udid> content_size [cat]` (`utils/ios-cmdline-tools/iosSettings.ts:54`) | Dynamic Type read/set | `content_size` | partial: `size` set only, no read param in the table | unfiled |
 | `simctl ui <udid> increase_contrast [on\|off]` (`features/utility/AccessibilityDisplayPreferences.ts:394`) | increase contrast read/set | `increase_contrast`, `accessibility` (reads every field back) | covered | none |
@@ -700,8 +700,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `subscribe_storage / unsubscribe_storage` (Android WebSocketRequest.kt:719) | Push on storage changes | `prefs_watch` | covered | - |
 | `delete_keychain_item` (iOS RequestType.swift:77) | Delete one keychain item | `reset_keychain` (every item only) | partial: no single-item delete | #2518 |
 | `set_network_mock_rules` (Android WebSocketRequest.kt:829; iOS RequestType.swift:80) | Mock responses by rule | `network_mock` | covered | - |
-| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_shape` | partial: device-wide loss, latency, offline; per-rule error kinds not checked | unverified |
-| `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: rules cover responses and delays; fault kinds not checked | unverified |
+| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_mock`, `network_shape` | covered: HTTP errors, timeouts and TLS failures by mock rule, refused connections and DNS failures by `network_shape`'s `fail`, for a count or a time | - |
+| `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: responses, delays, timeouts and TLS failures by rule, with `limit` and `duration_s`; no per-rule bandwidth, dropped bytes or closed connection | #4769 |
 | `query_core_data` (iOS RequestType.swift:86) | Query Core Data entities | none | gap | #2518 |
 | `execute_sql` (iOS RequestType.swift:87) | Run SQL on an app database | `db_query` (read), `db_exec` (write) | covered | - |
 | `list_databases` (iOS RequestType.swift:88) | List an app's databases | `db_list` | covered | - |
@@ -729,7 +729,7 @@ above, each needing an issue before it is worked.
   and the unverified `pm has-feature` mapping.
 - simctl: `simctl io enumerate`, content-size reads, `location clear`, privacy `reset`
   and the TCC read, `plutil` of an arbitrary path, ad-hoc signing a fixture.
-- CtrlProxy: single-key preference clear, per-rule network fault kinds, `validate_frame_context`.
+- CtrlProxy: single-key preference clear, `validate_frame_context`.
 - Daemon settings ([farm.md](farm.md#mapping-automobiles-daemon-settings)): a derived isolation suffix, PID and lock file
   paths, an HTTP port scan, log directory, format and level, the orphan watchdog and harness-private variables, the
   shared-namespace guard, device recovery on loss, a tool outputs directory, per-tool enable and disable lists, and the

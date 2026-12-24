@@ -291,6 +291,19 @@ pub fn shape_profile(p: &Value, base: sim_netshape::Profile) -> Result<sim_netsh
     Ok(profile)
 }
 
+/// `network_shape`'s `fail` (#4769): `None` when it isn't given, `Some(None)` for `{kind: "none"}`,
+/// which ends the one in force.
+pub fn network_fail(p: &Value) -> Result<Option<Option<sim_core::net_fail::Fail>>, String> {
+    let Some(v) = p.get("fail").filter(|v| !v.is_null()) else { return Ok(None) };
+    if v.get("kind").and_then(Value::as_str) == Some("none") {
+        return Ok(Some(None));
+    }
+    let fail: sim_core::net_fail::Fail = serde_json::from_value(v.clone())
+        .map_err(|e| format!("bad `fail`: {e} (it takes kind (refused, dns or none), host, limit and duration_s)"))?;
+    fail.check()?;
+    Ok(Some(Some(fail)))
+}
+
 /// The optional `platform` parameter.
 pub fn opt_platform(p: &Value) -> Result<Option<Platform>, String> {
     str_param(p, "platform").map(|v| Platform::parse(v).ok_or_else(|| format!("unknown platform `{v}` (android or ios)"))).transpose()
@@ -1009,7 +1022,8 @@ mod tests {
                 loss_pct: 100,
                 port_base: 40000,
                 port_count: 10,
-                rules: vec![]
+                rules: vec![],
+                fail: None,
             }
         );
         let ruled = shape_profile(&json!({"rules": [{"pattern": "example.com", "offline": true}]}), base.clone()).expect("rules");

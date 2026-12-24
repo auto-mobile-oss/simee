@@ -606,6 +606,19 @@ fn operator_queries_parse_under_the_hal_grammar() {
     assert_eq!(r.cmd("AT+COPS?", "CME ERROR"), "30");
 }
 
+/// The framework asks for the operator as it turns the radio on: the query that comes too early fails
+/// half way, and the HAL has to be able to parse the answer to the next one, or it drops the modem and
+/// the device never gets mobile data (#4908).
+#[test]
+fn an_operator_query_that_fails_leaves_the_name_format_alone() {
+    let mut r = Rig::up();
+    r.send("AT+CFUN=0");
+    assert_eq!(r.cmd("AT+COPS=3,0;+COPS?;+COPS=3,1;+COPS?;+COPS=3,2;+COPS?", "CME ERROR"), "30");
+    r.send("AT+CFUN=1");
+    let sel = parse_cops(&r.cmd("AT+COPS?", "COPS")).expect("COPS? parses");
+    assert_eq!((sel.mode, sel.numeric.as_str()), (0, "310260"));
+}
+
 #[test]
 fn sim_and_identity_queries() {
     let mut r = Rig::up();

@@ -801,6 +801,60 @@ fn a_session_belongs_to_the_token_that_opened_it() {
     assert_eq!(rig.running.sessions(), 0);
 }
 
+/// #4774: what a result names on the host, a client on another machine reads over the protocol.
+#[test]
+fn a_big_result_a_crash_report_and_a_recording_are_read_over_http_by_who_made_the_call() {
+    let scratch = Scratch::new("outputs");
+    let (path, a, b) = two_tokens(&scratch);
+    let rig = Rig::with(|c| {
+        c.no_auth = false;
+        c.token_file = Some(path);
+    });
+    let rows: Vec<Value> = (0..3_000).map(|i| json!({"pid": i, "name": format!("process number {i}")})).collect();
+    let (report, movie) = (scratch.0.join("App.ips"), scratch.0.join("take.mp4"));
+    std::fs::write(&report, "{\"app\": \"Form\"}").expect("report");
+    std::fs::write(&movie, vec![0xffu8; 3_000]).expect("movie");
+    rig.fake.answer("processes", Ok(json!(rows)));
+    rig.fake.answer("crash_reports", Ok(json!([report])));
+    rig.fake.answer("recording_export", Ok(json!({"path": movie, "bytes": 3_000})));
+
+    let mut alice = rig.client();
+    alice.token = Some(a);
+    alice.initialize("2025-11-25");
+    let mut link = |tool: &str, args: Value| {
+        let r = alice.call("tools/call", json!({"name": tool, "arguments": args}));
+        let blocks = r["result"]["content"].as_array().cloned().unwrap_or_default();
+        let links: Vec<_> = blocks.iter().filter(|b| b["type"] == "resource_link").map(|b| b["uri"].clone()).collect();
+        assert_eq!(links.len(), 1, "{tool}: {r}");
+        assert!(r.to_string().len() < 4_000, "{tool} sends the rest by its link");
+        links[0].as_str().expect("uri").to_owned()
+    };
+    let big = link("processes", json!({"device": "phone"}));
+    let crash = link("crash_reports", json!({"device": "phone"}));
+    let export = link("recording_export", json!({"id": "rec-1", "path": movie, "format": "mp4"}));
+
+    let mut read = |uri: &str| alice.call("resources/read", json!({"uri": uri}));
+    let whole = read(&big);
+    let text = whole["result"]["contents"][0]["text"].as_str().expect("text").to_owned();
+    // This revision wraps a list.
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("json"), json!({"result": rows}));
+    assert_eq!(read(&crash)["result"]["contents"][0]["text"], "{\"app\": \"Form\"}");
+    let part = read(&format!("{export}?offset=2997&length=100"));
+    let part = &part["result"]["contents"][0];
+    assert_eq!((&part["blob"], &part["_meta"]["simee/range"]["size"]), (&json!("////"), &json!(3_000)), "{part}");
+
+    // Another client's id is nobody's, and a file that has gone says so.
+    let mut bob = rig.client();
+    bob.token = Some(b);
+    bob.initialize("2025-11-25");
+    let refused = |r: &Value| r["error"]["message"].as_str().is_some_and(|m| m.contains("expired"));
+    let stolen = bob.call("resources/read", json!({"uri": big}));
+    assert!(refused(&stolen), "{stolen}");
+    std::fs::remove_file(&movie).expect("remove");
+    let gone = read(&export);
+    assert!(refused(&gone), "{gone}");
+}
+
 #[test]
 fn a_full_session_table_closes_only_the_callers_own_sessions() {
     let scratch = Scratch::new("evict");

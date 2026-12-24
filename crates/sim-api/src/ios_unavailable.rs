@@ -50,6 +50,11 @@ pub fn selection_infos(_: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
     Ok(Vec::new())
 }
 
+/// No simulator to read a text size of.
+pub(crate) fn text_size(_: &mut Session, _: &Value) -> Option<i64> {
+    None
+}
+
 /// No iOS devices to boot.
 pub(crate) fn boot_many_hooked(s: &mut Session, p: &Value, _: &dyn crate::progress::BootHook) -> Result<Value, String> {
     call(s, "boot_many", p)

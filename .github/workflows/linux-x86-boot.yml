@@ -40,6 +40,7 @@ on:
       - "scripts/x86-boot-stage.sh"
       - "scripts/ci/fetch-sysimg-file.py"
       - "scripts/ci/x86-native-boot.sh"
+      - "scripts/ci/x86-native-ends.sh"
       - "scripts/ci/x86-native-graphics.sh"
       - "scripts/ci/png-drawn.py"
       - ".github/actions/enable-kvm/**"
@@ -157,6 +158,11 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # boot: to a shell, with graphics, a swipe. ends: every way a guest stops, 20 reboots among them.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [boot, ends]
     env:
       # Accepts the Android SDK License for what `emu -provision` downloads, as software-mode.yml does.
       SIMEE_ACCEPT_ANDROID_SDK_LICENSE: "1"
@@ -188,17 +194,35 @@ jobs:
             target/release/emu -create-avd "$avd" -sysdir system-images/android-36/default/x86_64 -no-golden
           done
       - name: Boot to an adb shell, kill, boot again
+        if: matrix.part == 'boot'
         timeout-minutes: 12
         run: |
           scripts/ci/x86-native-boot.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci \
             "$ANDROID_HOME/system-images/android-36/default/x86_64" native
       - name: Install the renderer
         run: target/release/emu -provision-renderer
+      - name: Reboot 20 times, panic, power off, kill
+        if: matrix.part == 'ends'
+        timeout-minutes: 20
+        run: scripts/ci/x86-native-ends.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci ends
       - name: Boot with graphics, swipe, reboot, boot again
+        if: matrix.part == 'boot'
         timeout-minutes: 15
         run: scripts/ci/x86-native-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
+      - name: Reboots
+        if: ${{ !cancelled() && matrix.part == 'ends' }}
+        run: |
+          {
+            echo "## Reboots on simee's own x86 board"
+            echo
+            echo "boot, guest RAM MiB, other memory MiB, threads, files:"
+            echo
+            echo '```'
+            [ ! -s ends/held.txt ] || cat ends/held.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.part == 'boot' }}
         run: |
           {
             echo "## API 36 on simee's own x86 board (KVM, no QEMU)"
@@ -217,9 +241,10 @@ jobs:
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-x86-android
+          name: linux-x86-android-${{ matrix.part }}
           path: |
             native/
             drawn/
+            ends/
             ${{ runner.temp }}/avd/*.avd/simee/console.log
           if-no-files-found: ignore

@@ -272,6 +272,27 @@ A CI job (a macOS runner with an emulator or simulator booted):
 A failure prints, for example, `rerun: simee plan-run emulator-5554 /work/plans/login.yaml`, to
 paste on a laptop. Not yet: plans running in parallel on several devices.
 
+## Past runs (#4777)
+
+`plan_runs` lists the runs this host kept, and says what they add up to:
+
+```
+simee plan-runs --plan login --days 7
+simee plan-runs --status failed --limit 20
+```
+
+- `runs` are the newest first, each with its status, time, device and the step that failed it.
+  `latest` keeps each plan's newest run, `status` the runs that ended so, `order: asc` turns the list.
+- `plans` has each plan's and each step's `average_ms`, `deviation_ms`, `pass_rate` and last run. Times
+  are of the runs that passed, since a failed one ends early or waits out a timeout. A canceled,
+  interrupted or skipped run counts in `runs` and in neither side of the pass rate.
+- `failures` groups the failed runs by plan, step and error. Numbers in the error don't matter:
+  `within 14998 ms` and `within 15000 ms` are one failure.
+- `days` (30) goes by when a run started. A step is the same one while its place, tool and label are.
+
+The runs are `plan_run`'s records under `<state dir>/broker/plans/`; delete a run's directory to
+forget it.
+
 ## Conditions, included plans and requirements (#4117)
 
 Three keys let one plan cover a phone and a tablet and keep its login steps in one place. `sim-plan`

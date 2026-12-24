@@ -757,6 +757,36 @@ fn only_the_token_renews_the_lease_and_a_lapse_ends_the_take() {
 }
 
 #[test]
+fn max_duration_ends_the_take_by_itself_with_no_lease() {
+    let rig = Rig::new();
+    let started = rig.start(json!({"max_duration_s": 200}));
+    let id = id_of(&started);
+    assert_eq!((&started["max_duration_s"], &started["lease_s"]), (&json!(200), &Value::Null));
+    // Past the default lease, which it doesn't have.
+    rig.clock.advance(Duration::from_secs(199));
+    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["state"], "recording");
+    rig.clock.advance(Duration::from_secs(1));
+    assert_eq!(rig.call("record_status", json!({"id": id})).unwrap()["state"], "complete");
+    let m = rig.manifest(&id);
+    assert!(m.warnings.iter().any(|w| w.starts_with("max_duration: ended after 200 s")), "{:?}", m.warnings);
+    check_files(&rig.dir("pixel", &id), &m);
+    // Stopping it afterwards answers what it left.
+    assert_eq!(rig.call("record_stop", json!({"id": id})).unwrap()["state"], "complete");
+}
+
+#[test]
+fn quality_sets_what_the_caller_leaves_out() {
+    let of = |video: Value| super::options(&json!({"video": video})).map(|o| (o.fps, o.max_size, o.bitrate));
+    assert_eq!(of(json!({"quality": "low"})), Ok((15, Some(720), 1_000_000)));
+    assert_eq!(of(json!({"quality": "medium"})), of(json!({})));
+    assert_eq!(of(json!({"quality": "high", "fps": 30})), Ok((30, None, 8_000_000)));
+    assert!(of(json!({"quality": "best"})).unwrap_err().contains("low, medium or high"));
+    assert!(super::options(&json!({"max_duration_s": 0})).unwrap_err().contains("max_duration_s"));
+    let both = super::options(&json!({"max_duration_s": 5, "lease_s": 9})).unwrap();
+    assert_eq!((both.max_duration, both.lease), (Some(Duration::from_secs(5)), Some(Duration::from_secs(9))));
+}
+
+#[test]
 fn lease_s_zero_is_no_lease() {
     let rig = Rig::new();
     let started = rig.start(json!({"lease_s": 0}));
@@ -887,7 +917,7 @@ fn what_cannot_be_recorded_says_why_and_leaves_nothing_behind() {
     }
     for (bad, says) in [
         (json!({"video": "hd"}), "`video` is an object"),
-        (json!({"video": {"codec": "vp9"}}), "`video` takes fps, max_size, bitrate and transcode, not `codec`"),
+        (json!({"video": {"codec": "vp9"}}), "`video` takes quality, fps, max_size, bitrate and transcode, not `codec`"),
         (json!({"video": {"transcode": "best"}}), "size, fast or off"),
         (json!({"video": {"fps": "fast"}}), "whole number"),
         (json!({"video": {"fps": 0}}), "fps"),

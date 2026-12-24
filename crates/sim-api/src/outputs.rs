@@ -174,6 +174,7 @@ const DEFS: &[(&str, &str)] = &[
             port_count: number, rules: [{pattern: string, offline: boolean|null, latency_ms: number|null, down_kbps: number|null,
             up_kbps: number|null, loss_pct: number|null}]}",
     ),
+    ("net_fail", r#"{kind: "refused"|"dns", host?: string, limit?: number, duration_s?: number, hits: number, ended: boolean}"#),
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
@@ -187,6 +188,10 @@ const DEFS: &[(&str, &str)] = &[
         r#"id: string, device: string, name: string, dir?: string, elsewhere?: boolean, state: "recording"|"finalizing"|"complete"|"partial", t_ns: number, keep: boolean,
             shared_encoder: boolean, video: object|null, span: {t0_ns: number, t1_ns: number}, markers: number, lease_s?: number|null,
             lease_expires_in_s?: number, warnings: [string], error?: string"#,
+    ),
+    (
+        "visual_profile",
+        "{platform: string, width: number, height: number, density: number, text_size: number|null, theme: string|null}",
     ),
     (
         "recording_summary",
@@ -602,7 +607,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -643,7 +648,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
@@ -672,7 +677,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (
@@ -760,7 +765,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
             surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("apps", "[string]"),
+    ("apps", "[string]|{apps: [object], installed: number, backend_used: string}"),
     (
         "users",
         r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",
@@ -1107,6 +1112,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
                                components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
                                presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
             nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
@@ -1149,6 +1155,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{for: "appear"|"disappear"|"clickable"|"focused"|"text_equals"|"count_stable"|"stable", matched: boolean, waited_ms: number,
             polls: number, target?: object, count?: number, reason?: string, on_screen?: [string],
             backend_used?: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "set_ui_state",
+        r#"{set: boolean, fields: [{selector: object, kind: "text"|"switch"|"wheel"|"menu"|null, ok: boolean, changed: boolean,
+            verified: boolean|null, observed?: string, normalized?: boolean, error?: string, not_attempted?: boolean}],
+            changed: number, waited_ms: number, backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (
@@ -1193,11 +1205,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string]}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
     ),
     (
         "network_state",
-        "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
+        "{profile: @shape, fail?: @net_fail, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
             inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
@@ -1211,7 +1223,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
     ),
     ("network_mock", "{rules: number, file: string|null, inspecting: boolean, note?: string}"),
-    ("network_mocks", "{rules: [object], file: string|null, error: string|null, inspecting: boolean}"),
+    ("network_mocks", "{rules: [object], hits: [{id: string, hits: number, ended: boolean}], file: string|null, error: string|null, inspecting: boolean}"),
     ("network_breakpoints", "{rules: number, inspecting: boolean, note?: string}"),
     (
         "network_paused",
@@ -1301,8 +1313,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        r#"{same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
-            compared: number, differing: number, antialiased: number, a: string, b: string, masks: [{x: number, y: number, width: number, height: number}],
+        r#"{same: boolean, recorded: boolean, baseline: string, baseline_path: string, profile: @visual_profile, target: {x: number, y: number, width: number, height: number}} |
+            {same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
+            compared: number, differing: number, antialiased: number, a?: string, b?: string, recorded?: boolean, baseline?: string, baseline_path?: string,
+            baseline_recorded_unix?: number, profile?: @visual_profile, target?: {x: number, y: number, width: number, height: number}, diff_path?: string|null,
+            text_changes?: [{kind: "changed"|"moved"|"appeared"|"disappeared", text: string, was?: string, bounds: object, from?: object}], text_changes_total?: number, masks: [{x: number, y: number, width: number, height: number}],
             regions: [{rect: {x: number, y: number, width: number, height: number}, kind: "noise"|"content", ssim: number, shift: number,
             pixels: number, node?: {id: string, role: string, label: string|null, identifier: string|null}}]}"#,
     ),
@@ -1338,6 +1353,16 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "plan_status",
         r#"{run: string, device?: string, plan?: string, status: "running"|"passed"|"failed"|"canceled"|"interrupted"|"skipped", error?: string,
             started_ms?: number, ended_ms?: number, duration_ms?: number, steps?: [object]}"#,
+    ),
+    (
+        "plan_runs",
+        r#"{total: number, days: number, runs: [{run: string, plan: string|null, device: string|null, status: string, started_ms: number, ended_ms?: number,
+            duration_ms?: number, steps: number, error?: string, failed_step?: {index: number, tool: string, label?: string}}],
+            plans: [{plan: string, runs: number, passed: number, failed: number, pass_rate: number|null, average_ms: number|null, deviation_ms: number|null,
+            last_ms: number, last_status: string, last_started_ms: number, steps: [{index: number, tool: string, label?: string, passed: number, failed: number,
+            pass_rate: number|null, average_ms: number|null, deviation_ms: number|null, last_ms: number, last_status: string, last_started_ms: number}]}],
+            failures: [{plan: string, tool: string|null, label: string|null, index: number|null, error: string, count: number, first_started_ms: number,
+            last_started_ms: number, last_run: string, devices: [string]}]}"#,
     ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
