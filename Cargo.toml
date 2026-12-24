@@ -65,6 +65,7 @@ emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", vers
 emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.5.1" }
 emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
+emu-x86dec = { package = "simee-emu-x86dec", path = "crates/emu-x86dec", version = "=0.5.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
 emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.5.1" }
@@ -151,6 +152,13 @@ sha2 = { version = "0.11", default-features = false }
 # The user-mode NAT behind virtio-net (emu-vmm): smoltcp's TCP state machine, in safe Rust. Its
 # unsafe code is only in the tap, raw-socket and bpf backends, which stay off.
 smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
+# x86 decoding for simee's own CPU translator (emu-x86dec only; docs/research/x86-coverage.md): pure
+# Rust tables, MIT. `instr_info` is what an instruction does to flags and control flow and the CPUID
+# feature it needs. AVX-512, XOP and 3DNow! are left out: no Android guest is offered them.
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "instr_info", "no_evex", "no_xop", "no_d3now"] }
+# Tests only: a second decoder, written apart from iced-x86, that emu-x86dec is compared with (0BSD).
+yaxpeax-arch = { version = "0.3", default-features = false }
+yaxpeax-x86 = { version = "2.2", default-features = false, features = ["std", "fmt"] }
 # The GDB remote protocol (emu-vmm's `gdb/`): protocol only, no_std-capable; `std` for the
 # `Connection` impls over TCP and Unix sockets. `gdbstub_arch` is the AArch64 register layout.
 gdbstub = { version = "0.7", default-features = false, features = ["std"] }
