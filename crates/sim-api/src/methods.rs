@@ -2623,6 +2623,19 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          visible to the user. Answers {hit, window, key, node (its fields, no children), seq: the read's}; hit: false with \
          nulls when no node is there. Pass window and key to act (iOS: its text edits). iOS reads through its helper as observe does, in framebuffer pixels. Errors as observe's",
     ),
+    // AutoMobile's `observe {waitFor, settled}` (#4768).
+    (
+        "wait_for",
+        "device, for?(appear|disappear|clickable|focused|text_equals|count_stable|stable), selector?, text?, timeout_ms?, poll_ms?, \
+         quiet_ms?, backend?(auto|native|stock); iOS: set?",
+        "Waits for a condition on the main display, reading it as observe does every poll_ms (150): an element appears (the \
+         default), disappears, can be tapped (clickable) or has the input focus (focused; without selector, anything), shows \
+         exactly text (text_equals; without selector, anywhere), the number of matches stops changing (count_stable), or the \
+         whole screen does (stable). selector is an object as tap takes it (text, elementId, className, container, ...). quiet_ms: \
+         the condition must hold, with nothing on screen changing, for that long (300 for count_stable and stable, else 0). \
+         Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
+         60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
+    ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
         "foreground",
@@ -3859,6 +3872,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "observe_stop",
     // The node under a pixel, from an observe read (#2115).
     "hit_test",
+    // A wait on observe's reads (#4768).
+    "wait_for",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -6413,11 +6428,31 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
 /// goes straight through.
 fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // A wait on the screen (#4768): reads by this session's `observe`.
+    if method == "wait_for" {
+        let req = crate::wait_for::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::wait_for::run(&mut live, &req);
+    }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
         let (platform, _) = resolve(s, p)?;
-        let mut live =
-            crate::by_selector::Live { session: s, platform, params: p, route: routed_around, started: std::time::Instant::now() };
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: false,
+        };
         return crate::by_selector::run(&mut live, platform, method, p);
     }
     crate::by_selector::check_points(method, p)?;
@@ -9943,6 +9978,10 @@ pub(crate) mod tests {
         (
             "global_action",
             "acts through the device's UI reader, which the shared fake adb can't run: observe/tests.rs runs it on a fake reader",
+        ),
+        (
+            "wait_for",
+            "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
         ),
         (
             "hit_test",

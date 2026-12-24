@@ -89,9 +89,9 @@ pub(crate) fn check_points(method: &str, p: &Value) -> Result<(), String> {
 
 /// A selector and how to name it in an error.
 #[derive(Clone, Debug)]
-struct Target {
-    query: Query,
-    name: String,
+pub(crate) struct Target {
+    pub(crate) query: Query,
+    pub(crate) name: String,
 }
 
 impl Target {
@@ -101,7 +101,7 @@ impl Target {
         Ok(Target { query, name: v.to_string() })
     }
 
-    fn of(key: &str, p: &Value) -> Result<Option<Target>, String> {
+    pub(crate) fn of(key: &str, p: &Value) -> Result<Option<Target>, String> {
         given(p, key).map(|v| Target::read(key, v)).transpose()
     }
 }
@@ -272,17 +272,19 @@ pub(crate) struct Live<'a> {
     pub params: &'a Value,
     pub route: fn(&mut crate::Session, &str, &Value) -> Result<Value, String>,
     pub started: Instant,
+    /// Whether the call's `backend` is its reads' on every platform (`wait_for`), not only on Android.
+    pub reads_only: bool,
 }
 
 impl Io for Live<'_> {
     fn observe(&mut self) -> Result<Value, String> {
         let mut p = Map::new();
         // iOS's reader has one path; its `type` reads `backend` as its own.
-        let keys: &[&str] =
-            if self.platform == Platform::Android { &["device", "platform", "backend"] } else { &["device", "platform", "set"] };
-        for k in keys {
+        let backend = (self.platform == Platform::Android || self.reads_only).then_some("backend");
+        let set = (self.platform == Platform::Ios).then_some("set");
+        for k in ["device", "platform"].into_iter().chain(backend).chain(set) {
             if let Some(v) = given(self.params, k) {
-                p.insert((*k).into(), v.clone());
+                p.insert(k.into(), v.clone());
             }
         }
         (self.route)(self.session, "observe", &Value::Object(p))
@@ -304,6 +306,9 @@ impl Io for Live<'_> {
         crate::act_around::canceled()
     }
 }
+
+/// How many of the screen's texts an answer or an error names.
+pub(crate) const SHOWN: usize = 12;
 
 /// Runs a call [`wanted`] says is for an element.
 pub(crate) fn run(io: &mut dyn Io, platform: Platform, method: &str, p: &Value) -> Result<Value, String> {
@@ -348,7 +353,7 @@ struct Seen {
     at: Value,
 }
 
-fn parsed(frame: &Value) -> Result<ObserveFrame, String> {
+pub(crate) fn parsed(frame: &Value) -> Result<ObserveFrame, String> {
     ObserveFrame::from_value(frame)
 }
 
@@ -364,7 +369,7 @@ fn bounds_json(b: sim_core::a11y::Bounds) -> Value {
 }
 
 /// What the answer says of a found element: where the gesture lands, and how observe names the node.
-fn describe(found: &Resolved<'_>, (x, y): (i64, i64)) -> Value {
+pub(crate) fn describe(found: &Resolved<'_>, (x, y): (i64, i64)) -> Value {
     let n = found.matched;
     let mut v = json!({"x": x, "y": y, "window": found.window, "key": found.node.key, "bounds": bounds_json(found.bounds)});
     let texts = [("label", n.label.as_deref()), ("identifier", n.identifier.as_deref())];
@@ -407,8 +412,7 @@ fn look(io: &mut dyn Io, target: &Target, search_ms: u64, goal: Goal) -> Result<
 }
 
 /// The first texts a person can see, so a miss says what was there instead.
-fn on_screen(frame: &ObserveFrame) -> String {
-    const SHOWN: usize = 12;
+pub(crate) fn texts_on_screen(frame: &ObserveFrame) -> Vec<String> {
     let mut texts: Vec<String> = Vec::new();
     for root in frame.windows.iter().filter_map(|w| w.root.as_ref()) {
         for n in root.walk() {
@@ -417,17 +421,22 @@ fn on_screen(frame: &ObserveFrame) -> String {
                 continue;
             }
             let short: String = label.chars().take(40).collect();
-            let short = format!("{short:?}");
             if !texts.contains(&short) {
                 texts.push(short);
             }
         }
     }
+    texts
+}
+
+/// The first of those texts, for an error.
+fn on_screen(frame: &ObserveFrame) -> String {
+    let texts = texts_on_screen(frame);
     if texts.is_empty() {
         return "The screen lists no text".into();
     }
     let more = texts.len().saturating_sub(SHOWN);
-    texts.truncate(SHOWN);
+    let texts: Vec<String> = texts.iter().take(SHOWN).map(|t| format!("{t:?}")).collect();
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
     format!("On screen: {}{more}", texts.join(", "))
 }
@@ -520,7 +529,7 @@ fn ensure_checked(io: &mut dyn Io, mut call: Map<String, Value>, target: &Target
 
 /// Whether the field `key` names has the input focus, or one now where it was tapped (a search bar
 /// that opens as another field).
-fn has_focus(frame: &ObserveFrame, key: &str, (x, y): (i64, i64)) -> bool {
+pub(crate) fn has_focus(frame: &ObserveFrame, key: &str, (x, y): (i64, i64)) -> bool {
     let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) else { return false };
     let focused = |n: &&Node| n.focused == Some(true);
     frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk).any(|n| {
@@ -655,4 +664,4 @@ fn search(
 
 #[cfg(test)]
 #[path = "by_selector_tests.rs"]
-mod tests;
+pub(crate) mod tests;
