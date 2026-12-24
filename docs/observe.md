@@ -1089,7 +1089,8 @@ reader doesn't send it: simee's client adds it to each observe frame, and to a d
   APIs images' keyboard) is the node `<package>:id/key_pos_ime_action`, whose label is the
   translated action (`Search`), so `return_key` is read from its English label (`Enter` is
   `return`) and is null in another language, with `return_label` still set. An IME that doesn't
-  expose its keys gives null for both.
+  expose its keys gives null for both. The `keyboard` method answers more: its `return_key` is the
+  focused editor's action (`imeOptions`), in any language and with any IME (#4260).
 - iOS: a field's `keyboardType` isn't exposed (the helper reads the same attributes and traits for
   every type), so `type` comes from the keys. Letters are a text keyboard's letters plane: `email`
   with an `@` key, `url` with `/` or `.com`, else `text` (a web search or ASCII-capable keyboard

@@ -80,6 +80,20 @@ impl Rotation {
         (surface < 4).then(|| Self::from_quarters(surface).inverse())
     }
 
+    /// How far a device is held turned clockwise, by its accelerometer's `x` and `y` (m/s²): the
+    /// console's `rotate` moves gravity from +y (upright) to -x, -y, then +x. None for a device lying
+    /// flat or held between two sides.
+    pub fn from_gravity(x: f64, y: f64) -> Option<Rotation> {
+        const HELD: f64 = 6.0;
+        match (x, y) {
+            _ if x.abs() < HELD && y >= HELD => Some(Self::Deg0),
+            _ if y.abs() < HELD && x <= -HELD => Some(Self::Deg90),
+            _ if x.abs() < HELD && y <= -HELD => Some(Self::Deg180),
+            _ if y.abs() < HELD && x >= HELD => Some(Self::Deg270),
+            _ => None,
+        }
+    }
+
     /// A further quarter turn clockwise (what Android's `rotate` console command does).
     pub fn clockwise(self) -> Rotation {
         Self::from_quarters(self.quarters() + 1)
@@ -359,6 +373,17 @@ pub fn rotate_rgba_into(src: &[u8], width: u32, height: u32, rotation: Rotation,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turn_is_read_from_gravity_and_not_guessed() {
+        // What the console's `rotate` leaves, in order (emu and the stock emulator, API 36).
+        let held = [(0.0, 9.80665), (-9.80665, 0.0), (0.0, -9.80665), (9.80665, 0.0)].map(|(x, y)| Rotation::from_gravity(x, y));
+        assert_eq!(held, Rotation::ALL.map(Some));
+        assert_eq!(Rotation::from_gravity(0.0, 9.77622), Some(Rotation::Deg0));
+        for (x, y) in [(0.0, 0.0), (6.9, 6.9), (f64::NAN, 9.8)] {
+            assert_eq!(Rotation::from_gravity(x, y), None, "{x} {y}");
+        }
+    }
 
     const IPHONE: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
     const DUO: &str = "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo";

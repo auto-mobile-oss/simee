@@ -71,6 +71,9 @@ struct Opts {
     no_cmd: bool,
     /// Lists `abb_exec` (Android 11 and later): `cmd package` without starting `cmd`.
     abb_exec: bool,
+    /// Hangs up the whole connection after taking the first guest-socket request, as adbd does
+    /// when a write to its transport fails (#4276); later ones are answered.
+    drop_first_abstract: bool,
 }
 
 #[derive(Default)]
@@ -81,6 +84,10 @@ struct State {
     offered_key: bool,
     /// The APKs streamed into `cmd package install` and accepted.
     installed: Vec<Vec<u8>>,
+    /// The payload each connection's `CNXN` offered.
+    offered: Vec<u32>,
+    /// Guest-socket requests taken, answered or not.
+    abstract_requests: usize,
 }
 
 struct FakeAdbd {
@@ -101,7 +108,7 @@ impl FakeAdbd {
                 st.lock().expect("state").connections += 1;
                 let (st, public) = (st.clone(), public.clone());
                 std::thread::spawn(move || {
-                    let _ = Dev { tcp, dec: Decoder::default(), opts, st, next: 100 }.serve(&public);
+                    let _ = Dev { tcp, dec: Decoder::default(), opts, st, next: 100, host_max: wire::MAX_PAYLOAD }.serve(&public);
                 });
             }
         });
@@ -123,6 +130,8 @@ struct Dev {
     opts: Opts,
     st: Arc<Mutex<State>>,
     next: u32,
+    /// The payload the host's `CNXN` offered, which adbd never sends or takes more than.
+    host_max: u32,
 }
 
 type Io<T> = Result<T, String>;
@@ -132,6 +141,10 @@ impl Dev {
         let mut buf = [0u8; 8192];
         loop {
             if let Some(m) = self.dec.message().map_err(|e| e.to_string())? {
+                // adbd hangs up on a payload over the smaller of the two `CNXN`s'.
+                if m.command == wire::A_WRTE && m.payload.len() > self.max() {
+                    return Err(format!("a payload of {} bytes, over {}", m.payload.len(), self.max()));
+                }
                 return Ok(m);
             }
             let n = self.tcp.read(&mut buf).map_err(|e| e.to_string())?;
@@ -147,12 +160,15 @@ impl Dev {
     }
 
     fn max(&self) -> usize {
-        if self.opts.max_payload == 0 { wire::MAX_PAYLOAD as usize } else { self.opts.max_payload as usize }
+        let own = if self.opts.max_payload == 0 { wire::MAX_PAYLOAD } else { self.opts.max_payload };
+        own.min(self.host_max) as usize
     }
 
     fn serve(mut self, public: &rsa::PublicKey) -> Io<()> {
         let cnxn = self.recv()?;
         assert_eq!(cnxn.command, wire::A_CNXN);
+        self.host_max = cnxn.arg1;
+        self.st.lock().expect("state").offered.push(cnxn.arg1);
         let token: Vec<u8> = (0..wire::TOKEN_SIZE as u8).map(|b| b.wrapping_mul(7)).collect();
         if !self.opts.no_auth {
             self.send(Message::new(wire::A_AUTH, wire::AUTH_TOKEN, 0, token.clone()))?;
@@ -218,7 +234,20 @@ impl Dev {
             } else if service.starts_with("localabstract:") {
                 // A one-line agent: it reads a line and answers it upper-cased.
                 while !s.inbox.contains(&b'\n') && s.need(s.inbox.len() + 1)? {}
-                let answer = String::from_utf8_lossy(&s.inbox).to_uppercase();
+                let first = {
+                    let mut st = s.dev.st.lock().expect("state");
+                    st.abstract_requests += 1;
+                    st.abstract_requests == 1
+                };
+                if s.dev.opts.drop_first_abstract && first {
+                    return Err("hung up".into());
+                }
+                // `@json-agent` answers as the settings agent does: one line of its JSON.
+                let answer = if service == "localabstract:json-agent" {
+                    "{\"ok\":true,\"value\":\"1\"}\n".to_owned()
+                } else {
+                    String::from_utf8_lossy(&s.inbox).to_uppercase()
+                };
                 s.write(answer.as_bytes())?;
             }
             if !s.host_closed {
@@ -628,7 +657,7 @@ fn a_session_streams_through_the_client() {
 /// Handshaken connections to `adbd` that are dead on our side, put in the pool.
 fn pool_dead(adb: &NativeAdb, n: usize) {
     for _ in 0..n {
-        let conn = adb.connect(Instant::now() + LIMIT).expect("connect");
+        let conn = adb.connect(Kind::Calls, Instant::now() + LIMIT).expect("connect");
         let _ = conn.tcp.shutdown(Shutdown::Both);
         adb.give_back(conn);
     }
@@ -642,7 +671,7 @@ fn the_retry_after_a_dead_kept_connection_is_on_a_new_one() {
     assert_eq!(adb.shell("echo fresh", LIMIT).map(|r| r.text), Ok("fresh\n".into()));
     assert_eq!(adbd.state().services.len(), 1, "ran once");
     assert_eq!(adbd.state().connections, 3, "two dead ones and a new one");
-    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&adb.addr).map(Vec::len)).unwrap_or(0);
+    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&(adb.addr, Kind::Calls)).map(Vec::len)).unwrap_or(0);
     assert_eq!(kept, 1, "the dead ones are gone, the new one kept");
 }
 
@@ -654,7 +683,7 @@ fn a_write_to_a_peer_that_stopped_reading_times_out_at_the_deadline() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
     let tcp = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
     let (_peer, _) = listener.accept().expect("accept");
-    let mut conn = Conn { tcp, dec: Decoder::default(), device: placeholder() };
+    let mut conn = Conn { tcp, kind: Kind::Calls, dec: Decoder::default(), device: placeholder() };
     let msg = Message::new(wire::A_WRTE, 1, 2, vec![0u8; 64 << 20]);
     let t = Instant::now();
     let err = conn.send(&msg, Instant::now() + Duration::from_millis(300)).expect_err("stalled");
@@ -742,7 +771,7 @@ fn nothing_listening_is_not_run_and_a_refused_service_too() {
     assert!(matches!(nobody.shell("echo x", LIMIT), Err(OpError::NotRun(_))));
 
     let adbd = FakeAdbd::start(Opts::default());
-    let refused = adbd.client().open(&|_: &Device| "nosuch:".into(), Instant::now() + LIMIT, "nosuch");
+    let refused = adbd.client().open(Kind::Calls, &|_: &Device| "nosuch:".into(), Instant::now() + LIMIT, "nosuch");
     assert!(matches!(refused, Err(OpError::NotRun(_))));
 }
 
@@ -755,6 +784,62 @@ fn an_exchange_writes_the_request_and_reads_to_the_close_and_nobody_listening_is
     assert_eq!(adb.exchange("nosuch:simee-settings", b"x\n", LIMIT).expect("refused"), None, "nothing listens");
     assert_eq!(adbd.state().services, ["localabstract:simee-settings", "nosuch:simee-settings"]);
     assert_eq!(adb.exchange("localabstract:again", b"y\n", LIMIT).expect("again").as_deref(), Some(&b"Y\n"[..]), "the connection was kept");
+}
+
+/// #4276: a guest short of memory fails adbd's large writes, and adbd hangs up the connection.
+/// Commands and guest sockets run on connections whose payloads stay small; files keep the large
+/// ones, on connections of their own.
+#[test]
+fn commands_and_guest_sockets_offer_small_payloads_and_files_large_ones() {
+    let adbd = FakeAdbd::start(Opts::default());
+    let adb = adbd.client();
+    let long = "x".repeat(100_000);
+    let request = format!("{long}\n");
+    let reply = adb.exchange("localabstract:simee-settings", request.as_bytes(), LIMIT).expect("answered").expect("listening");
+    assert_eq!(reply.len(), request.len(), "a request and a reply over the payload are split, not cut");
+    assert_eq!(adb.shell("echo hi", LIMIT).map(|r| r.text), Ok("hi\n".into()));
+    assert_eq!(adbd.state().offered, [wire::SMALL_PAYLOAD], "one connection, kept for both");
+    let dir = scratch("payloads");
+    std::fs::write(dir.join("f"), long).expect("write");
+    assert!(adb.push(&dir.join("f"), "/data/local/tmp/f", LIMIT).expect("push").ok);
+    assert_eq!(adbd.state().offered, [wire::SMALL_PAYLOAD, wire::MAX_PAYLOAD]);
+}
+
+/// #4276: adbd hangs up the whole connection after the agent took the request. The client says
+/// the connection dropped (not a timeout, and not that nothing ran); the settings agent's client
+/// sends a request that is safe to run twice once more, on a new connection, and gets its answer,
+/// and never sends one that isn't (a notification post) again.
+#[test]
+fn a_connection_dropped_after_the_agent_took_the_request_is_retried_only_when_repeatable() {
+    use crate::settings_agent::exchange;
+    let read = sim_core::app_ops::Command::DumpNotification.agent_request();
+    let post = sim_core::app_ops::Command::Post { tag: "t".into(), title: None, text: "x".into() }.agent_request();
+    for (request, repeatable) in [(read, true), (post, false)] {
+        assert_eq!(sim_core::settings_provider::agent_repeatable(&request), repeatable, "{request}");
+        let adbd = FakeAdbd::start(Opts { drop_first_abstract: true, ..Opts::default() });
+        let adb = crate::apps::Adb { native: Some(adbd.client()), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
+        let line = format!("{request}\n");
+        let mut sends = 0;
+        let out = exchange(
+            &mut || {
+                sends += 1;
+                adb.abstract_exchange("json-agent", line.as_bytes(), LIMIT)
+            },
+            &mut || panic!("the agent serves: no start"),
+            &mut || panic!("the agent serves: no stop"),
+            repeatable,
+        );
+        assert_eq!(adbd.state().abstract_requests, sends, "every send reached the agent");
+        if repeatable {
+            assert_eq!(out.expect("answered on the second connection")["value"], "1");
+            assert_eq!((sends, adbd.state().connections), (2, 2), "once more, on a new connection");
+        } else {
+            let e = out.expect_err("a post is not sent again");
+            assert!(e.contains(DROPPED) && e.contains("localabstract:json-agent"), "{e}");
+            assert!(!crate::settings_agent::nothing_ran(&e), "it may have run: stock must not run it either");
+            assert_eq!(sends, 1);
+        }
+    }
 }
 
 #[test]
@@ -942,7 +1027,7 @@ fn kept_connections_are_capped_per_port() {
         }
     });
     assert_eq!(ran.load(Ordering::Relaxed), 8);
-    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&adb.addr).map(Vec::len)).unwrap_or(0);
+    let kept = POOL.lock().expect("pool").as_ref().and_then(|p| p.get(&(adb.addr, Kind::Calls)).map(Vec::len)).unwrap_or(0);
     assert!(kept <= POOLED, "{kept} kept");
 }
 
@@ -994,7 +1079,7 @@ fn device() {
     };
     let kept = time(&|| assert!(adb.shell("echo x", LIMIT).expect("shell").ok));
     let fresh = time(&|| {
-        POOL.lock().expect("pool").as_mut().map(|p| p.remove(&adb.addr));
+        POOL.lock().expect("pool").as_mut().map(|p| p.remove(&(adb.addr, Kind::Calls)));
         assert!(adb.shell("echo x", LIMIT).expect("shell").ok);
     });
     println!("native shell echo: kept connection {kept:.2} ms, new connection {fresh:.2} ms (median of 20)");

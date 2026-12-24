@@ -386,7 +386,14 @@ mod tests {
         let e = locked("T", &dir, || insert(&mut launchctl, CAMERA, CAM, &[])).expect_err("timed out");
         assert!(e.contains("didn't finish"), "{e}");
         assert!(lock("T").try_lock().is_ok(), "the thread lock came back");
-        assert!(File::open(lock_path(&dir)).expect("lock file").try_lock().is_ok(), "the file lock came back");
+        // Another test's child, forked in the moment the lock was held, keeps a copy of it until it
+        // execs (#4716): wait for the lock, but not forever.
+        let file = File::open(lock_path(&dir)).expect("lock file");
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while file.try_lock().is_err() {
+            assert!(std::time::Instant::now() < give_up, "the file lock came back");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
