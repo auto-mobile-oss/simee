@@ -23,6 +23,7 @@ mod hpack;
 mod hub;
 mod image_caches;
 mod journal;
+mod kvm_slots;
 mod lease;
 mod lease_conns;
 mod log_ring;
@@ -58,6 +59,7 @@ fn main() {
         Box::new(lease_conns::LeaseConnsTest),
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
+        Box::new(kvm_slots::KvmSlotsTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
