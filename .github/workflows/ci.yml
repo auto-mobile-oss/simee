@@ -1314,8 +1314,8 @@ jobs:
     if: (!contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all' || contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs), ',lint-test,')) && github.event_name != 'push' && (needs.runner-scope.outputs.mac == 'true' || needs.runner-scope.outputs.desktop_mac == 'true' || needs.runner-scope.outputs.streaming_mac == 'true' || needs.runner-scope.outputs.ondevice == 'true') && needs.runner-scope.outputs.pr_mac != 'false' && !(github.event_name == 'pull_request' && (contains(format(',{0},', vars.MEK_JOBS), ',lint-test,') || contains(format(',{0},', vars.MEK_JOBS), ',all,')))
     runs-on: ${{ needs.mac-route.outputs.mac_lint_test == 'self-hosted' && fromJSON('["self-hosted","simee-mac"]') || 'macos-26' }}
     # Two halves on two Macs at once (each step took its turn on one before, about 4.5 minutes):
-    # `crates` is the macOS crates' tests, the WHEP browser tests and the native lints; `apps` is
-    # the desktop workspace and the on-device iOS build. Each half's steps check `matrix.part`, and
+    # `crates` is the macOS crates' tests and the WHEP browser tests; `apps` is the desktop workspace,
+    # the on-device iOS build and, on the owner's Macs, the native lints. Each half's steps check `matrix.part`, and
     # a half with nothing in scope is a few seconds of setup. One job name, so `ci-ok`, the plan and
     # the routing see one `lint-test`; both halves take the route `mac-route` picked.
     strategy:
@@ -1370,11 +1370,12 @@ jobs:
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           EVENT: ${{ github.event_name }}
+          STREAMING: ${{ needs.runner-scope.outputs.streaming_mac }}
         run: |
           packages=()
           names=()
           while read -r name; do
-            # The browser tests have their own step, for streaming changes only.
+            # The browser tests have their own step, for streaming changes only (below).
             if [[ $name != simee-whep-tests && ($TESTS == ' all ' || $TESTS == *" $name "*) ]]; then
               packages+=(-p "$name")
               names+=("$name")
@@ -1385,6 +1386,15 @@ jobs:
             echo "This change reaches no crate of .config/macos-tests.txt: no tests to run here."
             exit 0
           fi
+          # When the browser tests run too, their crate is built here with the others and its tests left
+          # out. A build of it alone picks other features for the crates below it, so its step compiled them
+          # all again (about 42 s).
+          tested='all()'
+          if [[ $STREAMING == true ]]; then
+            packages+=(-p simee-whep-tests)
+            tested='not package(=simee-whep-tests)'
+            echo "WHEP_PACKAGES=${packages[*]}" >> "$GITHUB_ENV"
+          fi
           # A hosted runner has 3 CPUs, and most slow tests wait rather than compute: 8 at once, as
           # the Linux jobs run them (#2628; nextest.toml's `compute` group still holds sim-core's to
           # one per CPU). The owner's Mac keeps nextest's default, one per CPU.
@@ -1394,14 +1404,14 @@ jobs:
           # (ci-scope.py `mac-filter`: scripts/ci-scope.py's docstring says which); main's
           # per-merge runs, the merge queue and the nightly run every test. A filter that can't be
           # built runs every test.
-          filter=()
+          filter=(-E "$tested")
           if [[ $EVENT == pull_request ]]; then
             if expr=$(python3 scripts/ci-scope.py mac-filter "${names[@]}"); then
               echo "filter: $expr"
               # A filter that selects no test never stands in for the crates' tests.
               listed=$(cargo nextest list --locked --cargo-profile ci "${packages[@]}" -E "$expr" --message-format oneline 2>/dev/null || true)
               if [[ -n $listed ]]; then
-                filter=(-E "$expr")
+                filter=(-E "($expr) & $tested")
               else
                 echo "::warning::the mac-filter selects no test: running every test"
               fi
@@ -1419,7 +1429,10 @@ jobs:
       - if: matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true'
         uses: ./.github/actions/chrome
       - if: matrix.part == 'crates' && needs.runner-scope.outputs.streaming_mac == 'true'
-        run: cargo nextest run --locked --profile ci --cargo-profile ci -p simee-whep-tests --hide-progress-bar
+        # The same packages as the step above, so the same build; alone when that step had none to test.
+        run: |
+          read -ra packages <<<"${WHEP_PACKAGES:--p simee-whep-tests}"
+          cargo nextest run --locked --profile ci --cargo-profile ci "${packages[@]}" -E 'package(=simee-whep-tests)' --hide-progress-bar
         env:
           SIMEE_REQUIRE_MEDIAMTX: "1"
           SIMEE_REQUIRE_CHROME: "1"
@@ -1434,8 +1447,9 @@ jobs:
           if-no-files-found: warn
       # The native lints (the `macos-lint` action), about a minute: they run even when a test above
       # failed, so one run shows both. Rustdoc runs there on main's and the nightly run's only; a
-      # pull request's runs in `mac-cross-lint` on Linux.
-      - if: ${{ !cancelled() && matrix.part == 'crates' && needs.runner-scope.outputs.lint == 'true' }}
+      # pull request's runs in `mac-cross-lint` on Linux. On the owner's Macs they are in `apps`, the
+      # shorter half; hosted they stay in `crates`, whose `macos` cache entry holds their builds.
+      - if: ${{ !cancelled() && matrix.part == (runner.environment == 'self-hosted' && 'apps' || 'crates') && needs.runner-scope.outputs.lint == 'true' }}
         uses: ./.github/actions/macos-lint
       # The desktop workspace on macOS, for a change that can reach it (its own cache: it is its
       # own workspace). The post-merge Linux and Windows desktop workflows build the rest of its platforms.
