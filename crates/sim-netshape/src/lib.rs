@@ -13,6 +13,7 @@
 pub mod breakpoint;
 pub mod capture;
 pub mod flowpage;
+pub mod flowstats;
 pub mod h1;
 pub mod h2;
 pub mod har;

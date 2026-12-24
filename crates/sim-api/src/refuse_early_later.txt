@@ -101,6 +101,7 @@ mic_source
 motion_trace
 network_breakpoints
 network_flows
+network_stats
 network_har
 network_inspect
 network_mock
