@@ -279,7 +279,8 @@ impl Nav<'_> {
         let Some(selector) = selector else { return Err(missed) };
         let target = Target::of("selector", &json!({"selector": selector}))?.ok_or_else(|| missed.clone())?;
         // The search turns round at the end by itself.
-        scroll_to(self.io, self.platform, self.device_params(), Direction::Down, target, SEARCH).map_err(|_| missed)?;
+        let (platform, call) = (self.platform, self.device_params());
+        scroll_to(self.io, platform, call, Direction::Down, target, SEARCH).map_err(|_| missed)?;
         self.send(&step.method, &step.params).map(drop)
     }
 }
