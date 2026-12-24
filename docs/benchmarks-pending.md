@@ -111,7 +111,8 @@ conflict. Don't put tables, headings or text that depends on order here.
   x86_64 Linux host without KVM, under the quiet-host protocol. Only a small Linux guest was run
   (process ping-pong 4.6k to 15.0k round trips a second, boot and idle level;
   [research/tcg-jump-cache.md](research/tcg-jump-cache.md)), on one 4-vCPU worker with too little disk for
-  an Android image. Not a row until the Android image has been booted on both builds, median of 3.
+  an Android image. The Android image has since booted on both builds, 3 rounds on each of two GitHub-hosted runners
+  ([research/tcg-performance.md](research/tcg-performance.md)), which are never quiet. Not a row until a quiet host has run it.
 
 - The desktop grid's thumbnails at 30 and 100 devices (#1351): the window's resident memory and CPU
   with the grid shown against the rail, on a Mac with that many simulators and AVDs, under the

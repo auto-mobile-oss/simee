@@ -950,8 +950,8 @@ EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; with
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
 ```
 
-A QEMU with simee's patches (the PCID soft TLB and the lazily flushed jump cache, what each does
-and how it measured: [research/tcg-jump-cache.md](research/tcg-jump-cache.md)) comes from one
+A QEMU with simee's patches (the PCID soft TLB, and a fix for stale code in a remapped 2 MiB page:
+what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
 script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
 and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
 
