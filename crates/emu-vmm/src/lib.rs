@@ -12,10 +12,14 @@ pub mod boot;
 pub mod bt;
 pub mod bus;
 pub mod clock;
+#[cfg(hv)]
+mod config;
 pub mod devices;
 pub mod disk;
 pub mod display;
 pub mod gdb;
+#[cfg(hv)]
+mod guest_devices;
 pub mod guest_ram;
 #[cfg(any(hv, hv_x86))]
 pub mod hv;
