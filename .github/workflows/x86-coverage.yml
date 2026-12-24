@@ -102,7 +102,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/apt-install.sh libslirp0 libpixman-1-0 libglib2.0-0t64 libfdt1 libcapstone4 libx11-6 libxcb1 libx11-xcb1 libgl1 libxkbfile1 lz4 zstd
+      - run: scripts/ci/apt-install.sh libslirp0 libpixman-1-0 libglib2.0-0t64 libfdt1 libcapstone-dev libx11-6 libxcb1 libx11-xcb1 libgl1 libxkbfile1 lz4 zstd
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tools
