@@ -393,7 +393,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
-        "reset_data" if method == "install" => Bool,
+        "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
+        "bundle" if method == "install" => Obj,
+        "keep_data" if method == "uninstall" => Bool,
+        "signing_sha256" => Strings,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
