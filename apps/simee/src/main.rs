@@ -4163,7 +4163,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         Cmd::Tap { device, x, y, coordinate_space, on, search_ms, ensure_checked, hold, display } => {
             let mut params = json!({"device": device, "display": display});
             let element = [("selector", json!(on)), ("search_ms", json!(search_ms)), ("ensure_checked", json!(ensure_checked))];
-            put(&mut params, [("coordinate_space", json!(coordinate_space))].into_iter());
+            put(&mut params, [("coordinate_space", json!(coordinate_space))]);
             put(&mut params, [("x", json!(x)), ("y", json!(y)), ("hold_ms", json!(hold))].into_iter().chain(element));
             let r = call("tap", params)?;
             if r.get("skipped").is_some() {
@@ -4953,7 +4953,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Stylus { device, x, y, phase, to, tilt, pressure, button, eraser, duration_ms } => {
             let mut params = json!({"device": device, "x": x, "y": y, "pressure": pressure, "button": button, "eraser": eraser});
-            put(&mut params, [("tilt", json!(tilt))].into_iter());
+            put(&mut params, [("tilt", json!(tilt))]);
             match to.as_deref() {
                 Some([tx, ty]) => {
                     params["to_x"] = json!(tx);
@@ -4964,7 +4964,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                     anyhow::ensure!(more.len() % 2 == 0, "--to takes pairs: X2 Y2 X3 Y3 ...");
                     let points: Vec<Value> = [x, y].iter().chain(more).copied().collect::<Vec<u32>>().chunks(2).map(|p| json!({"x": p[0], "y": p[1]})).collect();
                     params = json!({"device": device, "points": points, "pressure": pressure, "button": button, "eraser": eraser, "duration_ms": duration_ms});
-                    put(&mut params, [("tilt", json!(tilt))].into_iter());
+                    put(&mut params, [("tilt", json!(tilt))]);
                 }
                 None => params["phase"] = json!(phase.as_deref().unwrap_or("tap")),
             }
@@ -4973,7 +4973,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
         }
         Cmd::Rotary { device, ticks, press, delta } => {
             let mut params = json!({"device": device});
-            put(&mut params, [("ticks", json!(ticks)), ("press", json!(press)), ("delta", json!(delta))].into_iter());
+            put(&mut params, [("ticks", json!(ticks)), ("press", json!(press)), ("delta", json!(delta))]);
             call("rotary", params)?;
             input = true;
         }
