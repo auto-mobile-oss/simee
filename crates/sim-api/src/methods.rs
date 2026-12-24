@@ -787,6 +787,28 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     // A booted device back at its baseline between sessions, in place (#2464).
     (
+        "device_snapshot",
+        "device, action?(capture|restore|list|delete; default list), name?, apps?, app_data?(true), settings?(true), kind?(auto|data|vm), \
+         strict?(false), timeout_s?(30); iOS: set?; Android: root?",
+        "Save a running device's state under a name and put it back later (#2511). `capture` saves each user app's binary and data (the \
+         bundles `app_export` writes; `apps` names some instead, system apps' data included; the AutoMobile driver is left out unless \
+         named) and the settings `reset` captures (Android: the system, secure and global rows; iOS: appearance, text size, Increase \
+         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left) in \
+         `<state dir>/snapshots/<platform>/<device>/<name>`. app_data or settings false leaves that half out; name defaults to \
+         snapshot-<unix ms>, and a name in use is refused. Each app is stopped while it is saved, and on Android the one in front is \
+         started again. An app that can't be saved (a release app on an Android image with no root) is listed in `failed`; the capture \
+         fails, keeping nothing, when none could be or when `strict` and any couldn't. `restore` checks every archive first, puts back \
+         each settings row that changed and deletes each added since, then each saved app (reinstalled when it is gone or was \
+         replaced, its data replaced), and on Android starts the app that was in front. A step that fails doesn't stop the rest: `clean` is \
+         false and `failed` lists it. Apps installed since stay (`added`); saved in no archive and gone now are `missing`. Rows that identify, \
+         lock or give adb to the device are never written. `list` returns the snapshots with their sizes and `delete` removes one, both on a \
+         device that is off. Deleting the device deletes them. kind vm saves the whole machine, memory included, through the \
+         stock Android emulator's own snapshot (kept in the AVD as `simee.<name>`; timeout_s bounds it), and auto (the default) picks it there unless \
+         `apps` or `app_data: false` is given. simee's own emulator can't do that yet (#173) and iOS simulators can't at all: there a \
+         snapshot is the apps and settings, not memory, the keychain, media, the permissions of an app that has to be reinstalled, or files outside the apps. One path on each platform: no \
+         `backend`; Android's `settings_path` says whether the settings went through simee's agent or adb",
+    ),
+    (
         "reset",
         "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
@@ -3681,6 +3703,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "erase",
     // A device back at its baseline in place (#2464).
     "reset",
+    // A device's state under a name, saved and put back (#2511).
+    "device_snapshot",
     "status_bar",
     "clear_status_bar",
     "increase_contrast",
@@ -5794,7 +5818,7 @@ fn subject(method: &str, p: &Value) -> String {
 }
 
 /// The bytes under `path` (a file, or a directory's files; links not followed).
-fn path_bytes(path: &std::path::Path) -> u64 {
+pub(crate) fn path_bytes(path: &std::path::Path) -> u64 {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| path_bytes(&e.path())).sum(),
         Ok(m) => m.len(),
@@ -5875,6 +5899,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if let (Some(id), true) = (deleted, outcome.is_ok()) {
         crate::device_reset::forget(&id);
         if method == "delete" {
+            crate::device_snapshot::forget(&id);
             crate::finish::forget(&id);
             crate::highlight::forget(&id);
         }

@@ -45,7 +45,7 @@ fn record_path(dir: &Path, device: &str) -> Result<PathBuf, String> {
     baseline::file_name(device).map(|f| dir.join(f)).ok_or_else(|| format!("`{device}` can't name a baseline record"))
 }
 
-fn read_state(t: &dyn Target) -> Result<State, String> {
+pub(crate) fn read_state(t: &dyn Target) -> Result<State, String> {
     let mut settings = BTreeMap::new();
     for ns in t.namespaces() {
         settings.insert((*ns).to_owned(), t.list(ns)?);

@@ -309,6 +309,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
         "keep" if method == "reset" => Strings,
+        // device_snapshot (#2511): the apps to save, and which halves.
+        "apps" if method == "device_snapshot" => Strings,
+        "app_data" | "settings" | "strict" if method == "device_snapshot" => Bool,
         // `reset` leaves the AutoMobile driver alone unless false (#3097).
         "keep_driver" => Bool,
         "keep" => Bool,
@@ -1338,6 +1341,7 @@ mod tests {
             (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
+            (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

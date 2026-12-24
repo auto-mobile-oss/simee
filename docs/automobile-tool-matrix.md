@@ -14,7 +14,7 @@ AutoMobile 0.0.97 from source (commit 963ff67910) on an Apple silicon Mac:
 | **Gate on** (`--gate`) | **0 of 45: none ran** | **0 of 52: none ran** |
 | Behind the gate, `--gate-record`: calls that succeeded but used adb or an Apple tool | 40 | 38 |
 | ... that made none themselves, on a session acquired through them | 4 | 13 |
-| **simee, called directly**, no AutoMobile: distinct calls whose effect was read back ([below](#simee-called-directly)) | **39 of 40** | **42 of 46** |
+| **simee, called directly**, no AutoMobile: distinct calls whose effect was read back ([below](#simee-called-directly)) | **40 of 40** | **43 of 46** |
 
 A row in the harness's list is one call; a tool can have several. The last row counts each distinct call once.
 
@@ -64,9 +64,8 @@ on the same AVD type and simulator type as above:
 
 | | Android | iOS |
 | --- | --- | --- |
-| Pass | 39 of 40 (the microphone row from a later run of that row alone, the same day) | 42 of 46 |
+| Pass | 40 of 40 | 43 of 46 (the keyboard row failed in the full run, on a simulator made that day: no keyboard drawn within 5 s. It passed in both reruns) |
 | Fail | 0 | 2: `clipboard_set` and `clipboard_get` have no native path; both run `simctl pbcopy` and `pbpaste` |
-| No method | 1: a snapshot of a running device ([#173](https://github.com/auto-mobile-oss/simee/issues/173), [#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) | 1: a snapshot of a running device ([#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
 | Not read back | 0 | 1: a Face ID match, which nothing on a fresh simulator asks for |
 | Time | under 1 minute | about 2 and a half minutes, most of it Settings and Safari starting |
 
@@ -117,7 +116,7 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `videoRecording --action stop` | pass | not run | `stat`, `cat`, `rm`, `kill` and 1 more | pass | `record_stop` |
 | `captureAudio --seconds 1` | pass | not run | none | pass | `audio_capture_start`, `audio_capture_stop` |
 | `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | pass | `mic_source` |
-| `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | no method | none for a running device ([#173](https://github.com/auto-mobile-oss/simee/issues/173), [#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
+| `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | pass | `device_snapshot`: apps and settings; the whole machine only on a stock emulator ([#173](https://github.com/auto-mobile-oss/simee/issues/173)) |
 
 ### iOS 27.2
 
@@ -167,7 +166,7 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `videoRecording --action start` | pass | not run | `simctl io`, `simctl` | pass | `record_start` |
 | `videoRecording --action stop` | pass | not run | none | pass | `record_stop` |
 | `captureAudio --seconds 1` | pass | not run | none | pass | `audio_capture_start`, `audio_capture_stop` |
-| `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | no method | none for a running device ([#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
+| `deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false` | pass | not run | `simctl ui`, `simctl spawn defaults` | pass | `device_snapshot` |
 | `recentApps` | pass | not run | `simctl spawn notifyutil` | pass | `global_action` (`recents`) |
 
 ### Older runs
@@ -495,7 +494,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `emulator -avd <name>` and flags (utils/android-cmdline-tools/EmulatorLauncher.ts:128) | provision and boot emulators | `boot` | partial: no cold, wipe, gpu, memory, cores, lcd, disk options | #2515 |
 | `avdmanager create avd`, `list avd` (utils/android-cmdline-tools/AvdManagerClient.ts:148) | provisionDevice, listDeviceImages | `create`, `devices`, `runtimes`, `device_types` | covered | |
 | `sdkmanager --install` (utils/android-cmdline-tools/SdkManagerClient.ts:134) | system image provisioning | `tooling_check`, `tooling_stage`, `tooling_apply` | unverified | |
-| emulator snapshots, `avd snapshot` (utils/android-cmdline-tools/AvdSnapshotService.ts:57) | boot from snapshot, deviceSnapshot | `clone`, `export`, `import` (whole device) | partial: no app data plus settings snapshot and restore | #2511 |
+| emulator snapshots, `avd snapshot` (utils/android-cmdline-tools/AvdSnapshotService.ts:57) | boot from snapshot, deviceSnapshot | `device_snapshot` (apps, data and settings on both platforms; the whole machine through a stock emulator's `avd snapshot`), `clone`, `export`, `import` (a shut-down device) | partial: no whole-machine snapshot in simee's emu | #173 |
 
 ### simctl, devicectl and other host Apple tools (iOS)
 

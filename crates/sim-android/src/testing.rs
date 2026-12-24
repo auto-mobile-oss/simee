@@ -347,6 +347,11 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             true => "OK".to_owned(),
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
+                        // Stock's: simee's emu answers save and load with a KO.
+                        ["avd", "snapshot", "save" | "load", _] if !stock => {
+                            "KO: Unable to save snapshot: This feature is not currently supported".to_owned()
+                        }
+                        ["avd", "snapshot", ..] => "OK".to_owned(),
                         // simee's own: stock's console has no such sub-command.
                         ["network", "loss" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
                         ["network", "flows"] => match flows.lock().expect("flows").report() {

@@ -1470,6 +1470,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
+    ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("clone", |p| crate::refuse_early::clone_name(p).map(drop)),
     ("fold", |p| fold_request(p).map(drop)),
     // With a head unit the DHU's console reads `property` and `value` only; the area is read after.
@@ -1705,6 +1706,35 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_settings_provider::run(&crate::android_settings_provider::Stock(&adb), &req),
             ),
         ),
+        // A device's state under a name (#2511); listing and deleting simee's own files needs no running device.
+        "device_snapshot" => {
+            use crate::device_snapshot as snap;
+            let (dir, req) = (snap::default_dir("android")?, snap::params(p)?);
+            match &req {
+                snap::Request::List => return snap::list(udid, &dir),
+                snap::Request::Delete { name, .. } if !snap::delete_needs_device(&dir, udid, name) => {
+                    return snap::delete(udid, &dir, name);
+                }
+                _ => {}
+            }
+            let adb = d.adb(&android)?;
+            let allow =
+                sim_android::files::Allow { adb_root: opt_bool(p, "root")?.unwrap_or(false), pm_clear: false, offer_adb_root: true };
+            let agent_ok = d.api_level(&android).is_some_and(|l| l >= 30) && sim_android::settings_agent::available(&android).is_ok();
+            let mut out = if agent_ok {
+                let settings = crate::android_settings_provider::Agent { adb: &adb, android: &android };
+                let target = crate::device_reset::AndroidTarget { adb: &adb, settings };
+                snap::run(&snap::AndroidSource { target, device: &d, allow }, "android", udid, &dir, &req)?
+            } else {
+                let target = crate::device_reset::AndroidTarget { adb: &adb, settings: crate::android_settings_provider::Stock(&adb) };
+                snap::run(&snap::AndroidSource { target, device: &d, allow }, "android", udid, &dir, &req)?
+            };
+            // A saved machine holds its settings itself.
+            if out["kind"] == "data" {
+                out["settings_path"] = json!(if agent_ok { "agent" } else { "adb" });
+            }
+            Ok(out)
+        }
         // A device back at its baseline (#2464): settings through the agent where it runs, else adb's.
         "reset" => {
             let adb = d.adb(&android)?;

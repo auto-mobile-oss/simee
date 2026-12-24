@@ -5630,9 +5630,9 @@ fn import(s: &mut Session, p: &Value) -> Result<Value, String> {
 }
 
 /// The simulator behind `app_export` and `app_import`'s host side.
-struct AppControl(Device);
+struct AppControl<'a>(&'a Device);
 
-impl crate::app_bundle::Control for AppControl {
+impl crate::app_bundle::Control for AppControl<'_> {
     fn install(&self, app: &Path) -> Result<(), String> {
         self.0.install(&app.to_string_lossy()).map_err(err)
     }
@@ -5652,7 +5652,7 @@ fn app_bundle(s: &mut Session, method: &str, p: &Value) -> Result<Value, String>
     use crate::app_bundle::{Files, export_json, import_json, include_param};
     let device = s.device(p)?;
     let udid = device.info().udid;
-    let control = AppControl(device);
+    let control = AppControl(&device);
     let svc = sim_coresim::Bundles(s.ctx()?);
     if method == "app_export" {
         let (id, to) = (need_str(p, "bundle_id")?, need_str(p, "to")?);
@@ -6408,6 +6408,21 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             let dir = crate::device_reset::default_dir("ios")?;
             crate::device_reset::run(&IosResetTarget { d: &d, set: s.set()?.as_deref() }, "ios", &d.udid(), &dir, p)
         }
+        // A device's state under a name (#2511); listing and deleting need no booted device.
+        "device_snapshot" => {
+            use crate::device_snapshot as snap;
+            let d = s.device(p)?;
+            let (dir, req) = (snap::default_dir("ios")?, snap::params(p)?);
+            let set = s.set()?;
+            match &req {
+                snap::Request::List => return snap::list(&d.udid(), &dir),
+                snap::Request::Delete { name, .. } => return snap::delete(&d.udid(), &dir, name),
+                _ if d.info().state != DeviceState::Booted => return Err(format!("{} must be booted for this", d.info().name)),
+                _ => {}
+            }
+            let target = IosResetTarget { d: &d, set: set.as_deref() };
+            snap::run(&IosSnapshotSource { target, ctx: s.ctx()? }, "ios", &d.udid(), &dir, &req)
+        }
         "memory_warning" => {
             let d = s.device(p)?;
             d.memory_warning().map_err(err)?;
@@ -7015,6 +7030,68 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
 struct IosResetTarget<'a> {
     d: &'a Device,
     set: Option<&'a str>,
+}
+
+/// `device_snapshot`'s simulator: `reset`'s rows, and each app's containers on the host.
+struct IosSnapshotSource<'a> {
+    target: IosResetTarget<'a>,
+    ctx: &'a Context,
+}
+
+impl crate::device_reset::Target for IosSnapshotSource<'_> {
+    fn apps(&self) -> Result<std::collections::BTreeSet<String>, String> {
+        self.target.apps()
+    }
+    fn namespaces(&self) -> &'static [&'static str] {
+        self.target.namespaces()
+    }
+    fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
+        self.target.list(namespace)
+    }
+    fn uninstall(&self, app: &str) -> Result<(), String> {
+        self.target.uninstall(app)
+    }
+    fn clear(&self, app: &str) -> Result<(), String> {
+        self.target.clear(app)
+    }
+    fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        self.target.put(namespace, key, value)
+    }
+    fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        self.target.delete(namespace, key)
+    }
+}
+
+impl crate::device_snapshot::Source for IosSnapshotSource<'_> {
+    fn os(&self) -> Result<String, String> {
+        let runtime = self.target.d.info().runtime_id;
+        Ok(sim_trace::xctrace::runtime_version(&runtime).map_or(runtime, |(major, minor)| format!("{major}.{minor}")))
+    }
+
+    fn export(&self, app: &str, binary: bool, to: &Path) -> Result<Option<String>, String> {
+        // Stopped first: a file that changes while it is read fails the export.
+        let _ = self.target.d.terminate(app);
+        let control = AppControl(self.target.d);
+        let include = sim_bundle::app::Include { binary, data: true, ..Default::default() };
+        let ex = sim_bundle::app_ios::export(
+            &sim_coresim::Bundles(self.ctx),
+            &crate::app_bundle::Files(&control),
+            &self.target.d.udid(),
+            app,
+            include,
+            to,
+            &sim_bundle::Options::default(),
+        )
+        .map_err(err)?;
+        Ok(ex.manifest.app.and_then(|a| a.version))
+    }
+
+    fn import(&self, from: &Path) -> Result<(), String> {
+        let control = AppControl(self.target.d);
+        let reader = sim_bundle::Reader::open(from).map_err(err)?;
+        let (svc, files) = (sim_coresim::Bundles(self.ctx), crate::app_bundle::Files(&control));
+        sim_bundle::app_ios::import(&svc, &files, reader, &self.target.d.udid()).map(drop).map_err(err)
+    }
 }
 
 impl crate::device_reset::Target for IosResetTarget<'_> {

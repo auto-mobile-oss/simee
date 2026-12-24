@@ -100,6 +100,7 @@ pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
 mod device_reset;
+mod device_snapshot;
 mod failure;
 mod farm;
 mod finish;
