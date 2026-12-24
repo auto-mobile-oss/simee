@@ -17,10 +17,10 @@ use serde_json::{Map, Value, json};
 use crate::audit::{self, Entry};
 use crate::backend::{Backend, Executor};
 use crate::drain::{Drain, Held, SHUTTING_DOWN};
+use crate::outputs::{self, Outputs};
 use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MODERN, RpcError};
 use crate::safety::{self, Answer, Confirmation, Prepared, Safety, Verdict};
 use crate::tasks::{Ctl, Sink, Tasks};
-use crate::outputs::{self, Outputs};
 use crate::tools::{self, Pages, Toolsets};
 use crate::viewer::Viewer;
 use crate::watch::{self, Emit, Pace, Spec, Watcher};
@@ -763,7 +763,9 @@ impl Inner {
             let name = call.name.clone();
             let created = self.tasks.create_with(&name, move |ctl| {
                 let _held = held;
-                sim_api::with_call_hooks(ctl.hooks(), || call.run(&safety, &drain, backend, (&pages, Some(&outputs)), &prepared, Era::Modern))
+                sim_api::with_call_hooks(ctl.hooks(), || {
+                    call.run(&safety, &drain, backend, (&pages, Some(&outputs)), &prepared, Era::Modern)
+                })
             });
             let result = match created {
                 Ok(mut handle) => {

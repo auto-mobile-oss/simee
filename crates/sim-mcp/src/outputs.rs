@@ -152,7 +152,16 @@ impl Outputs {
             kept.pop_front();
         }
         let link = json!({"type": "resource_link", "uri": format!("{PREFIX}{id}"), "name": name, "mimeType": mime, "size": size});
-        kept.push_back(Kept { id, owner: owner.to_owned(), tool: tool.to_owned(), args: args.clone(), at: Instant::now(), path, mime, ours });
+        kept.push_back(Kept {
+            id,
+            owner: owner.to_owned(),
+            tool: tool.to_owned(),
+            args: args.clone(),
+            at: Instant::now(),
+            path,
+            mime,
+            ours,
+        });
         Some(link)
     }
 
@@ -170,9 +179,7 @@ impl Outputs {
             })
             .collect();
         let images = result["content"].as_array().is_some_and(|c| c.iter().any(|b| b["type"] == "image"));
-        if !images
-            && let Some((link, text, residue)) = self.spill(owner, tool, args, schema, &result["structuredContent"])
-        {
+        if !images && let Some((link, text, residue)) = self.spill(owner, tool, args, schema, &result["structuredContent"]) {
             result["content"] = json!([{"type": "text", "text": text}]);
             result["structuredContent"] = residue;
             links.insert(0, link);
