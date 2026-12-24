@@ -11,7 +11,6 @@
       "mcp__hive__hive_list_snapshots",
       "mcp__claude-in-chrome__get_page_text",
       "mcp__hive__hive_read_session",
-      "Bash(fly machine list *)",
       "Bash(flyctl machine list *)",
       "mcp__ccd_pr__get_status",
       "mcp__ccd_session_mgmt__search_session_transcripts",
