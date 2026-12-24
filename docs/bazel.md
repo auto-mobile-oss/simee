@@ -93,7 +93,7 @@ tests, features other than the workspace's resolution, doctests (off in the work
 ## On-device iOS
 
 Bazel builds `ondevice/ios` too: CtrlProxy's XCTest runner in its four variants, the placeholder
-fixture, and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
+fixture, AutoMobile's five fixture apps (`ondevice/ios/FIXTURES.md`), and the SwiftPM packages' unit tests. CI's on-device iOS step (a step of `lint-test`) runs
 it through `scripts/ondevice-build.sh --bazel --test ios` on the self-hosted Mac, with its output base in
 `$RUNNER_WORKSPACE/simee-ci.noindex/bazel` beside the runner's Cargo state, so it outlives a run and
 counts toward the same cap (the job's `HOME` is emptied after every job). xcodegen and `xcodebuild` stay: they make the `.xctestrun` that `ctrlproxy` reads,
@@ -112,6 +112,7 @@ average of 13 to 21 from other work), each the whole `--test ios` run:
 
 ```bash
 scripts/ondevice-build.sh --bazel --test ios       # every app, UI-test bundle and Mac test
+scripts/ondevice-build.sh ios:fixtures            # the fixture apps, copied to ondevice/out/ios/fixtures
 bazel build //ondevice/ios/control-proxy:CtrlProxyUITests   # one variant: the iPhone runner and its host
 bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests on the Mac
 ```
@@ -139,6 +140,10 @@ bazel test --test_tag_filters=-simulator //ondevice/ios/...  # the SwiftPM tests
   paths to the build's Xcode: rules_swift finds XCTest through `xcode-select`, which names the
   Command Line Tools on simee's self-hosted Mac. `CtrlProxyTests` gets the `Bundle.module` SwiftPM
   generates from `ondevice/ios/bazel/CtrlProxyTestsBundle.swift`.
+- **The fixture apps build only here** (#2488): no xcodegen project, so a GitHub-hosted Mac and
+  `post-merge-mac.yml` skip them. The default compilation mode defines `DEBUG`, which the playground's
+  storage fixtures need. The playground compiles a Metal shader, so its Xcode needs the Metal Toolchain
+  (`xcodebuild -downloadComponent metalToolchain`).
 - **UI tests build, never run here.** The UI-test targets carry the `simulator` tag, and the script
   passes `--test_tag_filters=-simulator`: they need a booted simulator and simee's harness, as with
   `build-for-testing`.

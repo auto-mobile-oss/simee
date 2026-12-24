@@ -8,6 +8,12 @@
 # Usage: scripts/automobile-harness.sh [--gate | --gate-record] [--gestures] <udid> [auto-mobile checkout]
 # The checkout is the argument, else $AUTO_MOBILE_DIR, else ../auto-mobile. It runs from source (bun src/index.ts), so a stale dist/
 # build never matters.
+#
+# Fixture apps (ondevice/ios/FIXTURES.md): before AutoMobile acquires the device it gets the apps
+# `scripts/ondevice-build.sh ios:fixtures` wrote to $SIMEE_IOS_FIXTURES_DIR (default
+# ondevice/out/ios/fixtures) whose names match HARNESS_FIXTURES (an extended regex, default `.`: every
+# one), installed by simee ($SIMEE, else target/release/simee, else the one on PATH). None built, or an
+# install that fails, is a note, never a failure.
 set -euo pipefail
 # --gate: run the whole harness under the no-adb/no-simctl gate (scripts/automobile-gate.sh, #3346)
 # and fail if any call escaped to adb, simctl, devicectl or xctrace. Off by default until #2489 passes.
@@ -45,6 +51,31 @@ am_dir=$(am_checkout "${2:-}")
 . "$repo/scripts/automobile-daemon.sh"
 # shellcheck source=automobile-tool-run.sh
 . "$repo/scripts/automobile-tool-run.sh"
+# Installs the built fixture apps. In its own process, on the native path: a running `simee serve`
+# isn't asked, and under --gate nothing here is a stock tool's call.
+install_fixtures() {
+  local dir=${SIMEE_IOS_FIXTURES_DIR:-$repo/ondevice/out/ios/fixtures} want=${HARNESS_FIXTURES:-.}
+  local simee_bin=${SIMEE:-$repo/target/release/simee} app n=0
+  [ -x "$simee_bin" ] || simee_bin=$(command -v simee || true)
+  [ -n "$simee_bin" ] || {
+    echo "note: no simee: fixtures not installed (cargo build --release -p simee)" >&2
+    return 0
+  }
+  for app in "$dir"/*.app; do
+    [ -d "$app" ] || continue
+    [[ "$(basename "$app")" =~ $want ]] || continue
+    n=$((n + 1))
+    if SIMEE_IN_PROCESS=1 "$simee_bin" install "$udid" "$app" >/dev/null 2>&1; then
+      echo "fixture: installed $(basename "$app")"
+    else
+      echo "note: $(basename "$app") did not install on $udid" >&2
+    fi
+  done
+  [ "$n" -gt 0 ] || echo "note: no fixture apps matching $want in $dir (scripts/ondevice-build.sh ios:fixtures)" >&2
+}
+gate_step "(fixtures)"
+install_fixtures
+
 log=$(mktemp -d "${TMPDIR:-/tmp}/simee-am-run.XXXXXX")
 session=
 cleanup() {
