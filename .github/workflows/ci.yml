@@ -921,6 +921,12 @@ jobs:
         with:
           sha: ${{ (inputs.ref || github.event.client_payload.ref) && steps.scope.outputs.sha || '' }}
           deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-kvm-arm64-smoke-
+          deps-path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ${{ runner.temp }}/simee-cache-stamp
         if: steps.scope.outputs.run == 'true'
       # The cross linker and the target's std. QEMU comes later, while the code builds. The apt index
       # was refreshed in the background by the job's first step (the runner's is stale, and the first
@@ -935,6 +941,13 @@ jobs:
           while [[ -n $pid && -d /proc/$pid ]]; do sleep 0.5; done
           scripts/ci/apt-install.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           wait "$rustup"
+      # The two target directories hold the workspace's crates as main last built them: only what
+      # changed since is built again, as in `linux` (docs/build.md "A fresh entry on every push to main").
+      - name: Workspace crates' mtimes
+        if: steps.scope.outputs.run == 'true'
+        env:
+          SAVE: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+        run: scripts/ci/cache-mtimes.sh --stamp "$RUNNER_TEMP/simee-cache-stamp" --save-if "$SAVE" --target aarch64-unknown-linux-gnu target target/kvm-smoke
       # Four jobs of work that need little from each other run at once: clippy checks the workspace
       # for the target (the `ci` profile in `target`), the smoke run builds its guest-side binary
       # (the same profile in `target/kvm-smoke`: one target directory is one build lock, and cargo
@@ -973,7 +986,7 @@ jobs:
       # cargo commands, run again as `--message-format=json` (all fresh, so nothing builds), no
       # longer use. Only where this run saves; a failed trim leaves the entry as it is.
       - name: Trim target before the cache saves it
-        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.setup.outputs.deps != 'hit')
+        if: steps.scope.outputs.run == 'true' && (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name))
         continue-on-error: true
         run: |
           m="$RUNNER_TEMP/prune"
@@ -992,6 +1005,7 @@ jobs:
           deps: ${{ steps.setup.outputs.deps }}
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
+          commit: ${{ github.sha }}
       - if: steps.scope.outputs.run == 'true' && (always())
         run: |
           log=~/.cache/simee/kvm-smoke/last.log
