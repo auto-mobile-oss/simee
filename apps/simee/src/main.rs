@@ -2331,7 +2331,7 @@ enum Cmd {
         format: String,
         /// The file to write; without it the code is printed.
         #[arg(long, short)]
-        output: Option<PathBuf>,
+        output: Option<std::path::PathBuf>,
         /// compose: the Kotlin package.
         #[arg(long)]
         package: Option<String>,
