@@ -56,6 +56,11 @@ emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.5.1" }
 emu-diskmath = { package = "simee-emu-diskmath", path = "crates/emu-diskmath", version = "=0.5.1" }
 emu-ioapic = { package = "simee-emu-ioapic", path = "crates/emu-ioapic", version = "=0.5.1" }
+emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = "=0.5.1" }
+emu-pciaddr = { package = "simee-emu-pciaddr", path = "crates/emu-pciaddr", version = "=0.5.1" }
+emu-rammap = { package = "simee-emu-rammap", path = "crates/emu-rammap", version = "=0.5.1" }
+emu-ticks = { package = "simee-emu-ticks", path = "crates/emu-ticks", version = "=0.5.1" }
+emu-x86walk = { package = "simee-emu-x86walk", path = "crates/emu-x86walk", version = "=0.5.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.5.1" }
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.5.1" }
 emu-gpumath = { package = "simee-emu-gpumath", path = "crates/emu-gpumath", version = "=0.5.1" }
@@ -65,6 +70,7 @@ emu-peermem = { package = "simee-emu-peermem", path = "crates/emu-peermem", vers
 emu-adbframe = { package = "simee-emu-adbframe", path = "crates/emu-adbframe", version = "=0.5.1" }
 emu-blockmath = { package = "simee-emu-blockmath", path = "crates/emu-blockmath", version = "=0.5.1" }
 emu-virtq = { package = "simee-emu-virtq", path = "crates/emu-virtq", version = "=0.5.1" }
+emu-x86math = { package = "simee-emu-x86math", path = "crates/emu-x86math", version = "=0.5.1" }
 emu-hvf = { package = "simee-emu-hvf", path = "crates/emu-hvf", version = "=0.5.1" }
 emu-kvm = { package = "simee-emu-kvm", path = "crates/emu-kvm", version = "=0.5.1" }
 emu-whpx = { package = "simee-emu-whpx", path = "crates/emu-whpx", version = "=0.5.1" }
