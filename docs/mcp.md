@@ -334,8 +334,7 @@ fails on either rule:
   and by 200 for `screenshot`'s `crop` and `observe`'s `scope`, #4778, which bring it to 35,361: a part of the screen costs fewer tokens than all of it;
   and by 700 for `swipe`'s `edge`, `inset`, `at` and `return` options, #4781, which bring it to 35,904: Android's back gesture, and a
   drawer peeked at and let go, are one call with no `screen` read before it;
-  and by 200 for `screenshot`'s `crop` and `observe`'s `scope`, #4778, which bring it to 35,361: a part of the screen costs fewer tokens than all of it;
-  and by 1,000 for `install`'s and `uninstall`'s signer checks, recovery and app bundles, #4780, which bring it to 36,183);
+  and by 1,000 for `install`'s and `uninstall`'s signer checks, recovery and app bundles, #4780, which add 822 bytes);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 
