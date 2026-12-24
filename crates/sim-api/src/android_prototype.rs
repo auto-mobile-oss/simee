@@ -384,7 +384,7 @@ fn run(
 ) -> Result<Value, String> {
     // One connection serves every message of a call, files included.
     let mut connect = Some(connect);
-    let mut connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
+    let connect = || connect.take().map_or_else(|| Err("prototype: the connection was lost during the call".into()), |c| c());
     match plan.action {
         Action::Status => status(state, device, plan.id.as_deref()),
         Action::Show => show(state, device, plan, connect, now_ms),
