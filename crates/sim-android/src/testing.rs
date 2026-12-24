@@ -2372,6 +2372,8 @@ case "$2" in
     # `wear` (#2523): the power keys set the wakefulness `dumpsys power` reads (unless `wear.stuck`
     # is there), and the DEBUG_SURFACE broadcast answers result=1 (an add-tile with Index=[2]),
     # result=0 with `wear.old`, result=3 with `wear.refuse`. `wear.log` lists the commands run.
+    # `wear.faces` is what `dumpsys wear_service` prints.
+    "dumpsys wear_service") [ -e "$d/wear.faces" ] && cat "$d/wear.faces"; true;;
     "input keyevent KEYCODE_SLEEP"|"input keyevent KEYCODE_WAKEUP")
       echo "$2" >> "$d/wear.log"
       if [ ! -e "$d/wear.stuck" ]; then case "$2" in *SLEEP) echo Dozing > "$d/wear.wake";; *) echo Awake > "$d/wear.wake";; esac; fi;;

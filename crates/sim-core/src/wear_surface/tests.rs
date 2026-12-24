@@ -22,26 +22,50 @@ fn components_are_checked_before_the_shell_sees_them() {
     }
 }
 
+/// The change a request asks for.
+fn change(p: Value) -> Surface {
+    match Request::parse(&p).expect("ok").surface {
+        Some(Act::Change(surface)) => surface,
+        other => panic!("{p}: {other:?}"),
+    }
+}
+
+#[test]
+fn requests_that_list_show_or_empty_need_the_watch() {
+    let act = |p: Value| Request::parse(&p).expect("ok").surface.expect("an act");
+    assert_eq!(act(json!({"surface": "tile", "index": 2})), Act::ShowTile(2));
+    assert_eq!(act(json!({"surface": "complication", "action": "list"})), Act::List(Kind::Complication));
+    let empty = Act::Empty { component: None, face: None, slot: 11 };
+    assert_eq!(act(json!({"surface": "complication", "action": "remove", "slot": 11})), empty);
+    assert_eq!(component_name("com.p/.C"), "com.p/com.p.C");
+}
+
 #[test]
 fn requests_become_broadcasts() {
-    let r = Request::parse(&json!({"surface": "tile", "id": "com.example.wear/.T"})).expect("ok");
+    let r = change(json!({"surface": "tile", "id": "com.example.wear/.T"}));
     assert_eq!(
-        r.surface.expect("ok").command(),
+        r.command(),
         "am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile --ecn component 'com.example.wear/.T'"
     );
-    let r = Request::parse(&json!({"surface": "watch_face", "id": "com.example.face"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--es operation set-watchface --es watchFaceId 'com.example.face'"));
-    let r = Request::parse(&json!({"surface": "watch_face", "id": "com.example.face/.Service"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("set-watchface --ecn component 'com.example.face/.Service'"));
-    let r =
-        Request::parse(&json!({"surface": "complication", "id": "com.p/.C", "slot": 0, "type": "short_text", "watch_face": "com.f/.F"}))
-            .expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--ecn component 'com.p/.C' --ecn watchface 'com.f/.F' --ei slot 0 --ei type 3"));
-    let r = Request::parse(&json!({"surface": "complication", "id": "com.p/.C", "slot": 1, "type": 5, "watch_face": "com.f"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--es watchFaceId 'com.f' --ei slot 1 --ei type 5"));
+    let r = change(json!({"surface": "watch_face", "id": "com.example.face"}));
+    assert!(r.command().ends_with("--es operation set-watchface --es watchFaceId 'com.example.face'"));
+    let r = change(json!({"surface": "watch_face", "id": "com.example.face/.Service"}));
+    assert!(r.command().ends_with("set-watchface --ecn component 'com.example.face/.Service'"));
+    let r = change(json!({"surface": "complication", "id": "com.p/.C", "slot": 0, "type": "short_text", "watch_face": "com.f/.F"}));
+    assert!(r.command().ends_with("--ecn component 'com.p/.C' --ecn watchface 'com.f/.F' --ei slot 0 --ei type 3"));
+    let r = change(json!({"surface": "complication", "id": "com.p/.C", "slot": 1, "type": 5, "watch_face": "com.f"}));
+    assert!(r.command().ends_with("--es watchFaceId 'com.f' --ei slot 1 --ei type 5"));
     // A nested class keeps its `$`: quoted, the guest's shell leaves it alone.
-    let r = Request::parse(&json!({"surface": "tile", "id": "com.example.wear/com.example.wear.Tile$Inner"})).expect("ok");
-    assert!(r.surface.expect("ok").command().ends_with("--ecn component 'com.example.wear/com.example.wear.Tile$Inner'"));
+    let r = change(json!({"surface": "tile", "id": "com.example.wear/com.example.wear.Tile$Inner"}));
+    assert!(r.command().ends_with("--ecn component 'com.example.wear/com.example.wear.Tile$Inner'"));
+    for (p, ends) in [
+        (json!({"surface": "tile", "action": "remove", "id": "com.w/.T"}), "remove-tile --ecn component 'com.w/.T'"),
+        (json!({"surface": "watch_face", "action": "remove"}), "--es operation unset-watchface"),
+    ] {
+        assert!(change(p.clone()).command().ends_with(ends), "{p}");
+    }
+    let off = Surface::RemoveComplication { component: "com.p/.C".into(), face: Face::Package("com.f".into()), slot: 1 };
+    assert!(off.command().ends_with("unset-complication --ecn component 'com.p/.C' --es watchFaceId 'com.f' --ei slot 1"));
     assert!(show_tile_command(2).ends_with("--es operation show-tile --ei index 2"));
 }
 
@@ -53,6 +77,13 @@ fn bad_requests_are_refused() {
         json!({"surface": "tile"}),
         json!({"surface": "dial", "id": "com.a/.B"}),
         json!({"surface": "tile", "id": "com.a/.B; reboot"}),
+        json!({"surface": "tile", "id": "com.a/.B", "index": 1}),
+        json!({"surface": "tile", "action": "remove", "index": 1}),
+        json!({"surface": "tile", "action": "drop", "id": "com.a/.B"}),
+        json!({"surface": "watch_face", "action": "remove", "id": "com.a"}),
+        json!({"surface": "watch_face", "action": "list", "id": "com.a"}),
+        json!({"action": "list"}),
+        json!({"surface": "complication", "action": "remove"}),
         json!({"surface": "complication", "id": "com.a/.B", "type": "short_text"}),
         json!({"surface": "complication", "id": "com.a/.B", "slot": 0}),
         json!({"surface": "complication", "id": "com.a/.B", "slot": 0, "type": "gauge"}),
