@@ -47,6 +47,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "simulate long=simulate num_args=1 action=Set",
             "severity long=severity num_args=1 action=Set",
             "backend long=backend num_args=1 action=Set",
+            "crop long=crop num_args=1 action=Set",
+            "padding long=padding num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -177,6 +179,8 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             device: s(device),
             path: s(path),
             display: main(),
+            crop: None,
+            padding: None,
             scale: None,
             max_size: None,
             format: None,
@@ -246,9 +250,9 @@ mod tests {
     fn fields(cli: &Cli) -> String {
         let head = format!("{} {} {} {:?} {:?}", cli.in_process, cli.autostart, cli.verbose, cli.set, cli.owner);
         let body = match &cli.command {
-            Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
+            Cmd::Screenshot { device, path, display, crop, padding, scale, max_size, format, quality, simulate, severity, backend } => {
                 format!(
-                    "screenshot {device} {path} {display} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
+                    "screenshot {device} {path} {display} {crop:?} {padding:?} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
             Cmd::Tap { device, x, y, on, search_ms, ensure_checked, hold, display } => {

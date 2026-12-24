@@ -46,6 +46,25 @@ pub struct ObserveArgs {
     /// into it, coordinate-only (reads a dump, 1 to 2 s more, only when the frame is short).
     #[arg(long)]
     pub supplement: bool,
+    /// Only one element and what is below it: its text, or a selector as JSON; `app` is the app in
+    /// front, without the status bar, the keyboard and system windows.
+    #[arg(long, value_parser = focus_arg)]
+    pub focus: Option<Value>,
+    /// Only what touches this part of the screen: X,Y,WIDTH,HEIGHT in pixels, or `content`, the
+    /// screen without its system bars.
+    #[arg(long, value_parser = region_arg)]
+    pub region: Option<Value>,
+    /// Only containers, named nodes and controls, with fewer fields.
+    #[arg(long)]
+    pub overview: bool,
+}
+
+fn focus_arg(s: &str) -> Result<Value, String> {
+    if s == "app" { Ok(json!(true)) } else { crate::element(s) }
+}
+
+fn region_arg(s: &str) -> Result<Value, String> {
+    if s == "content" { Ok(json!(true)) } else { crate::part(s) }
 }
 
 /// `simee watch`'s arguments.
@@ -280,6 +299,11 @@ pub fn observe(a: ObserveArgs, call: Call<'_>, out: &mut dyn Write) -> Result<()
     }
     if a.supplement {
         params["supplement"] = json!(true);
+    }
+    for (key, part) in [("focus", a.focus), ("region", a.region), ("overview", a.overview.then_some(json!(true)))] {
+        if let Some(part) = part {
+            params["scope"][key] = part;
+        }
     }
     let frame = call("observe", params)?;
     writeln!(out, "{}", serde_json::to_string(&frame)?)?;
@@ -662,6 +686,12 @@ mod tests {
 
     #[test]
     fn automation_is_passed_on_when_given() {
+        let mut s = Script::new(vec![Ok(whole(1))]);
+        s.run(&["observe", "UDID", "--focus", "app", "--region", "0,10,20,30", "--overview"]).expect("observe");
+        assert_eq!(
+            s.calls.pop().expect("a call").1["scope"],
+            json!({"focus": true, "region": {"x": 0, "y": 10, "width": 20, "height": 30}, "overview": true})
+        );
         let mut s = Script::new(vec![Ok(whole(1))]);
         s.run(&["observe", "UDID", "--automation", "assert"]).expect("observe");
         assert_eq!(s.calls[0].1, json!({"device": "UDID", "automation": "assert"}));
