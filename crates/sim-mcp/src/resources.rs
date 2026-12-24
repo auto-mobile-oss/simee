@@ -380,7 +380,7 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{?sql,limit}", "");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
-    Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().collect())
+    Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect())
 }
 
 /// `resources/list`: the fixed resources, then each device's. A screen is listed for a booted

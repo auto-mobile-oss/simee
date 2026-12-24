@@ -317,6 +317,8 @@ pub mod vad;
 pub mod vendor_fix;
 pub mod vision;
 #[cfg(not(target_family = "wasm"))]
+pub mod private_file;
+#[cfg(not(target_family = "wasm"))]
 pub mod visual_baseline;
 pub mod wake_unlock;
 pub mod watch_look;

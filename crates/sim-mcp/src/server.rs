@@ -20,6 +20,7 @@ use crate::drain::{Drain, Held, SHUTTING_DOWN};
 use crate::rpc::{self, Ctx, EXT_TASKS, Era, INTERNAL_ERROR, Incoming, LEGACY, MODERN, RpcError};
 use crate::safety::{self, Answer, Confirmation, Prepared, Safety, Verdict};
 use crate::tasks::{Ctl, Sink, Tasks};
+use crate::outputs::{self, Outputs};
 use crate::tools::{self, Pages, Toolsets};
 use crate::viewer::Viewer;
 use crate::watch::{self, Emit, Pace, Spec, Watcher};
@@ -95,6 +96,8 @@ struct Inner {
     toolsets: Toolsets,
     /// Snapshots of long lists, for their next pages.
     pages: Arc<Pages>,
+    /// Big results and host files, for the client to read.
+    outputs: Arc<Outputs>,
     /// The confirmations, device policy and audit log every call goes through.
     safety: Arc<Safety>,
     /// Whether the process is shutting down, and the calls still running (#388).
@@ -169,6 +172,7 @@ impl Server {
                 timing,
                 toolsets,
                 pages: Arc::default(),
+                outputs: Arc::default(),
                 safety,
                 drain,
                 identity: Mutex::new(None),
@@ -443,7 +447,7 @@ impl Call {
         safety: &Arc<Safety>,
         drain: &Drain,
         backend: Arc<dyn Backend>,
-        pages: &tools::Pages,
+        (pages, outputs): (&tools::Pages, Option<&Outputs>),
         prepared: &Prepared,
         era: Era,
     ) -> Value {
@@ -464,7 +468,13 @@ impl Call {
             let (status, detail, admission) = safety::outcome(&ran);
             self.file(safety, status, detail, admission);
         }
-        tools::result(&self.name, ran, era)
+        let mut result = tools::result(&self.name, ran, era);
+        // A client whose revision has no `resource_link` is sent everything, as is the device view.
+        if let Some(outputs) = outputs.filter(|_| !self.sync) {
+            let args = prepared.args(&self.args);
+            outputs.attach(&self.client, &self.name, args, &tools::output_schema(&self.name, era), &mut result);
+        }
+        result
     }
 }
 
@@ -590,7 +600,11 @@ impl Inner {
                     let uri = uri.to_owned();
                     let era = ctx.era;
                     let origin = self.viewer.as_ref().map(|v| v.origin().to_owned());
-                    self.offload(id.clone(), ctx.clone(), move |_| {
+                    self.offload(id.clone(), ctx.clone(), move |inner| {
+                        if outputs::is(&uri) {
+                            let read = inner.outputs.read(&*backend, &client, &uri).map_err(|error| rpc::for_era(error, era))?;
+                            return Ok(cacheable(json!({"contents": [read]}), 0, "private"));
+                        }
                         resources::read(&*backend, &toolsets, &uri)
                             .map(|mut contents| {
                                 if uri == app::URI
@@ -744,11 +758,12 @@ impl Inner {
             let Some(held) = self.drain.enter() else {
                 return Ok(call.refused(&self.safety, SHUTTING_DOWN.to_owned(), era));
             };
-            let (backend, pages, safety, drain) = (self.backend.clone(), self.pages.clone(), self.safety.clone(), self.drain.clone());
+            let (backend, pages, outputs) = (self.backend.clone(), self.pages.clone(), self.outputs.clone());
+            let (safety, drain) = (self.safety.clone(), self.drain.clone());
             let name = call.name.clone();
             let created = self.tasks.create_with(&name, move |ctl| {
                 let _held = held;
-                sim_api::with_call_hooks(ctl.hooks(), || call.run(&safety, &drain, backend, &pages, &prepared, Era::Modern))
+                sim_api::with_call_hooks(ctl.hooks(), || call.run(&safety, &drain, backend, (&pages, Some(&outputs)), &prepared, Era::Modern))
             });
             let result = match created {
                 Ok(mut handle) => {
@@ -767,7 +782,8 @@ impl Inner {
             None => ctl.clone(),
         };
         let result = sim_api::with_call_hooks(ctl.hooks(), || {
-            call.run(&self.safety, &self.drain, self.backend.clone(), &self.pages, &prepared, era)
+            let outputs = ctx.output_schemas().then_some(&*self.outputs);
+            call.run(&self.safety, &self.drain, self.backend.clone(), (&self.pages, outputs), &prepared, era)
         });
         drop(beat);
         Ok(result)
