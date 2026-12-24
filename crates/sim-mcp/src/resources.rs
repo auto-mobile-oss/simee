@@ -328,8 +328,6 @@ pub fn parse(uri: &str) -> Option<Target> {
             Some("stats") => Target::NetworkStats(device),
             Some(_) => return None,
         },
-        "apps" => Target::Apps(device),
-        "network" => Target::Network(device),
         "apps" => match parts.next() {
             None => Target::Apps(device),
             Some(bundle_id) => Target::App { device, bundle_id: segment(Some(bundle_id))? },
