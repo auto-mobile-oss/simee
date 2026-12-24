@@ -160,24 +160,25 @@ fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> 
     Ok(Drawn { area, renderers })
 }
 
-/// The doorbell of each of `f`'s queues, for the kernel to complete, but for those the device serves on
-/// the vCPU. It holds the function weakly:
-/// devices still go first at teardown.
+/// The doorbells of `f`'s that the kernel can ring itself, waking the device's own thread (disks and
+/// networks). The rest exit: handing them to a thread that then tells the device costs the host more
+/// than the exit, and a boot about 2% (#4806). It holds the function weakly: devices still go first at
+/// teardown.
 fn queue_doorbells(f: &Arc<VirtioPci>) -> Vec<QueueNotify> {
     (0..f.queue_count() as u16)
-        .filter(|&q| !f.serves_inline(q))
-        .map(|q| {
+        .filter_map(|q| {
+            let bell = f.doorbell(q)?;
             let weak = Arc::downgrade(f);
-            QueueNotify {
+            Some(QueueNotify {
                 addr: f.notify_address(q),
                 value: None,
-                bell: f.doorbell(q),
+                bell: Some(bell),
                 on: Arc::new(move || {
                     if let Some(f) = weak.upgrade() {
                         f.queue_notify(u32::from(q));
                     }
                 }),
-            }
+            })
         })
         .collect()
 }

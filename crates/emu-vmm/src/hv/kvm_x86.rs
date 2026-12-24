@@ -7,9 +7,8 @@
 //!   target. The end of a level-triggered interrupt comes back as an exit for the IOAPIC, for the
 //!   vectors [`Inject::route`] announced.
 //! - **Port I/O and MMIO** arrive decoded, a string instruction as several accesses at once.
-//! - **Doorbells:** a virtio-pci queue's is an ioeventfd ([`Hypervisor::serve_notifies`]), so telling
-//!   a device about new buffers never leaves the kernel. Only a log port's output exits, since the
-//!   guest waits for it (`virtio::console`).
+//! - **Doorbells:** a disk's or network's is an ioeventfd ([`Hypervisor::serve_notifies`]) that wakes
+//!   its thread straight from the kernel. The other devices' exit.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -78,8 +77,8 @@ impl Hypervisor {
         Arc::new(KvmInject { vm: self.vm.clone(), failed: AtomicU64::new(0) })
     }
 
-    /// Completes each store in the kernel (ioeventfd), then runs its `on` on a dispatcher thread
-    /// instead of the vCPU's.
+    /// Completes each store in the kernel (ioeventfd), which rings its bell, or runs its `on` on a
+    /// dispatcher thread instead of the vCPU's.
     pub fn serve_notifies(&self, notifies: Vec<QueueNotify>) -> anyhow::Result<()> {
         self.doorbells.serve(&self.vm, notifies)
     }
