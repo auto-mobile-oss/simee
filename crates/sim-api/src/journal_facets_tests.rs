@@ -20,6 +20,8 @@ fn only_a_call_that_changes_something_has_a_target() {
     let locale = t("locale", "android", json!({"setting": "locale", "value": "fr-FR"})).expect("set");
     assert_eq!((&locale["group"], &locale["setting"]), (&json!("locale"), &json!("language")), "Android has one list for both");
     assert_eq!(t("locale", "ios", json!({"setting": "locale", "reset": true})).expect("reset")["setting"], "locale");
+    assert_eq!(t("status_bar", "ios", json!({"read": true})), None, "a read changes nothing");
+    assert_eq!(t("status_bar", "ios", json!({"time": "9:41"})).expect("set")["group"], "status_bar");
     assert_eq!(t("clear_status_bar", "ios", json!({})).expect("clear")["group"], "status_bar");
     let links = |platform| t("app_links", platform, json!({"action": "reset", "bundle_id": "com.a"})).expect("reset")["user"].clone();
     assert_eq!((links("android"), links("ios")), (json!(0), Value::Null), "pm prints a selection only for a named user");

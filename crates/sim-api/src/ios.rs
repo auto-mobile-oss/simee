@@ -6292,6 +6292,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ok(d.push(bundle, &payload.to_string()))
                 .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
+        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
+            let held = s.device(p)?.status_bar().map_err(err)?;
+            let values = crate::refuse_early::StatusBarValues {
+                data_network: held.data_network,
+                wifi: held.wifi,
+                cellular: held.cellular,
+                battery: held.battery,
+            };
+            Ok(crate::refuse_early::status_bar_answer(held.time.as_deref(), held.operator.as_deref(), &values))
+        }
         "status_bar" => {
             let values = status_bar_values(p)?;
             let overrides = StatusBar {
@@ -6303,20 +6313,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 battery: values.battery,
             };
             s.device(p)?.override_status_bar(&overrides).map_err(err)?;
-            Ok(applied_answer(
-                p,
-                &[
-                    "time",
-                    "data_network",
-                    "wifi_mode",
-                    "wifi_bars",
-                    "cellular_mode",
-                    "cellular_bars",
-                    "operator",
-                    "battery_state",
-                    "battery_level",
-                ],
-            ))
+            Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {

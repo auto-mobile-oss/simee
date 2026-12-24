@@ -177,6 +177,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "lens_mm" | "focus_mm" | "f_number" => Num,
         "focus" if method == "scene_set" => Str,
         "flip" | "reset" => Bool,
+        // status_bar: answer what it shows (#4751).
+        "read" => Bool,
         "spin" => Int,
         // scene_describe and scene_render (#156): the slot in pixels, a foldable's drawn hinge in degrees.
         "width" | "height" if method.starts_with("scene_") => Int,
