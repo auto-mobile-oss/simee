@@ -5,7 +5,7 @@ changes them, yet each CR3 write dropped or exchanged them, and the first walks 
 to fill them again. Memory map changes still flush them.
 
 Software mode's patched QEMU (docs/research/tcg-performance.md). Applies to the QEMU 11.1.3 release
-tarball after patches/ (patch -p1). An experiment: scripts/qemu-build.sh --also 0007 adds it.
+tarball after the patches numbered before it (patch -p1).
 
 ---
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c

@@ -5,7 +5,7 @@ grew over most of the kernel's half and each INVLPG of a small kernel page (vmal
 the whole MMU index. Pages past 32 still go to the region.
 
 Software mode's patched QEMU (docs/research/tcg-performance.md). Applies to the QEMU 11.1.3 release
-tarball after patches/ (patch -p1). An experiment: scripts/qemu-build.sh --also 0008 adds it.
+tarball after the patches numbered before it (patch -p1).
 
 ---
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c

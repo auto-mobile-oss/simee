@@ -6,7 +6,7 @@ is within what x86 allows a CPU: guests flush for its paging-structure caches al
 the cache that would fault is done again from the root.
 
 Software mode's patched QEMU (docs/research/tcg-performance.md). Applies to the QEMU 11.1.3 release
-tarball after patches/ (patch -p1). An experiment: scripts/qemu-build.sh --also 0006 adds it.
+tarball after the patches numbered before it (patch -p1).
 
 ---
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c

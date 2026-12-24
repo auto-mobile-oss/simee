@@ -4,7 +4,7 @@ Each RDTSC took one spinlock for the whole machine and wrote a shared line, whic
 guest uses the TSC as its clock source. The lock stays for a host counter that went backwards.
 
 Software mode's patched QEMU (docs/research/tcg-performance.md). Applies to the QEMU 11.1.3 release
-tarball after patches/ (patch -p1). An experiment: scripts/qemu-build.sh --also 0009 adds it.
+tarball after the patches numbered before it (patch -p1).
 
 ---
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c

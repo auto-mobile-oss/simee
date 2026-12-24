@@ -9,14 +9,14 @@ different CPU from run to run. An arm compares only with the other arms of its o
 
 ## Summary
 
-- **The shipped PCID patch helps Android a little.** Settings scrolls at 42.5 fps against stock's 39.5 on one runner and 36.3
-  against 34.3 on another, with less jank on both; two processes hand over three to four times as fast. Boot, app start and memory
-  didn't move (section 2).
-- **The lazily flushed jump cache (0002) loses.** Boot, system calls and app start were slower on both runners. It stays off.
-- **Stock QEMU 11.1.3 runs stale code after a 2 MiB page is remapped**, and 0001 had the same gap. `tcg-coherence` shows it on
-  Android; patch 0003 fixes it (section 3).
-- **An idle guest costs 0.1 to 0.2 host cores.** What is left to win is in use, where finding the next translated block was
-  the largest single cost (section 4).
+- **Eight more patches, `-O3` and LTO make software mode faster in use and at idle**, on every runner measured, against the release
+  before (`simee-2026.12.24`): boot takes 10 to 13% less time, an idle guest 8 to 16% less CPU, Settings starts in 14 to 19% less
+  time and scrolls at 9 to 27% more frames a second, with 24 to 53% less of its frames janky. Memory grows by up to 1.5% (section 7).
+- **No patch does that alone.** Each removes a part of the same cost, and most showed nothing measurable by themselves.
+- **Each patch has a test that fails when the patch is broken on purpose**, and the set gives no wrong answer in any of them (section 8).
+- **Stock QEMU 11.1.3 runs stale code after a 2 MiB page is remapped**; patch 0003 fixes it (section 3).
+- **What is left in QEMU's own code is about 37% of the vCPUs' time while scrolling.** Removing all of it would make them 1.6 times as fast at
+  most (1 / 0.63). Going past that needs better translated code, not a better QEMU around it (section 9).
 
 ## 1. Method
 
@@ -27,12 +27,27 @@ is measured as: time and CPU to `sys.boot_completed`; host cores over 60 s after
 starts and scrolling (`gfxinfo`); a tap to the first changed frame; single guest operations (`scripts/qemu/tcg-ops.c`,
 [tcg-pingpong.c](tcg-pingpong.c)); the correctness tests of section 3; memory, crashes and ANRs.
 
-To repeat section 2, dispatch the workflow with these `builds` and `arms`, 3 rounds, 2 replicas:
+To repeat the runs, dispatch the workflow with these `builds` and `arms`. Section 2, 3 rounds and 2 replicas (its builds
+were `-O2` without LTO, QEMU's defaults, which the two extra flags bring back):
 
 ```text
-builds: stock --no-patches        arms: stock=stock
-        pcid --only 0001                pcid=pcid
-        pcid-lazy --only 0001 --also 0002    pcid-lazy=pcid-lazy
+builds: stock --no-patches --configure --extra-cflags=-O2 --configure --disable-lto
+        pcid --only 0001 --configure --extra-cflags=-O2 --configure --disable-lto
+        pcid-lazy --only 0001 --also 0002 --configure --extra-cflags=-O2 --configure --disable-lto
+arms:   stock=stock
+        pcid=pcid
+        pcid-lazy=pcid-lazy
+```
+
+Section 7, 3 rounds and 4 replicas:
+
+```text
+builds: shipped --only 0001 --also 0003 --configure --extra-cflags=-O2 --configure --disable-lto
+        flags --only 0001 --also 0003
+        full
+arms:   shipped=shipped
+        flags=flags
+        full=full
 ```
 
 ## 2. Stock, PCID, and PCID with the lazy jump cache
@@ -129,7 +144,8 @@ What an idea can save at most is the share of the vCPUs' time it touches, in use
 
 ## 7. Results of the patch set
 
-`full` is 0001 and 0003 with 0005 to 0012, built with `-O3` and LTO. `shipped` is 0001 and 0003 (release `simee-2026.12.24`). `flags` is
+`full` is 0001 and 0003 with 0005 to 0012, built with `-O3` and LTO: what `scripts/qemu-build.sh` builds now. `shipped` is 0001 and
+0003 (release `simee-2026.12.24`). `flags` is
 `shipped` with `-O3` and LTO only. Run 51617172215: medians of 3 rounds on each of four runners, shipped / flags / full.
 
 | | EPYC 9V74 | EPYC 9V74 | Xeon 8573C | EPYC 9V74 | Rounds where full beat shipped |
@@ -151,3 +167,47 @@ time, page faults 0.71 to 0.77 and a shell loop 0.73 to 0.76.
 **One patch alone shows little.** 0010 alone (run 51607691072, four runners, 12 rounds) made system calls take 0.60 to 0.73 of the
 time, yet launcher frame rates stayed within 3% and scrolling was no better. 0004, 0006, 0007 and 0008 alone moved nothing
 consistently; 0005 alone made far calls about 30% faster (run 51504155807).
+
+## 8. Is it still correct?
+
+A fast path that keeps something needs a test that notices when it keeps it too long. Each patch was therefore also built with
+its invalidation broken on purpose, and the tests had to fail:
+
+| Patch | Broken so that | Caught by |
+| --- | --- | --- |
+| 0001 | A dropped set of PCID tables is still used | Android never boots |
+| 0001 | Write protection set while a PCID is away is forgotten | `tcg-coherence` `huge`: 46 wrong answers |
+| 0001 | `INVLPG` misses global pages cached for other PCIDs | `tcg-bare` `global`: 500 wrong answers |
+| 0001 | Its jump caches survive a full code buffer | Android never boots (64 MB buffer) |
+| 0005 | An invalidated block is still found | Android never boots |
+| 0005 | The table survives a full code buffer | Android never boots (64 MB buffer) |
+| 0006 | The walk cache survives a flush | Android never boots |
+| 0007 | User addresses are kept over a CR3 write as well | Android never boots |
+| 0007 | The kept table isn't marked as in use, so a later flush skips it | `tcg-bare` `walk`: 50 wrong answers |
+| 0008 | A large page is left off the list | `tcg-coherence` hangs |
+| 0009 | A vCPU's counter runs behind the others' | `tcg-coherence` `tsc`: 339,075 wrong answers |
+| 0010 | The probe doesn't check whether a block was invalidated | Android never boots |
+| 0011 | An invalidated block's entry isn't disabled | Android never boots |
+| 0012 | A flush clears the first 4,096 entries only | Android never boots |
+
+The unbroken set gives 0 wrong answers in all of them, with the usual code buffer and with one of 64 MB, which fills and is emptied
+over and over (runs 51506268409, 51607695233, 51630658904 and 51654586482). Two cases are out of reach for
+user space, so nothing on Android caught them: `scripts/qemu/bare-test.sh` boots a small kernel of its own for those, in about a second, and
+`qemu-arms.yml` runs it on every build.
+
+QEMU's own tests end as they do without the patches, for the build that ships and for one with `--enable-debug-tcg` (run 51630652159):
+`check-unit` and `check-qtest` pass, and `check-tcg` has only the plugin test of section 3 that runs into its time limit.
+
+**What these tests don't cover:** 0009 lets the counter step back by less than the last 2^20 ticks if the host's own counters
+disagree between CPUs. emu gives a guest that counter as its clock only on hosts whose CPU flags promise a steady one
+(`emu_vmm::soft::steady_tsc`).
+
+## 9. How far TCG can go
+
+- **A better QEMU around the same translated code: at most 1.6 times today's vCPU speed**, from the profile in section 4. It is a bound,
+  not a forecast: some of that 37% is work any emulator does (page walks, interrupts, system registers).
+- **Better translated code** is the rest. Another emulator, uemulator, reached zygote 1.76 times
+  as fast as `simee-2026.12.24`, without a GPU ([uemulator.md](uemulator.md)). That release is this note's `shipped`, not `full`.
+- **Published work**, none of it on an x86_64 Android guest: probing the jump cache in generated code took 26% off a user mode Alpha
+  test ([Turner and Henderson's series](https://patchew.org/QEMU/20261030185551.193092-1-richard.henderson@linaro.org/)); optimised hot
+  traces were worth 1.16 to about 1.4 times (Academia Sinica, TR-IIS-15-002); profile-guided builds 5.5 to 6.7% (Canonical, RISC-V guests).
