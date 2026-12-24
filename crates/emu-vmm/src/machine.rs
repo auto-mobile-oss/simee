@@ -2,7 +2,9 @@
 //! Linux with KVM).
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
+#[cfg(any(test, target_os = "macos"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -351,7 +353,7 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 }
 
 /// Boots the machine and blocks until it powers off, resets, faults, or a stop is requested.
-/// Stop it with [`request_stop`]`(&stop)`; setting `stop` alone takes up to `STOP_BACKSTOP`.
+/// Stop it with [`request_stop`](crate::request_stop)`(&stop)`; setting `stop` alone takes up to `STOP_BACKSTOP`.
 /// On an error, an early renderer init ([`start_renderer`]) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     settled(boot_and_run(cfg, stop))

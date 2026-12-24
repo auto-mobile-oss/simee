@@ -1,5 +1,5 @@
 //! An Android guest on the x86 board: [`run`] takes the same [`MachineConfig`] as the arm64
-//! machine's and puts the same devices ([`guest_devices`]) behind virtio-pci functions, at the
+//! machine's and puts the same devices (`guest_devices`) behind virtio-pci functions, at the
 //! slots software mode's QEMU has them at ([`layout::x86`](crate::layout::x86)).
 //!
 //! No graphics yet (#4803), so a guest stops short of `sys.boot_completed`: its hardware composer
