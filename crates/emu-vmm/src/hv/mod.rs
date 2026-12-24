@@ -64,6 +64,8 @@ pub struct QueueNotify {
     pub addr: u64,
     pub value: Option<u32>,
     pub on: Arc<dyn Fn() + Send + Sync>,
+    /// What `on` rings, when that is all it does: rung in the kernel then, with no thread between.
+    pub bell: Option<Arc<crate::virtio::Doorbell>>,
 }
 
 /// Addresses and sizes of the interrupt controller (GICv3) once created.

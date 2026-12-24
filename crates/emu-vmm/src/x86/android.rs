@@ -169,6 +169,7 @@ fn queue_doorbells(f: &Arc<VirtioPci>) -> Vec<QueueNotify> {
             QueueNotify {
                 addr: f.notify_address(q),
                 value: None,
+                bell: f.doorbell(q),
                 on: Arc::new(move || {
                     if let Some(f) = weak.upgrade() {
                         f.queue_notify(u32::from(q));
