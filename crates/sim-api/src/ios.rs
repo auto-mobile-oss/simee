@@ -367,13 +367,7 @@ fn certs_list(d: &Device, via: Via) -> Result<Value, String> {
 
 /// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
 fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
-    use sim_core::cert::Store;
-    let cert = crate::certs::given(p)?;
-    if crate::certs::scope(p, Store::User)? == Store::System {
-        return Err(
-            "an iOS runtime's system roots come with it: an added root goes in the device's trust store (scope user, iOS's default)".into(),
-        );
-    }
+    let cert = crate::certs::ios_install(p)?;
     if d.state() != DeviceState::Booted {
         return Err("boot the device first: simctl adds a root to a booted device's trust store".into());
     }
@@ -391,7 +385,7 @@ fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
 
 /// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
 fn cert_remove(d: &Device, p: &Value, via: Via) -> Result<Value, String> {
-    let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+    let given = crate::certs::removal(p)?;
     let added = added_roots(d, via)?;
     let system = system_roots(d).unwrap_or_default();
     let all = added.iter().chain(&system).map(|c| c.sha256.as_str());
@@ -5799,7 +5793,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             if template.state() != DeviceState::Shutdown {
                 return Err(format!("{} must be shut down to clone it", template.info().name));
             }
-            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, need_str(p, "name")?)?;
+            let (d, relocated) = clone_isolation::clone(s.ctx()?, &template, crate::refuse_early::clone_name(p)?)?;
             let mut out = serde_json::to_value(d.info()).map_err(err)?;
             out["relocated"] = relocated;
             Ok(out)
@@ -6415,12 +6409,8 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "write" => {
             let root = s.device(p)?.data_path();
-            let bytes = match (str_param(p, "text"), str_param(p, "base64")) {
-                (Some(t), _) => t.as_bytes().to_vec(),
-                (None, Some(b)) => base64::engine::general_purpose::STANDARD.decode(b).map_err(err)?,
-                (None, None) => return Err("give `text` or `base64`".into()),
-            };
-            sim_debug::storage::write(Path::new(&root), need_str(p, "path")?, &bytes).map(|()| Value::Null)
+            let (bytes, path) = crate::refuse_early::write_request(p)?;
+            sim_debug::storage::write(Path::new(&root), path, &bytes).map(|()| Value::Null)
         }
         "rm" => {
             let root = s.device(p)?.data_path();

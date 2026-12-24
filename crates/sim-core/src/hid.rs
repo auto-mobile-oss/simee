@@ -369,6 +369,15 @@ pub struct KeyEvent {
     pub direction: Direction,
 }
 
+/// How many times an iOS simulator is told that `usage` went `direction`: a modifier's release (left
+/// and right Control, Shift, Option, Command: usages 0xE0 to 0xE7) twice, everything else once. With
+/// the hardware keyboard disconnected, iOS (27.2) keeps a modifier released once held down: "Hello
+/// world" came out "HELLO WORLD", and so did the text of every later call. A second release, right
+/// after the first, clears it; with the hardware keyboard connected it changes nothing (#4652).
+pub fn apple_key_reports(usage: u32, direction: Direction) -> usize {
+    if (0xe0..=0xe7).contains(&usage) && direction == Direction::Up { 2 } else { 1 }
+}
+
 /// The error for the character at 1-based `position` of typed text that has no key. It names the
 /// position and never the character or its code point: what a caller types may be a password, and
 /// an error reaches replies, logs and the audit log.
@@ -611,6 +620,24 @@ mod tests {
         assert_eq!(keystroke('"'), Some(KeyStroke { usage: 0x34, shift: true }));
         assert_eq!(keystroke(' '), Some(KeyStroke { usage: 0x2c, shift: false }));
         assert_eq!(keystroke('é'), None);
+    }
+
+    /// Every report an iOS simulator gets for "aB" (#4652): both releases of Shift, nothing else twice.
+    #[test]
+    fn an_ios_simulator_is_told_twice_that_a_modifier_was_released() {
+        let sent: Vec<(u32, bool)> = key_events("aB")
+            .expect("keys")
+            .iter()
+            .flat_map(|k| std::iter::repeat_n((k.usage, k.direction == Direction::Down), apple_key_reports(k.usage, k.direction)))
+            .collect();
+        assert_eq!(
+            sent,
+            [(4, true), (4, false), (KEY_LEFT_SHIFT, true), (5, true), (5, false), (KEY_LEFT_SHIFT, false), (KEY_LEFT_SHIFT, false)]
+        );
+        for usage in 0xe0..=0xe7 {
+            assert_eq!((apple_key_reports(usage, Direction::Down), apple_key_reports(usage, Direction::Up)), (1, 2), "{usage:#x}");
+        }
+        assert_eq!((apple_key_reports(0xdf, Direction::Up), apple_key_reports(0xe8, Direction::Up)), (1, 1));
     }
 
     #[test]

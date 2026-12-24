@@ -50,6 +50,7 @@ use sim_core::selector::{Intent, Query, stable_tap};
 use sim_plan::plan::run::{Capture, Clock, Outcome, PortError, Ports, RunOptions, RunRecord, Searched, StepPort, StepStatus, run};
 use sim_plan::plan::{DeviceFacts, Plan, PlanPlatform, Resolve, Target};
 
+use crate::act_around::Found;
 use crate::methods::Session;
 use crate::params::str_param;
 
@@ -526,6 +527,7 @@ pub(crate) fn execute_on(
         sent: Sent::default(),
         pair: None,
         first_tap_end: None,
+        target: None,
     };
     let mut ports = Ports { default: &mut port, devices: Default::default() };
     let mut clock = WatchedClock { inner: SystemClock(Instant::now()), watch: &watch };
@@ -678,6 +680,9 @@ struct Port<'a> {
     pair: Option<pair::Pair>,
     /// When the first tap of a double tap ended, until its second is sent (#4655).
     first_tap_end: Option<u64>,
+    /// The screen the element about to be tapped was found in (#4649), until the tap takes it: the one
+    /// `retry_if_no_change` judges against, as AutoMobile does, instead of a read just before the tap.
+    target: Option<Found>,
 }
 
 /// The calls of one step that went out: sure (answered) and unsure (failed in a way that leaves it
@@ -712,6 +717,9 @@ impl Port<'_> {
             _ => Map::new(),
         };
         gesture_args(method, &mut args);
+        // Taken by any call that sends, so a screen found for one call is never another's.
+        let found = if is_read(method) { None } else { self.target.take() };
+        let mut judged_against = None;
         if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
             // A double tap is two calls that must land inside Android's 300 ms double-tap window and,
             // for the detector, more than 40 ms apart (`pair_gap` paces them): no wait, retry or alert
@@ -732,6 +740,9 @@ impl Port<'_> {
                     args.entry(k.clone()).or_insert_with(|| v.clone());
                 }
             }
+            if method == "tap" && !in_sequence && args.get("retry_if_no_change") == Some(&Value::Bool(true)) {
+                judged_against = found;
+            }
         }
         if let Value::Object(d) = &self.device {
             for (k, v) in d {
@@ -741,7 +752,7 @@ impl Port<'_> {
         if let Some(o) = &self.owner {
             args.entry("owner").or_insert_with(|| json!(o));
         }
-        self.dispatch.call(method, &Value::Object(args))
+        crate::act_around::with_found(judged_against, || self.dispatch.call(method, &Value::Object(args)))
     }
 
     /// [`Port::send`] for a gesture or node action. Its own reads (the alert check before and the
@@ -861,6 +872,7 @@ impl StepPort for Port<'_> {
     fn step_started(&mut self) {
         self.pair = None;
         self.first_tap_end = None;
+        self.target = None;
         self.sent = Sent::default();
     }
 
@@ -873,10 +885,11 @@ impl StepPort for Port<'_> {
                 let android = self.dispatch.platform() == Some(PlanPlatform::Android);
                 let stable = *stable && android;
                 if *retry && android {
-                    // `tap` reads the screen before the tap and judges it 300 ms after: only an unchanged
-                    // screen (nodes and bounds as they were) is tapped again, at the same point.
+                    // `tap` judges the screen 300 ms after the tap against the one the element was found in:
+                    // only an unchanged screen (nodes and bounds as they were) is tapped again, at the same point.
                     args.insert("retry_if_no_change".into(), json!(true));
                 }
+                self.target = None;
                 let frame = self.observe_within(None, "looking for the element")?;
                 if stable {
                     return self.stable_point(selector, &query, &frame_of(&frame)?, args);
@@ -886,6 +899,10 @@ impl StepPort for Port<'_> {
                     .ok_or_else(|| not_found(selector))?;
                 args.insert("x".into(), json!(x));
                 args.insert("y".into(), json!(y));
+                // The tap is aimed at this frame's hierarchy.
+                if android {
+                    self.target = Found::of(&frame);
+                }
                 Ok(())
             }
             Resolve::Wait { selector, timeout_ms } => {
@@ -958,13 +975,16 @@ impl Port<'_> {
         first: &ObserveFrame,
         args: &mut Map<String, Value>,
     ) -> Result<(), PortError> {
-        let mut reader = Holding { port: self };
+        let mut reader = Holding { port: self, last: None };
         let done = stable_tap::wait_stable(&mut reader, query, first);
+        let last = reader.last.take();
         let name = Value::Object(selector.clone());
         match done {
             Ok(stable) => {
                 args.insert("x".into(), json!(stable.point.0));
                 args.insert("y".into(), json!(stable.point.1));
+                // The loop ends on the read its point came from: the hierarchy the tap is aimed at.
+                self.target = last.as_ref().and_then(Found::of);
                 Ok(())
             }
             Err(stable_tap::Failure::Canceled) => {
@@ -1064,6 +1084,8 @@ impl Port<'_> {
 /// The stability loop's view of the device: this run's observe, clock and cancel.
 struct Holding<'a, 'p> {
     port: &'a mut Port<'p>,
+    /// The last read that was a frame, as the `observe` method answered it.
+    last: Option<Value>,
 }
 
 impl stable_tap::Reader for Holding<'_, '_> {
@@ -1076,7 +1098,9 @@ impl stable_tap::Reader for Holding<'_, '_> {
         let bound = Duration::from_millis(stable_tap::READ_LIMIT_MS);
         let frame = sim_android::ui::with_answer_limit(bound, || self.port.observe_within(None, "waiting for the element to hold still"))
             .map_err(message)?;
-        frame_of(&frame).map_err(message)
+        let typed = frame_of(&frame).map_err(message)?;
+        self.last = Some(frame);
+        Ok(typed)
     }
 
     fn now_ms(&mut self) -> u64 {

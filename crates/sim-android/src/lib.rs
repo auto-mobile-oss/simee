@@ -1575,6 +1575,12 @@ fn ordered_boots() -> std::sync::MutexGuard<'static, Vec<String>> {
     BOOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A hinge angle the emulator's sensor takes: 0 to 360 degrees. Pure, so a call can be refused
+/// before it reaches a device.
+pub fn check_hinge_angle(angle: f32) -> Result<(), String> {
+    if (0.0..=360.0).contains(&angle) { Ok(()) } else { Err(format!("hinge angle {angle} is outside 0-360")) }
+}
+
 impl Device {
     /// Why simee's `emu` can't boot this device on this host (its image's architecture or API
     /// level against the host's); `None` when it can, or when its image can't be read (the boot
@@ -2812,9 +2818,7 @@ impl Device {
     /// it returns once the new layout is on screen (`Device::fold_shown`).
     pub fn fold(&self, angle: f32) -> Result<(), String> {
         self.require(InputMethod::Hinge, "folding")?;
-        if !(0.0..=360.0).contains(&angle) {
-            return Err(format!("hinge angle {angle} is outside 0-360"));
-        }
+        check_hinge_angle(angle)?;
         let command = format!("sensor set hinge-angle0 {angle}");
         self.console(std::slice::from_ref(&command))?;
         self.fold_shown(&command, FOLD_SETTLE)

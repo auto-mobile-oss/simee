@@ -293,8 +293,9 @@ fn ios_hide_connects_the_hardware_keyboard_first() {
 }
 
 /// #4198: after `type`'s hardware keys (or a hide) the software keyboard stays down while the
-/// hardware keyboard is connected. ime_action disconnects it to bring the keyboard up, checks and
-/// taps its return key, and connects it again.
+/// hardware keyboard is connected. ime_action disconnects it to bring the keyboard up, checks its
+/// return key, presses HID Return (a tap on the key is lost when the keyboard goes away under it),
+/// and connects it again.
 #[test]
 fn ios_ime_action_brings_a_lowered_keyboard_up_and_restores_the_hardware_keyboard() {
     let mut r = FakeReader::new(vec![ios_down_focused()]);
@@ -303,10 +304,10 @@ fn ios_ime_action_brings_a_lowered_keyboard_up_and_restores_the_hardware_keyboar
     let out = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Search)).expect("acted");
     assert_eq!(
         out,
-        json!({"action": "search", "return_key": "search", "via": "tap return key", "software_keyboard": "brought up", "hardware_keyboard": out["hardware_keyboard"]})
+        json!({"action": "search", "return_key": "search", "via": "HID return key", "software_keyboard": "brought up", "hardware_keyboard": out["hardware_keyboard"]})
     );
     assert!(out["hardware_keyboard"].as_str().is_some_and(|h| h.starts_with("connected again")), "{out}");
-    assert_eq!((keys.2.as_slice(), keys.1.as_slice()), ([false, true].as_slice(), [(1050.0, 2360.0)].as_slice()));
+    assert_eq!((keys.2.as_slice(), keys.1.len(), keys.0.as_slice()), ([false, true].as_slice(), 0, [soft::HID_RETURN].as_slice()));
     // The keyboard that comes up is still checked: another return key is refused, nothing tapped,
     // and the hardware keyboard is connected again.
     let mut r = FakeReader::new(vec![ios_down_focused()]);
@@ -314,7 +315,7 @@ fn ios_ime_action_brings_a_lowered_keyboard_up_and_restores_the_hardware_keyboar
     let mut keys = FakeKeys::default();
     let e = native(&mut r, Some(&mut keys), Platform::Ios, "udid", Request::Action(ImeAction::Done)).expect_err("another key");
     assert!(e.contains("`search`, not `done`"), "{e}");
-    assert_eq!((keys.2.as_slice(), keys.1.len()), ([false, true].as_slice(), 0));
+    assert_eq!((keys.2.as_slice(), keys.1.len(), keys.0.len()), ([false, true].as_slice(), 0, 0));
 }
 
 /// A refused call with no focused field never touches the hardware keyboard: it may well have been

@@ -25,7 +25,9 @@
 //!   `dumpsys window displays` came whole from API 30+ and describes the frame's screen, else none.
 //! - The envelope's `source` is `uiautomator`, `read_ms` is the host's round trip of the read (a
 //!   dump says nothing of its own time), and `keyboard` is left out: a dump lists no input method
-//!   window (the `keyboard` method's stock path reads `dumpsys input_method`).
+//!   window (the `keyboard` method's stock path reads `dumpsys input_method`). Where the keyboard
+//!   is comes from the window manager's lines instead (API 30 and up, #4502): a `keyboard` window on
+//!   top with its box and no nodes, so a tap keeps off it ([`window_insets::keyboard`]).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -191,6 +193,9 @@ pub fn observe_frame(printed: &Printed, read: &StockRead) -> Result<Value, Strin
     for d in displays.values_mut() {
         add_insets(d, &printed.window);
     }
+    // The keyboard is over every window the dump lists: topmost first.
+    let keyboards: Vec<_> = displays.values().filter_map(|d| keyboard_window(d, &printed.window, windows.len() + 1, &mut ids)).collect();
+    windows.splice(0..0, keyboards);
     let mut frame = json!({
         "wire": wire::WIRE,
         "frame": "observe",
@@ -237,20 +242,39 @@ fn describe_display(id: i64, printed: &Printed, rotation: u8, windows: &[Map<Str
     json!({"id": id, "width": width, "height": height, "scale": scale, "rotation": rotation})
 }
 
+/// A display's id, size and rotation, as [`window_insets`] matches them to its dump.
+fn screen(display: &Value) -> Option<(i64, (i32, i32), u8)> {
+    let edge = |name: &str| i32::try_from(display[name].as_i64()?).ok();
+    Some((display["id"].as_i64()?, (edge("width")?, edge("height")?), u8::try_from(display["rotation"].as_u64()?).ok()?))
+}
+
 /// A display's `insets`, when the stock read has a whole window manager dump for the screen the
 /// frame reads ([`window_insets::display_insets`]); the display as it was otherwise.
 fn add_insets(display: &mut Value, window: &Window) {
-    let (Some(id), Some(w), Some(h), Some(r)) =
-        (display["id"].as_i64(), display["width"].as_i64(), display["height"].as_i64(), display["rotation"].as_u64())
-    else {
-        return;
-    };
-    let (Ok(w), Ok(h), Ok(r)) = (i32::try_from(w), i32::try_from(h), u8::try_from(r)) else { return };
-    if let Some(insets) = window_insets::display_insets(window, id, (w, h), r)
+    if let Some((id, size, rotation)) = screen(display)
+        && let Some(insets) = window_insets::display_insets(window, id, size, rotation)
         && let Ok(v) = serde_json::to_value(insets)
     {
         display["insets"] = v;
     }
+}
+
+/// The software keyboard's window on a display that shows it (#4502): its box from the window
+/// manager's lines ([`window_insets::keyboard`]), with no nodes (a dump never has its keys), no
+/// package or title (those lines don't say), and never the active or focused window.
+fn keyboard_window(display: &Value, window: &Window, layer: usize, ids: &mut HashSet<i64>) -> Option<Map<String, Value>> {
+    let (display, size, rotation) = screen(display)?;
+    let bounds = window_insets::keyboard(window, display, size, rotation)?;
+    let mut id = window_id(display, None, "keyboard");
+    while !ids.insert(id) {
+        id = (id + 1) & 0x7fff_ffff;
+    }
+    let mut w = json!({
+        "id": id, "kind": "keyboard", "app": null, "title": null, "bounds": bounds, "display": display, "layer": layer,
+        "active": false, "focused": false, "pip": false, "root": null,
+    });
+    w["hash"] = json!(wire::window_hash(&w));
+    w.as_object().cloned()
 }
 
 fn text_attr(n: roxmltree::Node, name: &str) -> Option<String> {

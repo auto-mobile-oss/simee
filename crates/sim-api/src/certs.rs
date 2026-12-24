@@ -193,13 +193,49 @@ pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
+/// What an Android certificate call reads from its parameters.
+pub(crate) enum AndroidRequest {
+    Certs,
+    Install(Cert, Store),
+    /// The fingerprint to remove, as given.
+    Remove(String),
+}
+
+/// An Android certificate call's parameters, checked before anything reaches the device
+/// ([`crate::android::EARLY`] reads them too).
+pub(crate) fn android_request(method: &str, p: &Value) -> Result<AndroidRequest, String> {
+    crate::backend::refuse_on_bypass(method, p, "on Android")?;
+    match method {
+        "cert_install" => Ok(AndroidRequest::Install(given(p)?, scope(p, Store::System)?)),
+        "cert_remove" => removal(p).map(AndroidRequest::Remove),
+        "certs" => Ok(AndroidRequest::Certs),
+        other => Err(format!("`{other}` isn't implemented for Android devices")),
+    }
+}
+
+/// The SHA-256 (or prefix of one) `cert_remove` names.
+pub(crate) fn removal(p: &Value) -> Result<String, String> {
+    sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)
+}
+
+/// What iOS `cert_install` installs: a CA for the user store, the only one a simulator has.
+pub(crate) fn ios_install(p: &Value) -> Result<Cert, String> {
+    let cert = given(p)?;
+    if scope(p, Store::User)? == Store::System {
+        return Err(
+            "an iOS runtime's system roots come with it: an added root goes in the device's trust store (scope user, iOS's default)".into(),
+        );
+    }
+    Ok(cert)
+}
+
 /// The Android methods.
 pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
-    crate::backend::refuse_on_bypass(method, p, "on Android")?;
+    let request = android_request(method, p)?;
     let key = format!("android:{}", d.info.udid);
     let adb = d.adb(android)?;
-    match method {
-        "certs" => {
+    match request {
+        AndroidRequest::Certs => {
             let l = adb.ca_listing()?;
             let simee = simee_shas(&key);
             let now = now();
@@ -241,9 +277,7 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
             out["overlay"] = json!(l.overlay);
             Ok(out)
         }
-        "cert_install" => {
-            let cert = given(p)?;
-            let store = scope(p, Store::System)?;
+        AndroidRequest::Install(cert, store) => {
             let l = adb.ca_listing()?;
             if store == Store::User && !l.root {
                 return Err("the user store is root's and this image has no su: installing a CA needs a google_apis system image".into());
@@ -272,8 +306,7 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
             Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
                 "store": store.as_str(), "file": name, "note": note}))
         }
-        "cert_remove" => {
-            let given = sim_core::cert::fingerprint(crate::params::need_str(p, "fingerprint")?)?;
+        AndroidRequest::Remove(given) => {
             let l = adb.ca_listing()?;
             let parsed: Vec<(&sim_android::certs::StoreFile, Cert)> =
                 l.files.iter().filter_map(|f| Cert::parse(&f.bytes).ok().map(|c| (f, c))).collect();
@@ -308,7 +341,6 @@ pub(crate) fn android(android: &Android, d: &Device, method: &str, p: &Value) ->
             }
             Ok(out)
         }
-        other => Err(format!("`{other}` isn't implemented for Android devices")),
     }
 }
 
@@ -400,6 +432,27 @@ wpI3ow==
         p["device"] = json!(avd);
         p["platform"] = json!("android");
         call(s, method, &p)
+    }
+
+    /// A certificate call is read before the device is reached, on both platforms, and every form
+    /// of a good one (either scope, the PEM or its base64 DER) passes what an unpark waits on.
+    #[test]
+    fn install_and_remove_are_read_by_their_parameters_alone() {
+        use crate::refuse_early::refuse;
+        use sim_core::platform::Platform;
+        let both = |method: &str, p: Value| (refuse(Platform::Android, method, &p), refuse(Platform::Ios, method, &p));
+        for p in [json!({"pem": ROOT}), json!({"pem": ROOT, "scope": "user"})] {
+            assert_eq!(both("cert_install", p.clone()), (Ok(()), Ok(())), "{p}");
+        }
+        assert_eq!(both("cert_install", json!({"pem": ROOT, "scope": "system"})).0, Ok(()), "Android's own default");
+        let ios = both("cert_install", json!({"pem": ROOT, "scope": "system"})).1.expect_err("a system root is the runtime's");
+        assert!(ios.contains("system roots come with it"), "{ios}");
+        let (android, ios) = both("cert_install", json!({"pem": ROOT, "scope": "moon"}));
+        assert_eq!(android, Err("unknown scope `moon` (system, user)".to_owned()));
+        assert_eq!(ios, android);
+        let (android, ios) = both("cert_install", json!({"pem": LEAF}));
+        assert!(android.expect_err("a leaf").contains("isn't a CA certificate"));
+        assert!(ios.expect_err("a leaf").contains("isn't a CA certificate"));
     }
 
     /// The image's own CA lists as system and can't be removed; a CA installed system-wide lists
