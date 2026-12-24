@@ -809,6 +809,35 @@ fn set_lock_screen_disabled(session: &mut sim_api::Session, avd: &str, disabled:
     locksettings(session, avd, &["set-disabled", if disabled { "true" } else { "false" }]);
 }
 
+/// The clipboard in process and through `simctl` (#2535).
+#[test]
+#[ignore = "needs a booted simulator in SIMEE_E2E_UDID"]
+fn clipboard_native_and_stock_agree_on_ios() {
+    let _device = device_lock();
+    let Some(udid) = std::env::var("SIMEE_E2E_UDID").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_UDID", "a booted simulator");
+    };
+    let mut session = sim_api::Session::default();
+    let mut set = |backend: &str, text: &str| {
+        let p = json!({"device": udid, "text": text, "backend": backend});
+        sim_api::call_method(&mut session, "clipboard_set", &p).unwrap_or_else(|e| panic!("{backend}: {e}"));
+    };
+    // What either path sets, both read (#2535).
+    let long = "\u{e9}\u{2713}\n".repeat(100_000);
+    for backend in ["native", "stock"] {
+        for text in ["h\u{e9}llo \u{2713}\nline 2", "", long.as_str()] {
+            set(backend, text);
+            let run = parity("clipboard_get", &json!({"device": udid}));
+            assert!(run.diffs.is_empty() && run.native["text"] == text, "set by {backend}: the two reads disagree");
+        }
+    }
+    // A read right behind a write is answered: `clipboard_set` reads back what it set.
+    for i in 0..100 {
+        set("native", &format!("n{i}"));
+    }
+    assert_eq!(parity("clipboard_get", &json!({"device": udid})).native["text"], "n99");
+}
+
 /// `wake_and_unlock` on a simulator (#2450): the lock button locks it, and the native path (Home,
 /// a swipe up from the bottom edge) unlocks it; stock has no path, and a PIN is refused.
 #[test]

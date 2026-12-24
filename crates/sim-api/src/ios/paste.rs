@@ -1,5 +1,5 @@
 //! `type` on iOS for text the US key map lacks (#1121): accents, other scripts and emoji are put on
-//! the device's pasteboard (`simctl pbcopy`), read back to confirm, and pasted with Cmd+V through
+//! the device's pasteboard (in process, else `simctl pbcopy`), read back to confirm, and pasted with Cmd+V through
 //! the HID keyboard. Which characters are typed and which pasted is `sim_core::paste`'s (shared
 //! with Android, #1120), widened to whole words for UIKit's smart insert. Every Cmd+V, the last
 //! included, is followed by a settle wait, so a later key or pasteboard change can't overtake it.
@@ -36,6 +36,26 @@ pub(super) trait Pasteboard {
     fn set(&self, text: &str) -> Result<(), String>;
     /// The types the pasteboard holds that restoring its text would lose (`sim_core::pasteboard`).
     fn lost(&self) -> Result<Vec<String>, String>;
+}
+
+/// The pasteboard in process, through CoreSimulator (#2535).
+pub(super) struct Native<'a>(pub sim_coresim::Pasteboard<'a>);
+
+impl Pasteboard for Native<'_> {
+    fn get(&self) -> Result<String, String> {
+        self.0.read().map(|c| c.text).map_err(|e| e.to_string())
+    }
+
+    fn set(&self, text: &str) -> Result<(), String> {
+        self.0.write_text(text).map_err(|e| e.to_string())
+    }
+
+    fn lost(&self) -> Result<Vec<String>, String> {
+        let items = self.0.read().map_err(|e| e.to_string())?.items;
+        let items: Vec<_> =
+            items.into_iter().enumerate().map(|(i, types)| sim_core::pasteboard::Item { number: (i + 1).to_string(), types }).collect();
+        Ok(sim_core::pasteboard::lost_types(&items))
+    }
 }
 
 /// The pasteboard through `simctl pbcopy` / `pbpaste`, in the device's own set.
