@@ -1,4 +1,4 @@
-//! `system_alert` (#3433): the system alert on top of an Android device (an ANR or crash dialog, a
+//! `system_alert` (#3433): the system alert on top of the screen; here, of an Android device (an ANR or crash dialog, a
 //! runtime permission prompt, any `AlertDialog`), read from an observe frame, and with `press` the
 //! button `sim_core::system_alert::pick` chooses for `accept`, `deny` or a label. Detecting and
 //! picking are `sim_core::system_alert`'s; this is the method around them. Two backends (#2428):
@@ -9,7 +9,7 @@
 //! Both look first and refuse there, before anything is sent: a press with no alert showing, or one
 //! `pick` refuses (no such button; an ANR of a system process answered with anything but Wait). A
 //! refusal from a screen that was read doesn't fall back to the other path, which would read the
-//! same screen. iOS answers `unsupported` until its reader's alerts land (#2449).
+//! same screen. iOS's one path is `system_alert_ios.rs`.
 //!
 //! `system_alert_policy` (#4471) keeps a device's opt-in policy (`system_alert_policy.rs`), and
 //! `act_around.rs` applies it around an action through [`read_alert`] and [`press_button`], which
@@ -42,10 +42,7 @@ struct Look {
 fn look(frame: &Value, press: Option<&Press>) -> Result<Look, String> {
     let frame = ObserveFrame::from_value(frame).map_err(|e| coded(code::EXTRACT, e))?;
     let alert = alerts::detect(&frame);
-    let chosen = press.map(|press| match &alert {
-        Some(alert) => alerts::pick(alert, press),
-        None => Err("no system alert is showing, so there is nothing to press".to_owned()),
-    });
+    let chosen = press.map(|press| alerts::choose(alert.as_ref(), press));
     Ok(Look { alert, chosen })
 }
 
@@ -88,13 +85,15 @@ fn press_arg(p: &Value) -> Result<Option<Press>, String> {
     }
 }
 
-/// Runs `system_alert` or `system_alert_policy` on the Android device `udid` (resolved by the
-/// dispatcher).
+/// Runs `system_alert` or `system_alert_policy` on the device `udid` (resolved by the dispatcher).
 pub(crate) fn call(s: &mut crate::Session, platform: Platform, udid: &str, method: &str, p: &Value) -> Result<Value, String> {
     if method == "system_alert_policy" {
         return crate::system_alert_policy::call(udid, p);
     }
     let press = press_arg(p)?;
+    if platform == Platform::Ios {
+        return crate::system_alert_ios::call(s, udid, p, press.as_ref());
+    }
     let reader = s.observe.reader(platform);
     run(&mut *reader, platform, udid, p, press.as_ref())
 }

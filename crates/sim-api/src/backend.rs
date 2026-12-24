@@ -155,6 +155,7 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `system_alert` (#3433), Android only. Native: the observe frame's alert window through the UI reader, pressed with
     // `act click`. Stock: `uiautomator dump`'s frame, pressed with `input tap` at the node's bounds.
     ("system_alert", Platform::Android, Support::All, Support::All),
+    ("system_alert", Platform::Ios, Support::All, Support::Missing),
     // `record_start` and `record_stop` (#3436). Native: emu's display socket through the shared encoder (a
     // stock emulator has none, so `auto` falls back). Stock: `adb shell screenrecord` chained past its
     // 180 s limit, its files pulled and cut into the same 2 s fMP4 segments with the host's ffmpeg. A
@@ -509,7 +510,8 @@ mod tests {
                         include_str!("ios/ctrlproxy.rs"),
                         include_str!("ios/stock_tools.rs"),
                         include_str!("observe.rs"),
-                        include_str!("sdk_events.rs")
+                        include_str!("sdk_events.rs"),
+                        include_str!("system_alert_ios.rs")
                     )
                 }
                 Platform::Android => {

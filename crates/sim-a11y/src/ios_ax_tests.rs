@@ -334,24 +334,24 @@ fn pids(o: &Observation) -> Vec<i32> {
 fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
     let mut order = AppOrder::default();
     let mut one = apps_on_screen(&[(10, "a.settings")]);
-    order.apply(&mut one);
+    order.apply(&mut one, 0);
     assert_eq!(pids(&one), [1, 10]);
     // Safari comes on screen while Settings is still there (an app switch), listed after it.
     let mut both = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     assert_eq!(pids(&both), [1, 11, 10], "SpringBoard keeps its place; Safari is in front");
     let focus = both.focus.as_ref().expect("focus");
     assert_eq!(both.windows[focus.window].pid, 11, "the frontmost app's window has the focus");
     assert!(both.windows[focus.window].focused && !both.windows[2].focused);
     // Listed the other way around next time, the order holds.
     let mut again = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
-    order.apply(&mut again);
+    order.apply(&mut again, 0);
     assert_eq!(pids(&again), [1, 11, 10]);
     // Settings leaves the screen, then comes back: it is the newest again.
     let mut alone = apps_on_screen(&[(11, "a.safari")]);
-    order.apply(&mut alone);
+    order.apply(&mut alone, 0);
     let mut back = apps_on_screen(&[(11, "a.safari"), (10, "a.settings")]);
-    order.apply(&mut back);
+    order.apply(&mut back, 0);
     assert_eq!(pids(&back), [1, 10, 11]);
 }
 
@@ -359,7 +359,7 @@ fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
 fn without_history_the_helpers_order_stands() {
     let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
     let before = o.clone();
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     assert_eq!(o, before);
 }
 
@@ -399,7 +399,7 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     let sb = process(1, "com.apple.springboard", "springboard", &["SBHomeScreenWindow", "SBStatusBarWindow"]);
     let widgets = process(5, WIDGETS, "app", &["WidgetRenderer.WidgetWindow", "WidgetRenderer.WidgetWindow"]);
     let mut o = read(&[sb.clone(), widgets.clone()]);
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     assert!(o.windows.iter().all(|w| w.kind == WindowKind::System), "{:?}", o.windows.iter().map(|w| w.kind).collect::<Vec<_>>());
     let focus = o.focus.clone().expect("focus");
     assert_eq!((o.windows[focus.window].pid, o.windows[focus.window].class.as_deref()), (1, Some("SBHomeScreenWindow")));
@@ -407,7 +407,7 @@ fn the_widget_renderer_is_springboards_and_springboard_has_the_focus_on_the_home
     // An app in front of the home screen still takes the focus (`sim-core`'s `foreground` tests
     // check the front app over the same windows).
     let mut o = read(&[sb, widgets, process(10, "a.settings", "app", &["UIWindow"])]);
-    AppOrder::default().apply(&mut o);
+    AppOrder::default().apply(&mut o, 0);
     let focus = o.focus.clone().expect("focus");
     assert_eq!(o.windows[focus.window].pid, 10);
 }
@@ -419,11 +419,11 @@ fn an_apps_alert_and_keyboard_windows_move_with_it() {
     let maps = || process(11, "a.maps", "app", &["UIWindow", "_UIAlertControllerShimPresenterWindow"]);
     let mut order = AppOrder::default();
     let mut one = read(&[sb(), settings()]);
-    order.apply(&mut one);
+    order.apply(&mut one, 0);
     // Maps comes on screen last, listed first: it and its alert go in front of Settings and its
     // keyboard, each process's windows in their own order.
     let mut both = read(&[sb(), maps(), settings()]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     let both_kinds: Vec<(i32, WindowKind)> = both.windows.iter().map(|w| (w.pid, w.kind)).collect();
     assert_eq!(
         both_kinds,
@@ -436,7 +436,7 @@ fn an_apps_alert_and_keyboard_windows_move_with_it() {
         ]
     );
     let mut swapped = read(&[sb(), settings(), maps()]);
-    order.apply(&mut swapped);
+    order.apply(&mut swapped, 0);
     assert_eq!(pids(&swapped), [1, 11, 11, 10, 10], "listed the other way around, the order holds");
     let focus = swapped.focus.as_ref().expect("focus");
     assert_eq!((swapped.windows[focus.window].pid, swapped.windows[focus.window].kind), (11, WindowKind::Alert));
@@ -450,24 +450,24 @@ fn an_app_whose_read_failed_keeps_its_rank() {
     let failed = r#"{"pid":10,"bundle":"a.notes","role":"app","error":"AX -25204"}"#.to_string();
     // Split view: Safari came on screen last, so it is in front.
     let mut order = AppOrder::default();
-    order.apply(&mut read(&[sb(), left()]));
+    order.apply(&mut read(&[sb(), left()]), 0);
     let mut both = read(&[sb(), left(), right()]);
-    order.apply(&mut both);
+    order.apply(&mut both, 0);
     assert_eq!(pids(&both), [1, 11, 10]);
     // Notes' read fails once (a one-shot observe leaves its windows out); Safari stays in front.
     let mut once = read(&[sb(), failed, right()]);
-    order.apply(&mut once);
+    order.apply(&mut once, 0);
     assert_eq!(pids(&once), [1, 11]);
     assert_eq!(once.errors.iter().map(|e| e.pid).collect::<Vec<_>>(), [10]);
     // Back at the next read, Notes isn't new: it keeps its rank behind Safari and the focus stays.
     let mut back = read(&[sb(), left(), right()]);
-    order.apply(&mut back);
+    order.apply(&mut back, 0);
     assert_eq!(pids(&back), [1, 11, 10]);
     assert_eq!(back.windows[back.focus.as_ref().expect("focus").window].pid, 11);
     // An app that left the screen (neither read nor failed) is forgotten, and new when it returns.
-    order.apply(&mut read(&[sb(), right()]));
+    order.apply(&mut read(&[sb(), right()]), 0);
     let mut returned = read(&[sb(), right(), left()]);
-    order.apply(&mut returned);
+    order.apply(&mut returned, 0);
     assert_eq!(pids(&returned), [1, 10, 11]);
 }
 
