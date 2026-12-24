@@ -161,7 +161,13 @@ impl Adb {
         } else {
             " (a fixed-volume device, or a cap on the stream)"
         };
-        Err(format!("the {} volume didn't change: asked for index {index} of {}..{}, it is {}{why}", stream.name(), after.min, after.max, after.index))
+        Err(format!(
+            "the {} volume didn't change: asked for index {index} of {}..{}, it is {}{why}",
+            stream.name(),
+            after.min,
+            after.max,
+            after.index
+        ))
     }
 
     /// Mutes (or unmutes) the media stream, then reads back whether it is muted.
@@ -177,7 +183,8 @@ impl Adb {
         if self.api_level()? < 35 {
             return self.set_media_mute_by_index(on);
         }
-        let command = format!("cmd audio {} {MUSIC}", if on { "adj-mute" } else { "adj-unmute" });
+        // 3 is `STREAM_MUSIC`.
+        let command = format!("cmd audio {} 3", if on { "adj-mute" } else { "adj-unmute" });
         let (ok, text) = self.run(&["shell", &command], self.deadlines.query)?;
         if text.contains("Unknown command") || text.contains("No shell command implementation") {
             return self.set_media_mute_by_index(on);

@@ -69,7 +69,8 @@ pub(crate) fn call(android: &Android, d: &Device, p: &Value) -> Result<Value, St
     let req = parse(p)?;
     let run = |sh: &dyn Shell| {
         let started = std::time::Instant::now();
-        let mut clock = (|| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), |ms| std::thread::sleep(Duration::from_millis(ms)));
+        let mut clock =
+            (|| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX), |ms| std::thread::sleep(Duration::from_millis(ms)));
         answer(sh, &req, &mut clock.0, &mut clock.1)
     };
     crate::backend::run(
@@ -120,7 +121,9 @@ fn answer(sh: &dyn Shell, req: &Request<'_>, now: &mut dyn FnMut() -> u64, sleep
                 sleep(POLL_MS);
             };
             let mut out = shown(&after, None);
-            if let (Value::Object(out), Value::Object(did)) = (&mut out, json!(media::dispatch_outcome(key, handled_by.as_ref(), previous, &after))) {
+            if let (Value::Object(out), Value::Object(did)) =
+                (&mut out, json!(media::dispatch_outcome(key, handled_by.as_ref(), previous, &after)))
+            {
                 out.extend(did);
             }
             Ok(out)
@@ -222,7 +225,11 @@ mod tests {
     #[test]
     fn sessions_are_listed_and_filtered_by_app() {
         let v = Player::new(PLAYING).ask(json!({})).expect("reads");
-        assert_eq!((v["sessions"][0]["state"].as_str(), v["sessions"][0]["is_media_button_session"].as_bool()), (Some("playing"), Some(true)), "{v}");
+        assert_eq!(
+            (v["sessions"][0]["state"].as_str(), v["sessions"][0]["is_media_button_session"].as_bool()),
+            (Some("playing"), Some(true)),
+            "{v}"
+        );
         assert_eq!(v["media_button_session"]["package"], json!(package(PLAYING)));
         let v = Player::new(PLAYING).ask(json!({"bundle_id": "org.other"})).expect("reads");
         assert_eq!(v["sessions"], json!([]));
@@ -245,11 +252,17 @@ mod tests {
         for old in [false, true] {
             let p = Player { old, ..Player::new(PLAYING) };
             let v = p.ask(json!({"action": "pause", "bundle_id": package(PLAYING)})).expect("sent");
-            assert_eq!((v["previous_state"].as_str(), v["state"].as_str(), v["state_changed"].as_bool(), v["restore"].as_str()),
-                (Some("playing"), Some("paused"), Some(true), Some("play")), "{v}");
+            assert_eq!(
+                (v["previous_state"].as_str(), v["state"].as_str(), v["state_changed"].as_bool(), v["restore"].as_str()),
+                (Some("playing"), Some("paused"), Some(true), Some("play")),
+                "{v}"
+            );
             assert_eq!((v["handled_by"]["package"].clone(), v["key"].as_str()), (json!(package(PLAYING)), Some("pause")));
             let sent = p.sent.borrow();
-            assert_eq!(sent.last().map(String::as_str), Some(if old { "media dispatch pause" } else { "cmd media_session dispatch pause" }));
+            assert_eq!(
+                sent.last().map(String::as_str),
+                Some(if old { "media dispatch pause" } else { "cmd media_session dispatch pause" })
+            );
         }
         let v = Player::new(PLAYING).ask(json!({"action": "next"})).expect("sent");
         assert_eq!((v["state_changed"].as_bool(), v.get("restore")), (Some(false), None), "a track change has no undo: {v}");
