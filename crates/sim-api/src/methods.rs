@@ -1711,8 +1711,6 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     // Keep the screen on, put back when the lease ends (#2463).
     (
         "screen_awake",
-    // Background work in groups (#2519): launchd jobs on iOS, optional apps and settings on Android.
-    "device_resources",
         "device, on?, backend?(auto|native|stock); iOS: set?",
         "Keep the screen on (on: true), put back what that replaced (on: false), or read (no on). Android: `svc power stayon \
          true` (stay_on_while_plugged_in every plug, 15 on API 36; 7 by the setting itself where svc changes nothing) and the longest screen-off \
@@ -3805,6 +3803,8 @@ const ALL_PLATFORMS: &[&str] = &[
     // Over adb on Android (#159).
     "appearance",
     "screen_awake",
+    // Background work in groups (#2519): launchd jobs on iOS, optional apps and settings on Android.
+    "device_resources",
     "privacy",
     "content_size",
     // The clipboard's text: emu's clipboard pipe on Android, simctl's pasteboard on iOS (#162).
