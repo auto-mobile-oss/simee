@@ -6490,6 +6490,15 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
 /// a retried tap, a system alert policy). A call that asks nothing, on a host with no policy set,
 /// goes straight through.
 fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
+    // The caller's own calls on a device `record_calls` records (#4783), before an element becomes a point.
+    let _entered = crate::record_calls::enter();
+    let recorded = crate::record_calls::before(s, method, p);
+    let outcome = around(s, method, p);
+    crate::record_calls::after(recorded, method, p, outcome.is_ok());
+    outcome
+}
+
+fn around(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
     // A wait on the screen (#4768): reads by this session's `observe`.
     if method == "wait_for" {
         let req = crate::wait_for::Request::parse(p)?;
