@@ -99,6 +99,10 @@ const KEY_SETTLE: Duration = Duration::from_millis(20);
 /// paused behind another is started all the same, and `am`'s answer decides.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 
+/// The most text one `exec-out` read through simee's own client may answer (a screen's dump is well
+/// under a megabyte).
+const TEXT_CAP: usize = 32 << 20;
+
 /// What `startup_time` measured.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Startup {
@@ -199,8 +203,16 @@ impl Adb {
     /// Runs adb on the device with `args` after `-s <serial>`, for at most `limit`: its success
     /// and its stdout and stderr, in that order, as text.
     /// `shell <command>`, `push <local> <remote>`, `pull <remote> <local>` and `install -r <apk>`
-    /// go through [`Adb::via`] (simee's own client first); everything else runs the binary.
+    /// go through [`Adb::via`] (simee's own client first), and so does `exec-out <command>`, whose
+    /// text is at most [`TEXT_CAP`] bytes there; everything else runs the binary.
     pub(crate) fn run(&self, args: &[&str], limit: Duration) -> Result<(bool, String), String> {
+        if let (["exec-out", command], Some(native)) = (args, &self.native) {
+            match native.exec_out(command, TEXT_CAP, limit) {
+                Err(crate::adb::OpError::NotRun(_)) if native.fallback => {}
+                // As the binary's: an `exec:` service has no exit status.
+                ran => return ran.map(|out| (true, String::from_utf8_lossy(&out).into_owned())).map_err(crate::adb::OpError::message),
+            }
+        }
         let ran = match *args {
             ["shell", command] => Some(self.via(|t| t.shell(command, limit))),
             ["push", local, remote] => Some(self.via(|t| t.push(Path::new(local), remote, limit))),

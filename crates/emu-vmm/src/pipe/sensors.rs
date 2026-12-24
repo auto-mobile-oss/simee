@@ -83,25 +83,8 @@ impl Sensors {
 
     /// The sensors in `mask`, at rest. Every sensor has a value, so the console can set any.
     pub fn new(mask: u32) -> Sensors {
-        let mut v: HashMap<String, Vec<f32>> = HashMap::new();
-        v.insert("acceleration".into(), vec![0.0, 9.80665, 0.0]);
-        v.insert("acceleration-uncalibrated".into(), vec![0.0, 9.80665, 0.0]);
-        v.insert("gyroscope".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("gyroscope-uncalibrated".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("magnetic".into(), vec![0.0, 5.9, -48.4]);
-        v.insert("magnetic-uncalibrated".into(), vec![0.0, 5.9, -48.4]);
-        v.insert("orientation".into(), vec![0.0, 0.0, 0.0]);
-        v.insert("temperature".into(), vec![25.0]);
-        v.insert("proximity".into(), vec![1.0]);
-        v.insert("light".into(), vec![400.0]);
-        v.insert("pressure".into(), vec![1013.25]);
-        v.insert("humidity".into(), vec![40.0]);
-        v.insert("hinge-angle0".into(), vec![180.0]);
-        v.insert("hinge-angle1".into(), vec![180.0]);
-        v.insert("hinge-angle2".into(), vec![180.0]);
-        v.insert("heart-rate".into(), vec![70.0]);
-        v.insert("rgbc-light".into(), vec![0.0, 0.0, 0.0, 0.0]);
-        v.insert("wrist-tilt".into(), vec![0.0]);
+        let rest = |name: &str| sim_core::goldfish::sensor_default(name).unwrap_or_default().iter().map(|v| *v as f32).collect();
+        let v: HashMap<String, Vec<f32>> = sim_core::goldfish::SENSORS.iter().map(|n| ((*n).to_owned(), rest(n))).collect();
         Sensors { values: Mutex::new(v), mask, feed: Feed::Stock, watchers: Mutex::default() }
     }
 

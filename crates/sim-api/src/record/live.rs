@@ -2,9 +2,10 @@
 //! docs/design/record-playback.md, "One clock", section 2): what the recorder starts for a take or
 //! ring that wants its logs, in place of #1042's empty default.
 //!
-//! - Android: `adb logcat -v threadtime,monotonic,usec`, stamped on the guest's
+//! - Android: `logcat -v threadtime,monotonic,usec` over adb (simee's own client on a device its
+//!   emu runs, else the binary), stamped on the guest's
 //!   `CLOCK_MONOTONIC`, and the guest pair that maps those stamps onto the recording clock: the
-//!   tightest of [`DEFAULT_GUEST_READS`] reads in one persistent `adb shell`
+//!   tightest of [`DEFAULT_GUEST_READS`] reads in one persistent shell
 //!   (`sim_android::guest_clock`), taken at start and again at `record_stop`. KVM has no counter
 //!   offset to refine it with: the pair is all a KVM host has.
 //! - iOS: `log stream --style ndjson` in the device's launchd namespace (as `logs {stream}` runs
@@ -71,8 +72,22 @@ pub(crate) fn guest_pair(adb: &Adb) -> Result<MonotonicPair, String> {
     adb.guest_pair(GUEST_CLOCK_COMMAND, DEFAULT_GUEST_READS, &[], &sim_hostclock::mono_ns)
 }
 
-/// A running `adb logcat` as a log source: its output, and a stop that ends the process.
+/// A running logcat as a log source: its output, and a stop that ends it.
 pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
+    let source = |lines, stop| LogSource {
+        name: "logcat".into(),
+        clock: "guest-monotonic".into(),
+        format: Format::Logcat(LogcatFormat::Monotonic),
+        timebase: None,
+        lines,
+        stop,
+    };
+    if let Some(stream) = adb.native_logcat(&LOGCAT_ARGS)? {
+        let lines = stream.try_clone().map_err(|e| format!("logcat: {e}"))?;
+        // Dropped uncalled, it closes with the reader's end, which ends the guest's logcat too.
+        let stop = move || drop(stream.shutdown(std::net::Shutdown::Both));
+        return Ok(source(Box::new(BufReader::new(lines)), Box::new(stop)));
+    }
     let child = Command::new(adb.binary()?)
         .args(["-s", &adb.serial])
         .args(LOGCAT_ARGS)
@@ -86,14 +101,7 @@ pub(crate) fn logcat(adb: &Adb) -> Result<LogSource, String> {
     // Owned by the stop: called, it ends adb; dropped uncalled (a sink that couldn't open, a reader
     // thread that couldn't start), `Reaped`'s drop does.
     let stop = move || child.reap();
-    Ok(LogSource {
-        name: "logcat".into(),
-        clock: "guest-monotonic".into(),
-        format: Format::Logcat(LogcatFormat::Monotonic),
-        timebase: None,
-        lines: Box::new(BufReader::new(out)),
-        stop: Box::new(stop),
-    })
+    Ok(source(Box::new(BufReader::new(out)), Box::new(stop)))
 }
 
 /// How long ending a source's process waits for it to exit before a thread of its own waits on.

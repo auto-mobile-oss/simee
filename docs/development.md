@@ -556,6 +556,7 @@ simulator APIs and is the reference for behavior. Three layers check simee again
 | `SIMEE_E2E_UDID=<udid> cargo nextest run -p simee --test e2e` | simee commands on a real device; identity matches `simctl` |
 | `scripts/parity.sh <udid>` | identity, screenshot size and pixels, and app list match `simctl` |
 | `scripts/automobile-harness.sh [--gate \| --gate-record] [--gestures] <udid>` | auto-mobile acquires a simee-booted device and runs its tool list, a result per tool (private daemon; touches no other daemon); `--gate` takes adb and simctl away from it, `--gate-record` logs each such call by tool ([the score](automobile-tool-matrix.md#harness-score)); `--gestures` adds its `pinchOn`, `multiTouch`, `dragPath` and `dragAndDrop` in Settings, timed |
+| `scripts/automobile-direct.py [--gate deny\|record\|off] [--only REGEX] [--markdown] <udid or emulator-5554>` | the same tool list made of simee alone, with no AutoMobile and none of the stock tools: each call's effect read back from the device by something else ([the score](automobile-tool-matrix.md#simee-called-directly)); give it a device of its own |
 | `scripts/e2e-harness.sh` | every API method on both platforms and backends, the CLI, MCP and desktop fronts, against a baseline ([End-to-end harness](#end-to-end-harness)) |
 
 Unit tests never read or write the developer's state, and run on a host with no `HOME` (some CI
@@ -1482,8 +1483,7 @@ dependencies (#1768). The rules:
   restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
-  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
-  Gradle cache among them), and
+  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
   `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
