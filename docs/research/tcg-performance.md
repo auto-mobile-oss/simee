@@ -91,3 +91,63 @@ has been traced to it.
   (`helper_lookup_tb_ptr`, `qht_lookup_custom` and what they call). The soft MMU was about 16%.
 - **The clock is a device.** The images ask for `clocksource=pit`, which their kernels lack, and settle on the HPET: 1.0 to 1.8 µs
   a read on these runners.
+- **Patched** (run 51516026228, Xeon Platinum 8573C, patches 0005 to 0011): while scrolling, QEMU's C code is about 37% of the vCPUs'
+  time and translated code about 63%. lavapipe is about 15% of the host time.
+
+## 5. The guest's clock
+
+Reading the HPET leaves translated code for a device model behind a lock. emu now gives a TCG guest `+invtsc` and the
+arguments `tsc=reliable clocksource=tsc` instead of `clocksource=pit` (#4862), and a clock read falls from 1,841 to 157 ns (EPYC
+7763). Run 51516110686, before and after:
+
+| | EPYC 9V45 | Xeon 8370C |
+| --- | --- | --- |
+| Settings scroll, fps | 48.1 → 50.2 | 27.2 → 31.0 |
+| Settings scroll, janky % | 17.9 → 12.6 | 68.1 → 62.8 |
+| Settings start, ms | 2,360 → 2,205 | 3,678 → 3,450 |
+| Idle, host cores | 0.133 → 0.091 | 0.201 → 0.203 |
+| Guest clock against the host's, parts per million | −143 → −211 | −365 → −332 |
+
+## 6. Ideas, ranked by what the profile allows
+
+What an idea can save at most is the share of the vCPUs' time it touches, in use, before the patches.
+
+| Idea | Share it touches | Outcome |
+| --- | --- | --- |
+| Find the next block faster: probe the jump cache in generated code (0010), without the block's descriptor (0011), in a larger cache (0012), then by physical address (0005) | 37% | Kept as a set |
+| Cheaper soft TLB misses: cached upper levels of the page walk (0006), physical addresses kept over CR3 writes (0007), a list of large pages (0008) | 16% | Kept as a set |
+| The guest's clock on the TSC (section 5), read without a lock (0009) | Every clock read | Kept |
+| Compiler: `-O3` and LTO | All of QEMU's C, 63% | Kept |
+| Compiler: `x86-64-v3` | The same | No consistent gain in one round |
+| Compiler: profile-guided optimisation | The same | Not tried. Others report 5.5 to 6.7% on other guests |
+| Jump caches kept when a block is invalidated (0004) | Part of the 37% | Nothing consistent alone; 0011 replaces it |
+| Jump caches flushed lazily (0002) | Part of the 37% | Slower (section 2) |
+| CPUID vendor `GenuineIntel` | System calls | Rejected: system calls cost nearly twice as much |
+| Translations kept across boots | Translating, 6 to 8% of a boot in published work | Not tried |
+| Hot traces or a second, optimising tier | The translated 63% after the patches | Not tried. Published gains are 1.16 to 1.4 times, on other guests |
+| Fewer wakeups when idle | 0.027 cores in QEMU's other threads | Not tried: the vCPUs' 0.113 cores are the guest's own work |
+
+## 7. Results of the patch set
+
+`full` is 0001 and 0003 with 0005 to 0012, built with `-O3` and LTO. `shipped` is 0001 and 0003 (release `simee-2026.12.24`). `flags` is
+`shipped` with `-O3` and LTO only. Run 51617172215: medians of 3 rounds on each of four runners, shipped / flags / full.
+
+| | EPYC 9V74 | EPYC 9V74 | Xeon 8573C | EPYC 9V74 | Rounds where full beat shipped |
+| --- | --- | --- | --- | --- | --- |
+| Boot, s | 88.1 / 82.8 / 76.7 | 67.4 / 64.8 / 60.4 | 73.3 / 70.4 / 63.9 | 84.7 / 80.6 / 73.3 | 12 of 12 |
+| Idle, host cores | 0.169 / 0.165 / 0.155 | 0.141 / 0.139 / 0.121 | 0.153 / 0.142 / 0.129 | 0.164 / 0.161 / 0.137 | 11 of 12 |
+| Settings start, ms | 3,278 / 3,196 / 2,707 | 2,613 / 2,492 / 2,238 | 2,723 / 2,751 / 2,320 | 3,253 / 3,012 / 2,636 | 12 of 12 |
+| Settings scroll, fps | 30.3 / 34.2 / 38.4 | 41.7 / 43.9 / 45.3 | 40.6 / 43.9 / 48.1 | 31.3 / 35.4 / 38.3 | 12 of 12 |
+| Settings scroll, janky % | 56.3 / 50.2 / 38.7 | 31.0 / 26.0 / 17.2 | 30.1 / 21.2 / 14.1 | 53.8 / 47.9 / 40.6 | 12 of 12 |
+| Launcher swipes, fps | 12.3 / 12.5 / 13.6 | 15.6 / 16.7 / 16.9 | 14.6 / 15.7 / 18.1 | 12.9 / 12.8 / 14.3 | 12 of 12 |
+| Launcher swipes, janky % | 79.8 / 75.6 / 71.8 | 67.6 / 64.2 / 60.5 | 63.5 / 63.3 / 54.4 | 76.6 / 77.7 / 72.1 | 12 of 12 |
+| Tap to first changed frame p50, ms | 67 / 67 / 53 | 50 / 50 / 46 | 69 / 67 / 68 | 68 / 52 / 53 | 8 of 12 |
+| emu and QEMU, PSS MB | 3,517 / 3,526 / 3,540 | 3,506 / 3,507 / 3,558 | 3,520 / 3,524 / 3,544 | 3,522 / 3,501 / 3,536 | 1 of 12 |
+
+An earlier run (51585642808, three runners) had chosen the set from many measures, so this run repeated it with the measures named
+beforehand. In both, no arm gave a wrong answer, a crash or an ANR. In the earlier one system calls took 0.50 to 0.55 of the
+time, page faults 0.71 to 0.77 and a shell loop 0.73 to 0.76.
+
+**One patch alone shows little.** 0010 alone (run 51607691072, four runners, 12 rounds) made system calls take 0.60 to 0.73 of the
+time, yet launcher frame rates stayed within 3% and scrolling was no better. 0004, 0006, 0007 and 0008 alone moved nothing
+consistently; 0005 alone made far calls about 30% faster (run 51504155807).
