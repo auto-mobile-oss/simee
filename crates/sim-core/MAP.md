@@ -67,6 +67,7 @@
 - `contrast/` (a pixel-based WCAG 2.x contrast check: text-like regions found in a screenshot, each one's foreground and background estimated, those below the required ratio reported; no view hierarchy read)
 - `coresim_leftovers.rs` (CoreSimulator's per-device temp and log directories of devices that are gone, #2748: UDID parsing from the directory name, running UDIDs from `ps`, and the orphan verdict from known sets, running devices and the newest file's age)
 - device/runtime models (labeled with platform and form factor) and selection
+- `crop.rs` (a rectangle of the screen in its screenshot, #4778: padding, clipping, units to pixels)
 - `db_stamp.rs` (a SQLite database's change token, #185: what `db_query` answers as `token` and takes back as `if_changed`, derived from the main file and its `-wal`)
 - `debug.rs` (named values for the debug surface: render-server overlays, Dynamic Type sizes, status bar enums, biometric notifications, the shake notification and Siri's typed requests)
 - `defaults_value.rs` (`defaults_write`'s typed value, #4202: the `defaults write` flag and text for a type and a JSON value, a value that isn't of its type refused)
@@ -228,6 +229,7 @@
 - `pointer.rs` (the iPad pointer (a mouse): homing it against the screen's edges to a known point and moving it to a target when the guest takes only relative motion)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
+- `private_file.rs` (`write`: a file only its owner can read, replaced whole or not at all)
 - `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)

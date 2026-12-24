@@ -311,7 +311,8 @@ fn resources_are_listed_and_read() {
             "prefs",
             "prefs-store",
             "sdk-events",
-            "db-query"
+            "db-query",
+            "output"
         ]
     );
     let missing = rig.modern("resources/read", json!({"uri": "simee://devices/"}));
@@ -1036,7 +1037,7 @@ fn a_core_only_server_does_not_serve_resources_that_read_through_other_toolsets(
     let templates = rig.modern("resources/templates/list", json!({}));
     let names: Vec<&str> =
         templates["result"]["resourceTemplates"].as_array().expect("templates").iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names, ["device", "screen", "screenshot", "logs", "apps"]);
+    assert_eq!(names, ["device", "screen", "screenshot", "logs", "apps", "output"]);
     // A listen asking for them is acknowledged without them, and nothing is read for them.
     let id = rig.send_modern(
         "subscriptions/listen",
