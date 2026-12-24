@@ -510,7 +510,7 @@ impl Adb {
     /// wait for each start's `Fully drawn` line.
     pub fn startup_time(&self, package: &str, kind: StartKind, runs: usize, setup: StartupSetup<'_>) -> Result<Startup, String> {
         let package = package_name(package)?;
-        let root = if setup.drop_caches { Some(self.root_prefix()?) } else { None };
+        let root = if setup.drop_caches { Some(self.root_words()?) } else { None };
         let activity = match setup.activity {
             Some(a) if a.contains('/') => a.to_owned(),
             Some(a) => format!("{package}/{a}"),
@@ -568,7 +568,7 @@ impl Adb {
     }
 
     /// What runs a command as root here: nothing when adbd is root, else `su 0`.
-    fn root_prefix(&self) -> Result<&'static str, String> {
+    fn root_words(&self) -> Result<&'static str, String> {
         for prefix in ["", "su 0 "] {
             let (ok, out) = self.run(&["shell", &format!("{prefix}id")], self.deadlines.query)?;
             if ok && out.contains("uid=0(") {
