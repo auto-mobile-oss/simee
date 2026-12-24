@@ -64,7 +64,7 @@ fn a_guest_runs_and_its_port_and_mmio_accesses_reach_the_vmm() {
     let code = [0xba, 0xf8, 0x03, 0xb0, b'K', 0xee, 0xa2, 0x00, 0xd0, 0xf4];
     let (_vm, mut vcpu, _ram) = vm_with(&code);
     match vcpu.run().expect("run") {
-        Exit::IoOut { port, data } => assert_eq!((port, data), (0x3f8, &b"K"[..])),
+        Exit::IoOut { port, size, data } => assert_eq!((port, size, data), (0x3f8, 1, &b"K"[..])),
         other => panic!("{other:?}"),
     }
     match vcpu.run().expect("run") {
@@ -72,6 +72,93 @@ fn a_guest_runs_and_its_port_and_mmio_accesses_reach_the_vmm() {
         other => panic!("{other:?}"),
     }
     assert!(matches!(vcpu.run().expect("run"), Exit::Hlt));
+}
+
+/// Runs until HLT with a port device: `read` answers each access of a port read, and every access
+/// of a port write is returned as `(port, bytes)`.
+fn run_ports(vcpu: &mut Vcpu, mut read: impl FnMut(u16, &mut [u8])) -> Vec<(u16, Vec<u8>)> {
+    let mut out = Vec::new();
+    loop {
+        match vcpu.run().expect("run") {
+            Exit::Hlt => return out,
+            Exit::IoIn { port, size, data } => data.chunks_exact_mut(size).for_each(|access| read(port, access)),
+            Exit::IoOut { port, size, data } => out.extend(data.chunks_exact(size).map(|access| (port, access.to_vec()))),
+            Exit::Interrupted => {}
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn port_reads_reach_the_guest_at_each_width() {
+    // mov dx, 0x60; in al, dx; out dx, al; in ax, dx; out dx, ax; in eax, dx; out dx, eax; hlt
+    let code = [0xba, 0x60, 0x00, 0xec, 0xee, 0xed, 0xef, 0x66, 0xed, 0x66, 0xef, 0xf4];
+    let (_vm, mut vcpu, _ram) = vm_with(&code);
+    let mut widths = Vec::new();
+    let out = run_ports(&mut vcpu, |port, access| {
+        assert_eq!(port, 0x60);
+        widths.push(access.len());
+        access.copy_from_slice(&0x4433_2211u32.to_le_bytes()[..access.len()]);
+    });
+    assert_eq!(widths, [1, 2, 4]);
+    let bytes: Vec<Vec<u8>> = out.into_iter().map(|(_, b)| b).collect();
+    assert_eq!(bytes, [vec![0x11], vec![0x11, 0x22], vec![0x11, 0x22, 0x33, 0x44]], "the guest writes back what it read");
+}
+
+/// String port instructions, which KVM may hand over several accesses at a time: the device sees
+/// each one, at its own width and in order.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn string_port_instructions_are_separate_accesses_in_order() {
+    const FROM: u64 = 0x2000;
+    const TO: u64 = 0x3000;
+    const N: u16 = 300;
+    let [n0, n1] = N.to_le_bytes();
+    let code = [
+        [0xfc, 0xba, 0x70, 0x00].as_slice(),               // cld; mov dx, 0x70
+        &[0xbe, 0x00, 0x20, 0xb9, 0x05, 0x00, 0xf3, 0x6e], // mov si, FROM; mov cx, 5; rep outsb
+        &[0xbe, 0x00, 0x20, 0xb9, 0x02, 0x00, 0xf3, 0x6f], // mov si, FROM; mov cx, 2; rep outsw
+        &[0xbf, 0x00, 0x30, 0xb9, n0, n1, 0xf3, 0x6d],     // mov di, TO; mov cx, N; rep insw
+        &[0xf4],
+    ]
+    .concat();
+    let (_vm, mut vcpu, ram) = vm_with(&code);
+    ram.write(FROM, b"hello").expect("source");
+    let mut next = 0u16;
+    let out = run_ports(&mut vcpu, |port, access| {
+        assert_eq!((port, access.len()), (0x70, 2));
+        access.copy_from_slice(&next.to_le_bytes());
+        next += 1;
+    });
+    let want: Vec<(u16, Vec<u8>)> = [b"h".as_slice(), b"e", b"l", b"l", b"o", b"he", b"ll"].iter().map(|b| (0x70, b.to_vec())).collect();
+    assert_eq!(out, want);
+    assert_eq!(next, N, "one device read per word");
+    let words: Vec<u16> = (0..u64::from(N)).map(|i| ram.read_u16(TO + 2 * i).expect("word")).collect();
+    assert_eq!(words, (0..N).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_triple_fault_is_an_exit_with_registers_to_show() {
+    let (_vm, mut vcpu, _ram) = vm_with(&[0x0f, 0x0b]); // ud2
+    // No vector fits the IDT, so the #UD can't be delivered, nor the faults that follow.
+    let mut sregs = vcpu.fd.get_sregs().expect("sregs");
+    sregs.idt.limit = 0;
+    vcpu.fd.set_sregs(&sregs).expect("set sregs");
+    assert!(matches!(vcpu.run().expect("run"), Exit::TripleFault));
+    assert!(vcpu.describe().starts_with("rip 0x"), "{}", vcpu.describe());
+}
+
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn code_outside_memory_is_an_internal_error_that_says_why() {
+    let (_vm, mut vcpu, _ram) = vm_with(&[0xea, 0x00, 0xd0, 0x00, 0x00]); // jmp 0:DOORBELL
+    match vcpu.run().expect("run") {
+        Exit::Other(what) => assert!(what.contains("couldn't emulate"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(vcpu.describe().starts_with("rip 0xd000 "), "{}", vcpu.describe());
 }
 
 #[test]
