@@ -163,7 +163,7 @@ fn text_of(n: &Node) -> String {
     if has_flag(n, "showing_hint") { String::new() } else { n.value.clone().unwrap_or_default() }
 }
 
-fn find<'a>(frame: &'a ObserveFrame, wanted: impl Fn(&Node) -> bool) -> Option<&'a Node> {
+fn find(frame: &ObserveFrame, wanted: impl Fn(&Node) -> bool) -> Option<&Node> {
     frame.windows.iter().filter_map(|w| w.root.as_ref()).flat_map(Node::walk).find(|n| wanted(n))
 }
 
