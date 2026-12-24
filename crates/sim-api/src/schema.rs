@@ -442,6 +442,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "extra_dim"
         | "voiceover" => Bool,
         "headless" => Bool,
+        "scope" if method == "observe" => Obj,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"
         | "command" | "predicate" | "last" | "preset" | "direction" | "gesture" | "button" | "phase" | "action" | "service" | "scope"
@@ -588,6 +589,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // Device settings (#4779): light Doze, the clock back on the host's time, no simulated location.
         "light" if method == "fault" => Bool,
         "host" if method == "clock" => Bool,
+        // Part of the screen (#4778): a rectangle or a selector; what of the tree to keep.
+        "crop" if method == "screenshot" => Obj,
+        "padding" if method == "screenshot" => Int,
         // device_finish (#1471)
         "finish" | "body" => Str,
         "polarized" => Bool,

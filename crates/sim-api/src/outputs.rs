@@ -607,7 +607,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot",
-        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, backend_used?: string, fallback_reason?: string}",
+        "{width: number, height: number, png?: string, jpeg?: string, path?: string, format?: string, image_width?: number, image_height?: number, crop?: {requested: object, shown: object, clipped: boolean, pixels: object, screen: {width: number, height: number}, scale: number, element?: object}, backend_used?: string, fallback_reason?: string}",
     ),
     (
         "thumbnail",
@@ -1116,6 +1116,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             screen_identity?: {platform: "android"|"ios", source: "heuristic", confidence: "high"|"medium"|"low", key: string,
                                components: {bundle_id?: string, navigation_title?: string, selected_tab?: string, modal_class?: string, modal_title?: string,
                                presentation?: "popover", focused_element_id?: string, keyboard_visible?: boolean}}|null,
+            scope?: {applied: [string], nodes_before: number, nodes_after: number, app?: string, region?: object},
             view?: {name: "automobile"|"raw", display: number, api: number|null}, incomplete?: string, truncation?: [string], sources?: [string],
             covered?: [{window: number, node: string, label: string, bounds: object, by: {window: number, node: string, label: string},
             nodes: [object], nodes_omitted?: number}], covered_omitted?: number,
