@@ -160,10 +160,12 @@ fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> 
     Ok(Drawn { area, renderers })
 }
 
-/// The doorbell of each of `f`'s queues, for the kernel to complete. It holds the function weakly:
+/// The doorbell of each of `f`'s queues, for the kernel to complete, but for those the device serves on
+/// the vCPU. It holds the function weakly:
 /// devices still go first at teardown.
 fn queue_doorbells(f: &Arc<VirtioPci>) -> Vec<QueueNotify> {
     (0..f.queue_count() as u16)
+        .filter(|&q| !f.serves_inline(q))
         .map(|q| {
             let weak = Arc::downgrade(f);
             QueueNotify {

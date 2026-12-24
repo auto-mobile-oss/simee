@@ -5,8 +5,9 @@
 //!   no SGI polling.
 //! - **WFI, the arch timer and PSCI** (CPU_ON/OFF/SUSPEND, AFFINITY_INFO) never reach emu; only
 //!   SYSTEM_OFF/RESET come back, as system events.
-//! - **Notifications:** every virtio QueueNotify is an ioeventfd ([`Hypervisor::serve_notifies`]):
-//!   the store completes in the kernel and the vCPU goes straight back into the guest.
+//! - **Notifications:** a virtio QueueNotify is an ioeventfd ([`Hypervisor::serve_notifies`]): the
+//!   store completes in the kernel and the vCPU goes straight back into the guest. Only a log port's
+//!   output exits, since the guest waits for it (`virtio::console`).
 //! - **MMIO** arrives decoded (address, size, data), so there's no syndrome to parse.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};

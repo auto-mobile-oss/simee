@@ -7,8 +7,9 @@
 //!   target. The end of a level-triggered interrupt comes back as an exit for the IOAPIC, for the
 //!   vectors [`Inject::route`] announced.
 //! - **Port I/O and MMIO** arrive decoded, a string instruction as several accesses at once.
-//! - **Doorbells:** every virtio-pci queue's is an ioeventfd ([`Hypervisor::serve_notifies`]), so
-//!   telling a device about new buffers never leaves the kernel.
+//! - **Doorbells:** a virtio-pci queue's is an ioeventfd ([`Hypervisor::serve_notifies`]), so telling
+//!   a device about new buffers never leaves the kernel. Only a log port's output exits, since the
+//!   guest waits for it (`virtio::console`).
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

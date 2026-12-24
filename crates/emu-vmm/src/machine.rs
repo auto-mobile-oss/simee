@@ -288,10 +288,12 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
 }
 
 /// QueueNotify for each of `transport`'s queues, at its slot `base`, for the hypervisor to
-/// complete in the kernel where it can ([`Hypervisor::serve_notifies`]). The notifier holds the
+/// complete in the kernel where it can ([`Hypervisor::serve_notifies`]), but for those the device
+/// serves on the vCPU. The notifier holds the
 /// transport weakly: devices still go first at teardown.
 fn queue_notifies(transport: &Arc<MmioTransport>, base: u64) -> Vec<crate::hv::QueueNotify> {
     (0..transport.queue_count() as u32)
+        .filter(|&q| !transport.serves_inline(q as u16))
         .map(|q| {
             let t = Arc::downgrade(transport);
             crate::hv::QueueNotify {

@@ -65,6 +65,11 @@ pub trait VirtioDevice: Send {
     fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
         None
     }
+    /// Whether `notify` for `queue` does the work itself while the guest waits for it: the store then
+    /// has to stop the vCPU, so a hypervisor must not complete it in the kernel.
+    fn serves_inline(&self, _queue: u16) -> bool {
+        false
+    }
     /// Driver reset: stop workers and forget queue state.
     fn reset(&mut self);
     /// Shared memory region `id` as (guest physical base, length), if the device has one.
