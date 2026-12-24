@@ -1,0 +1,143 @@
+//! What a host may inject into a shown prototype (#4049), a port of AutoMobile's
+//! `prototypePlatformSimulation.ts` and `prototypePlatformOutcomes.ts`: a platform event with its data, or
+//! the outcome of the next platform call. Each is checked before anything reaches the device.
+
+use serde_json::{Map, Value, json};
+
+use crate::contract::contract;
+
+/// The codes a platform call can fail with.
+pub const PLATFORM_ERROR_CODES: [&str; 8] =
+    ["unsupported", "unavailable", "permission_denied", "invalid_args", "cancelled", "timeout", "too_many_in_flight", "platform_error"];
+
+/// The longest clock step one call takes, in milliseconds.
+pub const MAX_ADVANCE_MS: u64 = 3_600_000;
+
+/// What a delivered event or outcome may weigh as compact JSON, so the runtime never cuts it.
+fn budget() -> usize {
+    let limits = contract().raw.get("limits");
+    limits
+        .and_then(|l| l.get("MAX_PROTOTYPE_EMIT_PAYLOAD_BYTES"))
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(4096)
+}
+
+/// Whether the contract's module `name` starts with has `member` under `table` (`calls` or `events`).
+fn known(name: &str, table: &str) -> bool {
+    let Some((module, member)) = name.split_once('.') else { return false };
+    let modules = contract().raw.get("platformModules");
+    modules.and_then(|m| m.get(module)).and_then(|m| m.get(table)).and_then(|t| t.get(member)).is_some()
+}
+
+/// Whether `event` with `data` may be delivered to a prototype.
+pub fn check_event(event: &str, data: &Value) -> Result<(), String> {
+    if !known(event, "events") {
+        return Err(format!(
+            "unknown platform event `{event}`: use <module>.<event> of the prototype contract, for example location.updated"
+        ));
+    }
+    if !data.is_object() {
+        return Err("`data` must be a JSON object, the event's payload".into());
+    }
+    let bytes = json!({"event": event, "data": data, "simulated": true}).to_string().len();
+    let most = budget();
+    if bytes > most {
+        return Err(format!("the event is {bytes} bytes as the prototype gets it, over the {most}-byte limit; send less `data`"));
+    }
+    Ok(())
+}
+
+/// Whether `outcome` may answer the next `call`: `{result}` or `{error: {code, message?}}`.
+pub fn check_outcome(call: &str, outcome: &Value) -> Result<(), String> {
+    if !known(call, "calls") {
+        return Err(format!("unknown platform call `{call}`: use <module>.<call> of the prototype contract, for example share.open"));
+    }
+    let shape = || {
+        format!("`outcome` is {{result: any JSON}} or {{error: {{code, message?}}}}, with code one of {}", PLATFORM_ERROR_CODES.join(", "))
+    };
+    let one = outcome.as_object().filter(|o| o.len() == 1).ok_or_else(shape)?;
+    if let Some(result) = one.get("result") {
+        result_error(call, result).map_or(Ok(()), Err)?;
+    } else {
+        let error = one.get("error").and_then(Value::as_object).ok_or_else(shape)?;
+        let code = error.get("code").and_then(Value::as_str).is_some_and(|c| PLATFORM_ERROR_CODES.contains(&c));
+        let message = error.get("message").is_none_or(|m| m.as_str().is_some_and(|m| m.encode_utf16().count() <= 200));
+        if !code || !message || error.keys().any(|k| k != "code" && k != "message") {
+            return Err(shape() + ", and a message of at most 200 characters");
+        }
+    }
+    let (bytes, most) = (outcome.to_string().len(), budget());
+    if bytes > most {
+        return Err(format!("the outcome is {bytes} bytes, over the {most}-byte limit"));
+    }
+    Ok(())
+}
+
+/// Why a result can't stand for `call`'s, for the calls with one of their own.
+fn result_error(call: &str, result: &Value) -> Option<String> {
+    match call {
+        // The device builds these from media files, which nothing can give it yet.
+        "mediaLibrary.pick" | "camera.capture" => Some(format!(
+            "a simulated {call} result needs media put on the device for it, which no runtime takes yet; an error works: {{error: {{code: \"cancelled\"}}}}"
+        )),
+        "share.open" => {
+            let ok = |r: &Map<String, Value>| {
+                matches!(r.get("outcome").and_then(Value::as_str), Some("shared" | "unknown"))
+                    && r.get("target").is_none_or(|t| t.as_str().is_some_and(|t| (1..=256).contains(&t.encode_utf16().count())))
+                    && r.keys().all(|k| k == "outcome" || k == "target")
+            };
+            (!result.as_object().is_some_and(ok)).then(|| {
+                "a share.open result is {outcome: \"shared\" or \"unknown\", target?}; for a cancel, give {error: {code: \"cancelled\"}}".into()
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn an_event_is_one_the_contract_has_with_an_object_that_fits() {
+        check_event("location.updated", &json!({"latitude": 1})).unwrap();
+        for (event, data, want) in [
+            ("location.moved", json!({}), "unknown platform event"),
+            ("location", json!({}), "unknown platform event"),
+            ("share.open", json!({}), "unknown platform event"),
+            ("battery.changed", json!([1]), "JSON object"),
+            ("battery.changed", json!({"x": "y".repeat(4096)}), "over the 4096-byte limit"),
+        ] {
+            let e = check_event(event, &data).unwrap_err();
+            assert!(e.contains(want), "{event}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_outcome_is_one_result_or_one_known_error() {
+        for (call, outcome) in [
+            ("commerce.purchase", json!({"result": {"status": "purchased"}})),
+            ("test.echo", json!({"result": null})),
+            ("share.open", json!({"result": {"outcome": "shared", "target": "Mail"}})),
+            ("camera.capture", json!({"error": {"code": "cancelled"}})),
+            ("biometric.authenticate", json!({"error": {"code": "permission_denied", "message": "no"}})),
+        ] {
+            check_outcome(call, &outcome).unwrap();
+        }
+        for (call, outcome, want) in [
+            ("share.close", json!({"result": 1}), "unknown platform call"),
+            ("test.echo", json!({}), "`outcome` is"),
+            ("test.echo", json!({"result": 1, "error": {"code": "timeout"}}), "`outcome` is"),
+            ("test.echo", json!({"error": {"code": "broken"}}), "code one of"),
+            ("test.echo", json!({"error": {"code": "timeout", "message": "m".repeat(201)}}), "200 characters"),
+            ("test.echo", json!({"result": "r".repeat(4096)}), "over the 4096-byte limit"),
+            ("share.open", json!({"result": {"outcome": "shared", "simulated": true}}), "share.open result"),
+            ("mediaLibrary.pick", json!({"result": {"files": ["/a.png"]}}), "no runtime takes"),
+        ] {
+            let e = check_outcome(call, &outcome).unwrap_err();
+            assert!(e.contains(want), "{call} {outcome}: {e}");
+        }
+    }
+}

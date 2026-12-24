@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a11y;
+pub mod asset;
 pub mod budget;
 pub mod bundle;
 pub mod capability;
@@ -45,6 +46,7 @@ pub mod saved;
 mod semantic;
 mod sensitive_sinks;
 mod shared_element;
+pub mod simulate;
 mod state_types;
 mod strings;
 pub mod swiftui_export;
