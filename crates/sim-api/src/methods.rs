@@ -1324,6 +1324,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          it, most frequent first. Needs no device",
     ),
     (
+        "record_calls",
+        "device, action(begin|status|end), name?; iOS: set?",
+        "The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device \
+         that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an \
+         element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the \
+         plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has \
+         no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the \
+         desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps",
+    ),
+    (
         "plan_cancel",
         "run",
         "Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. \
@@ -3988,6 +3998,8 @@ const ALL_PLATFORMS: &[&str] = &[
     "plan_status",
     "plan_runs",
     "plan_cancel",
+    // The calls made on a device as such a plan (`record_calls.rs`, #4783).
+    "record_calls",
     // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
     "plan_suite",
     "plan_list",
@@ -5956,6 +5968,9 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     let p = p.as_ref();
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
+    // The caller's own calls on a device `record_calls` records (#4783).
+    let _entered = crate::record_calls::enter();
+    let recorded = crate::record_calls::before(s, method, p);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
     // A deleted or erased device's reset baseline too: what the old device held is no baseline for
     // the wiped one or a new device of the same id (#3097).
@@ -5979,6 +5994,7 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
+    crate::record_calls::after(recorded, method, p, outcome.is_ok());
     // A watcher of the device reads after simee's own input and app calls (#2119).
     if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
@@ -6069,6 +6085,8 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
         m if crate::plan_runs::is_method(m) => crate::plan_runs::call(p),
+        // Keeps the calls made on a device, for a plan (#4783).
+        m if crate::record_calls::is_method(m) => crate::record_calls::call(s, p),
         m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),

@@ -802,6 +802,7 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
         Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
         Resolve::Wait { selector, timeout_ms } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms },
         Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
+        Resolve::Points { space } => Resolve::Points { space: *space },
         Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),
             container: container.as_ref().map(map),

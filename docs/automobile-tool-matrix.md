@@ -349,7 +349,7 @@ re-run on the simctl-booted device failed the same way, with the same error text
 | putAppFile | app_containers/documents `simrs/a.log` | pass | |
 | resetAppLogs | documents `["simrs/a.log"]` | pass | |
 | executePlan | `--platform ios`, 3 steps (launchApp, tapOn Settings, tapOn Discover) | pass | 3/3 steps. `platform` is required on the CLI. |
-| recordToolCalls | `begin` | fail | `A one-shot CLI call cannot hold a recording because its MCP connection closes after the call.` CLI limit. |
+| recordToolCalls | `begin` | fail | `A one-shot CLI call cannot hold a recording because its MCP connection closes after the call.` CLI limit. simee's `record_calls` holds one in `simee serve` or `simee mcp` (#4783). |
 | exportPlan | `--planName simrs` | fail | `No active recording on this MCP connection.` Follows from the recordToolCalls failure; CLI limit. |
 | recordDeviceGestures | default | refused | `only supported on Android right now (got ios)`. |
 

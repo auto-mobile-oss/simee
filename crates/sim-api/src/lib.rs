@@ -127,6 +127,7 @@ mod ios;
 mod lease;
 mod plan_run;
 mod plan_runs;
+mod record_calls;
 mod plan_suite;
 mod pool_runner;
 mod sdk_request;

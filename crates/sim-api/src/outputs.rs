@@ -1363,6 +1363,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             failures: [{plan: string, tool: string|null, label: string|null, index: number|null, error: string, count: number, first_started_ms: number,
             last_started_ms: number, last_run: string, devices: [string]}]}"#,
     ),
+    (
+        "record_calls",
+        r#"{device: string, recording: boolean, name?: string|null, started_ms?: number, duration_ms?: number, calls?: number, steps?: number,
+            warnings?: [string], already_active?: boolean, plan?: string}"#,
+    ),
     ("plan_cancel", r#"{run: string, canceled: boolean, status: "running"}"#),
     (
         "demo_list",
