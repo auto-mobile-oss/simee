@@ -704,6 +704,12 @@ class Methods:
         params.update(extra)
         return self.call("plan_runs", {k: v for k, v in params.items() if v is not None})
 
+    def record_calls(self, *, action: Literal["begin", "status", "end"], device: str, name: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The calls made on a device as a plan `plan_run` runs again (#4783), AutoMobile's `recordToolCalls`. `begin` starts keeping each call this process runs on the device that works and changes something, `status` says how many it has, and `end` stops and answers `plan`, its YAML, named `name` (given to `begin` or `end`). A call aimed at an element keeps its selector, after a step that waits up to 5 s for that element (longer if the call did); a tap or swipe at a point is kept as a fraction of the screen; so the plan runs on a device of another size. `wait_for` an element is a step too; other reads are not. Typed text is in the plan as it was typed. `warnings` name each call a plan has no step for and each option a step can't hold: a replay does without them. One recording per device, in the process that serves the calls (`simee serve`, `simee mcp`, the desktop), lost when it exits; a second `begin` answers the one under way with `already_active`. At most 2000 steps Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"action": action, "device": device, "name": name, "platform": platform, "set": set}
+        params.update(extra)
+        return self.call("record_calls", {k: v for k, v in params.items() if v is not None})
+
     def plan_cancel(self, *, run: str, **extra: Any) -> Any:
         """Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"run": run}
@@ -2124,6 +2130,7 @@ METHOD_NAMES = (
     "plan_list",
     "plan_status",
     "plan_runs",
+    "record_calls",
     "plan_cancel",
     "sdk_capabilities",
     "sdk_request",
