@@ -975,7 +975,7 @@ mod tests {
     fn only_a_qemu_under_the_sdks_simee_qemu_directory_is_provisioned() {
         let tmp = std::env::temp_dir().join(format!("emu-prov-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let prefix = tmp.join("sdk/simee/qemu/simee-2026.12.24");
+        let prefix = tmp.join("sdk/simee/qemu/simee-2026.12.24.1");
         std::fs::create_dir_all(prefix.join("bin")).expect("bin");
         let bin = prefix.join("bin/qemu-system-x86_64");
         assert_eq!(provisioned_data_dir(&bin), None, "no share/qemu yet");

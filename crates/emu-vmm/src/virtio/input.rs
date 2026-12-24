@@ -23,7 +23,11 @@ use sim_core::stylus::{PenPhase, PenSample};
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
+
+/// The device's queues: events to the guest, status (LEDs) back.
+const EVENTQ: usize = 0;
+const STATUSQ: usize = 1;
 
 pub const ID_INPUT: u32 = 18;
 
@@ -778,8 +782,8 @@ impl VirtioDevice for Input {
         }
     }
     fn activate(&mut self, act: Activation) -> Result<(), String> {
-        let eventq = act.queues.first().copied().flatten().ok_or("input event queue not enabled")?;
-        let statusq = act.queues.get(1).copied().flatten();
+        let eventq = act.queues.get(EVENTQ).copied().flatten().ok_or("input event queue not enabled")?;
+        let statusq = act.queues.get(STATUSQ).copied().flatten();
         self.stop_worker();
         let rx = self.rx.take().ok_or("input worker receiver missing")?;
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
@@ -916,7 +920,7 @@ impl Worker {
             used = true;
         }
         if used && q.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
+            self.irq.raise_queues(queue_bit(STATUSQ));
         }
     }
 
@@ -941,7 +945,7 @@ impl Worker {
         // A driver that turned callbacks off (NO_INTERRUPT, or a `used_event` not yet
         // reached) gets no interrupt.
         if used && self.eventq.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
+            self.irq.raise_queues(queue_bit(EVENTQ));
         }
     }
 }
@@ -1503,7 +1507,7 @@ mod tests {
                 out.push(InputEvent::new(typ, code, self.mem.read_u32(at + 4).expect("value") as i32));
                 self.read = self.read.wrapping_add(1);
             }
-            self.irq.ack(INT_USED_RING);
+            self.irq.ack(crate::virtio::INT_USED_RING);
             // As Linux's `virtqueue_get_buf`: interrupt at the next used entry.
             self.drv.enable_cb(&self.mem, self.read, self.event_idx);
             out
@@ -1876,7 +1880,7 @@ mod tests {
                 drv.push(&mem, &[(BUFS + (posted % 64) * 8, 8, true)]);
                 posted += 1;
             }
-            irq.ack(INT_USED_RING);
+            irq.ack(crate::virtio::INT_USED_RING);
             dev.lock().expect("dev").notify(0);
             let keys = got.iter().filter(|e| e.typ == EV_KEY && (100..100 + THREADS).contains(&e.code)).count();
             // The last touch is in once its x is and its batch has ended (events land one buffer
