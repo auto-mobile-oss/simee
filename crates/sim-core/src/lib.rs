@@ -226,6 +226,7 @@ pub mod namespace;
 pub mod native_bridge;
 pub mod nav_graph;
 pub mod net;
+pub mod net_fail;
 pub mod netsim;
 pub mod network;
 pub mod node_text;

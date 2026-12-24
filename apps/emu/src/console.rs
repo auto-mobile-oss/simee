@@ -84,6 +84,8 @@ fn sub_help(description: &str, subcommands: &[(&str, &str)], ko: &str) -> String
 /// values in [`sim_core::network`]). Stock reads the whole rest of the line as the argument.
 /// simee adds `network loss <percent>|<up>:<down>|none` (stock has no loss command), which the
 /// NAT applies to each direction's IP packets and `network status` reports while set, and
+/// `network fail <refused|dns> <host|*> <limit> <seconds>|none`: calls the NAT fails
+/// ([`sim_core::net_fail`], #4769; alone, how that stands),
 /// `network flows`: when each TCP connection the guest opened through the NAT started
 /// ([`sim_core::network::NatFlows`]), for `connections`' opened, and `network dns`: the DNS
 /// lookups the guest sent through it ([`sim_core::dns::DnsLog`]), for `connections`' host names.
@@ -93,6 +95,7 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
         ("speed", "change network speed"),
         ("delay", "change network latency"),
         ("loss", "change network packet loss (simee)"),
+        ("fail", "refuse connections or fail DNS lookups (simee)"),
         ("flows", "list when each TCP connection through the NAT started (simee)"),
         ("dns", "list the DNS lookups the guest sent through the NAT (simee)"),
     ];
@@ -101,6 +104,22 @@ fn network(info: &ConsoleInfo, words: &[&str]) -> String {
     match words {
         [] => sub_help(ABOUT, SUBCOMMANDS, "KO: missing sub-command"),
         ["status", ..] => format!("{}\r\nOK", conditions.status()),
+        ["fail"] => {
+            let flows = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner());
+            flows.fail.as_ref().map_or("OK".into(), |f| format!("{}\r\nOK", f.report(std::time::Instant::now()).line()))
+        }
+        ["fail", "none"] => {
+            info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).fail = None;
+            "OK".into()
+        }
+        ["fail", words @ ..] => match sim_core::net_fail::Fail::from_words(words) {
+            Ok(fail) => {
+                let failing = sim_core::net_fail::Failing::new(fail, std::time::Instant::now());
+                info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).fail = Some(failing);
+                "OK".into()
+            }
+            Err(why) => format!("KO: invalid <fail> argument: {why}; use <refused|dns> <host|*> <limit> <seconds> or none"),
+        },
         ["flows", ..] => {
             let report = info.nat_flows.lock().unwrap_or_else(|e| e.into_inner()).report();
             if report.is_empty() { "OK".into() } else { format!("{}\r\nOK", report.replace('\n', "\r\n")) }
@@ -2631,6 +2650,19 @@ mod tests {
         let reply = run(&info, "network dns");
         assert_eq!(reply, "dns 7 1000 1005 A NOERROR a.test A=10.1.2.3/30\r\nOK");
         assert_eq!(sim_core::dns::Lookup::parse_report(&reply).len(), 1);
+    }
+
+    /// simee's `network fail` (#4769): set, reported with its hits, and ended.
+    #[test]
+    fn network_fail_sets_what_the_nat_fails() {
+        let info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "network fail"), "OK");
+        assert_eq!(run(&info, "network fail refused a.test 2 60"), "OK");
+        assert_eq!(run(&info, "network fail"), "refused a.test 2 60 0 active\r\nOK");
+        assert!(run(&info, "network fail reset * 0 0").starts_with("KO: invalid <fail> argument: `reset`"));
+        assert!(run(&info, "network fail").starts_with("refused"), "a refused argument changes nothing");
+        assert_eq!(run(&info, "network fail none"), "OK");
+        assert_eq!(run(&info, "network fail"), "OK");
     }
 
     /// simee's `network loss <percent>|<up>:<down>|none`: shown in `network status` while set,

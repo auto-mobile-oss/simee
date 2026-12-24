@@ -174,6 +174,7 @@ const DEFS: &[(&str, &str)] = &[
             port_count: number, rules: [{pattern: string, offline: boolean|null, latency_ms: number|null, down_kbps: number|null,
             up_kbps: number|null, loss_pct: number|null}]}",
     ),
+    ("net_fail", r#"{kind: "refused"|"dns", host?: string, limit?: number, duration_s?: number, hits: number, ended: boolean}"#),
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
@@ -1193,11 +1194,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string]}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
     ),
     (
         "network_state",
-        "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
+        "{profile: @shape, fail?: @net_fail, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
             inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),

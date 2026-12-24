@@ -455,11 +455,17 @@ fn boot_injected(device: &Device) -> bool {
     })
 }
 
+/// Now, as the shaper's processes read it: the wall clock, in milliseconds.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 /// Whether the shaper is in the device's launchd `DYLD_INSERT_LIBRARIES`. One service call
 /// (~1 ms); the in-device `launchctl` (hundreds of ms) only when the host's service lacks it.
 fn launchd_injected(device: &Device) -> bool {
     sim_core::device_getenv::injected(
         || device.getenv("DYLD_INSERT_LIBRARIES").ok(),
+        || device.getenv(sim_netshape::PROFILE_ENV).ok(),
         || {
             let args = ["getenv".to_owned(), "DYLD_INSERT_LIBRARIES".to_owned()];
             crate::launchctl_helper::run(device, &args, &[], crate::launchd_env::TIMEOUT)
@@ -6718,8 +6724,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "network_shape" => {
             let d = s.device(p)?;
             let udid = d.info().udid;
-            let profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
-            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(true);
+            let mut profile = crate::params::shape_profile(p, sim_netshape::read_profile(&udid))?;
+            let fail = crate::params::network_fail(p)?;
+            let failing = fail.as_ref().is_some_and(Option::is_some);
+            let keeps_failing = failing || (fail.is_none() && profile.fail.is_some());
+            // Calls fail in the injected shaper; through a proxy, apps would see only the proxy's.
+            let use_proxy = p.get("proxy").and_then(Value::as_bool).unwrap_or(!keeps_failing && fail.is_none());
             // inject: false | true (launchd setenv: new processes) | "boot" (reboot: every process).
             let inject_mode = match p.get("inject") {
                 Some(Value::Bool(true)) => "launchd",
@@ -6728,6 +6738,26 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 None | Some(Value::Bool(false)) => "none",
                 Some(other) => return Err(format!("inject must be true, false, \"launchd\" or \"boot\", not {other}")),
             };
+            if failing {
+                if crate::inspect::state(&udid).0 {
+                    return Err(crate::inspect::FAIL_INSPECTED.into());
+                }
+                if use_proxy || with_proxies(|m| m.contains_key(&udid)) {
+                    return Err("`fail` needs the shaping proxy off (apps would connect to it, not to their servers): \
+                        call network_clear, then network_shape with `inject`"
+                        .into());
+                }
+                let now = injection_of(&d, false);
+                if inject_mode == "none" && !now.injected && !now.boot_injected {
+                    return Err("`fail` needs the shaper in the device's processes: pass `inject: true` (apps started from \
+                        now on) or \"boot\""
+                        .into());
+                }
+            }
+            if let Some(fail) = fail {
+                sim_netshape::reset_hits(&udid)?;
+                profile.fail = fail.map(|what| sim_netshape::ProfileFail { what, since_ms: unix_ms() });
+            }
             let (mut path, mut port) = (std::path::PathBuf::new(), None);
             for step in shape_steps(inject_mode, use_proxy, d.state() == DeviceState::Booted) {
                 match step {
@@ -6757,10 +6787,14 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             }
             // The answer is the device's, read after the change: `inject: false` leaves what was there.
             let now = injection_of(&d, inject_mode == "none");
-            Ok(json!({
+            let mut out = json!({
                 "profile": profile, "proxy_port": port, "injected": now.injected, "inject_mode": inject_mode,
                 "boot_injected": now.boot_injected, "reboot_required": now.reboot_required, "profile_path": path
-            }))
+            });
+            if let Some(fail) = &profile.fail {
+                out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
+            }
+            Ok(out)
         }
         "network_state" => {
             let udid = s.device(p)?.info().udid;
@@ -6769,7 +6803,12 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             // One service call (~1 ms); the in-device `launchctl` (hundreds of ms) only when the
             // host's service lacks it.
             let inject = launchd_injected(&device);
-            let mut out = json!({"profile": sim_netshape::read_profile(&udid), "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            let profile = sim_netshape::read_profile(&udid);
+            let mut out =
+                json!({"profile": profile, "proxy_port": port, "injected": inject, "boot_injected": boot_injected(&s.device(p)?)});
+            if let Some(fail) = &profile.fail {
+                out["fail"] = json!(sim_netshape::fail_report(&udid, fail, unix_ms()));
+            }
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(&s.device(p)?, &udid)) {
                 o.extend(i);
             }
