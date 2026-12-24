@@ -274,7 +274,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "gym_check" => Obj,
         "which" | "answer" if method == "gym_check" => Str,
         // plan_run (#3339): a plan's file or YAML, values for its placeholders, whether a failure captures; the run's id.
-        "plan" if method == "plan_run" => Str,
+        "plan" if matches!(method, "plan_run" | "plan_runs") => Str,
+        // plan_runs (#4777): which runs to list.
+        "status" | "order" if method == "plan_runs" => Str,
+        "days" if method == "plan_runs" => Int,
+        "latest" if method == "plan_runs" => Bool,
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         // plan_run and plan_suite (#4459): the element lookup from before AutoMobile's rules became the default.
@@ -1363,6 +1367,7 @@ mod tests {
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
+            (_, "plan_runs") => text(crate::plan_runs::parse(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
