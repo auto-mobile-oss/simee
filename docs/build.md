@@ -606,14 +606,22 @@ What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40
 it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
 public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
 
-## Main's Windows clippy beside the tests (2026-12-23)
+## Windows in two halves (2026-12-24)
 
-`windows` ran the workspace's clippy (130 s) and then its tests on a push to main; pull requests already
-had the clippy in `windows-openh264` (#3981). Now `windows-openh264` always runs it, and `windows` only in the
-run of main that saves the cache entry, whose check builds come from it, and in dispatched runs.
+`windows` was the longest job of a push to main: the workspace's clippy (89 to 130 s), then the workspace's test build and
+tests. `windows-openh264` ran that clippy on pull requests (#3981). The job is now a matrix of two, beside each other:
 
-Measured and not adopted the same day (run 51500346667, two runners each, after one another on each
-runner: the workspace's test build with no dependency cache, then its tests):
+- `big` tests `simee-core`, `simee-prototype` and `simee-body`, whose test builds take the longest (145, 82 and 82 s in
+  cargo's timings, run 51503450167), then runs the workspace's clippy.
+- `rest` does everything else `cargo xtask check` did, and alone saves the cache entry. It runs the clippy too in the
+  run of main that saves, because the entry's check builds come from it.
+
+Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in
+exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
+11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
+
+Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
+build with no dependency cache, then its tests):
 
 | | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
 |---|---|---|---|---|
@@ -624,15 +632,6 @@ runner: the workspace's test build with no dependency cache, then its tests):
 
 The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
 eight threads saves about 30 s, part of it from running last on a warm disk.
-
-## Windows in two halves (2026-12-23)
-
-With clippy gone from it, `windows` is still the longest job of a push to main, nearly all of it the
-workspace's test build and tests. Three packages' test builds dominate (cargo's timings, run 51503450167: `simee-core` 145 s, `simee-prototype`
-82 and 56 s, `simee-body` 82 s, then `simee-api` 104 s and nothing else over 32 s), so the job is now a matrix of two: `big`
-runs those three packages' tests, `rest` everything else `cargo xtask check` does. Both read the job's `BIG`: `big` as
-`-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in exactly one, and a name that is
-no package fails `big`. `rest` alone saves the cache entry.
 
 ## Folding the small jobs into `plan` (#2790)
 

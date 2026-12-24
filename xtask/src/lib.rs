@@ -158,7 +158,7 @@ pub struct Host {
     /// every host, run in another job (windows.yml sets it; ci.yml's `checks` runs them).
     pub neutral_elsewhere: bool,
     /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy runs in another job of the same
-    /// workflow (windows.yml's `windows-openh264` on pull requests).
+    /// workflow (ci.yml's `windows`, its `big` half).
     pub clippy_elsewhere: bool,
     /// The packages [`TESTS_ELSEWHERE_VAR`] names: another job of the same workflow runs their tests.
     pub tests_elsewhere: Vec<String>,
@@ -1077,8 +1077,8 @@ mod tests {
         }
     }
 
-    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE: `windows-openh264` runs the
-    /// workspace's clippy, so `windows` skips it and says why; the tests still run.
+    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE in its `rest` half: the `big` half runs the
+    /// workspace's clippy, so `rest` skips it and says why; the tests still run.
     #[test]
     fn clippy_elsewhere_skips_only_clippy() {
         let elsewhere = Host { clippy_elsewhere: true, ..in_ci("windows") };

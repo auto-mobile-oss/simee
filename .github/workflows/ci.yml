@@ -1009,9 +1009,9 @@ jobs:
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
     # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
     timeout-minutes: 60
-    # Two halves beside each other, about even in build and test time: `big` tests the three packages whose
-    # test builds take the longest, `rest` does everything else (docs/build.md "Windows in two halves"). Both read
-    # BIG, so a package is in exactly one, and `ci-ok` needs both.
+    # Two halves beside each other: `big` tests the three packages whose test builds take the longest and runs the
+    # workspace's clippy, `rest` does everything else (docs/build.md "Windows in two halves"). Both read BIG, so a
+    # package is in exactly one, and `ci-ok` needs both.
     strategy:
       fail-fast: false
       matrix:
@@ -1053,11 +1053,9 @@ jobs:
           SIMEE_CHECK_TESTS_ELSEWHERE: ${{ env.BIG }}
           CARGO_PROFILE_DEV_DEBUG: false
           SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
-          # `windows-openh264` runs this clippy beside the tests (63-130 s off this job's serial
-          # path, #3981). It runs here too when this job is going to save its cache entry (main,
-          # after a restore that was not an exact hit), since the entry needs the check builds, and on a
-          # dispatched run, which may leave `windows-openh264` out.
-          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && steps.cache.outputs.cache-hit == 'true')) && '1' || '0' }}
+          # The `big` half runs this clippy. It runs here too when this half is going to save its cache
+          # entry (main, after a restore that was not an exact hit): the entry needs the check builds.
+          SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && steps.cache.outputs.cache-hit != 'true') && '0' || '1' }}
       # `cargo xtask check`'s test command for the packages it leaves out above.
       - name: Test the big packages
         if: matrix.half == 'big'
@@ -1065,6 +1063,11 @@ jobs:
         run: |
           read -ra names <<<"$BIG"
           cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
+      # `cargo xtask check`'s clippy, which it leaves to this half. Runs after a failed test too.
+      - if: ${{ !cancelled() && matrix.half == 'big' }}
+        run: cargo clippy --locked --all-targets -- -D warnings
         env:
           CARGO_PROFILE_DEV_DEBUG: false
 
@@ -1111,12 +1114,6 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: false
       # Each runs even when an earlier one failed, so an unrelated red does not hide this one.
-      # The workspace's clippy, always here: `windows` leaves it out (SIMEE_CHECK_CLIPPY_ELSEWHERE,
-      # #3981) except in the run that saves the cache entry, so it is not the last check to finish.
-      - if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets -- -D warnings
-        env:
-          CARGO_PROFILE_DEV_DEBUG: false
       - if: ${{ !cancelled() }}
         run: cargo clippy --locked -p simee-encode -p simee-api --features simee-encode/openh264,simee-api/openh264 --all-targets -- -D warnings
         env:
