@@ -150,15 +150,16 @@ Not covered by Bazel: the prototype agent (`ios:prototype-agent` builds it with 
 Metal toolchain as before) and the `.xctestrun` files.
 ## On-device Android
 
-Bazel also builds `ondevice/android`, the Gradle build of CtrlProxy, the SDK and the fixture apps,
-and CI's `ondevice-android` job uses it. Gradle stays the build for Android Studio and for
-`scripts/ondevice-build.sh` without `--bazel`; the two read the same sources.
+Bazel builds `ondevice/android`: CtrlProxy, the SDK and the fixture apps. `scripts/ondevice-build.sh`
+and CI's `ondevice-android` job use nothing else. The Gradle files beside it are there for Android
+Studio and the release tasks nothing here calls, until #4732 removes them; both read the same sources.
 
 ```bash
 bazel build --config=android //ondevice/android:apks             # the 10 debug APKs CI uploads
 bazel test --config=android //ondevice/android/protocol:tests    # one module's unit tests
-scripts/ondevice-build.sh --bazel --test android     # CI's job: the APKs, copied with Gradle's names, and the tests
-scripts/ondevice-bazel-pin.py                        # after a dependency change in Gradle: re-pin Maven
+scripts/ondevice-build.sh --test android             # CI's job: the APKs, copied to ondevice/out/android, and the tests
+scripts/ondevice-bazel-pin.py com.squareup.okhttp3:okhttp:5.5.1   # bump (or add) a Maven artifact and re-pin
+scripts/ondevice-bazel-pin.py --check                # the pins, their lock, the BUILD files and Gradle's catalog agree
 python3 bazel/android/robolectric_sdks.py --check    # each module's Robolectric SDKs match its tests
 ```
 
@@ -179,16 +180,34 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   as the host has cores, with the Build Tools API and incremental compilation on, and Android's
   resource and dex tools in multiplexed workers too. A local rebuild after an edit recompiles
   only what Kotlin's incremental compiler says changed.
-- **Maven from Gradle.** `scripts/ondevice-bazel-pin.py` runs Gradle with
-  `ondevice/android/bazel/resolved-deps.init.gradle`, takes the highest version of each artifact
-  any module's debug or unit-test classpath resolves, and writes `ondevice/android/maven.MODULE.bazel`;
-  `maven_install.json` is the lock. Kotlin Multiplatform roots point at their `-android` variant
-  (their `-jvm` one for test libraries such as MockK), since Bazel reads POMs, not Gradle's module
-  metadata. `--check` fails when Gradle's versions moved.
+- **Maven versions.** `ondevice/android/maven.MODULE.bazel` is where they are: every artifact the
+  BUILD files name and every one those need, each at one version for the whole build.
+  `maven_install.json` is its lock. To bump one, or every one a BOM names, run
+  `scripts/ondevice-bazel-pin.py GROUP:ARTIFACT:VERSION...` (`androidx.compose:compose-bom:VERSION`).
+  It starts no Gradle: it reads the artifacts' own module files and POMs, raises each artifact to the
+  highest version anything asks for, as Gradle does, adds what a new version needs, drops what
+  nothing reaches, says who asked for each change, and has Bazel write the lock (about 7 minutes:
+  Coursier is slow on a graph this size). To add an artifact, name it in the BUILD file and in
+  the command. A version edited by hand misses what the new version needs. Kotlin Multiplatform
+  roots point at their `-android` variant (their `-jvm` one for test libraries such as MockK), since
+  Bazel reads POMs. `--check` is offline and part of CI's script tests
+  (`scripts/test-ondevice-bazel-pin.sh`): it fails when the lock, a BUILD file or, while the Gradle
+  build is here, `gradle/libs.versions.toml` disagrees with the list; a bump rewrites the catalog too.
+  Checked against Gradle's own resolution (2026-12-23), for today's versions and for a trial bump of
+  Coil and the Compose BOM (85 artifacts changed): every version equal but two. AndroidX's constraints
+  ask for `lifecycle-service` 2.11.0 and `viewpager2` 1.1.0-beta02 beside the versions Bazel has of
+  their siblings; Gradle resolves each module alone, where they don't meet, at 2.6.2 and 1.0.0.
+- **License notices.** ProtoViewer's licenses screen lists every Maven artifact the app packages.
+  Bazel collects them from the app's dependencies (`third_party_notices`, `bazel/android/notices.bzl`),
+  and `protoviewer/notices.json` says what each one's POM does: name, owner, license. The pin script writes
+  that file when it re-pins. The app's build fails when the file isn't exactly what the app packages,
+  when an artifact declares no license, or when a license isn't in `protoviewer/license-config/licenses/`:
+  read a new license first, then add its full text there and its pattern to `bazel/android/notices.py`'s
+  `SPDX`. The format is AboutLibraries', whose Gradle plugin made the list before (#4732).
 - **BUILD files.** Each module's `BUILD.bazel` calls one macro of `bazel/android/defs.bzl`:
   `android_jvm_module` (the `kotlin("jvm")` modules), `android_lib_module` or `android_app_module`.
   A module's `deps` are its `build.gradle.kts` dependencies; an APK's `versionName` is simee's
-  version from `Cargo.toml`, as `ondevice-build.sh` passes Gradle.
+  version from `Cargo.toml`.
 - **Tests.** `:tests` runs a module's unit tests from the module's directory, as Gradle does,
   since they read files beside it by relative path. One runner on the JUnit Platform runs them all
   (`bazel/android/testing/ModuleTestRunner.kt`), Android modules under Robolectric on the SDKs
@@ -209,9 +228,24 @@ so a build of the Rust targets doesn't download it. To bump a package, change it
   (`--@rules_android//flags:merge_android_manifest_permissions`), an app's manifest carries its
   namespace as `package` so its relative class names resolve despite an `applicationIdSuffix`, and
   ProtoViewer's pseudolocales (`bazel/android/pseudolocalize.py`, en-XA and ar-XB as aapt2 writes
-  them) and AboutLibraries notices (copied from Gradle's build by the pin script) are generated as
-  Gradle's plugins do. The only known difference: the template app has no baseline profile.
-- **Patches.** `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
+  them) are generated as Gradle's plugins do. An APK has its libraries' native code for all four ABIs (`//bazel/android`'s
+  platforms, with the compiler-less C++ toolchains of `bazel/android/cc`: nothing here compiles C++ for
+  Android), and an app that says it isn't debuggable stays so.
+- **Compared with Gradle's.** The 10 debug APKs both ways on 2026-12-23: the same application IDs,
+  versions, SDK levels, permissions, components and manifest but for one attribute, and the same assets
+  and native libraries. What differs, none of it changing what an app does: `extractNativeLibs` isn't set, so
+  Android unpacks the native libraries as it installs; Kotlin is 2.5.0, not 2.4.21; one version of each
+  library serves every app, so a fixture can have a newer one than Gradle gave it alone; Java's desugared
+  library is in the dex; AndroidX's `META-INF/*.version` files are left out; the template app
+  has no baseline profile. **The debug key is Bazel's, the same on every machine**, where Gradle's was each
+  machine's `~/.android/debug.keystore`: uninstall an APK Gradle built before installing one of these.
+- **Release key.** With a whole release keystore configured, as Gradle read it (`RELEASE_KEYSTORE_PATH`,
+  `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`, in the environment or a
+  `gradle.properties`), `scripts/ondevice-build.sh` signs CtrlProxy and the playground with it after the
+  build. The key never enters a Bazel action or cache; a plain `bazel build` has the debug key.
+- **Patches.** `bazel/rules_android-debuggable-manifest-value.patch` keeps an app whose
+  `debuggable` is false that way (rules_android made every `fastbuild` app debuggable);
+  `bazel/rules_android-no-desugar-deps-check.patch` drops rules_android's deploy-jar
   check for classes a `compileOnly` dependency provides (auto-mobile-sdk's Circuit adapter, which
   Gradle allows); `bazel/rules_kotlin-associates-across-modules.patch` lets one test target use
   friend paths into two modules, as control-proxy's tests do under Gradle.

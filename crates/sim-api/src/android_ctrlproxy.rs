@@ -249,6 +249,21 @@ mod tests {
         assert!(f.adb.calls()[9..].iter().all(|c| !c.contains(" put ")), "{:?}", f.adb.calls());
     }
 
+    /// #4732: Bazel's debug key isn't the one Gradle's builds had.
+    #[test]
+    fn another_keys_ctrlproxy_is_left_alone_and_the_error_says_to_uninstall_it() {
+        let mut f = fixture("other-key", true);
+        let apk = f.apk();
+        std::fs::write(f.tools().join("installed"), "0.0.1\n").expect("installed");
+        std::fs::write(f.tools().join("other-key"), "").expect("flag");
+        let e = f.run(json!({"action": "install", "apk": apk})).expect_err("refused");
+        assert!(e.contains("signed with another key") && e.contains("uninstall it first with `simee ctrlproxy <device> remove`"), "{e}");
+        assert!(e.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"), "{e}");
+        assert_eq!(f.adb.calls(), [format!("install -r {apk}")], "nothing is uninstalled");
+        f.run(json!({"action": "remove"})).expect("remove");
+        f.run(json!({"action": "install", "apk": apk})).expect("installs once it is gone");
+    }
+
     /// #2456: just after an install, API 36 wrote back the list it had read before the package came.
     #[test]
     fn a_service_the_system_drops_again_is_written_again() {
