@@ -7,7 +7,8 @@
 //!   (`Vm::ioeventfd`), and on arm64 the in-kernel vGICv3 (`Vm::create_vgic_v3`);
 //! - `Vcpu`: one vCPU and its exits, already decoded by the kernel (`Exit`);
 //! - on x86_64, a vCPU's state before it runs: CPUID (`Vcpu::set_cpuid`), what firmware sets and
-//!   64-bit mode at the kernel's entry (`Vcpu::set_long_mode`);
+//!   64-bit mode at the kernel's entry (`Vcpu::set_long_mode`), and the split interrupt controller
+//!   (`Vm::split_irqchip`): local APICs in the kernel, messages to them and the GSI routes;
 //! - `Kicks`: forcing vCPU threads out of `KVM_RUN` with a signal.
 //!
 //! Linux only; the crate is empty elsewhere.
@@ -17,6 +18,8 @@ mod access;
 // Pure: tested on every Linux host, used on x86_64.
 #[cfg(any(target_arch = "x86_64", test))]
 mod cpuid;
+#[cfg(target_arch = "x86_64")]
+mod irqchip;
 mod kick;
 mod vcpu;
 mod vm;
@@ -26,6 +29,8 @@ mod x86;
 pub use access::{AccessProblem, KVM_PATH, diagnose};
 #[cfg(target_arch = "x86_64")]
 pub use cpuid::CpuidLeaf;
+#[cfg(target_arch = "x86_64")]
+pub use irqchip::{IOAPIC_PINS, Msi, MsiLine};
 pub use kick::Kicks;
 #[cfg(target_arch = "aarch64")]
 pub use vcpu::{CoreReg, KVM_PSCI_0_2};
