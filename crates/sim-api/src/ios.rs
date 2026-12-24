@@ -7668,6 +7668,10 @@ mod tests {
                 "link" => p["devices"] = json!(["409409A0-0000-4000-8000-000000000409", "409409A0-0000-4000-8000-000000000410"]),
                 "links" => p["state"] = json!("active"),
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
+                "wait_for" => {
+                    p["for"] = json!("stable");
+                    p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
+                }
                 "wait_for_app_state" => p["state"] = json!("running"),
                 "crash_app" => p["signal"] = json!("SIGABRT"),
                 // Names its app as `app` (`a11y_tree`'s `app` instead picks a window, so every_param has none).
