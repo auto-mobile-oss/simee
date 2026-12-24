@@ -9899,6 +9899,8 @@ pub(crate) mod tests {
             "pinch" => vec![("direction", json!("out")), ("duration_ms", json!(1))],
             // Pixels: an element would be read through the UI reader (by_selector_tests.rs does, on a fake screen).
             "tap" => vec![("x", json!(1)), ("y", json!(1))],
+            // `latitude | clear`, and a latitude goes with its longitude.
+            "location" => vec![("latitude", json!(1)), ("longitude", json!(1))],
             "scroll" => vec![("x", json!(1)), ("y", json!(1)), ("dy", json!(9))],
             "swipe" => vec![("x1", json!(1)), ("y1", json!(1)), ("x2", json!(1)), ("y2", json!(9)), ("duration_ms", json!(1))],
             // Its press and target are points, not the empty object the schema's type gives.
