@@ -15,7 +15,8 @@
 //! Interrupts: with MSI-X enabled, a used-ring interrupt sends each vector the driver gave a queue
 //! and a config change the config vector, through an [`MsiSink`]; masked vectors set their pending
 //! bit and send on unmask. With MSI-X off, the ISR and INTA (an [`IrqLine`], level, held until the
-//! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set).
+//! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set or
+//! MSI-X is on).
 //!
 //! The table has a vector for config changes and one per queue ([`msix_vectors`]), and a used-ring
 //! interrupt sends only the vectors of the queues it is for: Linux then wakes the one handler with
@@ -377,6 +378,13 @@ impl VirtioPci {
         self.lock().core.notify(queue);
     }
 
+    /// Clears the pending bits, as a transport that loses what it holds while masked would: the
+    /// planted bug of `tear`'s `virtio-pci` model.
+    #[cfg(feature = "tear")]
+    pub fn forget_pending(&self) {
+        self.router.lock().pending = 0;
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -489,6 +497,8 @@ impl VirtioPci {
                     let mut m = self.router.lock();
                     m.config_vector = NO_VECTOR;
                     m.queue_vectors.fill(NO_VECTOR);
+                    // What the last driver missed isn't the next one's.
+                    m.pending = 0;
                     drop(m);
                     self.router.isr.ack(u32::MAX);
                 } else {
@@ -657,9 +667,11 @@ impl PciConfig for VirtioPci {
             None
         };
         drop(c);
-        self.router.gate.set_disabled(command & COMMAND_INTX_DISABLE != 0);
+        // A function with MSI-X on may not use INTA, whatever the ISR still holds.
+        let msix_on = ctl[0] & MSIX_ENABLE != 0;
+        self.router.gate.set_disabled(msix_on || command & COMMAND_INTX_DISABLE != 0);
         let mut m = self.router.lock();
-        m.enabled = ctl[0] & MSIX_ENABLE != 0;
+        m.enabled = msix_on;
         m.function_masked = ctl[0] & MSIX_MASKALL != 0;
         m.release(&*self.router.sink);
         drop(m);
@@ -1109,6 +1121,26 @@ mod tests {
         assign([1, 1, u64::from(NO_VECTOR)]);
         f.irq.raise_queues(u64::MAX);
         assert_eq!(b.msi.take(), [(APIC_MSG, 0x61)], "shared: once; none given: none");
+    }
+
+    /// A reset forgets what was held while masked, and MSI-X keeps INTA down whatever the ISR says.
+    #[test]
+    fn a_reset_drops_pending_vectors_and_msix_silences_intx() {
+        let b = shm_board(Vec::new());
+        let f = b.f(9).clone();
+        let msix = caps(&b, 9)[0].0;
+        f.irq.raise(INT_CONFIG);
+        assert!(b.intx.level(), "INTA until MSI-X is on");
+        b.set16(9, msix + 2, u16::from(MSIX_ENABLE) << 8);
+        assert!(!b.intx.level());
+        let c = Common(&f);
+        c.w(0x10, 2, 0);
+        f.irq.raise(INT_CONFIG);
+        c.set_status(0);
+        msix_entry(&f, 0, 0x41);
+        assert!(b.msi.take().is_empty(), "the reset dropped it");
+        b.set16(9, msix + 2, 0);
+        assert!(!b.intx.level(), "and the ISR's bit");
     }
 
     #[test]
