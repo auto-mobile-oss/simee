@@ -334,19 +334,19 @@ fn the_tap_after_a_refusal_needs_the_node_unchanged() {
     let before = app(vec![row(0, 800, 200)], false);
     let id = crate::ios_wire::window_ids(&before)[0].1;
     let key = "app/UIWindow[0]/list[0]/button[0]";
-    assert_eq!(fallback_point(&before, &before.clone(), id, key, IPHONE_17, 0), Ok((603, 900)));
+    assert_eq!(fallback_point(&before, &before.clone(), id, key, None, IPHONE_17, 0), Ok((603, 900)));
     // A switch that toggled though its activation answered a failure: no second toggle.
     let mut toggled = before.clone();
     toggled.windows[0].root.children[0].children[0].checked = Some(true);
-    let e = fallback_point(&before, &toggled, id, key, IPHONE_17, 0).expect_err("changed");
+    let e = fallback_point(&before, &toggled, id, key, None, IPHONE_17, 0).expect_err("changed");
     assert!(e.contains("may have run anyway") && e.contains("no tap"), "{e}");
     // A row that navigated away.
     let gone = app(vec![], false);
-    assert!(fallback_point(&before, &gone, id, key, IPHONE_17, 0).is_err());
+    assert!(fallback_point(&before, &gone, id, key, None, IPHONE_17, 0).is_err());
     // A screen that gained a sheet: the window changed.
     let mut sheet = before.clone();
     sheet.windows[0].root.children.push(boxed(Role::Group, "Sheet", "app/UIWindow[0]/sheet", (0, 1300, 1206, 1322), vec![]));
-    assert!(fallback_point(&before, &sheet, id, key, IPHONE_17, 0).is_err());
+    assert!(fallback_point(&before, &sheet, id, key, None, IPHONE_17, 0).is_err());
 }
 
 #[test]
@@ -361,7 +361,15 @@ fn the_action_numbers_run_on_the_runtimes_they_were_checked_on() {
     let e = runtime_refusal("com.apple.CoreSimulator.SimRuntime.iOS-18-6").expect("refused");
     assert!(e.contains("iOS 26.5 through 27.2") && e.contains("iOS 18.6"), "{e}");
     assert!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.iOS-28-0").is_some());
-    assert!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.tvOS-26-5").expect("tvOS").contains("tvOS-26-5"));
+    assert_eq!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.watchOS-27-2"), None);
+    let watch = runtime_refusal("com.apple.CoreSimulator.SimRuntime.watchOS-26-5").expect("not checked");
+    assert!(watch.contains("watchOS 27.2 (") && watch.contains("runtime is watchOS 26.5"), "{watch}");
+    assert!(runtime_refusal("com.apple.CoreSimulator.SimRuntime.tvOS-26-5").expect("tvOS").contains("tvOS 26.5"));
+    assert!(platform_refusal("com.apple.CoreSimulator.SimRuntime.tvOS-26-5").expect("tvOS").contains("focus_navigate"));
+    assert!(platform_refusal("com.apple.CoreSimulator.SimRuntime.xrOS-27-2").is_some());
+    for id in ["iOS-27-2", "watchOS-27-2"] {
+        assert_eq!(platform_refusal(&format!("com.apple.CoreSimulator.SimRuntime.{id}")), None);
+    }
     assert!(runtime_refusal("").expect("unknown").contains("unknown"));
 }
 
@@ -874,8 +882,12 @@ fn a_click_on_a_label_is_performed_on_the_switch_it_labels_and_the_tap_after_a_r
     assert_eq!(act.press_key(Some(&promoted)), switch_key);
     let (found_window, found) = crate::ios_wire::locate(&o, id, act.press_key(Some(&promoted))).expect("the switch");
     assert!(std::ptr::eq(found, target) && std::ptr::eq(found_window, w));
-    assert_eq!(fallback_point(&o, &o.clone(), id, act.press_key(Some(&promoted)), IPHONE_17, 0), Ok((1000, 860)));
-    assert_eq!(fallback_point(&o, &o.clone(), id, act.press_key(None), IPHONE_17, 0), Ok((410, 860)), "the label's own point is another");
+    assert_eq!(fallback_point(&o, &o.clone(), id, act.press_key(Some(&promoted)), None, IPHONE_17, 0), Ok((1000, 860)));
+    assert_eq!(
+        fallback_point(&o, &o.clone(), id, act.press_key(None), None, IPHONE_17, 0),
+        Ok((410, 860)),
+        "the label's own point is another"
+    );
     // A press held goes there too, and says the same.
     let hold = IosAct::parse(&json!({"window": 1, "key": named, "action": "long_click"})).expect("long");
     assert_eq!(hold.target(&w.root, label).1.map(|p| p.key), Some(switch_key.to_owned()));
@@ -930,4 +942,48 @@ fn a_click_on_a_label_in_a_recorded_settings_row_goes_to_the_row_button_by_its_f
 
 fn all(n: &A11yNode) -> Vec<&A11yNode> {
     std::iter::once(n).chain(n.children.iter().flat_map(all)).collect()
+}
+
+#[test]
+fn control_center_comes_from_the_bottom_only_on_a_home_button_iphone() {
+    let edge = |home| match global("quick_settings", home) {
+        Some(Global::Swipe { edge, from, to }) => (edge, from.1 < to.1),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!((edge(false), edge(true)), (("top", true), ("bottom", false)));
+    assert_eq!(global("recents", true), Some(Global::HomeTwice));
+    assert_eq!(global("back", false), None);
+    for name in GLOBALS {
+        assert!(global(name, false).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_custom_action_listed_by_its_description_is_found_by_its_name() {
+    let raw = "Name:Edit mode\nTarget:0x0\nSelector:(null)";
+    assert_eq!((custom_name(raw), custom_name("Edit mode"), custom_name("Name:")), ("Edit mode", "Edit mode", ""));
+    let answer = json!({"t": "acted", "accepted": false, "ax_error": 0, "offered": false, "custom_actions": ["Today", raw]});
+    let missed = parse_acted(answer.to_string().as_bytes()).expect("acted");
+    assert_eq!(listed_as("Edit mode", &missed), Some(raw));
+    assert_eq!((listed_as("Edit", &missed), listed_as("Today", &missed)), (None, None));
+    // An action that ran is never sent again.
+    assert_eq!(listed_as("Edit mode", &Acted { offered: Some(true), ..missed }), None);
+}
+
+#[test]
+fn a_press_goes_to_the_apps_activation_point_unless_something_covers_it() {
+    let point = |v: Value| parse_point(v.to_string().as_bytes());
+    assert_eq!(point(json!({"t": "point", "at": [0.2, 0.8]})), Some((0.2, 0.8)));
+    assert_eq!((point(json!({"t": "point", "at": null})), point(json!({"t": "point", "at": [0.2, 1.5]}))), (None, None));
+
+    // Row 1 shows above the tab bar (from y 2400) only.
+    let o = app(vec![row(0, 800, 200), row(1, 2300, 200)], true);
+    let rows = &o.windows[0].root.children[0].children;
+    let id = crate::ios_wire::window_ids(&o)[0].1;
+    let at = |row: usize, p| press_point_at(&o, id, &rows[row], p, IPHONE_17, 0);
+    let b = rows[0].bounds.expect("box");
+    assert_eq!(at(0, Some((0.0, 0.0))), Ok((b.x, b.y)));
+    assert_eq!(at(0, Some((0.5, 0.5))), at(0, None), "the center is the ordinary press");
+    // Its point is under the bar, so the press goes where the row shows, as without one.
+    assert_eq!(at(1, Some((0.5, 1.0))), at(1, None));
 }

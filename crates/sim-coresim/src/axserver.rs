@@ -427,6 +427,13 @@ impl AxServer {
         ios_act::parse_acted(&answer).map_err(|message| Error::Service { op: "act", message })
     }
 
+    /// Where the app wants the element `ax_id` of the last read pressed, as parts of its box
+    /// ([`ios_act::parse_point`]); `None` when it doesn't say.
+    pub fn activation_point(&mut self, ax_id: &str) -> Option<(f64, f64)> {
+        let answer = self.request_raw(ios_act::point_request(ax_id).to_string().as_bytes(), ACT_WITHIN).ok()?;
+        ios_act::parse_point(&answer)
+    }
+
     /// Breaks the connection to the helper, as a request that timed out does: the drop then sends
     /// nothing and stops the helper by its stdin alone. For tests of that path.
     #[doc(hidden)]

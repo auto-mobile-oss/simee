@@ -2547,14 +2547,15 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          (two 3 s focus taps, 0.6 s to empty, the 3 s read-back), plus the typing. verified: false is an edit that ran: \
          don't send it again. Once a key has reached the field no error is stale: a field gone or unreadable after the \
          typing answers value: null, verified: false and a warning, a device gone at the read-back answers not_booted (keys may have been sent), and a failure partway is ambiguous. A secure field's \
-         pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2, else unsupported): \
+         pasted text is taken off the pasteboard after. No stock path. iOS's node actions (#2429; docs/observe.md \"Actions on iOS\"; iOS 26.5 to 27.2 and watchOS 27.2, else \
+         unsupported; on an Apple TV use focus_navigate): \
          click, increment, decrement, show_on_screen, scroll_/page_ forward/backward/up/down/left/right, dismiss, focus, \
          custom:<name>, activate_link {text?, occurrence?}, long_click, press_and_hold {duration_ms?}. A click or a press held on \
          a node that does nothing when pressed goes to the control that owns it (the nearest ancestor that does, else the \
          switch or slider it labels) and the answer's promoted_to names it {key, role, label, why}; args {exact: true} \
          acts on the named node itself (#4452). A long press, and the \
          tap after a refused click or focus, land only where the node is on top in a fresh read (no keyboard, alert or bar \
-         over it), else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
+         over it), at the app's own activation point for the node when it gives one, else a long press is refused naming what covers it and a refused click answers no_tap; the tap also \
          needs the node unchanged after the refusal. via: hid means that second attempt. The answer adds via (ax or hid) \
          and ax_error. \
          Android (#2432): backend native is the reader; stock reads the screen with uiautomator dump, finds the node by \
@@ -2572,8 +2573,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action(back|home|recents|notifications|quick_settings|power_dialog|toggle_split_screen|lock_screen|take_screenshot|keycode_headsethook|accessibility_button|accessibility_button_chooser|accessibility_shortcut|accessibility_all_apps|dismiss_notification_shade|dpad_up|dpad_down|dpad_left|dpad_right|dpad_center|menu|media_play_pause); iOS: set?",
         "Runs a global action through the device's UI reader, as an accessibility service would: back, home, recents, the \
          notification shade, quick settings, the power dialog, lock screen and more (each from the API level that added it; \
-         an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home only (the Home button; \
-         the answer adds via: hid); the others answer unsupported. Errors as observe's",
+         an older device answers accepted: false). Answers {accepted, action}. iOS (#2429): home, and on \
+         an iPhone or iPad recents (the App Switcher), notifications (Notification Center) and quick_settings (Control Center), \
+         all through simee's input (the answer adds via: hid); the others answer unsupported. Errors as observe's",
     ),
     (
         "hit_test",

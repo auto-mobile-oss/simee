@@ -18,6 +18,7 @@
 //   {"op":"act","ax":<identity>,"action":<n>[,"value":v][,"custom":<name>]}
 //                  -> {"t":"acted","accepted":bool,"ax_error":<n>[,"offered":bool,"custom_actions":[name]]}
 //                     (Acting, below)
+//   {"op":"point","ax":<identity>} -> {"t":"point","at":[x,y]|null} (Acting, below)
 //   {"op":"watch"} -> {"t":"watching","automation":bool,"enabled_app_accessibility":bool}, then
 //                     {"t":"trigger","n":<notification>,"pid":<pid>,"event":<4002's event>,"ms":<n>}
 //                     and {"t":"event","type":"announcement","text":..,"pid":..,"bundle":..,"ms":<n>}
@@ -204,7 +205,7 @@ enum {
     A_TYPE = 5058, A_AUTOMATION = 5063,
 };
 // kAXValueTypeCGRect.
-static const int AX_VALUE_RECT = 3;
+static const int AX_VALUE_POINT = 1, AX_VALUE_RECT = 3;
 // The most remote subtrees one process's read follows, and the most nodes it keeps.
 static NSString *const VISIBILITY = @"com.apple.frontboard.visibility";
 static const NSUInteger MAX_REMOTE_READS = 32, MAX_NODES = 50000, MAX_DEPTH = 256;
@@ -655,6 +656,30 @@ static NSDictionary *act(NSDictionary *req) {
     int rc = value && value != NSNull.null ? PerformActionWithValue(ref, action.intValue, (__bridge CFTypeRef)value)
                                            : PerformAction(ref, action.intValue);
     return @{@"t": @"acted", @"accepted": rc == 0 ? @YES : @NO, @"ax_error": @(rc)};
+}
+
+static const int ATTRIBUTE_FRAME = 2003, ATTRIBUTE_ACTIVATION_POINT = 2007;
+
+// Where an app wants the element of the last read pressed (its accessibilityActivationPoint, its
+// box's center unless it says otherwise), as parts of its box from its top left, so the host places
+// it in the box as it reads it. Null when there is none inside the box.
+static NSDictionary *point(NSDictionary *req) {
+    NSString *ax = [req[@"ax"] isKindOfClass:NSString.class] ? req[@"ax"] : nil;
+    id el = ax ? gElements[ax] : nil;
+    if (!el) return @{@"t": @"error", @"code": @"stale", @"message": @"the last read holds no such element: observe again"};
+    id at = NSNull.null;
+    CFTypeRef f = NULL, p = NULL;
+    CGRect r;
+    CGPoint q;
+    if (CopyAttributeValue && ValueGetValue && CopyAttributeValue((__bridge AXUIElementRef)el, ATTRIBUTE_FRAME, &f) == 0 && f &&
+        CopyAttributeValue((__bridge AXUIElementRef)el, ATTRIBUTE_ACTIVATION_POINT, &p) == 0 && p &&
+        ValueGetValue(f, AX_VALUE_RECT, &r) && ValueGetValue(p, AX_VALUE_POINT, &q) && r.size.width > 0 &&
+        r.size.height > 0 && isfinite(r.size.width) && isfinite(r.size.height) && q.x >= r.origin.x && q.y >= r.origin.y &&
+        q.x <= r.origin.x + r.size.width && q.y <= r.origin.y + r.size.height)
+        at = @[@((q.x - r.origin.x) / r.size.width), @((q.y - r.origin.y) / r.size.height)];
+    if (f) CFRelease(f);
+    if (p) CFRelease(p);
+    return @{@"t": @"point", @"at": at};
 }
 
 // ---- Watching ------------------------------------------------------------------------------
@@ -1189,6 +1214,7 @@ static void serve(int fd) {
             else if ([op isEqual:@"settle"]) msg = settle(req);
             else if ([op isEqual:@"automation"]) msg = automation(req);
             else if ([op isEqual:@"act"]) msg = act(req);
+            else if ([op isEqual:@"point"]) msg = point(req);
             else msg = @{@"t": @"error", @"code": @"bad_request", @"message": @"unknown op"};
             pthread_mutex_unlock(&gRequestLock);
             if (!answer(fd, msg)) return;
