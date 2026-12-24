@@ -263,17 +263,11 @@ def hit(d):
     require("General" in (node.get("label") or "") + (node.get("value") or ""), f"the screen shows General there, hit_test {node.get('label')}")
 
 
-@rows('tapOn --selector {"text":"General"}', "observe, act")
+@rows('tapOn --selector {"text":"General"}', "tap (`selector`)")
 def tap_on(d):
     d.settings_page()
-    frame = d.simee("observe")
-    for window in frame["windows"]:
-        for n in nodes({"windows": [window]}):
-            if n.get("label") == "General" and "click" in (n.get("actions") or []):
-                d.simee("act", window=window["id"], key=n["key"], action="click")
-                until(lambda: d.shows("About"), "the General page")
-                return
-    raise Fail("observe has no General node that clicks")
+    d.simee("tap", selector={"text": "General"}, search_ms=3000)
+    until(lambda: d.shows("About"), "the General page")
 
 
 @rows("launchApp --appId com.apple.Preferences --coldBoot true", "launch (`restart`)")
@@ -291,11 +285,13 @@ def scrolled(d, y1, y2):
     return d.text()
 
 
-@rows("swipeOn --direction up", "swipe")
+@rows("swipeOn --direction up", "swipe (`direction`)")
 def swipe(d):
     d.settings_page()
     before = d.text()
-    up = moved(before, scrolled(d, 1900, 1200))
+    d.simee("swipe", direction="up")
+    time.sleep(0.8)
+    up = moved(before, d.text())
     require(up > 200, f"read back: the list moved up {up:.0f} px")
 
 

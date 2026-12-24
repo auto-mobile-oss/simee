@@ -70,6 +70,7 @@ mod app_state;
 mod audio_wait;
 mod awake;
 pub mod backend;
+mod by_selector;
 pub(crate) use sim_api_camera as camera;
 // Host tooling and storage, below the table (#3425).
 pub(crate) use sim_api_tooling::{storage, tooling};
