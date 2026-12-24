@@ -688,7 +688,7 @@ mod lab {
     /// A loop of eight blocks, each an add, a mask and `$exit` to the next; per block. In block n,
     /// `rdx` is n: the target an indirect jump there compares.
     macro_rules! blocks {
-        ($exit:expr $(, before = $before:expr)? $(, $name:ident = const $v:expr)*) => {{
+        ($exit:expr $(; before $before:expr;)? $(, $name:ident = const $v:expr)*) => {{
             let t = Instant::now();
             // SAFETY: registers, the area, and jumps between the labels below.
             unsafe {
@@ -720,9 +720,7 @@ mod lab {
             NEXT,
             "jump through a pointer in memory",
             blocks!(
-            "jmp gs:[{slots} + 8 * \\n]\n .byte 0x0f, 0x0b\n 60\\n\\():",
-            before = ".irp n,0,1,2,3,4,5,6,7\n lea r8, [rip + 60\\n\\()f]\n mov gs:[{slots} + 8 * \\n], r8\n .endr",
-            slots = const SLOTS),
+            "jmp gs:[{slots} + 8 * \\n]\n .byte 0x0f, 0x0b\n 60\\n\\():"; before ".irp n,0,1,2,3,4,5,6,7\n lea r8, [rip + 60\\n\\()f]\n mov gs:[{slots} + 8 * \\n], r8\n .endr";, slots = const SLOTS),
         );
         t.add(
             NEXT,
