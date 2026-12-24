@@ -22,7 +22,7 @@ use emu_hvf::GuestRam;
 use super::legacy_asg::{self, LegacyAsg};
 use super::mmio::{F_RING_EVENT_IDX, F_RING_INDIRECT_DESC};
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 use crate::display::DisplaySink;
 
 pub const ID_GPU: u32 = 16;
@@ -571,18 +571,20 @@ fn le64(b: &[u8], o: usize) -> u64 {
     b.get(o..o + 8).map_or(0, |s| u64::from_le_bytes(s.try_into().unwrap_or_default()))
 }
 
-/// Whether the driver wants an interrupt for the queues that got used entries (`(used,
-/// queue)`), as blk and vsock ask: a queue whose driver suppressed interrupts
+/// Which of the queues that got used entries (`(used, queue)`, in index order) the driver wants an
+/// interrupt for, as blk and vsock ask: a queue whose driver suppressed interrupts
 /// (`VIRTQ_AVAIL_F_NO_INTERRUPT`, Linux's `virtqueue_disable_cb` while its dequeue worker
 /// drains the ring) raises none. Every used queue is asked, so each records the notification.
-fn wants_interrupt(mem: &GuestRam, queues: &mut [(bool, Option<&mut Queue>)]) -> bool {
-    let mut raise = false;
-    for (used, q) in queues.iter_mut() {
-        if let (true, Some(q)) = (*used, q.as_mut()) {
-            raise |= q.should_notify(mem);
+fn wanted_interrupts(mem: &GuestRam, queues: &mut [(bool, Option<&mut Queue>)]) -> u64 {
+    let mut due = 0;
+    for (i, (used, q)) in queues.iter_mut().enumerate() {
+        if let (true, Some(q)) = (*used, q.as_mut())
+            && q.should_notify(mem)
+        {
+            due |= queue_bit(i);
         }
     }
-    raise
+    due
 }
 
 /// [`Worker::backing`]. The entry count is checked against the request before anything is
@@ -674,9 +676,7 @@ impl Worker {
                 }
                 ev = rx.try_recv().ok();
             }
-            if wants_interrupt(&self.mem, &mut [(ctrl, Some(&mut self.ctrl)), (cursor, self.cursor.as_mut())]) {
-                self.irq.raise(INT_USED_RING);
-            }
+            self.irq.raise_queues(wanted_interrupts(&self.mem, &mut [(ctrl, Some(&mut self.ctrl)), (cursor, self.cursor.as_mut())]));
         }
     }
 
@@ -1212,19 +1212,19 @@ mod tests {
             q.add_used(&mem, c.head, 24).expect("used");
         };
         complete(&mut cd, &mut ctrl);
-        assert!(wants_interrupt(&mem, &mut [(true, Some(&mut ctrl)), (false, Some(&mut cursor))]), "interrupts on");
-        assert!(!wants_interrupt(&mem, &mut [(false, Some(&mut ctrl)), (false, None)]), "nothing used: no interrupt");
+        assert_eq!(wanted_interrupts(&mem, &mut [(true, Some(&mut ctrl)), (false, Some(&mut cursor))]), 0b01, "interrupts on");
+        assert_eq!(wanted_interrupts(&mem, &mut [(false, Some(&mut ctrl)), (false, None)]), 0, "nothing used: no interrupt");
         // The driver drains the control queue with callbacks disabled.
         mem.write_u16(cd.cfg.avail, NO_INTERRUPT).expect("flags");
         complete(&mut cd, &mut ctrl);
-        assert!(!wants_interrupt(&mem, &mut [(true, Some(&mut ctrl)), (false, Some(&mut cursor))]), "suppressed");
+        assert_eq!(wanted_interrupts(&mem, &mut [(true, Some(&mut ctrl)), (false, Some(&mut cursor))]), 0, "suppressed");
         // A cursor completion still interrupts when its queue wants it.
         complete(&mut kd, &mut cursor);
-        assert!(wants_interrupt(&mem, &mut [(true, Some(&mut ctrl)), (true, Some(&mut cursor))]));
+        assert_eq!(wanted_interrupts(&mem, &mut [(true, Some(&mut ctrl)), (true, Some(&mut cursor))]), 0b10, "only the cursor's");
         mem.write_u16(kd.cfg.avail, NO_INTERRUPT).expect("flags");
-        assert!(!wants_interrupt(&mem, &mut [(true, Some(&mut ctrl)), (true, Some(&mut cursor))]), "both suppressed");
+        assert_eq!(wanted_interrupts(&mem, &mut [(true, Some(&mut ctrl)), (true, Some(&mut cursor))]), 0, "both suppressed");
         mem.write_u16(cd.cfg.avail, 0).expect("flags");
-        assert!(wants_interrupt(&mem, &mut [(true, Some(&mut ctrl)), (true, None)]), "re-enabled");
+        assert_eq!(wanted_interrupts(&mem, &mut [(true, Some(&mut ctrl)), (true, None)]), 0b01, "re-enabled");
     }
 
     fn pending(timeline: (u32, u8), fence_id: u64) -> Pending {

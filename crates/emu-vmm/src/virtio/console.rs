@@ -23,7 +23,7 @@ use std::thread::JoinHandle;
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 use emu_hvf::GuestRam;
 
 pub const ID_CONSOLE: u32 = 3;
@@ -611,16 +611,16 @@ impl Worker {
             }
         }
         // Every queue that got used entries is asked (each records the check), and the guest
-        // gets one interrupt if any wants it.
-        let mut raise = false;
-        for (q, used) in self.queues.iter_mut().zip(self.used.iter_mut()) {
-            if let (true, Some(q)) = (std::mem::take(used), q.as_mut()) {
-                raise |= q.should_notify(&self.mem);
+        // gets one interrupt for all that want it (one each, where queues have their own).
+        let mut due = 0;
+        for (i, (q, used)) in self.queues.iter_mut().zip(self.used.iter_mut()).enumerate() {
+            if let (true, Some(q)) = (std::mem::take(used), q.as_mut())
+                && q.should_notify(&self.mem)
+            {
+                due |= queue_bit(i);
             }
         }
-        if raise {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.irq.raise_queues(due);
     }
 }
 

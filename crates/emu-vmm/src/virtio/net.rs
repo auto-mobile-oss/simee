@@ -16,7 +16,7 @@ use emu_hvf::GuestRam;
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, Doorbell, ID_NET, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Doorbell, ID_NET, Interrupt, VirtioDevice, queue_bit};
 
 pub const F_MAC: u64 = 1 << 5;
 pub const F_STATUS: u64 = 1 << 16;
@@ -145,7 +145,7 @@ impl VirtioDevice for Net {
             pending: VecDeque::new(),
             tx_chain: Chain::default(),
             tx_buf: Vec::new(),
-            irq_due: false,
+            irq_due: 0,
         };
         let b = bell.clone();
         let handle = std::thread::Builder::new()
@@ -182,7 +182,7 @@ struct Worker {
     tx_chain: Chain,
     tx_buf: Vec<u8>,
     /// Used entries the driver wants an interrupt for: raised once per pass.
-    irq_due: bool,
+    irq_due: u64,
 }
 
 impl Worker {
@@ -208,9 +208,7 @@ impl Worker {
                 break;
             }
         }
-        if std::mem::take(&mut self.irq_due) {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.irq.raise_queues(std::mem::take(&mut self.irq_due));
     }
 
     fn drain_tx(&mut self) {
@@ -235,7 +233,7 @@ impl Worker {
             used = true;
         }
         if used && self.txq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(TXQ);
         }
     }
 
@@ -272,7 +270,7 @@ impl Worker {
             used = true;
         }
         if used && self.rxq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(RXQ);
         }
     }
 }

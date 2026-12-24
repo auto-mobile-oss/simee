@@ -7,7 +7,7 @@ use emu_hvf::GuestRam;
 
 use super::mmio::{F_RING_EVENT_IDX, F_RING_INDIRECT_DESC};
 use super::queue::{Chain, Desc, Queue};
-use super::{Activation, Doorbell, ID_BLOCK, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Doorbell, ID_BLOCK, Interrupt, VirtioDevice, queue_bit};
 use crate::disk::Disk;
 
 const F_SEG_MAX: u64 = 1 << 2;
@@ -191,7 +191,7 @@ impl Worker {
         }
         self.chain = chain;
         if completed && self.queue.should_notify(&self.mem) {
-            self.irq.raise(INT_USED_RING);
+            self.irq.raise_queues(queue_bit(0));
         }
     }
 

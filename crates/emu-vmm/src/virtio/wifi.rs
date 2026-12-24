@@ -15,7 +15,7 @@ use emu_hvf::GuestRam;
 
 use super::net::{Backend, RxReady};
 use super::queue::{Chain, Queue};
-use super::{Activation, Doorbell, ID_WIFI, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Doorbell, ID_WIFI, Interrupt, VirtioDevice, queue_bit};
 use crate::net::wifi::{Wifi as Ap, ap::BEACON_TU};
 
 const TXQ: usize = 0;
@@ -93,7 +93,7 @@ impl VirtioDevice for Wifi {
             tx_buf: Vec::new(),
             to_guest: Vec::new(),
             to_lan: Vec::new(),
-            irq_due: false,
+            irq_due: 0,
             dropped: 0,
             start: Instant::now(),
             next_beacon: None,
@@ -150,7 +150,7 @@ struct Worker {
     tx_buf: Vec<u8>,
     to_guest: Vec<Vec<u8>>,
     to_lan: Vec<Vec<u8>>,
-    irq_due: bool,
+    irq_due: u64,
     /// Messages dropped for being larger than the guest's rx buffer.
     dropped: u64,
     /// The AP's clock (its TSF) counts from here.
@@ -210,9 +210,7 @@ impl Worker {
                 break;
             }
         }
-        if std::mem::take(&mut self.irq_due) {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.irq.raise_queues(std::mem::take(&mut self.irq_due));
     }
 
     fn drain_tx(&mut self) {
@@ -245,7 +243,7 @@ impl Worker {
             used = true;
         }
         if used && self.txq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(TXQ);
         }
     }
 
@@ -285,7 +283,7 @@ impl Worker {
             used = true;
         }
         if used && self.rxq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(RXQ);
         }
     }
 }
@@ -492,7 +490,7 @@ mod tests {
             tx_buf: Vec::new(),
             to_guest: Vec::new(),
             to_lan: Vec::new(),
-            irq_due: false,
+            irq_due: 0,
             dropped: 0,
             start: Instant::now(),
             next_beacon: None,
