@@ -200,7 +200,7 @@ mod mac {
                 .iter()
                 .filter_map(|dir| {
                     let app = xcode_app(dir)?;
-                    let mut cmd = Command::new("/usr/bin/xcrun");
+                    let mut cmd = Command::new(xcode_host::xcrun_program());
                     cmd.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
                     Some((
                         dir,
@@ -339,7 +339,7 @@ mod mac {
                 .iter()
                 .map(|dir| {
                     scope.spawn(move || {
-                        let mut cmd = Command::new("/usr/bin/xcrun");
+                        let mut cmd = Command::new(xcode_host::xcrun_program());
                         cmd.env("DEVELOPER_DIR", dir).args(["simctl", "list", "runtimes", "-j"]);
                         let listed = run(cmd, HINT, "simctl list runtimes -j").ok()?;
                         let listed = sim_core::runtime_why::parse_list_runtimes(&listed).ok()?;
@@ -363,7 +363,7 @@ mod mac {
         }
         // One runtime list serves every Xcode: the runtimes are the host's.
         let runtimes = dirs.first().map(|d| {
-            let mut cmd = Command::new("/usr/bin/xcrun");
+            let mut cmd = Command::new(xcode_host::xcrun_program());
             cmd.env("DEVELOPER_DIR", d).args(["simctl", "runtime", "list", "-j"]);
             run(cmd, SIMCTL, "simctl runtime list -j").and_then(|o| sim_core::apple_runtime::parse_runtimes(&o))
         });
@@ -382,7 +382,7 @@ mod mac {
                 };
                 let mut check = xcodebuild("-license");
                 check.arg("check");
-                let mut matches = Command::new("/usr/bin/xcrun");
+                let mut matches = Command::new(xcode_host::xcrun_program());
                 matches.env("DEVELOPER_DIR", dir).args(["simctl", "runtime", "match", "list", "-j"]);
                 let ready = match (run(matches, SIMCTL, "simctl runtime match list -j").and_then(|o| at::parse_matches(&o)), &runtimes) {
                     (Ok(m), Some(Ok(r))) => Ok(at::check_matches(&m, r)

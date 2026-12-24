@@ -56,6 +56,7 @@ pub(crate) fn target(method: &str, p: &Value, base: &Value) -> Option<Value> {
             }
             "locale"
         }
+        "status_bar" if opt_bool(p, "read").ok()? == Some(true) => return None,
         "status_bar" | "clear_status_bar" => "status_bar",
         "network_shape" | "network_clear" => "network",
         "privacy" if matches!(action, Some("grant" | "revoke" | "deny" | "reset")) => {

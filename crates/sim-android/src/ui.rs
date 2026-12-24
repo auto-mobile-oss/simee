@@ -10,7 +10,9 @@
 //! until [`Adb::ui_stop`] (or [`UiClient::release`]) lets it go; when another client holds it the
 //! server can't start and [`Adb::ui_start`] says so.
 //!
-//! The host reaches it through `adb forward tcp:0 localabstract:simee-ui` ([`Adb::forward_abstract`]).
+//! The host reaches it through simee's own adb client on a device simee's emu runs
+//! ([`crate::adb::native::NativeAdb::tunnel`]), else through `adb forward tcp:0 localabstract:simee-ui`
+//! ([`Adb::forward_abstract`]).
 //! The server speaks the observe/watch wire format v1 (`docs/observe.md`) itself; this client
 //! stamps the two envelope fields only the host knows, `device` (the serial) and `captured_ns`
 //! (`sim_hostclock::mono_ns()` when the frame arrived), adds `keyboard`, the keyboard's state the
@@ -30,6 +32,7 @@ use sim_a11y::act::{self, Act, Acted, Global};
 use sim_a11y::wire::{self, DiffFrame, Frame, FrameReader, Message, ObserveFrame, Request};
 use sim_core::ui_events::{self, UiEvent};
 
+use crate::adb::OpError;
 use crate::apps::{Adb, failure};
 use crate::compose_inspector::fnv1a;
 
@@ -930,8 +933,22 @@ impl Adb {
         }
     }
 
-    /// Connects to a running UI server through a fresh `adb forward`, removed when the client drops.
+    /// Connects to a running UI server: over simee's own adb client where the device has one, else
+    /// through a fresh `adb forward`, removed when the client drops.
     pub fn ui_connect(&self) -> Result<UiClient, String> {
+        if let Some(native) = &self.native {
+            match native.tunnel(&format!("localabstract:{}", wire::SOCKET), self.deadlines.query) {
+                Ok(Some(stream)) => {
+                    let mut client = UiClient::new(stream)?;
+                    client.device = self.serial.clone();
+                    return Ok(client);
+                }
+                // What a forward answers for a socket nobody listens on: a connection that closes.
+                Ok(None) => return Err(NOT_LISTENING.into()),
+                Err(OpError::NotRun(_)) if native.fallback => {}
+                Err(e) => return Err(e.message()),
+            }
+        }
         let port = self.forward_abstract(wire::SOCKET)?;
         match TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
             Ok(stream) => {
@@ -978,6 +995,9 @@ pub const NOT_SENT: &str = "not sent";
 /// a write or read error, no answer in time): the server may have performed it, so it is never
 /// sent again; observe the screen before deciding to.
 pub const MAY_HAVE_RUN: &str = "the action may or may not have run";
+
+/// The UI server's socket has no listener, or the server closed the connection.
+const NOT_LISTENING: &str = "the UI server closed the connection (is it running? `ui_start` starts it)";
 
 /// One connection to the UI server. Use it either for `observe` calls or for one `watch`.
 #[derive(Debug)]
@@ -1039,7 +1059,7 @@ impl UiClient {
             }
             self.stream.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
             match self.stream.read(&mut buf) {
-                Ok(0) => return Err("the UI server closed the connection (is it running? `ui_start` starts it)".to_owned()),
+                Ok(0) => return Err(NOT_LISTENING.to_owned()),
                 Ok(n) => self.reader.push(&buf[..n]),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Ok(None),
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}

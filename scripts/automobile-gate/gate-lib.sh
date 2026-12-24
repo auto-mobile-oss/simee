@@ -33,9 +33,11 @@ gate_parent() {
 }
 
 # gate_from_simee: whether simee itself ran the shim. Its stock path may use adb and simctl (#2489
-# gates AutoMobile's own calls), so those go to the real tool and are not recorded.
+# gates AutoMobile's own calls), so those go to the real tool and are not recorded, unless the gate
+# runs with --simee, which is there to catch them (#4749).
 gate_from_simee() {
   local exe
+  [ -z "${SIMEE_GATE_SIMEE:-}" ] || return 1
   exe=$(readlink "/proc/$PPID/exe" 2>/dev/null || ps -o comm= -p "$PPID" 2>/dev/null || true)
   case ${exe##*/} in
     simee | emu) return 0 ;;
