@@ -38,6 +38,7 @@ on:
       - "crates/emu-virtq/**"
       - "crates/emu-ioapic/**"
       - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
       - "crates/emu-adbframe/**"
       - "crates/emu-blockmath/**"
       - "crates/emu-diskmath/**"

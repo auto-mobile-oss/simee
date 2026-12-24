@@ -878,15 +878,15 @@ class Methods:
         params.update(extra)
         return self.call("open_url", {k: v for k, v in params.items() if v is not None})
 
-    def install(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, downgrade: Optional[bool] = None, existing: Optional[str] = None, grant_all: Optional[bool] = None, if_changed: Optional[bool] = None, path: Optional[str] = None, paths: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, reset_data: Optional[bool] = None, set: Optional[str] = None, test: Optional[bool] = None, user: Optional[str] = None, **extra: Any) -> Any:
-        """Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "backend": backend, "downgrade": downgrade, "existing": existing, "grant_all": grant_all, "if_changed": if_changed, "path": path, "paths": paths, "platform": platform, "reset_data": reset_data, "set": set, "test": test, "user": user}
+    def install(self, *, device: str, allow_destructive_recovery: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, bundle: Optional[Dict[str, Any]] = None, downgrade: Optional[bool] = None, existing: Optional[str] = None, grant_all: Optional[bool] = None, if_changed: Optional[bool] = None, path: Optional[str] = None, paths: Optional[List[Any]] = None, platform: Optional[Literal["ios", "android"]] = None, reset_data: Optional[bool] = None, set: Optional[str] = None, signing_sha256: Optional[List[Any]] = None, test: Optional[bool] = None, user: Optional[str] = None, **extra: Any) -> Any:
+        """Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "allow_destructive_recovery": allow_destructive_recovery, "backend": backend, "bundle": bundle, "downgrade": downgrade, "existing": existing, "grant_all": grant_all, "if_changed": if_changed, "path": path, "paths": paths, "platform": platform, "reset_data": reset_data, "set": set, "signing_sha256": signing_sha256, "test": test, "user": user}
         params.update(extra)
         return self.call("install", {k: v for k, v in params.items() if v is not None})
 
-    def uninstall(self, *, bundle_id: str, device: str, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, user: Optional[Any] = None, **extra: Any) -> Any:
-        """Uninstall an app (Android: the package name; `pm uninstall`) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "package": package, "platform": platform, "set": set, "user": user}
+    def uninstall(self, *, bundle_id: str, device: str, keep_data: Optional[bool] = None, package: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, signing_sha256: Optional[List[Any]] = None, user: Optional[Any] = None, **extra: Any) -> Any:
+        """Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"bundle_id": bundle_id, "device": device, "keep_data": keep_data, "package": package, "platform": platform, "set": set, "signing_sha256": signing_sha256, "user": user}
         params.update(extra)
         return self.call("uninstall", {k: v for k, v in params.items() if v is not None})
 

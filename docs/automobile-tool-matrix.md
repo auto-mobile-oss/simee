@@ -470,9 +470,9 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `adb forward` to the CtrlProxy socket (ctrlProxy/foreignForwardError.ts:15) | CtrlProxy transport | `ctrlproxy` | covered | #2457 |
 | `adb emu <console command>` (daemon/sessionBroker/androidDeviceStateRevert.ts:287: network delay, speed, gsm data) | emulator console from the daemon | `console` | covered | |
 | `adb emu kill` (server/deviceToolsShutdown.ts:74) | killDevice | `shutdown` | covered | |
-| `adb install -r`, `-d` (features/prototype/disposableApp/android/AndroidDisposableAppInstaller.ts:106) | installApp | `install` (Android: `downgrade?`, `grant_all?`, `test?`, `user?`, `backend?`) | covered |  |
-| `adb install-multiple -r` and bundletool .aab (features/androidAuto/AndroidAutoPhone.ts:98; server/appToolsSchemas.ts:212) | installApp with split APKs | `install` (`paths?` for split APKs, `.aab` through bundletool, `existing`) | covered |  |
-| `pm uninstall` (ctrlProxy/AndroidCtrlProxyApkInstaller.ts:281) | uninstallApp | `uninstall` | partial: no `--user`, keep-data | #2441 |
+| `adb install -r`, `-d` (features/prototype/disposableApp/android/AndroidDisposableAppInstaller.ts:106) | installApp | `install` (Android: `downgrade?`, `grant_all?`, `test?`, `user?`, `signing_sha256?`, `allow_destructive_recovery?`, `backend?`) | covered |  |
+| `adb install-multiple -r` and bundletool .aab (features/androidAuto/AndroidAutoPhone.ts:98; server/appToolsSchemas.ts:212) | installApp with split APKs | `install` (`paths?` or a directory for split APKs, `.aab` and `.apks` through bundletool with `bundle?`, `existing`) | covered |  |
+| `pm uninstall` (ctrlProxy/AndroidCtrlProxyApkInstaller.ts:281) | uninstallApp | `uninstall` (`user?`, `keep_data?`, `signing_sha256?`) | covered | #4780 |
 | `pm list packages [--user N] [-3 or -s]` (features/action/InstallApp.ts:605) | listApps, installed checks | `apps` (`type?`, `search?`: names, type, launchable, version) | covered | |
 | `pm path <pkg>` (ctrlProxy/AndroidCtrlProxyApkInstaller.ts:713) and `adb pull` of an APK (utils/AndroidApkContentHasher.ts:125) | APK location, content hash | `pull_file` (`apks?`: an installed app's APKs, then hashable on the host) | covered |  |
 | `adb push` to shared storage, then media scan (server/sharedStorageService.ts:345; server/AndroidAppFileProvider.ts:422) | putAppFile, seedContent, shared storage | `push_file` (any device path, shared storage), `write` (app container), `add_media` (media) | covered |  |

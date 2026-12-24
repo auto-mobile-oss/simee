@@ -1106,13 +1106,24 @@ enum Cmd {
         /// Clear the app's data after the install or skip (Android: `pm clear`); prints the result as JSON.
         #[arg(long)]
         reset_data: bool,
+        #[command(flatten)]
+        android: InstallAndroid,
         /// Android: `native` (streamed over simee's own adb client), `stock` (`adb install`) or
         /// `auto` (native, falling back to stock); prints the result as JSON, with the path that ran.
         #[arg(long)]
         backend: Option<String>,
     },
     /// Uninstall an app.
-    Uninstall { device: String, bundle_id: String },
+    Uninstall {
+        device: String,
+        bundle_id: String,
+        /// Android: keep the app's data and cache for its next install.
+        #[arg(long)]
+        keep_data: bool,
+        /// Android: only if the app is signed with exactly this certificate (repeat it for more), as `app-info` prints it.
+        #[arg(long)]
+        signing_sha256: Vec<String>,
+    },
     /// Launch an app; prints its pid.
     Launch {
         device: String,
@@ -2653,6 +2664,26 @@ enum CertsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// `simee install`'s Android options; with any, it prints the result as JSON.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+struct InstallAndroid {
+    /// Android: allow an older version than the installed one's (a debuggable app).
+    #[arg(long)]
+    downgrade: bool,
+    /// Android: grant every permission the app asks for.
+    #[arg(long)]
+    grant_all: bool,
+    /// Android: a feature module of an .aab or .apks to install (repeatable; `_ALL_` for every one).
+    #[arg(long = "module", value_name = "NAME")]
+    modules: Vec<String>,
+    /// Android: only if an installed copy is signed with exactly this certificate (repeat it for more).
+    #[arg(long)]
+    signing_sha256: Vec<String>,
+    /// Android: if the installed copy is newer or signed with another key, uninstall it, with its data, and install this one.
+    #[arg(long)]
+    allow_destructive_recovery: bool,
 }
 
 /// `simee mcp --http`'s TLS flags. They need a build with the `tls` feature (on by default; `cargo build -p simee
@@ -4354,19 +4385,28 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             writeln!(out, "{}", serde_json::to_string_pretty(&call("app_links", p)?)?)?;
         }
-        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None } => {
+        Cmd::Install { device, path, if_changed: false, reset_data: false, backend: None, android }
+            if android == InstallAndroid::default() =>
+        {
             let r = call("install", json!({"device": device, "path": absolute(&path)}))?;
             match r["bundle_id"].as_str() {
                 Some(id) => writeln!(out, "installed {id} on {device}")?,
                 None => writeln!(out, "installed {path} on {device}")?,
             }
         }
-        Cmd::Install { device, path, if_changed, reset_data, backend } => {
-            let p = install_params(&device, &absolute(&path), if_changed, reset_data, backend.as_deref());
+        Cmd::Install { device, path, if_changed, reset_data, backend, android } => {
+            let p = install_params(&device, &absolute(&path), (if_changed, reset_data), backend.as_deref(), &android);
             writeln!(out, "{}", serde_json::to_string_pretty(&call("install", p)?)?)?
         }
-        Cmd::Uninstall { device, bundle_id } => {
-            call("uninstall", json!({"device": device, "bundle_id": bundle_id}))?;
+        Cmd::Uninstall { device, bundle_id, keep_data, signing_sha256 } => {
+            let mut p = json!({"device": device, "bundle_id": bundle_id});
+            if keep_data {
+                p["keep_data"] = json!(true);
+            }
+            if !signing_sha256.is_empty() {
+                p["signing_sha256"] = json!(signing_sha256);
+            }
+            call("uninstall", p)?;
             writeln!(out, "uninstalled {bundle_id} from {device}")?;
         }
         Cmd::Launch {
@@ -6421,8 +6461,29 @@ fn display_profile_params(device: &str, facets: [(&str, Option<String>); 3], for
 }
 
 /// `install`'s parameters when the answer is printed as JSON (#4387): `backend` only when given.
-fn install_params(device: &str, path: &str, if_changed: bool, reset_data: bool, backend: Option<&str>) -> Value {
+fn install_params(
+    device: &str,
+    path: &str,
+    (if_changed, reset_data): (bool, bool),
+    backend: Option<&str>,
+    android: &InstallAndroid,
+) -> Value {
     let mut p = json!({"device": device, "path": path, "if_changed": if_changed, "reset_data": reset_data});
+    for (on, key) in [
+        (android.downgrade, "downgrade"),
+        (android.grant_all, "grant_all"),
+        (android.allow_destructive_recovery, "allow_destructive_recovery"),
+    ] {
+        if on {
+            p[key] = json!(true);
+        }
+    }
+    if !android.signing_sha256.is_empty() {
+        p["signing_sha256"] = json!(android.signing_sha256);
+    }
+    if !android.modules.is_empty() {
+        p["bundle"] = json!({"modules": android.modules});
+    }
     if let Some(b) = backend {
         p["backend"] = json!(b);
     }
@@ -7235,8 +7296,8 @@ mod tests {
     fn install_sends_the_backend_given() {
         let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("simee").chain(args.iter().copied())).map(|c| c.command);
         let params = |args: &[&str]| match parse(args) {
-            Ok(Cmd::Install { device, path, if_changed, reset_data, backend }) => {
-                install_params(&device, &path, if_changed, reset_data, backend.as_deref())
+            Ok(Cmd::Install { device, path, if_changed, reset_data, backend, android }) => {
+                install_params(&device, &path, (if_changed, reset_data), backend.as_deref(), &android)
             }
             _ => panic!("{args:?} didn't parse"),
         };
