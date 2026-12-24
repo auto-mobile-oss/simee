@@ -1372,11 +1372,13 @@ struct Shots {
     platform: PlanPlatform,
     /// The first N taps fail.
     fail_taps: usize,
+    /// What each tap was handed as the screen its target was found in (#4649).
+    found: Vec<Option<crate::act_around::Found>>,
 }
 
 impl Shots {
     fn new(frames: Vec<Value>) -> Shots {
-        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0 }
+        Shots { frames, observes: 0, calls: vec![], cancel_at: None, platform: PlanPlatform::Android, fail_taps: 0, found: vec![] }
     }
 
     fn sent(&self, method: &str) -> Vec<&Value> {
@@ -1397,8 +1399,14 @@ impl Dispatch for Shots {
                 }
                 Ok(self.frames[(self.observes - 1).min(self.frames.len() - 1)].clone())
             }
-            "tap" if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps => Err("tap refused".into()),
-            "tap" => Ok(json!({"ok": true})),
+            "tap" => {
+                self.found.push(crate::act_around::take_found());
+                if self.calls.iter().filter(|(m, _)| m == "tap").count() <= self.fail_taps {
+                    Err("tap refused".into())
+                } else {
+                    Ok(json!({"ok": true}))
+                }
+            }
             other => Err(format!("fake: no method {other}")),
         }
     }
@@ -1656,15 +1664,16 @@ fn ensure_tap_on_ios_taps_as_before_with_no_retry_key() {
 #[test]
 fn ensure_tap_on_a_double_tap_retries_the_pair_and_never_one_tap() {
     let yaml = "name: d\nsteps:\n  - tool: tapOn\n    text: Save\n    action: doubleTap\n    ensureTap: true\n";
-    // The screen never changes: after the pair's stability reads, the read before the pair, the two taps (the
-    // second with its own look), the judging read, and the whole pair again.
+    // The screen never changes: after the pair's stability reads (the last is what the pair is judged against,
+    // #4649, so no read before the pair), the two taps (the second with its own look), the judging read, and the
+    // whole pair again.
     let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
     let rec = holding(&mut f, "ensure_double", yaml);
     assert_eq!(rec["status"], "passed", "{rec}");
     let methods: Vec<&str> = f.calls.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(
-        &methods[..11],
-        ["observe", "observe", "observe", "observe", "tap", "observe", "tap", "observe", "tap", "tap", "observe"],
+        &methods[..10],
+        ["observe", "observe", "observe", "tap", "observe", "tap", "observe", "tap", "tap", "observe"],
         "{methods:?}"
     );
     // `tap`'s own retry would send one tap again: neither call carries the key, and the first tap's wait is none.
@@ -1808,11 +1817,11 @@ fn a_double_tap_on_a_screen_that_changes_at_200_ms_is_not_retried() {
         assert_eq!(rec["status"], "passed", "{rec}");
         assert_eq!(f.tap_at, [0, 100], "wait {wait}: the pair once, 100 ms apart");
         assert_eq!(clock.now.get(), added, "wait {wait}");
-        // The look, the read before the pair, the second tap's look, the judging read (and the wait's second).
+        // The look (the pair is judged against it, #4649), the second tap's look, the judging read (and the wait's second).
         let want: &[&str] = if wait {
-            &["observe", "observe", "tap", "observe", "tap", "observe", "observe"]
+            &["observe", "tap", "observe", "tap", "observe", "observe"]
         } else {
-            &["observe", "observe", "tap", "observe", "tap", "observe"]
+            &["observe", "tap", "observe", "tap", "observe"]
         };
         assert_eq!(f.methods(), want, "wait {wait}");
     }
@@ -2006,4 +2015,52 @@ fn a_cancel_between_the_two_taps_sends_no_second_tap() {
     let rec = pair_run(&mut f, tag, &mut clock, false);
     assert_eq!(rec["status"], "canceled", "{rec}");
     assert_eq!(f.tap_at, [0, 100, 500], "{rec}");
+}
+
+// ---- a tap is judged against the frame its target was found in (#4649) -----------------------------------
+
+fn print_of(frame: &Value) -> u64 {
+    sim_core::act_retry::fingerprint_of(frame).expect("a frame")
+}
+
+#[test]
+fn a_tap_with_the_retry_is_handed_the_last_frame_the_stability_loop_read() {
+    // Found at 200, settled at 600: the tap is judged against the screen at 600, not the one looked at first.
+    let mut f = Shots::new(vec![save_at(200, false), save_at(600, false), save_at(600, false)]);
+    let rec = holding(&mut f, "found_stable", ENSURE);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    let found = f.found[0].expect("handed over");
+    assert_eq!(found.print, print_of(&save_at(600, false)));
+    assert_ne!(found.print, print_of(&save_at(200, false)));
+    assert!(!found.stock, "a reader's frame");
+    // And the read before the tap is gone: the look and the two reads are all there is.
+    assert_eq!(f.observes, 3);
+}
+
+#[test]
+fn a_tap_without_stability_is_handed_the_step_s_own_look() {
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let yaml = "name: r\nsteps:\n  - tool: tapOn\n    text: Save\n    retryIfNoChange: true\n";
+    let rec = holding(&mut f, "found_look", yaml);
+    assert_eq!(rec["status"], "passed", "{rec}");
+    assert_eq!(f.found[0].map(|t| t.print), Some(print_of(&save_at(200, false))));
+}
+
+#[test]
+fn a_tap_that_asks_no_retry_is_handed_nothing_and_neither_is_a_tap_at_a_point() {
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    holding(&mut f, "found_none", PLAIN);
+    assert_eq!(f.found, [None]);
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    let at_point = "name: r\nsteps:\n  - tool: tapOn\n    x: 10\n    y: 20\n    retryIfNoChange: true\n";
+    holding(&mut f, "found_point", at_point);
+    assert_eq!(f.found, [None], "a point has no hierarchy it came from");
+}
+
+#[test]
+fn a_frame_found_for_one_step_is_not_handed_to_the_next() {
+    let yaml = "name: r\nsteps:\n  - tool: tapOn\n    text: Save\n    retryIfNoChange: true\n  - tool: tapOn\n    text: Save\n";
+    let mut f = Shots::new(vec![save_at(200, false)]);
+    holding(&mut f, "found_next", yaml);
+    assert_eq!((f.found[0].is_some(), f.found[1]), (true, None));
 }
