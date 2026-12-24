@@ -1176,7 +1176,7 @@ fn summary_text(value: &Value) -> Option<String> {
 }
 
 /// Whether `value`'s JSON is longer than `limit` bytes, stopping as soon as it is.
-fn exceeds(value: &Value, limit: usize) -> bool {
+pub(crate) fn exceeds(value: &Value, limit: usize) -> bool {
     struct Cap(usize);
     impl std::io::Write for Cap {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
