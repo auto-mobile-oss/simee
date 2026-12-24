@@ -1022,7 +1022,8 @@ mod tests {
                 loss_pct: 100,
                 port_base: 40000,
                 port_count: 10,
-                rules: vec![]
+                rules: vec![],
+                fail: None,
             }
         );
         let ruled = shape_profile(&json!({"rules": [{"pattern": "example.com", "offline": true}]}), base.clone()).expect("rules");
