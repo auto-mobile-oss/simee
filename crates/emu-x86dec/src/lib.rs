@@ -86,10 +86,18 @@ fn raw(mode: Mode, bytes: &[u8], pc: u64, options: u32) -> Result<Instruction, F
     let insn = decoder.decode();
     match decoder.last_error() {
         DecoderError::None => Ok(insn),
-        DecoderError::NoMoreBytes if bytes.len() == MAX_LEN => Err(Fault::TooLong),
-        DecoderError::NoMoreBytes if goes_on(mode, bytes, options) => Err(Fault::NeedMore),
+        // Without its first prefix it would still go on: longer than 15 bytes.
+        _ if bytes.len() == MAX_LEN && is_prefix(mode, bytes[0]) && raw(mode, &bytes[1..], pc, options) == Err(Fault::NeedMore) => {
+            Err(Fault::TooLong)
+        }
+        DecoderError::NoMoreBytes if bytes.len() < MAX_LEN && goes_on(mode, bytes, options) => Err(Fault::NeedMore),
         _ => Err(Fault::Undefined),
     }
+}
+
+const fn is_prefix(mode: Mode, byte: u8) -> bool {
+    matches!(byte, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
+        || matches!(mode, Mode::Bits64) && matches!(byte, 0x40..=0x4f)
 }
 
 /// Whether some next byte could go on from `bytes`. The decoder reads a ModRM byte even for opcodes

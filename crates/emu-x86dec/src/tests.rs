@@ -91,6 +91,24 @@ fn flags_are_rflags_bits() {
     assert_eq!(long(&[0x48, 0x89, 0xd8]).flags(), Flags::default());
 }
 
+/// Widths another decoder reads differently (tests/second/), as Intel's manual gives them.
+#[test]
+fn registers_have_the_width_the_manual_gives() {
+    let first = |b: &[u8]| match long(b).operand(0) {
+        Some(Operand::Reg(r)) => r,
+        other => panic!("{b:02x?}: {other:?}"),
+    };
+    assert_eq!(first(&[0x63, 0xc1]), R::EAX, "movsxd without REX.W");
+    assert_eq!(first(&[0x48, 0x63, 0xc1]), R::RAX, "movsxd");
+    assert_eq!(first(&[0x0f, 0xba, 0xe0, 1]), R::EAX, "bt r32");
+    assert_eq!(first(&[0x66, 0x48, 0x0f, 0xba, 0xe0, 1]), R::RAX, "REX.W wins over 66");
+    assert_eq!(first(&[0xff, 0xf0]), R::RAX, "push is 64 bits wide");
+    assert_eq!(first(&[0x66, 0x48, 0x50]), R::RAX, "push with 66 and REX.W");
+    assert_eq!(first(&[0x66, 0xf2, 0x0f, 0x2d, 0xc1]), R::EAX, "cvtsd2si has no 16-bit form");
+    assert_eq!(first(&[0x66, 0x0f, 0x3a, 0x16, 0xc0, 1]), R::EAX, "pextrd");
+    assert_eq!(first(&[0xf3, 0x0f, 0x11, 0xc1]), R::XMM1, "movss between registers");
+}
+
 #[test]
 fn privileged_instructions_are_marked() {
     assert!(long(&[0x0f, 0x22, 0xd8]).privileged(), "mov cr3, rax");

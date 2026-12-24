@@ -8,8 +8,11 @@ use simee_emu_x86dec::{Feature, Mode, Model, decode};
 
 use crate::qemu_log::form_name;
 
-/// The sections an instruction can run from: (offset, address, bytes).
-fn code(file: &[u8]) -> Option<(Mode, Vec<(u64, &[u8])>)> {
+/// An address and the bytes there.
+type Section<'a> = (u64, &'a [u8]);
+
+/// The sections an instruction can run from, and the size of the code in them.
+fn code(file: &[u8]) -> Option<(Mode, Vec<Section<'_>>)> {
     let wide = match file.get(..5)? {
         [0x7f, b'E', b'L', b'F', 2] => true,
         [0x7f, b'E', b'L', b'F', 1] => false,

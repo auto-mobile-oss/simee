@@ -23,7 +23,7 @@ enum Shape {
 pub enum Verdict {
     /// The same instruction, or both say there is none.
     Same,
-    /// They differ and [`known`] says which is right.
+    /// They differ in a way looked at before: what the second decoder does.
     Known(&'static str),
     /// They differ.
     Differ(String),
@@ -33,52 +33,113 @@ pub enum Verdict {
 pub fn compare(model: &Model, mode: Mode, bytes: &[u8], pc: u64) -> Verdict {
     let ours = decode(model, mode, bytes, pc);
     let theirs = second(mode, bytes);
-    let why = match (&ours, &theirs) {
-        (Err(Fault::NeedMore), _) => return Verdict::Same,
-        // Not in the model: there is nothing to check it against.
-        (Err(Fault::NotOffered(..)), _) | (Err(_), Err(_)) => return Verdict::Same,
-        (Err(e), Ok(s)) => format!("{e:?}, the second decoder has {} ({} bytes)", s.name, s.len),
-        (Ok(i), Err(e)) => format!("{:?}, the second decoder has {e}", i.form()),
-        (Ok(i), Ok(s)) => {
-            let (name, shapes) = (name(i), shapes(i));
-            if i.len() != s.len {
-                format!("{:?}: {} bytes, the second decoder {} ({})", i.form(), i.len(), s.len, s.name)
-            } else if name != alias(&s.name) {
-                format!("{:?}: {name}, the second decoder {}", i.form(), s.name)
-            } else if !same(&shapes, &s.shapes) {
-                format!("{:?}: {shapes:?}, the second decoder {:?}", i.form(), s.shapes)
-            } else {
-                return Verdict::Same;
-            }
+    match (&ours, &theirs) {
+        // Cut short, not in the model, or no instruction to either.
+        (Err(Fault::NeedMore | Fault::NotOffered(..)), _) | (Err(_), Err(_)) => Verdict::Same,
+        (Err(_), Ok(s)) if s.name.starts_with('v') || EXTENSIONS.contains(&s.name.as_str()) => {
+            Verdict::Known("has an extension's instruction with a prefix or registers it doesn't take")
         }
-    };
-    match known(mode, bytes, ours.ok().as_ref(), theirs.ok().as_ref()) {
-        Some(reason) => Verdict::Known(reason),
-        None => Verdict::Differ(why),
+        (Err(e), Ok(s)) => Verdict::Differ(format!("{e:?}, the second decoder has {} ({} bytes)", s.name, s.len)),
+        (Ok(i), Err(e)) => match format!("{:?}", i.form()) {
+            f if f.ends_with("_82") => Verdict::Known("lacks opcode 82, which is 80 outside 64-bit mode"),
+            f if f.starts_with("Jmp_ptr16") => Verdict::Known("lacks the direct far jump"),
+            f if f.starts_with("Mov_") && f.contains("Sreg") => Verdict::Known("refuses REX.R on a segment register, which has no use"),
+            f if f.ends_with("_0F0D") => Verdict::Known("refuses 0F 0D on a register, a NOP"),
+            f => Verdict::Differ(format!("{f}, the second decoder has {e}")),
+        },
+        (Ok(i), Ok(s)) => both(mode, i, s),
     }
 }
 
-/// Differences looked at one by one against Intel's manual, by what the second decoder does.
-fn known(mode: Mode, _bytes: &[u8], ours: Option<&Insn>, theirs: Option<&Second>) -> Option<&'static str> {
-    let form = ours.map(|i| format!("{:?}", i.form())).unwrap_or_default();
-    let name = theirs.map(|s| s.name.as_str()).unwrap_or_default();
-    match (ours, theirs) {
-        (Some(_), Some(_)) if mode == Mode::Bits32 && form.contains("_rel16") => {
-            Some("reads a 32-bit displacement after 66 in 32-bit code")
+/// Compares two instructions, and names the differences looked at one by one against Intel's manual.
+/// Where only the width of a register differs, src/tests.rs checks ours.
+fn both(mode: Mode, i: &Insn, s: &Second) -> Verdict {
+    let (form, name, theirs) = (format!("{:?}", i.form()), name(i), alias(&s.name));
+    if i.len() != s.len {
+        return match mode {
+            Mode::Bits32 if form.contains("_rel16") => Verdict::Known("reads a 32-bit displacement after 66 in 32-bit code"),
+            _ => Verdict::Differ(format!("{form}: {} bytes, the second decoder {} ({})", i.len(), s.len, s.name)),
+        };
+    }
+    if name != theirs {
+        return match (form.as_str(), theirs) {
+            ("Pause", "xchg") => Verdict::Known("reads F3 90 with REX.B as xchg; the manual doesn't say"),
+            _ => Verdict::Differ(format!("{form}: {name}, the second decoder {}", s.name)),
+        };
+    }
+    let (mut a, mut b) = (shapes(i), s.shapes.clone());
+    // What one lists and the other takes as understood: the x87 stack's top, a NOP's operands, INT3's
+    // number, and the memory of xlat and maskmov.
+    match name.as_str() {
+        n if n.starts_with('f') => [&mut a, &mut b].into_iter().for_each(|x| x.retain(|o| *o != Shape::Reg("st(0)".into()))),
+        "nop" | "int" | "xlat" if a.is_empty() || b.is_empty() || name == "nop" => return Verdict::Same,
+        "maskmovq" | "maskmovdqu" => a.retain(|o| !matches!(o, Shape::Mem { .. })),
+        // Operands an exchange or a comparison of strings can list either way round.
+        "xchg" | "scas" | "cmps" => b.reverse(),
+        _ => {}
+    }
+    if same(&a, &b) || name == "xchg" && same(&a, &s.shapes) {
+        return Verdict::Same;
+    }
+    let whole = |list: &[Shape]| -> Vec<Shape> { list.iter().map(whole).collect() };
+    if same(&whole(&a), &whole(&b)) && WIDTHS.iter().any(|w| form.starts_with(w)) {
+        return Verdict::Known("names a register by another width");
+    }
+    match name.as_str() {
+        "ins" | "outs" => Verdict::Known("ignores 67 on ins and outs, or names DX by the data's width"),
+        "movss" if matches!(b.first(), Some(Shape::Reg(r)) if !r.starts_with("xmm")) => {
+            Verdict::Known("names movss's destination XMM register as a general one")
         }
-        (Some(_), None) if form.ends_with("_82") => Some("lacks opcode 82, which is 80 outside 64-bit mode"),
-        (Some(_), None) if form.starts_with("Jmp_ptr16") => Some("lacks the direct far jump"),
-        (Some(_), None) if form.starts_with("Mov_") && form.contains("Sreg") => {
-            Some("refuses REX.R on a segment register, which the CPU ignores")
-        }
-        (None, Some(_)) if name.starts_with('v') || EXTENSIONS.contains(&name) => {
-            Some("has an instruction of an extension that is left out here, with a prefix it doesn't take or registers it can't")
-        }
-        _ => None,
+        "fnstsw" => Verdict::Known("applies REX.B to fnstsw's fixed AX"),
+        _ => Verdict::Differ(format!("{form}: {a:?}, the second decoder {b:?}")),
     }
 }
 
-/// Extensions no Android guest is offered, whose stricter prefix rules the two decoders read differently.
+/// The forms whose register the second decoder names by another width.
+const WIDTHS: &[&str] = &[
+    "Arpl_",
+    "Bt_",
+    "Btc_",
+    "Btr_",
+    "Bts_",
+    "Crc32_",
+    "Cvts",
+    "Cvtts",
+    "Extractps_",
+    "Lldt_",
+    "Lmsw_",
+    "Lsl_",
+    "Ltr_",
+    "Mov_Sreg_",
+    "Mov_r64m16_Sreg",
+    "Mov_rm16_Sreg",
+    "Movmskp",
+    "Movsxd_",
+    "Pextr",
+    "Pinsr",
+    "Pmovmskb_",
+    "Pop_r",
+    "Push_r",
+    "Sldt_",
+    "Smsw_",
+    "Str_",
+    "Ud0_",
+    "Verr_",
+    "Verw_",
+];
+
+/// A general register as the 64-bit one it is part of.
+fn whole(shape: &Shape) -> Shape {
+    match shape {
+        Shape::Reg(name) => {
+            let r = Reg::values().find(|r| r.is_gpr() && reg_name(*r) == *name);
+            Shape::Reg(r.map_or_else(|| name.clone(), |r| reg_name(r.full_register())))
+        }
+        _ => shape.clone(),
+    }
+}
+
+/// Extensions no Android guest is offered, whose prefix rules the two decoders read differently.
 const EXTENSIONS: &[&str] = &["xbegin", "xabort", "hreset", "monitorx", "mwaitx", "rdpru", "rdrand", "psmash", "rmpadjust", "rmpupdate"];
 
 /// What the second decoder says.
@@ -153,7 +214,7 @@ fn name(i: &Insn) -> String {
         ["movs", "cmps", "scas", "stos", "lods", "ins", "outs"].into_iter().find(|s| name.len() == s.len() + 1 && name.starts_with(s));
     let name = match (string, name.as_str()) {
         (Some(s), _) if form.contains("_m") && !form.contains("xmm") => s,
-        (_, "call" | "jmp") if form.contains("16") && !form.contains("rm16") && !form.contains("rel16") => {
+        (_, "call" | "jmp") if form.contains("16") && !form.contains("rm16") && !form.contains("rel") => {
             return format!("{name}f");
         }
         (_, "cmovae") => "cmovnb",
@@ -199,19 +260,21 @@ fn alias(name: &str) -> &str {
     }
 }
 
+/// The register under the second decoder's name.
+fn reg_name(r: Reg) -> String {
+    let name = format!("{r:?}").to_lowercase();
+    match (name.strip_prefix("st"), name.strip_suffix('l')) {
+        (Some(n), _) if r.is_st() => format!("st({n})"),
+        // iced's r8l is Intel's r8b.
+        (_, Some(r8)) if r8.starts_with('r') => format!("{r8}b"),
+        _ => name,
+    }
+}
+
 fn shapes(i: &Insn) -> Vec<Shape> {
-    let reg = |r: Reg| {
-        let name = format!("{r:?}").to_lowercase();
-        match (name.strip_prefix("st"), name.strip_suffix('l')) {
-            (Some(n), _) if r.is_st() => format!("st({n})"),
-            // iced's r8l is Intel's r8b.
-            (_, Some(r8)) if r8.starts_with('r') => format!("{r8}b"),
-            _ => name,
-        }
-    };
     i.operands()
         .map(|o| match o {
-            Operand::Reg(r) => Shape::Reg(reg(r)),
+            Operand::Reg(r) => Shape::Reg(reg_name(r)),
             Operand::Imm(v) => Shape::Imm(v as i64, 64),
             // The second decoder leaves a relative branch relative.
             Operand::Near(to) => Shape::Imm(to.wrapping_sub(i.next_pc()) as i64, 64),
@@ -225,9 +288,9 @@ fn shapes(i: &Insn) -> Vec<Shape> {
                 let (base, disp) = match (m.rip_relative, m.addr_size) {
                     (true, 4) => ("eip".into(), i64::from((m.disp.wrapping_sub(i.next_pc())) as i32)),
                     (true, _) => ("rip".into(), m.disp.wrapping_sub(i.next_pc()) as i64),
-                    _ => (m.base.map(reg).unwrap_or_default(), disp),
+                    _ => (m.base.map(reg_name).unwrap_or_default(), disp),
                 };
-                Shape::Mem { base, index: m.index.map(reg).unwrap_or_default(), scale: m.scale, disp }
+                Shape::Mem { base, index: m.index.map(reg_name).unwrap_or_default(), scale: m.scale, disp }
             }
         })
         .collect()
