@@ -709,14 +709,20 @@ pub(crate) fn is_alert_view(automation_type: Option<i64>, class: Option<&str>) -
     automation_type == Some(kind::ALERT) || class.is_some_and(|c| ALERT_VIEW_CLASSES.contains(&c))
 }
 
+/// [`is_alert_view`], or an action sheet, for an observed node by its `native` fields.
+pub fn is_alert_node(native: &BTreeMap<String, Value>) -> bool {
+    let kind = native.get("automation_type").and_then(Value::as_i64);
+    is_sheet_type(kind) || is_alert_view(kind, native.get("class").and_then(Value::as_str))
+}
+
 /// Whether a node is an action sheet element (type 5).
 pub(crate) fn is_sheet_type(automation_type: Option<i64>) -> bool {
     automation_type == Some(kind::SHEET)
 }
 
-/// A window showing an alert: SpringBoard's alert window, or an alert controller's view anywhere in it.
+/// A window showing an alert: SpringBoard's alert window, or an alert controller's view or a sheet element anywhere in it.
 fn is_alert(w: &RawNode) -> bool {
-    w.class.as_deref() == Some("SBAlertItemWindow") || any(w, &|n| is_alert_view(n.kind, n.class.as_deref()))
+    w.class.as_deref() == Some("SBAlertItemWindow") || any(w, &|n| is_alert_view(n.kind, n.class.as_deref()) || is_sheet_type(n.kind))
 }
 
 fn is_keyboard(w: &RawNode) -> bool {

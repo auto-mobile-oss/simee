@@ -2682,7 +2682,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
          dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS reads the \
          accessibility helper's frame and presses as `act click` does (via ax or hid); it has no stock path. There a permission prompt is an alert \
-         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button",
+         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button. The iOS 27.2 simulator refuses its own paste prompt, so an app's read of the pasteboard gets nothing and shows no alert; `type` pastes without one",
     ),
     (
         "system_alert_policy",

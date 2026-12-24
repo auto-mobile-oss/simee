@@ -486,6 +486,53 @@ fn app_info_reads_a_system_app_natively_as_stock_does() {
     assert!(diffs.is_empty(), "native and stock differ: {diffs:?}\nnative {native}\nstock {stock}");
 }
 
+/// `system_alert` on SpringBoard's location prompt (#2449), which Maps raises when it launches with
+/// the permission not asked: read as a location alert, denied and then accepted by kind, and the
+/// permission reads back as answered.
+#[test]
+fn system_alert_answers_the_location_prompt_both_ways() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let mut session = sim_api::Session::default();
+    let app = "com.apple.Maps";
+    struct Restore<'a>(&'a str);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            sim(&["terminate", self.0, "com.apple.Maps"]);
+            sim(&["privacy", self.0, "reset", "location", "com.apple.Maps"]);
+            sim(&["button", self.0, "home"]);
+        }
+    }
+    let _restore = Restore(&udid);
+    let mut call =
+        |method: &str, p: serde_json::Value| sim_api::call_method(&mut session, method, &p).unwrap_or_else(|e| panic!("{method} {p}: {e}"));
+    for (press, state) in [("deny", "denied"), ("accept", "granted")] {
+        call("terminate", serde_json::json!({"device": udid, "bundle_id": app}));
+        call("privacy", serde_json::json!({"device": udid, "bundle_id": app, "service": "location", "action": "reset"}));
+        call("launch", serde_json::json!({"device": udid, "bundle_id": app}));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let read = call("system_alert", serde_json::json!({"device": udid}));
+            if read["alert"]["kind"] == "location" {
+                break;
+            }
+            // Another prompt (contacts, notifications) can come first: refuse it.
+            if read["alert"]["kind"] == "permission" {
+                call("system_alert", serde_json::json!({"device": udid, "press": "deny"}));
+            }
+            assert!(std::time::Instant::now() < deadline, "no location prompt: {read}");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let pressed = call("system_alert", serde_json::json!({"device": udid, "press": press}));
+        assert_eq!(pressed["backend_used"], "native", "{pressed}");
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let after = call("system_alert", serde_json::json!({"device": udid}));
+        assert_ne!(after["alert"]["kind"], "location", "the prompt was answered: {after}");
+        let read = call("privacy", serde_json::json!({"device": udid, "bundle_id": app, "service": "location", "action": "read"}));
+        assert_eq!(read["states"]["location"]["state"], state, "{press}: {read}");
+    }
+}
+
 /// `crash_app` right after `launch` (#3188): it needs only the app's pid, so the stock path no
 /// longer fails when the front app can't be told yet. Five launches and crashes by stock, then
 /// one native; each one crashed the pid it named, and the report it names, if any, still exists.
