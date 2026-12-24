@@ -16,7 +16,7 @@ pub fn register(ram: &Arc<GuestRam>) {
 /// no guest RAM is registered or the host can't say.
 pub fn resident_bytes() -> Option<u64> {
     let ram = MAIN.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-    ram.resident(ram.base(), ram.len())
+    ram.regions().map(|(gpa, len)| ram.resident(gpa, len)).sum()
 }
 
 #[cfg(all(test, unix))]

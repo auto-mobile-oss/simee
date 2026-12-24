@@ -112,7 +112,7 @@ interrupt controller and boot state swapped:
 | `create_gic(dist, redist) -> GicInfo` | `interrupt_controller() -> ApicInfo`: whether the local APIC is the hypervisor's, and the base the VMM's IOAPIC and HPET raise through |
 | `spi(intid) -> Arc<dyn IrqLine>` | `gsi(n) -> Arc<dyn IrqLine>`: a line into the VMM's IOAPIC, which injects a message through `inject(vector, dest)` |
 | `start_vcpus(cpus, entry, dtb)` | `start_vcpus(cpus, state: &LongModeState)` |
-| `map_ram(&GuestRam)` | `map_ram(&GuestRam)` over `boot::ram_regions` (two regions around the hole) |
+| `map_ram(&GuestRam)` | `map_ram(&GuestRam)`: one `GuestRam::split` over `boot::ram_regions`, a mapping for each region, nothing at the hole |
 | MMIO exits as a syndrome | MMIO and port-I/O exits, decoded by the backend; the VMM serves both through `bus.rs` (port I/O is a second bus) |
 
 The cfg names follow the arm64 ones: `hv_whpx` (Windows x86_64), `hv_kvm_x86` (Linux x86_64) and later

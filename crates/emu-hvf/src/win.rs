@@ -39,10 +39,26 @@ pub(crate) fn alloc_zeroed(len: usize) -> Option<*mut u8> {
     (!p.is_null()).then_some(p.cast())
 }
 
-/// Releases a whole allocation returned by [`alloc_zeroed`].
+/// Address space with no memory behind it: an access faults until [`commit`].
+pub(crate) fn reserve(len: usize) -> Option<*mut u8> {
+    // SAFETY: as in `alloc_zeroed`. A reservation's protection is that of its pages once committed.
+    let p = unsafe { VirtualAlloc(std::ptr::null_mut(), len, MEM_RESERVE, PAGE_READWRITE) };
+    (!p.is_null()).then_some(p.cast())
+}
+
+/// Puts zeroed read-write memory at part of a [`reserve`]d range.
 ///
 /// # Safety
-/// `ptr` is exactly what `alloc_zeroed` returned and nothing uses the memory afterwards.
+/// `ptr..ptr + len` is page aligned and inside one reservation.
+pub(crate) unsafe fn commit(ptr: *mut u8, len: usize) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { !VirtualAlloc(ptr.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null() }
+}
+
+/// Releases a whole allocation returned by [`alloc_zeroed`] or [`reserve`].
+///
+/// # Safety
+/// `ptr` is exactly what that call returned and nothing uses the memory afterwards.
 pub(crate) unsafe fn release(ptr: *mut u8) {
     // SAFETY: the caller's contract; MEM_RELEASE with size 0 frees the whole reservation.
     unsafe { VirtualFree(ptr.cast(), 0, MEM_RELEASE) };

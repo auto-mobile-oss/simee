@@ -247,6 +247,9 @@ impl Vm {
     /// Maps `ram` into the guest at its base address, readable, writable and executable.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
         const RWX: u64 = 0b111;
+        if ram.regions().count() != 1 {
+            return Err(Error::Invalid("the arm64 board's RAM has no hole"));
+        }
         // SAFETY: `ram` owns a page-aligned mapping of exactly `len` bytes that outlives the VM
         // mapping as long as callers keep it alive, which `Machine` does (it holds an Arc).
         check("hv_vm_map", unsafe { ffi::hv_vm_map(ram.host_ptr().cast(), ram.base(), ram.len() as usize, RWX) })?;

@@ -412,7 +412,7 @@ mod run {
         timers: Arc<Timers>,
         threads: Vec<JoinHandle<()>>,
         _hv: Arc<Hypervisor>,
-        _ram: Vec<Arc<GuestRam>>,
+        _ram: Arc<GuestRam>,
         /// COM1, for host input to the guest console.
         pub uart: Arc<crate::x86::uart::Uart>,
     }
@@ -441,19 +441,24 @@ mod run {
         }
     }
 
+    /// `len` bytes of RAM in one block, around the device hole when they don't fit below it.
+    fn guest_ram(len: u64) -> anyhow::Result<GuestRam> {
+        match ram_regions(len)?[..] {
+            [low] => GuestRam::new(low.gpa, low.size),
+            [low, high] => GuestRam::split(low.gpa, low.size, high.gpa, high.size),
+            _ => anyhow::bail!("the board has at most two regions of RAM"),
+        }
+        .with_context(|| format!("allocating {len:#x} bytes of guest RAM"))
+    }
+
     /// Builds the machine `cfg` describes and starts its vCPUs.
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
         let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
-        let mut ram = Vec::new();
-        for r in ram_regions(cfg.ram)? {
-            let mem = Arc::new(GuestRam::new(r.gpa, r.size).with_context(|| format!("allocating {:#x} bytes of guest RAM", r.size))?);
-            hv.map_ram(&mem).with_context(|| format!("mapping guest RAM at {:#x}", r.gpa))?;
-            ram.push(mem);
-        }
+        let ram = Arc::new(guest_ram(cfg.ram)?);
+        hv.map_ram(&ram).context("mapping guest RAM")?;
         let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus)?;
         for c in &loaded.chunks {
-            let mem = ram.iter().find(|m| c.gpa >= m.base() && c.gpa + c.bytes.len() as u64 <= m.end()).context("a chunk outside RAM")?;
-            mem.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
+            ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
 
         let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::host());
