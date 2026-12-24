@@ -5968,9 +5968,6 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     let p = p.as_ref();
     // The events track (#1041): a stamp only when some device is recorded and the call is an event.
     let started = crate::record::events::begin(method);
-    // The caller's own calls on a device `record_calls` records (#4783).
-    let _entered = crate::record_calls::enter();
-    let recorded = crate::record_calls::before(s, method, p);
     // A deleted device leaves no broken link behind: its links go first (owner decision 4, #427).
     // A deleted or erased device's reset baseline too: what the old device held is no baseline for
     // the wiped one or a new device of the same id (#3097).
@@ -5994,7 +5991,6 @@ pub(crate) fn dispatch(s: &mut Session, method: &str, p: &Value) -> Result<Value
     if let Some(started) = started {
         crate::record::events::end(s, method, p, started, outcome.is_ok());
     }
-    crate::record_calls::after(recorded, method, p, outcome.is_ok());
     // A watcher of the device reads after simee's own input and app calls (#2119).
     if outcome.is_ok() && sim_a11y::watch::pokes::any() && matches!(crate::record::events::track_of(method), Some("input" | "app")) {
         poke_watchers(s, method, p);
