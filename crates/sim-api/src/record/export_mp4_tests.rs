@@ -57,8 +57,13 @@ fn recording(rig: &Rig, base: u64) -> String {
         .store
         .update("pixel", &id, |m| {
             m.span.t1_ns = 7_000 * MS;
-            m.video =
-                Some(Video { state: VideoState::Segments, codec: "h264".into(), offset_ns: 100 * MS, tfdt_base_ns: base, ..Default::default() });
+            m.video = Some(Video {
+                state: VideoState::Segments,
+                codec: "h264".into(),
+                offset_ns: 100 * MS,
+                tfdt_base_ns: base,
+                ..Default::default()
+            });
         })
         .unwrap();
     id

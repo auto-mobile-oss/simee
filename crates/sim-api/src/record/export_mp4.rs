@@ -10,7 +10,7 @@
 //! A range starts at the keyframe at or before it, as the `webm` export's does.
 
 use std::fs::File;
-use std::io::{BufWriter, Write as _};
+use std::io::{BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,11 +25,11 @@ use super::export_webm::{UNREDACTED, cut, ffmpeg_status, private_tmp, run_copy, 
 use super::read::inside;
 
 /// The H.264 encoders an ffmpeg may have, best first, with what keeps text on a screen sharp.
-const ENCODERS: [&[&str]; 3] = [
-    &["libx264", "-preset", "veryfast", "-crf", "20"],
-    &["h264_videotoolbox", "-b:v", "6M"],
-    &["libopenh264", "-b:v", "6M"],
-];
+const ENCODERS: [&[&str]; 3] =
+    [&["libx264", "-preset", "veryfast", "-crf", "20"], &["h264_videotoolbox", "-b:v", "6M"], &["libopenh264", "-b:v", "6M"]];
+
+/// More than the header of any recording's MP4 (about 16 bytes a frame).
+const MOOV_MAX: u64 = 64 << 20;
 
 /// What a path wrote.
 struct Done {
@@ -49,17 +49,17 @@ pub(super) fn write_mp4(job: &Job<'_>) -> Result<Report, String> {
     let done = make_private_dir(&work).and_then(|()| {
         let source = Source { job, work: &work, out: &tmp, offset_ns: video.offset_ns, base_ns: video.tfdt_base_ns };
         if source.has_segments() {
-            match source.from_segments(sink) {
+            match source.copy_segments(sink) {
                 // The transcode finished meanwhile and took the segments away.
                 Err(_) if !source.has_segments() && job.dir.join(crate::transcode::WEBM).is_file() => {
-                    source.from_webm(crate::transcode::WEBM)
+                    source.encode_webm(crate::transcode::WEBM)
                 }
                 done => done,
             }
         } else {
             let state = format!("{:?}", video.state).to_lowercase();
             let file = video.file.as_deref().ok_or_else(|| format!("the recording has no video file (video state: {state})"))?;
-            source.from_webm(file)
+            source.encode_webm(file)
         }
     });
     let _ = std::fs::remove_dir_all(&work);
@@ -136,10 +136,10 @@ impl Source<'_> {
         self.job.range.map_or((0, end), |(from, to)| (at(from), at(to).min(end)))
     }
 
-    fn from_segments(&self, sink: File) -> Result<Done, String> {
+    fn copy_segments(&self, sink: File) -> Result<Done, String> {
         let video = self.job.dir.join("video");
         let runs = crate::transcode::index_runs(&video)?;
-        let [(init, segments)] = runs.as_slice() else { return self.from_runs(&video) };
+        let [(init, segments)] = runs.as_slice() else { return self.encode_runs(&video) };
         let picked = self.pick(&video, init, segments)?;
         // With no sound to add, what is written here is the file; else it is ffmpeg's input.
         let sound = self.sound(picked.start_ns, picked.end_ns)?;
@@ -171,7 +171,7 @@ impl Source<'_> {
         args.push(pcm.display().to_string());
         args.extend(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy"].map(String::from));
         self.run(&ffmpeg, args, duration_ns)?;
-        Ok(done(true, warnings))
+        Ok(Done { duration_ns: self.written_ns()?, ..done(true, warnings) })
     }
 
     /// The frames of the range, from the keyframe at or before its start.
@@ -213,7 +213,10 @@ impl Source<'_> {
         let start_ns = time(first.ticks);
         let end_ns = to.max(time(last.ticks) + 1);
         if from >= self.job.manifest.span.t1_ns.max(1) {
-            return Err(format!("`range` starts at {from} ns, after the video's end (at {} ns on the recording clock)", self.job.manifest.span.t1_ns));
+            return Err(format!(
+                "`range` starts at {from} ns, after the video's end (at {} ns on the recording clock)",
+                self.job.manifest.span.t1_ns
+            ));
         }
         Ok(Picked { init, frames, offsets, segments: picked, start_ns, end_ns })
     }
@@ -243,7 +246,7 @@ impl Source<'_> {
     }
 
     /// A recording whose picture changed size: an MP4 for one player needs one size, so it is encoded again.
-    fn from_runs(&self, video: &Path) -> Result<Done, String> {
+    fn encode_runs(&self, video: &Path) -> Result<Done, String> {
         if self.job.range.is_some() {
             return Err("unsupported: a range of a recording whose picture changed size, as an MP4; export it without `range`".into());
         }
@@ -265,10 +268,10 @@ impl Source<'_> {
             args.extend(["-map", "1:a:0"].map(String::from));
         }
         self.encode(&ffmpeg, &args, end_ns - start_ns)?;
-        Ok(Done { start_ns, duration_ns: end_ns - start_ns, copied: false, audio: sound, warnings })
+        Ok(Done { start_ns, duration_ns: self.written_ns()?, copied: false, audio: sound, warnings })
     }
 
-    fn from_webm(&self, file: &str) -> Result<Done, String> {
+    fn encode_webm(&self, file: &str) -> Result<Done, String> {
         let source = inside(self.job.dir, file)?;
         let cut = cut(self.job, &source, self.offset_ns)?;
         let ffmpeg = self.need_ffmpeg("its video is a WebM by now")?;
@@ -282,7 +285,7 @@ impl Source<'_> {
         self.encode(&ffmpeg, &args, duration_ns)?;
         Ok(Done {
             start_ns: webm::recording_time(cut.start_pts, self.offset_ns),
-            duration_ns,
+            duration_ns: self.written_ns()?,
             copied: false,
             audio: cut.audio,
             warnings: Vec::new(),
@@ -309,6 +312,8 @@ impl Source<'_> {
             args.extend(encoder.iter().map(|s| (*s).to_owned()));
             // Every frame at its own time, as the transcode keeps them.
             args.extend(["-pix_fmt", "yuv420p", sync, "vfr", "-enc_time_base:v", "1/1000"].map(String::from));
+            // No B-frames: with them ffmpeg ends the file early when the last frame stands for long.
+            args.extend(["-bf".to_owned(), "0".to_owned(), "-t".to_owned(), secs(duration_ns)]);
             match self.run(&ffmpeg.path, args, duration_ns) {
                 Err(e) if e.contains("Unknown encoder") || e.contains("Encoder not found") => missing = e,
                 done => return done,
@@ -326,6 +331,14 @@ impl Source<'_> {
         argv.extend(["-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-f", "mp4"].map(String::from));
         argv.push(self.out.display().to_string());
         run_copy(&argv, Duration::from_secs(120 + 5 * (duration_ns / 1_000_000_000)), ffmpeg)
+    }
+
+    /// How long the file ffmpeg wrote runs: a frame at the end of a cut can stand past it.
+    fn written_ns(&self) -> Result<u64, String> {
+        let mut head = Vec::new();
+        let read = File::open(self.out).and_then(|f| f.take(MOOV_MAX).read_to_end(&mut head));
+        read.map_err(|e| format!("{}: {e}", self.out.display()))?;
+        fmp4_read::movie_duration_ns(&head).map_err(|e| format!("the MP4 ffmpeg wrote can't be read: {e}"))
     }
 }
 

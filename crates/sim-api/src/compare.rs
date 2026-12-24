@@ -86,7 +86,7 @@ impl Capture for Live<'_> {
         let p = self.params(device);
         let theme = crate::methods::call(self.session, "appearance", &p).ok().and_then(|v| Some(v["mode"].as_str()?.to_owned()));
         let font = match crate::methods::resolve(self.session, &p) {
-            Ok((sim_core::form_factor::Platform::Android, _)) => {
+            Ok((sim_core::platform::Platform::Android, _)) => {
                 let mut p = p;
                 for (k, v) in [("action", "get"), ("namespace", "system"), ("key", "font_scale")] {
                     p[k] = v.into();
@@ -98,7 +98,7 @@ impl Capture for Live<'_> {
                     other => other.as_f64(),
                 })
             }
-            Ok(_) => crate::ios::text_size(self.session, &p).map(|size| size as f64),
+            Ok(_) => crate::ios::text_size(&mut self.session.ios, &p).map(|size| size as f64),
             Err(_) => None,
         };
         (font, theme)
@@ -307,6 +307,9 @@ fn screenshot_compare(capture: &mut dyn Capture, p: &Value) -> Result<Value, Str
     let o = shot_options(p)?;
     if p.get("baseline").is_some_and(|v| !v.is_null()) {
         return baseline::compare(capture, p, &o);
+    }
+    if str_param(p, "a").is_some() && str_param(p, "b").is_none() {
+        return Err("give `b`, the image to compare `a` with, or `baseline` in place of both".into());
     }
     if let Some(key) = ["mode", "target"].into_iter().find(|k| p.get(k).is_some_and(|v| !v.is_null())) {
         return Err(format!("`{key}` goes with `baseline`, a named screenshot"));

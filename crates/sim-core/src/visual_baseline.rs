@@ -249,7 +249,7 @@ pub fn text_changes(baseline: &[Text], now: &[Text]) -> Vec<TextChange> {
 /// `now` faded to gray, with the pixels of `regions` that differ from `baseline` in red.
 pub fn picture(baseline: &Frame, now: &Frame, regions: &[Region]) -> Frame {
     let mut out = now.clone();
-    for px in out.rgba.chunks_exact_mut(4) {
+    for px in out.rgba.as_chunks_mut::<4>().0 {
         let luma = (u32::from(px[0]) * 299 + u32::from(px[1]) * 587 + u32::from(px[2]) * 114) / 1000;
         let gray = (255 - (255 - luma.min(255)) / 4) as u8;
         px.copy_from_slice(&[gray, gray, gray, 255]);
@@ -259,7 +259,8 @@ pub fn picture(baseline: &Frame, now: &Frame, regions: &[Region]) -> Frame {
         for y in r.y..r.y.saturating_add(r.height).min(now.height) {
             for x in r.x..r.x.saturating_add(r.width).min(now.width) {
                 let at = (y as usize * width + x as usize) * 4;
-                if let (Some(a), Some(b), Some(px)) = (baseline.rgba.get(at..at + 3), now.rgba.get(at..at + 3), out.rgba.get_mut(at..at + 3))
+                if let (Some(a), Some(b), Some(px)) =
+                    (baseline.rgba.get(at..at + 3), now.rgba.get(at..at + 3), out.rgba.get_mut(at..at + 3))
                     && a != b
                 {
                     px.copy_from_slice(&[220, 0, 0]);
@@ -343,7 +344,7 @@ mod tests {
 
         let diff = pixels::diff(&white, &now, &pixels::Options::default()).unwrap();
         let picture = picture(&white, &now, &diff.regions);
-        let red = picture.rgba.chunks_exact(4).filter(|p| p[..3] == [220, 0, 0]).count();
+        let red = picture.rgba.as_chunks::<4>().0.iter().filter(|p| p[..3] == [220, 0, 0]).count();
         assert_eq!(red, 100, "the square and nothing else");
     }
 }

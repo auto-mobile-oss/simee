@@ -1306,9 +1306,9 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        r#"{same: boolean, recorded: true, baseline: string, baseline_path: string, profile: @visual_profile, target: {x: number, y: number, width: number, height: number}} |
+        r#"{same: boolean, recorded: boolean, baseline: string, baseline_path: string, profile: @visual_profile, target: {x: number, y: number, width: number, height: number}} |
             {same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
-            compared: number, differing: number, antialiased: number, a?: string, b?: string, recorded?: false, baseline?: string, baseline_path?: string,
+            compared: number, differing: number, antialiased: number, a?: string, b?: string, recorded?: boolean, baseline?: string, baseline_path?: string,
             baseline_recorded_unix?: number, profile?: @visual_profile, target?: {x: number, y: number, width: number, height: number}, diff_path?: string|null,
             text_changes?: [{kind: "changed"|"moved"|"appeared"|"disappeared", text: string, was?: string, bounds: object, from?: object}], text_changes_total?: number, masks: [{x: number, y: number, width: number, height: number}],
             regions: [{rect: {x: number, y: number, width: number, height: number}, kind: "noise"|"content", ssim: number, shift: number,

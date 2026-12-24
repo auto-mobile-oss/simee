@@ -123,6 +123,19 @@ fn child<'a>(data: &'a [u8], kind: &[u8; 4]) -> Result<&'a [u8]> {
     Err(Error("a required box is missing"))
 }
 
+/// How long an MP4 says it runs, from the start of the file to the end of its `moov` (`file` may
+/// be cut after that).
+pub fn movie_duration_ns(file: &[u8]) -> Result<u64> {
+    let mvhd = child(child(file, b"moov")?, b"mvhd")?;
+    let (scale, duration) = if mvhd.first() == Some(&1) {
+        (be32(mvhd, 20)?, u64::from(be32(mvhd, 24)?) << 32 | u64::from(be32(mvhd, 28)?))
+    } else {
+        (be32(mvhd, 12)?, u64::from(be32(mvhd, 16)?))
+    };
+    let ns = (u128::from(duration) * 1_000_000_000).checked_div(u128::from(scale)).ok_or(Error("a movie with no timescale"))?;
+    u64::try_from(ns).map_err(|_| Error("a movie too long to say"))
+}
+
 fn be32(d: &[u8], at: usize) -> Result<u32> {
     d.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok_or(Error("a box is shorter than its fields"))
 }

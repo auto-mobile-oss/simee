@@ -253,7 +253,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
         // A named baseline (#4772): `target` is an identifier or a rectangle.
-        "baseline" | "mode" if method == "screenshot_compare" => Str,
+        "mode" if method == "screenshot_compare" => Str,
         "target" if method == "screenshot_compare" => Doc,
         "pixel_ratio" => Num,
         "mask_nodes" if method == "screenshot_compare" => Strings,

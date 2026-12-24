@@ -4247,7 +4247,7 @@
     },
     {
       "deprecated": null,
-      "description": "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
+      "description": "Record the screen into `recordings/<device>/<id>/` (under the perf store's directory), `video` being {quality?(low|medium|high), fps?(30), max_size?(1280; 0: full size), bitrate?(2500000)}, where quality sets the other three for you (low: 15 fps, 720, 1000000; medium: the defaults; high: 60 fps, full size, 8000000) and one given beside it wins: H.264 in 2 s fMP4 segments (`video/init.mp4`, `seg-N.m4s`, `index.jsonl`) with a manifest kept current while it runs. A recording shares the device's one encode with any stream (and other recordings) in this process: it takes the encoder's fps and max_size unless `video` asks for others, which is refused (stop what uses it, or record at what is in force). Returns once the first init segment is written: id, lease_token, state, shared_encoder, fps and max_size in force. lease_s (default 120; 0: none) is how long it lives without record_status {id, lease_token}, the only call that renews it; max_duration_s ends the recording by itself after that many seconds (`record_stop` then answers what it left, and its warnings say `max_duration`), and with it lease_s defaults to none; keep (default true) pins it against pruning; logs (default true) reads the device's log sources into `logs/<source>.jsonl` on the recording clock (Android: `adb logcat` stamped on the guest's monotonic clock, mapped through an adb clock pair read at start and checked again at stop; iOS: `log stream --style ndjson`). audio (default false) records the device's audio output into `audio/` (s16le PCM segments placed by the host time of their first sample, gaps left as gaps; the transcode muxes them into the WebM as Opus), beside any audio_capture_start: iOS through a process tap of its own, macOS 14.2 or later, as the audio tools; Android through a hold on emu's audio tee (simee's emu only), each buffer stamped with the host time the sound card plays it. Living in this process (`simee serve`, the desktop, the CLI, `simee mcp`); ended with record_stop, its lease or the process's exit. Encoded on macOS by VideoToolbox (iOS and Android devices) and on Linux by OpenH264 in a build with `--features openh264` (Android devices only). Android has two paths (`backend`, #3436): native is the above (emu's display socket); stock runs `adb shell screenrecord --bit-rate <b> --size <WxH> --time-limit 180`, starts the next file when one ends, and on record_stop pulls them and cuts them with the host's ffmpeg into the same 2 s segments (an error names ffmpeg when the host has none), so every reader reads either. `auto` takes stock on an emulator with no simee display socket (the stock emulator). The stock path has the lease (`lease_s`, `lease_token`; it ends when the lease lapses or the process exits) and the logs track, and no shared encoder or audio (`video.fps` and `audio` are ignored), takes `video.max_size` and `video.bitrate`, and its frame times are the device's own; it answers backend_used and, after a fallback, fallback_reason",
       "input_schema": {
         "properties": {
           "audio": {
@@ -4279,6 +4279,10 @@
             "default": true,
             "type": "boolean"
           },
+          "max_duration_s": {
+            "description": "seconds",
+            "type": "integer"
+          },
           "platform": {
             "enum": [
               "ios",
@@ -4300,7 +4304,7 @@
         "type": "object"
       },
       "name": "record_start",
-      "parameters": "device, video?, lease_s?(120), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
+      "parameters": "device, video?, max_duration_s?, lease_s?(120; 0 with max_duration_s), keep?, logs?(true), audio?(false); Android: backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -4710,7 +4714,7 @@
     },
     {
       "deprecated": null,
-      "description": "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm: start_ns, duration_ns, copied; bundle: files, rows per track, omitted)",
+      "description": "Write a recording out as a file at path (replacing what is there unless replace is false, which refuses an existing file with `already exists` and never renames over it; readable by its owner only), never changing the recording. `har` is the recording's network flows as HAR 1.2: one entry per flow with its start dated from the recording clock's wall time, sizes and timings; a flow line holds no bodies, so none is written. range is {from_ns?, to_ns?} on the recording clock: the flows that overlap it are kept, those cut by it marked `_simee.clipped`. `perfetto` is the whole timeline as a Perfetto trace for ui.perfetto.dev: a track per lane (input, device, app and marker events as slices and instants; network flows as slices of the method and URL; log lines per second as a counter with an instant per error; perf samples as counters with their unit; attachments and the video's segments and keyframes as slices) on a clock snapshot that ties the recording clock to the host's; range keeps what overlaps it. `automobile_plan` is the input events (tap, swipe, type, key, button) and app launches as an AutoMobile test plan in YAML, one step each in time order (tapAt, swipeAt, sendKeys, pressButton, launchApp; iOS coordinates in points); a gap of 500 ms or more is a `# wait` comment, as AutoMobile has no sleep step; typed text and keys are placeholders (`${TYPED_TEXT_n}`, `${KEY_n}`) unless reveal, so a plan with a `redacted_text` warning doesn't run as is; a recording with no such event is refused. `webm` is the video (and audio) the transcode kept, as a WebM: no range copies the file byte for byte, a range is a stream copy by the host's ffmpeg at low priority (never a re-encode) from the keyframe at or before range's start, so the answer's start_ns says where it begins on the recording clock, and duration_ns how long it runs; a recording whose video is still H.264 segments (or whose transcode failed) answers `unsupported: transcode pending` with its state; the video is never redacted: reveal and redact do nothing to it and warnings has video_unredacted. `mp4` is the same video as one H.264 file that QuickTime, browsers and pull request comments play, its index in front: while the recording holds its H.264 segments they are copied as they are, without ffmpeg (copied: true), and its sound is encoded as AAC by the host's ffmpeg (without one the file is silent and warnings has audio_dropped); once the transcode has made the WebM, or when the picture changed size, ffmpeg encodes the video again (copied: false). A range starts at the keyframe at or before its start, as webm's. `bundle` is a redacted copy of the whole recording as one tar archive under `<id>/`: its manifest (redaction {state: redacted, rules, tracks, omitted} and the rows it holds counted), every track (events, logs, network flows, perf samples) bounded by range, redacted, the video as it is (video_unredacted is always in warnings) and the attachments only with reveal, else named in redaction.omitted; written beside path and renamed over it when whole, so a failed or canceled export leaves nothing there. A recording still being recorded is refused (stop it first); at most 100000 rows of a track inside the range are exported, and a warning says when more were cut. Secrets (credential headers and secret query values, typed text, tokens in arguments and log messages) read [redacted] and home directories ~ unless reveal is true (redact: false is refused: ask with reveal), which a read-only client can't ask for and everyone else confirms. Answers {id, format, path, bytes, redacted, warnings} and the format's counts (har: entries, clipped, skipped; perfetto: rows; automobile_plan: steps, skipped; webm and mp4: start_ns, duration_ns, copied; mp4: audio; bundle: files, rows per track, omitted)",
       "input_schema": {
         "properties": {
           "format": {
@@ -4719,6 +4723,7 @@
               "perfetto",
               "automobile_plan",
               "webm",
+              "mp4",
               "bundle"
             ],
             "type": "string"
@@ -4750,7 +4755,7 @@
         "type": "object"
       },
       "name": "recording_export",
-      "parameters": "id, format(har|perfetto|automobile_plan|webm|bundle), path, range?, redact?, reveal?, replace?",
+      "parameters": "id, format(har|perfetto|automobile_plan|webm|mp4|bundle), path, range?, redact?, reveal?, replace?",
       "platforms": [
         "Android",
         "iOS"
@@ -4862,13 +4867,19 @@
     },
     {
       "deprecated": null,
-      "description": "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average, or is a dark-mode surface on both sides (lightness up to 18, such as #1C1C1E) and differs by under one step, is noise, so a faint tint on a dark-mode surface is the same screen while a card appearing on one is not. Differing pixels within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and keyboard in it are masked unless `system_masks` is false, `mask_nodes` (node ids or identifiers in it) are masked too, and each region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
+      "description": "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ distance against `threshold`, 0 to 1, as pixelmatch's; anti-aliased pixels are set aside), `ssim` (the same pixels, but a region is content by structure alone, so a flat tint is not) or `delta_e` (CIEDE2000 against `delta_e`, default 2.3, one just-noticeable step: weighs hue and chroma as an eye does, so a hue change at the same brightness is caught where `pixel` misses it). In every metric, a region that is near black on both sides (CIELAB lightness up to 10) and whose pixels differ by under two `delta_e` steps on average, or is a dark-mode surface on both sides (lightness up to 18, such as #1C1C1E) and differs by under one step, is noise, so a faint tint on a dark-mode surface is the same screen while a card appearing on one is not. Differing pixels within `gap` pixels (default 4, at most 32) of each other form one region, which is told as `noise` (font hinting, GPU rounding) or `content` (a moved button, a missing row, other text) by its SSIM over the Y, I and Q planes. `mask` is a list of {x, y, width, height} rectangles blanked in both images. `frame` is an observe frame (a saved one's path, or `device`): the status bar, system windows and keyboard in it are masked unless `system_masks` is false, `mask_nodes` (node ids or identifiers in it) are masked too, and each region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. `pixel_ratio` (0 to 1) decides `same` by the share of compared pixels that differ instead: at most that. `baseline` names a screenshot kept by simee in place of the two sources: `mode: record` keeps the live screen under that name, `compare` (the default) compares the live screen with it, and `record_if_missing` does whichever applies. `target` limits both to one element (its identifier or node id) or an {x, y, width, height}. A baseline belongs to one kind of screen (platform, size, density, text size, theme): another kind has its own, and compare refuses, naming the differences, where there is none. The status bar, system windows and keyboard are masked unless `system_masks` is false. Answers also `recorded`, `baseline_path`, `profile`, `text_changes` (text that changed, moved, appeared or disappeared) and, when the screens differ, `diff_path`, a picture with the changed pixels in red. Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
       "input_schema": {
         "properties": {
           "a": {
+            "description": "give one of `a`, `baseline`",
             "type": "string"
           },
           "b": {
+            "description": "give one of `b`, `baseline`",
+            "type": "string"
+          },
+          "baseline": {
+            "description": "give one of `a`, `baseline`",
             "type": "string"
           },
           "delta_e": {
@@ -4905,6 +4916,17 @@
             ],
             "type": "string"
           },
+          "mode": {
+            "enum": [
+              "compare",
+              "record",
+              "record_if_missing"
+            ],
+            "type": "string"
+          },
+          "pixel_ratio": {
+            "type": "number"
+          },
           "platform": {
             "enum": [
               "ios",
@@ -4920,18 +4942,27 @@
             "default": true,
             "type": "boolean"
           },
+          "target": {
+            "examples": [
+              [
+                "frames.fps p50 >= 55 error",
+                "cpu.pct mean <= 80"
+              ]
+            ],
+            "type": [
+              "string",
+              "object",
+              "array"
+            ]
+          },
           "threshold": {
             "type": "number"
           }
         },
-        "required": [
-          "a",
-          "b"
-        ],
         "type": "object"
       },
       "name": "screenshot_compare",
-      "parameters": "a, b, device?, mask?, frame?, mask_nodes?, system_masks?(true), metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+      "parameters": "a | baseline, b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -6688,7 +6719,7 @@
     },
     {
       "deprecated": null,
-      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
+      "description": "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected hardware keyboard for the call, and `hardware_keyboard` says so",
       "input_schema": {
         "properties": {
           "backend": {
@@ -9742,7 +9773,7 @@
     },
     {
       "deprecated": null,
-      "description": "The hardware keyboard's layout: a name (`German`), a Mac input source (`com.apple.keylayout.German`), `host` (the Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout, posts AppleKeyboardsPreferencesChangedNotification, then switches the keyboard in use to that language as Simulator's \"Use the Same Keyboard Language as macOS\" does (`switched_to`; a restore switches back) and waits 3 seconds for apps to follow (about 3.5 s a call, about 7 s when the device saved its old keyboards over simee's and the call writes and switches again); no app is relaunched. A restore of a device that had no keyboards switches to its own language (`AppleLocale`, else `AppleLanguages`), whose default keyboards the switch saves. Answers the layout by name (one of `known`) and its device name (`hw`, e.g. `Swiss German`), the keyboards before and after, and the layouts known. An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical keyboard's layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`: `type`'s keys are still a US keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for exact text. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a set changes as the device has them now; a `restore` given it as `restore_to` writes exactly that back and leaves what a plain `restore` puts back alone, and a set with `save: false` keeps nothing for a plain `restore` (the desktop follows the host's layout this way, #1244)",
+      "description": "The hardware keyboard's layout: a name (`German`), a Mac input source (`com.apple.keylayout.German`), `host` (the Mac's current input source) or `restore` (what the device had before the first change); none reads. Puts a keyboard for the layout's language first in the device's `AppleKeyboards` with that `hw=` layout, posts AppleKeyboardsPreferencesChangedNotification, then switches the keyboard in use to that language as Simulator's \"Use the Same Keyboard Language as macOS\" does (`switched_to`; a restore switches back) and waits 3 seconds for apps to follow (about 3.5 s a call, about 7 s when the device saved its old keyboards over simee's and the call writes and switches again); no app is relaunched. A restore of a device that had no keyboards switches to its own language (`AppleLocale`, else `AppleLanguages`), whose default keyboards the switch saves. Answers the layout by name (one of `known`) and its device name (`hw`, e.g. `Swiss German`), the keyboards before and after, and the layouts known. An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical keyboard's layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`, which pastes what a non-US keyboard would change. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a set changes as the device has them now; a `restore` given it as `restore_to` writes exactly that back and leaves what a plain `restore` puts back alone, and a set with `save: false` keeps nothing for a plain `restore` (the desktop follows the host's layout this way, #1244)",
       "input_schema": {
         "properties": {
           "device": {

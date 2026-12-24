@@ -710,6 +710,8 @@ mod tests {
             fps,
             max_size,
             bitrate: None,
+            quality: None,
+            max_duration: None,
             detach,
             lease,
             no_keep,
@@ -727,6 +729,14 @@ mod tests {
     fn parsed_start(argv: &[&str]) -> RecordCmd {
         use clap::Parser;
         RecordCmd::Start(Wrap::try_parse_from(std::iter::once("start").chain(argv.iter().copied())).expect("parses").args)
+    }
+
+    #[test]
+    fn a_quality_and_a_longest_time_reach_the_params() {
+        let mut fake = Fake::default();
+        run_cmd(parsed_start(&["pixel", "--detach", "--quality", "low", "--max-duration", "5"]), &mut fake, 0);
+        let params = &fake.calls[0].2;
+        assert_eq!((&params["video"], &params["max_duration_s"]), (&json!({"quality": "low"}), &json!(5)), "{params}");
     }
 
     #[test]

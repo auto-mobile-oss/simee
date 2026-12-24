@@ -20,12 +20,7 @@ fn device(button_x: u32) -> Fake {
         let label = n["identifier"] == PANEL && std::mem::take(&mut left) == 1;
         n["label"] = if label { json!(format!("at {button_x}")) } else { Value::Null };
     });
-    Fake {
-        shot: Some(screen_image(128, button_x, GRAY)),
-        frame: Some(frame),
-        look: (Some(1.0), Some("light".into())),
-        ..Fake::default()
-    }
+    Fake { shot: Some(screen_image(128, button_x, GRAY)), frame: Some(frame), look: (Some(1.0), Some("light".into())), ..Fake::default() }
 }
 
 struct Rig {
@@ -65,7 +60,7 @@ fn a_recorded_screen_matches_itself_and_a_changed_one_is_drawn() {
     assert_eq!((&moved["text_changes"][0]["kind"], &moved["text_changes"][0]["was"]), (&json!("changed"), &json!("at 4")), "{moved}");
     let picture = std::path::PathBuf::from(moved["diff_path"].as_str().unwrap());
     let drawn = sim_core::frame::decode_png(&std::fs::read(&picture).unwrap()).unwrap();
-    assert!(drawn.rgba.chunks_exact(4).any(|p| p[..3] == [220, 0, 0]), "the change is red");
+    assert!(drawn.rgba.as_chunks::<4>().0.iter().any(|p| p[..3] == [220, 0, 0]), "the change is red");
     // Comparing the right screen again takes the stale picture away.
     rig.call(&mut device(4), json!({})).unwrap();
     assert!(!picture.exists());
@@ -96,7 +91,11 @@ fn a_target_limits_the_comparison_to_one_element() {
 
     let whole = rig.call(&mut device(4), json!({})).unwrap_err();
     assert!(whole.contains("changed size"), "{whole}");
-    for (target, why) in [(json!("nope"), "no element `nope`"), (json!({"x": 99, "y": 0, "width": 5, "height": 5}), "off the screen"), (json!(3), "`target` is")] {
+    for (target, why) in [
+        (json!("nope"), "no element `nope`"),
+        (json!({"x": 99, "y": 0, "width": 5, "height": 5}), "off the screen"),
+        (json!(3), "`target` is"),
+    ] {
         let e = rig.call(&mut device(4), json!({"target": target})).unwrap_err();
         assert!(e.contains(why), "{e}");
     }

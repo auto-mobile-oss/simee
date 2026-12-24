@@ -1200,7 +1200,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        "a & b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "a | baseline, b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
         "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
          PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
@@ -1546,7 +1546,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
-         stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected \
+         stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
          hardware keyboard for the call, and `hardware_keyboard` says so",
     ),
     (
@@ -2138,9 +2138,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          layouts known. \
          An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical keyboard's \
          layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop \
-         and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`: `type`'s keys are still a US \
-         keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for \
-         exact text. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a \
+         and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`, which \
+         pastes what a non-US keyboard would change. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a \
          set changes as the device has them now; a `restore` given it as `restore_to` writes exactly that back and \
          leaves what a plain `restore` puts back alone, and a set with `save: false` keeps nothing for a plain `restore` \
          (the desktop follows the host's layout this way, #1244)",
@@ -9799,6 +9798,11 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Two images on disk: neither is required, a baseline taking their place (#4772).
+            "screenshot_compare" => {
+                let screen = json!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compare/screen.png"));
+                vec![("a", screen.clone()), ("b", screen)]
+            }
             // Without `force` a park first waits for the device to settle (its check runs 10 s on the fake).
             "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
