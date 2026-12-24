@@ -785,7 +785,10 @@ mod tests {
         assert!(state.get("trust_note").is_none(), "{state}");
         assert_eq!(run(&mut s, "network_flows", json!({})), Ok(json!([])));
         let sums = run(&mut s, "network_stats", json!({"status": "failed"})).expect("stats");
-        assert_eq!((&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]), (&json!(0), &json!([]), &json!(1), &Value::Null));
+        assert_eq!(
+            (&sums["requests"], &sums["hosts"], &sums["next_seq"], &sums["p50_ms"]),
+            (&json!(0), &json!([]), &json!(1), &Value::Null)
+        );
         for (p, why) in [(json!({"status": "bad"}), "5xx"), (json!({"limit": 0}), "count from 1"), (json!({"method": ""}), "non-empty")] {
             assert!(run(&mut s, "network_flows", p).expect_err(why).contains(why));
         }

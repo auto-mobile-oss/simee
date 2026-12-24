@@ -1377,8 +1377,16 @@ mod tests {
     #[test]
     fn a_part_of_the_feed_polls_only_its_own_requests() {
         for (uri, target, params) in [
-            ("simee://devices/phone/network/errors", Target::NetworkPart("phone".into(), Part::Errors), json!({"device": "phone", "status": "failed"})),
-            ("simee://devices/phone/network/slow", Target::NetworkPart("phone".into(), Part::Slow), json!({"device": "phone", "min_ms": 2000})),
+            (
+                "simee://devices/phone/network/errors",
+                Target::NetworkPart("phone".into(), Part::Errors),
+                json!({"device": "phone", "status": "failed"}),
+            ),
+            (
+                "simee://devices/phone/network/slow",
+                Target::NetworkPart("phone".into(), Part::Slow),
+                json!({"device": "phone", "min_ms": 2000}),
+            ),
         ] {
             assert_eq!((parse(uri), target.uri()), (Some(target.clone()), uri.to_owned()));
             let Target::NetworkPart(_, part) = target else { unreachable!() };

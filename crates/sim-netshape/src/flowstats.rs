@@ -167,7 +167,13 @@ mod tests {
         let mut flows: Vec<Flow> = (1..=4).map(|n| get("api.test", &format!("/users/{n}"), 200, n * 100)).collect();
         flows.push(get("API.test", "/users/5", 500, 500));
         flows.push(get("cdn.test", "/a.png", 200, 7));
-        flows.push(Flow { host: "down.test".into(), method: "CONNECT".into(), outcome: "failed: refused".into(), millis: 9000, ..Flow::default() });
+        flows.push(Flow {
+            host: "down.test".into(),
+            method: "CONNECT".into(),
+            outcome: "failed: refused".into(),
+            millis: 9000,
+            ..Flow::default()
+        });
         let s = stats(&flows, 1);
         assert_eq!((s.totals.requests, s.totals.errors, s.totals.p50_ms, s.totals.bytes_down), (7, 2, Some(250), 60));
         assert!((s.totals.error_rate - 2.0 / 7.0).abs() < 1e-9);
