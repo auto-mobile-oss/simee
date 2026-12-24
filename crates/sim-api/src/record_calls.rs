@@ -224,7 +224,8 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
             LIVE.store(table.len(), Ordering::Release);
             drop(table);
             if touches {
-                let desk = Table(Reads { session: Session::default(), device: device.clone() });
+                let reads = device.clone();
+                let desk = move || Table(Reads { session: Session::default(), device: reads });
                 let follow = Follow::start(s.android.backend(), &device, desk);
                 let mut table = self::table();
                 match follow {

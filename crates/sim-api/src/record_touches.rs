@@ -21,7 +21,7 @@ const LOOK: Duration = Duration::from_millis(400);
 const TICK: Duration = Duration::from_millis(50);
 
 /// What the thread does with what it finds, and what it asks.
-pub(crate) trait Desk: Send {
+pub(crate) trait Desk {
     /// The screen now.
     fn look(&mut self) -> Result<ObserveFrame, String>;
     /// Whether a call is driving the device.
@@ -36,7 +36,8 @@ pub(crate) struct Follow {
 }
 
 impl Follow {
-    pub(crate) fn start(android: &Android, device: &str, desk: impl Desk + 'static) -> Result<Follow, String> {
+    /// `desk` is made on the thread that uses it: a session stays on its own thread.
+    pub(crate) fn start<D: Desk>(android: &Android, device: &str, desk: impl FnOnce() -> D + Send + 'static) -> Result<Follow, String> {
         let d = android.device(device)?;
         let adb = d.adb(android)?;
         let ask = |words: &[&str]| -> Result<String, String> {
@@ -60,7 +61,7 @@ impl Follow {
             .map_err(|e| e.to_string())?;
         let thread = std::thread::Builder::new()
             .name("simee-touches".into())
-            .spawn(move || follow(Touches::new(node), &lines, desk))
+            .spawn(move || follow(Touches::new(node), &lines, desk()))
             .map_err(|e| e.to_string())?;
         Ok(Follow { input: stream.handle, thread })
     }
