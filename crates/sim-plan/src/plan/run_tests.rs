@@ -37,6 +37,8 @@ struct FakePort {
     missing: Vec<Value>,
     /// What every wait answers instead, when set.
     wait_error: Option<PortError>,
+    /// What the port was asked to resolve, in order.
+    resolved: Vec<Resolve>,
 }
 
 impl FakePort {
@@ -50,12 +52,14 @@ impl FakePort {
             cancel_at: None,
             missing: Vec::new(),
             wait_error: None,
+            resolved: Vec::new(),
         }
     }
 }
 
 impl StepPort for FakePort {
     fn resolve(&mut self, resolve: &Resolve, _args: &mut Map<String, Value>) -> Result<(), PortError> {
+        self.resolved.push(resolve.clone());
         let Resolve::Wait { selector, timeout_ms } = resolve else { return Ok(()) };
         if let Some(e) = &self.wait_error {
             return Err(e.clone());
@@ -413,6 +417,26 @@ fn retries_parse_and_are_bounded() {
     assert!(Plan::parse("name: t\nsteps:\n  - tool: observe\n    retries: x\n").is_err());
     // `retries` is a step key, not a tool parameter the mapping would call ignored.
     assert!(s[0].ignored.is_empty());
+}
+
+#[test]
+fn a_parameter_in_an_elements_selector_is_filled_before_the_port_looks_for_it() {
+    let s = steps(
+        "  - tool: tapOn\n    text: ${who}\n  - tool: observe\n    waitFor:\n      text: Hi ${who}\n      timeout: 700\n  - tool: highlight\n    text: ${who}\n",
+    );
+    let (clock, log) = fixtures();
+    let mut port = FakePort::new(&clock, &log);
+    let opts = RunOptions { params: [("who".to_string(), "Ada".to_string())].into(), ..RunOptions::default() };
+    let rec = exec(&s, &opts, &mut port, &clock);
+    assert_eq!(rec.outcome, Outcome::Passed, "{rec:?}");
+    let ada = || json!({"text": "Ada"}).as_object().unwrap().clone();
+    assert!(matches!(&port.resolved[0], Resolve::Element { selector, .. } if *selector == ada()), "{:?}", port.resolved);
+    assert!(
+        matches!(&port.resolved[1], Resolve::Wait { selector, timeout_ms: 700 } if selector["text"] == "Hi Ada"),
+        "{:?}",
+        port.resolved
+    );
+    assert!(matches!(&port.resolved[2], Resolve::ShapeBounds { selector } if *selector == ada()), "{:?}", port.resolved);
 }
 
 #[test]

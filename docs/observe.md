@@ -38,6 +38,8 @@ method table (#2121).
   `SIMEE_STATE_DIR`), the call reads as it is. `assert` does the same but fails with
   `busy` (or the runtime's error) there instead, and is a set; `off` (`report` is its older name)
   never sets it. Android has no automation mode: it refuses `assert` and ignores the rest.
+- On Android each read asks the app for its tree as it is now: the framework's node cache is dropped first,
+  because it can keep a tree read while a busy app was still updating.
 - `watch {device, cursor?, wait_ms?, stop?, kinds?, view?, display?, automation?}`: a long poll on a cursor, the way
   `prefs_watch` works (see [Watching](#watching)), with the transient UI after the cursor beside the
   frames (see [UI events](#ui-events)). simee keeps the reader's stream; `watch` answers the frames after `cursor` at
