@@ -29,6 +29,14 @@ pub fn decode(addr: u64, data: u32) -> Option<Interrupt> {
     })
 }
 
+/// The address and data that send `irq`: [`decode`]'s inverse, for a hypervisor that takes messages
+/// (KVM).
+pub fn encode(irq: Interrupt) -> (u64, u32) {
+    let addr = LAPIC_BASE | u64::from(irq.dest) << 12 | u64::from(irq.logical) << 2;
+    let trigger = if irq.level { 1 << 15 | 1 << 14 } else { 0 };
+    (addr, u32::from(irq.vector) | u32::from(irq.delivery.bits()) << 8 | trigger)
+}
+
 /// The [`MsiSink`] a PCI function raises into: messages go to the local APICs through `inject`.
 pub struct MsiInject(pub Arc<dyn Inject>);
 
@@ -58,6 +66,17 @@ mod tests {
         assert_eq!((irq.logical, irq.delivery, irq.level, irq.vector), (true, Delivery::Fixed, true, 0x31));
         assert_eq!(decode(0xfee0_0008, 0x100 | 0x31).expect("hint").delivery, Delivery::LowestPriority);
         assert_eq!(decode(0xfee0_0000, 0x200 | 0x02).expect("smi").delivery, Delivery::Smi);
+    }
+
+    #[test]
+    fn a_message_decodes_to_what_it_was_encoded_from() {
+        for bits in 0..8 {
+            for (logical, level) in [(false, false), (false, true), (true, false), (true, true)] {
+                let irq = Interrupt { vector: 0x31 + bits, dest: 0xa5, logical, delivery: Delivery::from_bits(bits), level };
+                let (addr, data) = encode(irq);
+                assert_eq!(decode(addr, data), Some(irq));
+            }
+        }
     }
 
     #[test]

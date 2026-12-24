@@ -40,11 +40,18 @@ impl Slots {
 pub struct Vm {
     pub(crate) fd: VmFd,
     slots: Mutex<Slots>,
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) routes: Mutex<crate::irqchip::Routes>,
 }
 
 impl Vm {
     pub(crate) fn new(fd: VmFd, memslots: usize) -> Vm {
-        Vm { fd, slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }) }
+        Vm {
+            fd,
+            slots: Mutex::new(Slots { used: Vec::new(), limit: u32::try_from(memslots).unwrap_or(u32::MAX).max(1) }),
+            #[cfg(target_arch = "x86_64")]
+            routes: Mutex::default(),
+        }
     }
 
     fn slots(&self) -> std::sync::MutexGuard<'_, Slots> {
@@ -218,7 +225,7 @@ impl Vgic {
 
 /// An eventfd KVM signals ([`Vm::ioeventfd`]) or listens on ([`Vm::irqfd`]). Poll its fd
 /// (`AsFd`) for readability.
-pub struct Notifier(EventFd);
+pub struct Notifier(pub(crate) EventFd);
 
 impl Notifier {
     /// Consumes pending signals; true if there were any. Never blocks.
