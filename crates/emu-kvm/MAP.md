@@ -6,5 +6,5 @@ Linux KVM on `kvm-ioctls`: `open` (checks `/dev/kvm` and says how to get access)
 
 - `access.rs` (why `/dev/kvm` can't be used and what the user does about it, from the `errno` and the user's groups)
 - `kick.rs` (`Kicks`: signals that force vCPU threads out of `KVM_RUN`, repeated until every thread has stopped)
-- `vcpu.rs` (`Vcpu` and its decoded exits (`Exit`): MMIO and power events remain after the kernel handles WFI, the timer, PSCI and the GIC)
+- `vcpu.rs` (`Vcpu` and its decoded exits (`Exit`): MMIO and power events remain after the kernel handles WFI, the timer, PSCI and the GIC; on x86 also port accesses at their width, IOAPIC EOIs and triple faults, and `describe` for a fault's registers)
 - `vm.rs` (`Vm`: guest memory slots, IRQ lines, ioeventfds and irqfds, and the in-kernel GIC (v3, or v2 on a GICv2-only host))

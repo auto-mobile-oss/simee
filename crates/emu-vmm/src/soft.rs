@@ -25,6 +25,27 @@ use crate::{devices, pipe, vfio_user, vhost_user, virtio};
 /// docs/benchmarks.md).
 pub const CPU: &str = "max,-erms,-fsrm,-fzrm,-fsrs,-fsrc";
 
+/// Whether this host's time stamp counter runs at one rate whatever the CPU does, from
+/// `/proc/cpuinfo`: what a guest needs to keep time with it. TCG's RDTSC is the host's counter.
+pub fn steady_tsc(cpuinfo: &str) -> bool {
+    let flags = cpuinfo.lines().find(|l| l.starts_with("flags")).unwrap_or_default();
+    ["constant_tsc", "nonstop_tsc"].iter().all(|want| flags.split_ascii_whitespace().any(|f| f == *want))
+}
+
+/// `cmdline` with the guest's clock on the time stamp counter. The images ask for `clocksource=pit`,
+/// which these kernels lack, so they settle on the HPET: under TCG every clock read is then a device
+/// read, slower than a system call. `tsc=reliable` keeps the kernel's watchdog, which would compare
+/// it with a device the host may schedule away from, from giving it up. A clock source somebody else
+/// chose stays.
+fn tsc_cmdline(cmdline: &str) -> String {
+    let mut words: Vec<&str> = cmdline.split(' ').filter(|w| *w != "clocksource=pit").collect();
+    if !words.iter().any(|w| w.starts_with("clocksource=") || w.starts_with("tsc=")) {
+        words.extend(["tsc=reliable", "clocksource=tsc"]);
+        return words.join(" ");
+    }
+    cmdline.to_string()
+}
+
 /// What runs the guest's CPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accel {
@@ -101,6 +122,8 @@ pub struct Board<'a> {
     /// The goldfish pipe's SSDT, with graphics.
     pub acpi_table: Option<&'a Path>,
     pub accel: Accel,
+    /// The host's time stamp counter is steady ([`steady_tsc`]), so a TCG guest may keep time with it.
+    pub steady_tsc: bool,
     /// QEMU's data directory (`-L`: the BIOS and option ROMs), for a QEMU emu provisioned
     /// ([`provisioned_data_dir`]); `None` leaves QEMU's own relocatable default.
     pub data_dir: Option<&'a Path>,
@@ -143,12 +166,14 @@ fn write_overlays(dir: &Path, disks: &[DiskSpec]) -> anyhow::Result<()> {
 
 /// QEMU's command line (after the binary) for `board`.
 pub fn qemu_args(b: &Board) -> Vec<String> {
+    let tsc = b.accel == Accel::Tcg && b.steady_tsc;
     let (accel, cpu) = match b.accel {
-        Accel::Tcg => ("tcg,thread=multi", CPU),
-        Accel::Kvm => ("kvm", "host"),
+        Accel::Tcg if tsc => ("tcg,thread=multi", format!("{CPU},+invtsc")),
+        Accel::Tcg => ("tcg,thread=multi", CPU.to_string()),
+        Accel::Kvm => ("kvm", "host".to_string()),
     };
     let mut a: Vec<String> =
-        ["-nodefaults", "-no-user-config", "-display", "none", "-M", "pc,memory-backend=mem", "-accel", accel, "-cpu", cpu]
+        ["-nodefaults", "-no-user-config", "-display", "none", "-M", "pc,memory-backend=mem", "-accel", accel, "-cpu", &cpu]
             .map(String::from)
             .to_vec();
     if let Some(d) = b.data_dir {
@@ -158,7 +183,7 @@ pub fn qemu_args(b: &Board) -> Vec<String> {
     // Shared, so emu maps the same pages (vhost-user's memory table, vfio-user's DMA).
     a.extend(["-object".into(), format!("memory-backend-memfd,id=mem,size={}M,share=on", b.ram_mb)]);
     a.extend(["-kernel".into(), b.kernel.display().to_string(), "-initrd".into(), b.initrd.display().to_string()]);
-    a.extend(["-append".into(), b.cmdline.to_string()]);
+    a.extend(["-append".into(), if tsc { tsc_cmdline(b.cmdline) } else { b.cmdline.to_string() }]);
     // The kernel console on QEMU's stdout, which emu copies where the console log goes.
     a.extend(["-chardev".into(), "stdio,id=ser,signal=off".into(), "-serial".into(), "chardev:ser".into()]);
     for d in b.disks {
@@ -408,6 +433,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
     // Shared by every QEMU this run starts (a TCG retry after KVM fails).
     let console = Arc::new(Mutex::new(cfg.console));
     let mut accel = cfg.accel;
+    let steady_tsc = std::fs::read_to_string("/proc/cpuinfo").is_ok_and(|c| steady_tsc(&c));
     loop {
         let args = qemu_args(&Board {
             cpus: cfg.cpus,
@@ -421,6 +447,7 @@ pub fn run(cfg: Config, stop: Arc<AtomicBool>) -> anyhow::Result<Exit> {
             served: &served,
             acpi_table: acpi_table.as_deref(),
             accel,
+            steady_tsc,
             data_dir: data_dir.as_deref(),
         });
         if cfg.verbose {
@@ -797,6 +824,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            steady_tsc: false,
             data_dir: None,
         }));
         let at = |f: &str| dir.join(f).display().to_string();
@@ -857,6 +885,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            steady_tsc: false,
             data_dir: None,
         });
         let line = joined(&args);
@@ -879,6 +908,47 @@ mod tests {
     }
 
     #[test]
+    fn a_tcg_guest_keeps_time_with_a_steady_counter() {
+        let line = |accel, steady_tsc, cmdline| {
+            joined(&qemu_args(&Board {
+                cpus: 2,
+                ram_mb: 1024,
+                kernel: Path::new("/k"),
+                initrd: Path::new("/r/initrd"),
+                cmdline,
+                disks: &[],
+                disk_fsync: false,
+                dir: Path::new("/r"),
+                served: &[],
+                acpi_table: None,
+                accel,
+                steady_tsc,
+                data_dir: None,
+            }))
+        };
+        let images = "a=1 clocksource=pit b";
+        let tsc = line(Accel::Tcg, true, images);
+        assert!(tsc.contains(&format!("-cpu {CPU},+invtsc ")), "{tsc}");
+        assert!(tsc.contains("-append a=1 b tsc=reliable clocksource=tsc "), "{tsc}");
+        for (accel, steady) in [(Accel::Tcg, false), (Accel::Kvm, true)] {
+            let same = line(accel, steady, images);
+            assert!(same.contains("-append a=1 clocksource=pit b ") && !same.contains("invtsc"), "{same}");
+        }
+        for chosen in ["clocksource=pit clocksource=hpet", "tsc=unstable"] {
+            assert!(line(Accel::Tcg, true, chosen).contains(&format!("-append {chosen} ")), "{chosen} is somebody's choice");
+        }
+    }
+
+    #[test]
+    fn a_steady_counter_needs_both_flags() {
+        let cpuinfo = |flags: &str| format!("processor\t: 0\nflags\t\t: fpu {flags} sse\nbugs\t\t: x\n");
+        assert!(steady_tsc(&cpuinfo("constant_tsc nonstop_tsc")));
+        assert!(!steady_tsc(&cpuinfo("constant_tsc")), "it stops in deep sleep");
+        assert!(!steady_tsc(&cpuinfo("tsc")));
+        assert!(!steady_tsc(""));
+    }
+
+    #[test]
     fn a_provisioned_qemu_gets_its_firmware_directory_with_dash_l() {
         let disks = disks();
         let board = |data_dir| Board {
@@ -893,6 +963,7 @@ mod tests {
             served: &[],
             acpi_table: None,
             accel: Accel::Tcg,
+            steady_tsc: false,
             data_dir,
         };
         let with = joined(&qemu_args(&board(Some(Path::new("/sdk/simee/qemu/t/share/qemu")))));
@@ -935,6 +1006,7 @@ mod tests {
             served: &served,
             acpi_table: Some(Path::new("/r/goldfish-pipe.aml")),
             accel: Accel::Kvm,
+            steady_tsc: false,
             data_dir: None,
         }));
         assert!(line.contains("-chardev socket,id=vsock,path=/r/vsock.sock -device vhost-user-vsock-pci,chardev=vsock"));

@@ -25,8 +25,7 @@ on 2026-12-02. They are from a small Linux guest, not the Android image (see "Wh
   bumping a generation (the entry's pointer carries 16 bits of it) removes all of that and gains nothing over the
   stock 4,096 entries on any workload measured. It stays in the tree as an optional patch (`--also 0002`), off by
   default.
-- **Owed:** an Android boot, idle host CPU and the launcher, patched against stock. This worker has 1.7 GiB of free disk, too
-  little for an API 36 image, and no KVM.
+- **On Android:** measured since, in [tcg-performance.md](tcg-performance.md): PCID helps scrolling a little, the lazy jump cache loses.
 
 ## 1. Method and host
 

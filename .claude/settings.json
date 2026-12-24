@@ -29,7 +29,25 @@
       "Bash(typos)",
       "mcp__hive__hive_find_sessions",
       "mcp__ccd_session_mgmt__get_session",
-      "mcp__hive__hive_get_session_diff"
+      "mcp__hive__hive_get_session_diff",
+      "Bash(cargo fmt --all --check)",
+      "Bash(cargo fmt --check)",
+      "Bash(xcrun simctl list *)",
+      "Bash(adb devices)",
+      "Bash(adb devices -l)",
+      "Bash(waaagh build queue)",
+      "Bash(waaagh build status)",
+      "Bash(actionlint .github/workflows/*)",
+      "Bash(sysctl -n hw.ncpu)",
+      "Bash(sysctl -n hw.ncpu hw.memsize)",
+      "Bash(vm_stat)",
+      "Bash(memory_pressure)",
+      "Bash(top -l *)",
+      "Bash(launchctl list)",
+      "Bash(rustup target list --installed)",
+      "Bash(sysctl -n machdep.cpu.brand_string)",
+      "Bash(fly machine status *)",
+      "mcp__Claude_Browser__preview_list"
     ]
   }
 }
