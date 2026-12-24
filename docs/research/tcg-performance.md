@@ -188,7 +188,7 @@ its invalidation broken on purpose, and the tests had to fail:
 | 0009 | A vCPU's counter runs behind the others' | `tcg-coherence` `tsc`: 339,075 wrong answers |
 | 0010 | The probe doesn't check whether a block was invalidated | Android never boots |
 | 0011 | An invalidated block's entry isn't disabled | Android never boots |
-| 0012 | A flush clears the first 4,096 entries only | Android never boots |
+| 0012 | A flush clears the first 4,096 entries only | Android never boots, or QEMU crashes after 22 wrong answers in `tcg-coherence` |
 
 The unbroken set gives 0 wrong answers in all of them, with the usual code buffer and with one of 64 MB, which fills and is emptied
 over and over (runs 51506268409, 51607695233, 51630658904 and 51654586482). Two cases are out of reach for
