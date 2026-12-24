@@ -59,7 +59,7 @@ pub trait VirtioDevice: Send {
     fn activate(&mut self, act: Activation) -> Result<(), String>;
     fn notify(&mut self, queue: u16);
     /// The doorbell `queue`'s worker sleeps on, when ringing it is all `notify` does: a hypervisor
-    /// that can ring it for the guest ([`Doorbell::kernel_fd`]) then leaves `notify` out. The same
+    /// that can ring it for the guest (`Doorbell::kernel_fd`, on Linux) then leaves `notify` out. The same
     /// one for as long as the device lives. A ring before the driver is ready may still be there
     /// when the worker starts.
     fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
