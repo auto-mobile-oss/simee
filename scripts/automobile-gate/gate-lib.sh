@@ -32,22 +32,37 @@ gate_parent() {
   fi
 }
 
-# gate_record <tool> <argv...>
+# gate_from_simee: whether simee itself ran the shim. Its stock path may use adb and simctl (#2489
+# gates AutoMobile's own calls), so those go to the real tool and are not recorded.
+gate_from_simee() {
+  local exe
+  exe=$(readlink "/proc/$PPID/exe" 2>/dev/null || ps -o comm= -p "$PPID" 2>/dev/null || true)
+  case ${exe##*/} in
+    simee | emu) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# gate_record <tool> <argv...>: `step` is what the harness was running (the file SIMEE_GATE_STEP_FILE
+# names holds it), so the report can say which AutoMobile tool made the call.
 gate_record() {
-  local tool=$1 argv='' a
+  local tool=$1 argv='' a step=''
   shift
+  if [ -n "${SIMEE_GATE_STEP_FILE:-}" ] && [ -r "$SIMEE_GATE_STEP_FILE" ]; then
+    step=$(<"$SIMEE_GATE_STEP_FILE")
+  fi
   for a in "$@"; do
     argv+=${argv:+,}$(gate_json "$a")
   done
   [ -n "${SIMEE_GATE_LOG:-}" ] || return 0
-  printf '{"tool":%s,"argv":[%s],"cwd":%s,"parent":%s}\n' \
-    "$(gate_json "$tool")" "$argv" "$(gate_json "$PWD")" "$(gate_json "$(gate_parent)")" \
+  printf '{"tool":%s,"argv":[%s],"cwd":%s,"parent":%s,"step":%s}\n' \
+    "$(gate_json "$tool")" "$argv" "$(gate_json "$PWD")" "$(gate_json "$(gate_parent)")" "$(gate_json "$step")" \
     >>"$SIMEE_GATE_LOG"
 }
 
 # gate_refuse <tool>: say which gate stopped the call and exit 127 (command not found).
 gate_refuse() {
-  echo "simee automobile gate: '$1' is not allowed here (#3346): simee must not shell out to it." \
+  echo "simee automobile gate: '$1' is not allowed here (#2489): nothing under the gate may shell out to it." \
     "The call was recorded in ${SIMEE_GATE_LOG:-<no SIMEE_GATE_LOG>}." >&2
   exit 127
 }

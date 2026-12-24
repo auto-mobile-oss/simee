@@ -37,7 +37,7 @@ to use fewer resources.
 | Wear OS | New AVDs: 512 MB (booted with stock's +512 MB), `hw.mainKeys=yes`, no D-pad, and for round screens `boot.prop`'s `ro.emulator.circular=true`, which reaches the guest as a `qemu-props` property and bootconfig `androidboot.emulator.circular=1`. The rotary turns 15 units (degrees) per click, like stock; the console's `EV_REL:REL_WHEEL:<n>` stays raw |
 | TV | New AVDs: 2 GB, `hw.mainKeys=yes`, `hw.dPad=yes`. The D-pad keys, center included, reach the guest through `qwerty2.kl`; not yet checked on a running TV image |
 | Hardware keys | `qemu.hw.mainkeys` follows the AVD's `hw.mainKeys` (stock's default yes hides the navigation bar); phone, tablet, foldable and automotive AVDs created by simee write `no` |
-| AutoMobile | API 37: 38 of 44 harness tools pass; open: network shaping, gRPC audio, VM snapshots. The console now accepts `network` and answers `avd snapshot` the way stock does when it can't snapshot; the harness hasn't been re-run since |
+| AutoMobile | [The harness score](automobile-tool-matrix.md#harness-score), API 36; open: VM snapshots. The console answers `avd snapshot` the way stock does when it can't snapshot |
 | Desktop app | simee's window (`desktop/`), shared with iOS devices: AVD list, start/stop, live guest console, live screen with touch and form-factor controls (Back/Home/Recents/Power, rotate, hinge, rotary, D-pad) over `<avd>/simee/display.sock` (on Windows an owner-only named pipe, `\\.\pipe\simee-display-<hash>`; under an AVD home deep enough that this path passes a Unix socket's limit, 103 bytes on macOS and 107 on Linux, emu serves `/tmp/simee-<uid>/<hash>.sock` instead, the hash being the AVD directory's canonical path, so every client computes the same name) |
 
 ## Quick start
@@ -1007,7 +1007,7 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
   it.
 - **AutoMobile drives it.** `scripts/automobile-harness-android.sh emulator-5554` on an `emu -avd`
   device (2026-11-26, AutoMobile 0.0.96 from source): 41 of 44 tools pass, at a median of 7.9 s
-  per tool. Every interaction and device-state tool passes (observe, taps, swipes, pinch,
+  per tool ([the current score, on a Mac](automobile-tool-matrix.md#harness-score)). Every interaction and device-state tool passes (observe, taps, swipes, pinch,
   rotation, apps, sensors, SMS, calls, biometrics, network conditions, the system tray, video
   recording). The 3 that fail fail on a Mac too: `captureAudio` and `injectAudioInput` (AutoMobile
   reaches audio over the stock emulator's gRPC endpoint, which emu doesn't serve) and

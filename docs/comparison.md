@@ -89,7 +89,8 @@ name and that screen's coordinates.
   SDK emulator's 2302 s there but draws about 7 frames a second
   ([benchmarks](benchmarks.md#android-software-mode-linux-without-kvm)). It has no Linux KVM,
   Intel Mac or Windows backend yet.
-- Android coverage: 38 of 44 AutoMobile harness tools pass on API 37. Automotive and XR images
-  have not been booted.
+- Android coverage: VM snapshots are the one AutoMobile harness tool that fails on API 36
+  ([the score](automobile-tool-matrix.md#harness-score)). Automotive and XR images have not been
+  booted.
 - iOS graphics debugging that lives in Xcode (view debugger, Instruments) is unchanged: use
   Xcode for it, against the same device.
