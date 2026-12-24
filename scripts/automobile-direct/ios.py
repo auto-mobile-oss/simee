@@ -2,6 +2,7 @@
 simee and its effect read with the real simctl, `ps` (a simulator's apps are the host's processes),
 Apple's text recognition on a simctl screenshot (ocr.swift), and a page in Safari."""
 
+import contextlib
 import json
 import os
 import plistlib
@@ -661,9 +662,23 @@ def audio(d):
     require(seconds > 0.8 and peak > 0.01 and 950 < hz < 1050, f"read back: the WAV has {seconds:.1f} s, peak {peak:.3f}, {hz:.0f} Hz; the page played 1000 Hz")
 
 
-@rows("deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false", "none")
+@rows("deviceSnapshot --action capture --snapshotName simee-harness --includeAppData false", "device_snapshot")
 def snapshot(d):
-    raise NoMethod("a snapshot of a running simulator (#2511)")
+    look = lambda: (d.ctl("ui", "appearance").strip(), d.ctl("ui", "content_size").strip())  # noqa: E731
+    d.ctl("ui", "appearance", "light")
+    size = look()[1]
+    try:
+        with contextlib.suppress(Fail):  # one an interrupted run left
+            d.simee("device_snapshot", action="delete", name="simee-harness")
+        d.simee("device_snapshot", action="capture", name="simee-harness", app_data=False)
+        d.ctl("ui", "appearance", "dark")
+        d.ctl("ui", "content_size", "extra-extra-large")
+        d.simee("device_snapshot", action="restore", name="simee-harness")
+        d.simee("device_snapshot", action="delete", name="simee-harness")
+        require(look() == ("light", size), f"read back: simctl says {look()}, not light and {size}")
+    finally:
+        d.ctl("ui", "appearance", "light")
+        d.ctl("ui", "content_size", size)
 
 
 @rows("recentApps", "global_action (`recents`)")

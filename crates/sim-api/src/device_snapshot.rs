@@ -365,7 +365,7 @@ fn capture(t: &dyn Source, platform: &str, device: &str, dir: &Path, c: &Capture
         settings: Default::default(),
         foreground: t.front(),
     };
-    let mut failed = Vec::new();
+    let (mut failed, mut stopped) = (Vec::new(), BTreeSet::new());
     if kind == Kind::Vm {
         t.vm("save", &vm_name(&name), c.timeout)?;
     } else {
@@ -380,6 +380,7 @@ fn capture(t: &dyn Source, platform: &str, device: &str, dir: &Path, c: &Capture
             for app in wanted {
                 let rel = format!("apps/{app}.tar");
                 let file = archive_path(&partial.0, &rel)?;
+                stopped.insert(app.clone());
                 let saved = t.export(app, installed.contains(app), &file).and_then(|version| Ok((version, digest_of(&file)?)));
                 match saved {
                     Ok((version, digest)) => m.apps.push(AppEntry { bundle_id: app.clone(), version, archive: rel, digest }),
@@ -389,6 +390,8 @@ fn capture(t: &dyn Source, platform: &str, device: &str, dir: &Path, c: &Capture
                     }
                 }
             }
+            // Saving an app stops it, whether or not it worked: the one in front goes back there.
+            let restart = m.foreground.as_ref().filter(|f| stopped.contains(*f)).map(|app| (app, t.start(app)));
             if !failed.is_empty() && (c.strict || m.apps.is_empty()) {
                 let why: Vec<String> = failed
                     .iter()
@@ -402,13 +405,10 @@ fn capture(t: &dyn Source, platform: &str, device: &str, dir: &Path, c: &Capture
                     why.join("; ")
                 ));
             }
+            if let Some((app, Err(error))) = restart {
+                failed.push(json!({"app": app, "error": format!("not started again: {error}")}));
+            }
         }
-    }
-    // Saving an app stops it: the one in front goes back there.
-    if let Some(app) = m.foreground.as_ref().filter(|f| m.apps.iter().any(|a| a.bundle_id == **f))
-        && let Err(error) = t.start(app)
-    {
-        failed.push(json!({"app": app, "error": format!("saved, but not started again: {error}")}));
     }
     let manifest = partial.0.join(MANIFEST);
     std::fs::write(&manifest, m.to_json()).map_err(io(&manifest))?;
@@ -595,11 +595,14 @@ impl<P: crate::android_settings_provider::Provider> Source for AndroidSource<'_,
 
     fn vm(&self, verb: &str, name: &str, timeout: Duration) -> Result<(), String> {
         self.device.vm_snapshot(verb, name, timeout)?;
+        if verb != "load" {
+            return Ok(());
+        }
         // A load drops adbd's connection: ready means it answers again.
         let deadline = Instant::now() + timeout;
-        while verb == "load" {
+        loop {
             match self.target.adb.shell_output("getprop sys.boot_completed", Duration::from_secs(5)) {
-                Ok((_, out)) if out.trim() == "1" => break,
+                Ok((_, out)) if out.trim() == "1" => return Ok(()),
                 answer if Instant::now() >= deadline => {
                     let why = answer.err().unwrap_or_else(|| "it isn't booted".to_owned());
                     return Err(format!("the snapshot loaded, but adb didn't reach the device again: {why}"));
@@ -607,7 +610,6 @@ impl<P: crate::android_settings_provider::Provider> Source for AndroidSource<'_,
                 _ => std::thread::sleep(Duration::from_millis(200)),
             }
         }
-        Ok(())
     }
 }
 

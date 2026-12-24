@@ -172,6 +172,7 @@ fn an_app_that_cant_be_saved_is_listed_or_fails_the_capture() {
     let dir = Scratch::short("snap-fail");
     let mut f = device();
     f.locked = vec!["com.b"];
+    f.front = Some("com.b");
     let some = go(&f, &dir, json!({"action": "capture", "name": "some"})).expect("some");
     assert_eq!((&some["apps"], &some["failed"]), (&json!(["com.a"]), &json!([{"app": "com.b", "error": "needs root"}])), "{some}");
     let e = go(&f, &dir, json!({"action": "capture", "name": "all", "strict": true})).expect_err("strict");
@@ -180,6 +181,8 @@ fn an_app_that_cant_be_saved_is_listed_or_fails_the_capture() {
     assert!(e.contains("0 of 2") && e.contains("com.gone: isn't installed") && e.contains("app_data: false"), "{e}");
     let left: Vec<_> = std::fs::read_dir(dir.join("phone")).expect("dir").flatten().map(|e| e.file_name()).collect();
     assert_eq!(left, ["some"], "a failed capture leaves nothing");
+    let started = f.calls.borrow().iter().filter(|c| *c == "start com.b").count();
+    assert_eq!(started, 3, "stopped to be saved, the app in front is started again each time");
 }
 
 #[test]

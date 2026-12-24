@@ -83,7 +83,7 @@ name and that screen's coordinates.
 
 ## Where the stock tools are still ahead
 
-- Android snapshots: the SDK emulator restores a saved state in seconds. emu always boots.
+- Android whole-machine snapshots: the SDK emulator restores a saved state in seconds. emu always boots; `device_snapshot` puts back apps, their data and settings only.
 - Hosts: the SDK emulator runs on Intel Macs, Linux and Windows with hardware virtualization.
   emu needs Apple silicon, or x86_64 Linux in software mode, which boots in 168 s against the
   SDK emulator's 2302 s there but draws about 7 frames a second

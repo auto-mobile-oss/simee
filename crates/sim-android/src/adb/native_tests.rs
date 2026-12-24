@@ -228,6 +228,14 @@ impl Dev {
                 s.package(args.split('\0').collect())?;
             } else if service == "exec:sh" {
                 s.shell_loop()?;
+            } else if let Some(path) = service.strip_prefix("exec:cat > ") {
+                // What `exec-in` runs: its input until the host closes.
+                while s.need(s.inbox.len() + 1)? {}
+                let bytes = std::mem::take(&mut s.inbox);
+                s.dev.st.lock().expect("state").files.insert(path.to_owned(), (0o600, bytes));
+                // As adbd does for a stream the host closed.
+                self.send(Message::new(wire::A_CLSE, 0, remote, Vec::new()))?;
+                continue;
             } else if let Some(cmd) = service.strip_prefix("exec:") {
                 let (out, _, _) = s.dev.run(cmd);
                 s.write(&out)?;
@@ -831,6 +839,22 @@ fn an_exec_out_read_needs_no_adb_binary() {
     let adb = crate::apps::Adb { native: Some(native), ..crate::apps::Adb::bound(PathBuf::new(), "emulator-test".into()) };
     assert_eq!(adb.run(&["exec-out", "echo hi"], LIMIT), Ok((true, "hi\n".to_owned())));
     assert_eq!(adbd.state().services, ["exec:echo hi"]);
+}
+
+/// #2511: a file written into an app's container went through `adb exec-in`. The device gets every
+/// byte, split to its payload size, and the connection is kept for the next command.
+#[test]
+fn an_exec_in_write_needs_no_adb_binary_and_keeps_its_connection() {
+    let adbd = FakeAdbd::start(Opts { max_payload: 4096, ..Opts::default() });
+    let native = adbd.client();
+    for bytes in [(0..10_000u32).map(|i| i as u8).collect::<Vec<_>>(), Vec::new()] {
+        native.exec_in("cat > /data/f", &bytes, LIMIT).expect("exec-in");
+        assert_eq!(adbd.state().files["/data/f"].1, bytes);
+    }
+    assert_eq!(native.exec_out("echo hi", 64, LIMIT).expect("exec"), b"hi\n");
+    assert_eq!(adbd.state().connections, 1);
+    let ((_, _), port) = refusing_port();
+    assert!(matches!(NativeAdb::new(port, "emulator-test", true).exec_in("cat > /x", b"x", LIMIT), Err(OpError::NotRun(_))));
 }
 
 /// #4749: a recording's log tap and its clock reads ran `adb logcat` and `adb shell`. Over simee's
