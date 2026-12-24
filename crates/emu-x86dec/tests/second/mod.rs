@@ -2,7 +2,7 @@
 //! the two agree on its length, operation and operands. Shared by tests/agree.rs and the
 //! `x86_coverage` example, which compares every instruction a guest ran.
 
-use emu_x86dec::{Fault, Form, Insn, Mode, Model, Op, Operand, Reg, decode};
+use simee_emu_x86dec::{Fault, Form, Insn, Mode, Model, Op, Operand, Reg, decode};
 
 /// An operand reduced to what both decoders say the same way.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,11 +65,11 @@ struct Second {
 }
 
 macro_rules! second {
-    ($module:ident, $bytes:expr, $($wide:tt)*) => {{
+    ($module:ident, $disp:ident, $none:ident, $bytes:expr, $($wide:tt)*) => {{
         use yaxpeax_arch::LengthedInstruction;
         use yaxpeax_x86::$module::{InstDecoder, Operand as O};
         let i = InstDecoder::default().decode_slice($bytes).map_err(|e| format!("{e:?}"))?;
-        let none = String::new;
+        let $none = String::new;
         let mut shapes = Vec::new();
         for n in 0..i.operand_count() {
             shapes.push(match i.operand(n) {
@@ -80,12 +80,12 @@ macro_rules! second {
                 O::ImmediateI32 { imm } => Shape::Imm(imm.into()),
                 O::ImmediateU32 { imm } => Shape::Imm(imm.into()),
                 O::Register { reg } => Shape::Reg(reg.name().into()),
-                O::AbsoluteU32 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: i64::from(addr as i32) },
-                O::MemDeref { base } => Shape::Mem { base: base.name().into(), index: none(), scale: 1, disp: 0 },
-                O::Disp { base, disp } => Shape::Mem { base: base.name().into(), index: none(), scale: 1, disp: disp.into() },
-                O::MemIndexScale { index, scale } => Shape::Mem { base: none(), index: index.name().into(), scale, disp: 0 },
+                O::AbsoluteU32 { addr } => Shape::Mem { base: $none(), index: $none(), scale: 1, disp: i64::from(addr as i32) },
+                O::MemDeref { base } => Shape::Mem { base: base.name().into(), index: $none(), scale: 1, disp: 0 },
+                O::$disp { base, disp } => Shape::Mem { base: base.name().into(), index: $none(), scale: 1, disp: disp.into() },
+                O::MemIndexScale { index, scale } => Shape::Mem { base: $none(), index: index.name().into(), scale, disp: 0 },
                 O::MemIndexScaleDisp { index, scale, disp } => {
-                    Shape::Mem { base: none(), index: index.name().into(), scale, disp: disp.into() }
+                    Shape::Mem { base: $none(), index: index.name().into(), scale, disp: disp.into() }
                 }
                 O::MemBaseIndexScale { base, index, scale } => {
                     Shape::Mem { base: base.name().into(), index: index.name().into(), scale, disp: 0 }
@@ -104,16 +104,16 @@ macro_rules! second {
 fn second(mode: Mode, bytes: &[u8]) -> Result<Second, String> {
     let bytes = &bytes[..bytes.len().min(15)];
     match mode {
-        Mode::Bits64 => second!(long_mode, bytes,
+        Mode::Bits64 => second!(long_mode, Disp, none, bytes,
             O::ImmediateI64 { imm } => Shape::Imm(imm),
             O::ImmediateU64 { imm } => Shape::Imm(imm as i64),
             O::AbsoluteU64 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: addr as i64 },
         ),
-        Mode::Bits32 => second!(protected_mode, bytes,
+        Mode::Bits32 => second!(protected_mode, Disp, none, bytes,
             O::AbsoluteU16 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: i64::from(addr as i16) },
             O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address)),
         ),
-        Mode::Bits16 => second!(real_mode, bytes,
+        Mode::Bits16 => second!(real_mode, MemDisp, none, bytes,
             O::AbsoluteU16 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: i64::from(addr as i16) },
             O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address)),
         ),

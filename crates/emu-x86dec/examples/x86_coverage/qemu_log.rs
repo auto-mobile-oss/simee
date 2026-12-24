@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, BufRead};
 
-use emu_x86dec::{Fault, Insn, Mode, Model, decode};
+use simee_emu_x86dec::{Fault, Insn, Mode, Model, decode};
 
 use crate::second::{self, Verdict};
 

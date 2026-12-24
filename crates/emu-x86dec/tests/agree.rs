@@ -4,8 +4,8 @@ mod second;
 
 use std::collections::{BTreeMap, HashSet};
 
-use emu_x86dec::{Mode, Model, decode};
 use second::{Verdict, compare};
+use simee_emu_x86dec::{Mode, Model, decode};
 
 #[test]
 fn agrees_with_a_second_decoder() {

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
 
-use emu_x86dec::{Feature, Mode, Model, decode};
+use simee_emu_x86dec::{Feature, Mode, Model, decode};
 
 use crate::qemu_log::form_name;
 
