@@ -356,6 +356,25 @@ fn the_app_that_came_on_screen_last_is_in_front_and_has_the_focus() {
 }
 
 #[test]
+fn an_app_just_launched_is_in_front_until_a_read_shows_it() {
+    // Neither app was read before (#4849): the order they are listed in doesn't say which is new.
+    let both = || apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
+    let mut order = AppOrder::default();
+    order.launched(11);
+    let mut first = both();
+    order.apply(&mut first, 0);
+    assert_eq!(pids(&first), [1, 11, 10]);
+    let mut again = both();
+    order.apply(&mut again, 0);
+    assert_eq!(pids(&again), [1, 11, 10], "and stays there");
+    // An app that was already running and on screen is brought in front too.
+    order.launched(10);
+    let mut back = both();
+    order.apply(&mut back, 0);
+    assert_eq!(pids(&back), [1, 10, 11]);
+}
+
+#[test]
 fn without_history_the_helpers_order_stands() {
     let mut o = apps_on_screen(&[(10, "a.settings"), (11, "a.safari")]);
     let before = o.clone();

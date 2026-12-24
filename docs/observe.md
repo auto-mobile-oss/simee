@@ -1433,7 +1433,7 @@ text and the app's bundle id, a median 3.4 ms (most 20.5 ms, 62 events) after th
 ## Debounce
 
 The reader's timings follow AutoMobile Android's `HierarchyDebouncer.kt`. It reads only while someone
-watches, and only after an accessibility event:
+watches, and only after an accessibility event (but for Compose, below):
 
 1. An event marks a read pending. A pending read is scheduled after
    `max(5 ms, 250 ms - time since the last read started)`, and, while the screen counts as animating,
@@ -1447,6 +1447,12 @@ watches, and only after an accessibility event:
 So the reader starts at most one event-driven read, and sends at most one unsolicited diff, every
 250 ms. The one read outside that limit is the one a new watcher causes: the newcomer gets it whole and
 the other watchers get a diff to it.
+
+Compose raises accessibility events only while an accessibility service is enabled, and the reader's
+UiAutomation connection isn't one: typing in a Compose field on API 36 sent the feed nothing (#4844). So
+while someone watches a screen with a Compose view, the reader also reads it 500 ms after each read
+(`RECHECK_MS`), event or not. A change there reaches the feed within about half a second instead of at
+once, and one that comes and goes between two reads is missed.
 
 ### iOS triggers and settling
 
@@ -1530,7 +1536,10 @@ screen last is taken to be in front (`sim_core::a11y::ios_ax::AppOrder`): its wi
 among the apps', and it has the focus when no field is being edited and no alert is up. The order
 is remembered per device by the process that keeps the helper (`simee serve`, `simee mcp`), across
 `observe` and the feed; an app that leaves the screen is forgotten, so it is newest again when it
-comes back. A one-shot `observe` has no history and keeps the helper's order.
+comes back. A one-shot `observe` has no history and keeps the helper's order. An app the same process
+launched in the last 3 seconds is in front, whatever was read before: the app it replaces stays listed
+for about a second. The helper lists the apps again after a slow read (a new app's accessibility server
+takes about 4 s to load), so an app that left meanwhile isn't in the answer (#4849).
 
 On an iPad SpringBoard says which app is focused (#4451, `sim_a11y::ios_windows`): the menu bar names
 it, or, with the menu bar hidden, only its window has the window controls. That app is in front

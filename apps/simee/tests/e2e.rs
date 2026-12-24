@@ -116,6 +116,50 @@ fn foreground_names_the_front_app() {
     assert_eq!((stock["bundle_id"].as_str(), stock["backend_used"].as_str()), (Some("com.apple.springboard"), Some("stock")), "{stock}");
 }
 
+/// The first read after a launch names the app launched, not the one it replaced (#4849): Settings
+/// started cold over Safari, then read at once, while its accessibility server still loads.
+#[test]
+fn the_first_read_after_a_launch_names_the_launched_app() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    for round in 0..2 {
+        ok(&["launch", &udid, "com.apple.mobilesafari"]);
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        sim(&["terminate", &udid, "com.apple.Preferences"]);
+        ok(&["launch", &udid, "com.apple.Preferences"]);
+        let f: serde_json::Value = serde_json::from_str(&ok(&["foreground", &udid, "--json"])).expect("json");
+        assert_eq!(f["bundle_id"], "com.apple.Preferences", "round {round}: {f}");
+    }
+}
+
+/// Text arrives as given under a German and a French keyboard, hardware keyboard connected or not,
+/// and emptying the field doesn't close the app (#4851: French's Cmd+Q is US Cmd+A). The device keeps
+/// both keyboards in its list, and ends on US English.
+#[test]
+fn text_arrives_as_given_on_other_keyboard_layouts() {
+    let Some(udid) = udid() else { return };
+    let _front = front_app();
+    let field = |n: &serde_json::Value| n["role"] == "text_field" && on_screen(n);
+    sim(&["terminate", &udid, "com.apple.Preferences"]);
+    ok(&["launch", &udid, "com.apple.Preferences"]);
+    let mut wrong = Vec::new();
+    for language in ["de_DE", "fr_FR", "en_US"] {
+        ok(&["keyboard-language", "--device", &udid, "--language", language]);
+        for connected in ["false", "true"] {
+            ok(&["hardware-keyboard", "--device", &udid, "--on", connected]);
+            for text in ["yes zoo 42", "az;q!m@x"] {
+                let (window, key, _) = wait_node(&udid, field).unwrap_or_else(|| panic!("no search field: {}", screen(&udid)));
+                let acted = ok(&["act", &udid, &window.to_string(), &key, "set_text", "--text", text]);
+                let acted: serde_json::Value = serde_json::from_str(&acted).expect("json");
+                if acted["value"] != text {
+                    wrong.push(format!("{language}, hardware keyboard {connected}: {text:?} became {acted}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// `settle --ready ui` (#2485): SpringBoard's screen reads on a booted device by either path, the
 /// UI wait before the quiet one, and `auto` reads it natively.
 #[test]
