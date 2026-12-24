@@ -11,10 +11,11 @@ const API36: &str = include_str!("../../sim-core/testdata/observe/android-settin
 
 /// Answers from fixed frames and says what was asked.
 #[derive(Default)]
-struct Fake {
-    shot: Option<Frame>,
-    frame: Option<Value>,
-    asked: Vec<(&'static str, Option<String>)>,
+pub(super) struct Fake {
+    pub(super) shot: Option<Frame>,
+    pub(super) frame: Option<Value>,
+    pub(super) asked: Vec<(&'static str, Option<String>)>,
+    pub(super) look: (Option<f64>, Option<String>),
 }
 
 impl Capture for Fake {
@@ -27,6 +28,10 @@ impl Capture for Fake {
         self.asked.push(("observe", device.map(str::to_owned)));
         ObserveFrame::from_value(self.frame.as_ref().ok_or("no device")?)
     }
+
+    fn look(&mut self, _: Option<&str>) -> (Option<f64>, Option<String>) {
+        self.look.clone()
+    }
 }
 
 fn call(method: &str, p: Value) -> Result<Value, String> {
@@ -38,7 +43,7 @@ fn call(method: &str, p: Value) -> Result<Value, String> {
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const BLUE: [u8; 4] = [30, 100, 220, 255];
-const GRAY: [u8; 4] = [120, 120, 120, 255];
+pub(super) const GRAY: [u8; 4] = [120, 120, 120, 255];
 
 fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
     for yy in y..y + h {
@@ -51,7 +56,7 @@ fn fill(f: &mut Frame, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
 
 /// The screen: `edge` is the gray of every third row's anti-aliased glyph edge, `button_x` where the
 /// button is, `panel` the panel's color.
-fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
+pub(super) fn screen_image(edge: u8, button_x: u32, panel: [u8; 4]) -> Frame {
     let mut f = Frame { width: 64, height: 64, rgba: WHITE.iter().copied().cycle().take(64 * 64 * 4).collect() };
     for y in 0..24 {
         fill(&mut f, 0, y, 8 + y / 3, 1, BLACK);
@@ -261,7 +266,7 @@ fn images_of_different_sizes_say_how_to_scale_them() {
 
 // An observe frame at the size of the fixture images: a status bar over the glyph block and a node
 // where the panel is.
-fn small_frame() -> Value {
+pub(super) fn small_frame() -> Value {
     let mut v: Value = serde_json::from_str(API36).unwrap();
     let mut bar = v["windows"][0].clone();
     bar["kind"] = json!("status_bar");
@@ -287,7 +292,7 @@ fn small_frame() -> Value {
     v
 }
 
-fn for_each_node(n: &mut Value, f: &mut impl FnMut(&mut Value)) {
+pub(super) fn for_each_node(n: &mut Value, f: &mut impl FnMut(&mut Value)) {
     f(n);
     if let Some(cs) = n["children"].as_array_mut() {
         for c in cs {

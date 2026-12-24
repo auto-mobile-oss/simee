@@ -1200,7 +1200,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        "a, b, device?, mask?, frame?, mask_nodes?, system_masks?(true), metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "a & b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
         "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
          PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
@@ -1217,7 +1217,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), \
          `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a \
          percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. \
-         Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
+         `pixel_ratio` (0 to 1) decides `same` by the share of compared pixels that differ instead: at most that. \
+         `baseline` names a screenshot kept by simee in place of the two sources: `mode: record` keeps the live screen under that name, `compare` (the default) compares \
+         the live screen with it, and `record_if_missing` does whichever applies. `target` limits both to one element (its identifier or node id) or an {x, y, width, height}. \
+         A baseline belongs to one kind of screen (platform, size, density, text size, theme): another kind has its own, and compare refuses, naming the differences, where there is none. \
+         The status bar, system windows and keyboard are masked unless `system_masks` is false. Answers also `recorded`, `baseline_path`, `profile`, `text_changes` (text that changed, moved, appeared or \
+         disappeared) and, when the screens differ, `diff_path`, a picture with the changed pixels in red. Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
     ),
     (
         "screen_compare",

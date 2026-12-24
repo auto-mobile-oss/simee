@@ -218,7 +218,9 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Listens to the device's audio tap until it hears what it waits for (#2951).
         "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
-        "screenshot_compare" | "screen_compare" => Read,
+        // Recording a baseline replaces one (`call_effect`: any other call only reads).
+        "screenshot_compare" => Act,
+        "screen_compare" => Read,
         // Every check reads through a read method; nothing is written (#2563).
         "gym_check" => Read,
         // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
@@ -411,6 +413,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // With no ceiling given, `farm_ceiling` only reads it.
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
         return Some(Effect::Read);
     }
     // With no shapes and no `clear`, `highlight` only reads what shows.
