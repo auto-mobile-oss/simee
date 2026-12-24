@@ -476,7 +476,6 @@ fn a_message_arrives_at_the_vector_and_cpu_it_names() {
 fn an_irqfd_sends_the_message_its_route_has() {
     let g = Interrupts::start();
     let (a, b) = (g.vm.msi_line().expect("line"), g.vm.msi_line().expect("line"));
-    a.notifier().signal().expect("signal"); // no route yet: dropped
     g.vm.route_msi(&a, Some(msi(0x41, 0))).expect("route");
     g.vm.route_msi(&b, Some(msi(0x42, 1))).expect("route");
     b.notifier().signal().expect("signal");
@@ -487,7 +486,8 @@ fn an_irqfd_sends_the_message_its_route_has() {
     g.vm.route_msi(&a, Some(msi(0x43, 1))).expect("route");
     a.notifier().signal().expect("signal");
     assert_eq!(g.next(), (1, Event::Took(0x43)));
-    // Masked, then freed: neither signal arrives, and the other line still works.
+    // Without a route, and then freed (which waits for the signal's worker): nothing arrives, and
+    // the other line still works.
     g.vm.route_msi(&a, None).expect("unroute");
     a.notifier().signal().expect("signal");
     g.vm.free_msi_line(a).expect("free");

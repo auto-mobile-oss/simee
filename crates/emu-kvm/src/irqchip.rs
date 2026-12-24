@@ -70,7 +70,11 @@ impl Routes {
 }
 
 /// An eventfd whose signal sends an interrupt message inside the kernel, with no vCPU or VMM
-/// thread involved. [`Vm::route_msi`] sets the message; until then a signal is dropped.
+/// thread involved. [`Vm::route_msi`] sets the message.
+///
+/// Having no route is not a mask. KVM hands a signal it finds no route for to a kernel worker, which
+/// looks again: a route set in the meantime gets the interrupt. A device whose vector is masked
+/// must keep the interrupt pending itself and not signal.
 pub struct MsiLine {
     gsi: u32,
     notifier: Notifier,
@@ -125,7 +129,7 @@ impl Vm {
         }
     }
 
-    /// Sets the message `line` sends; `None` drops its signals.
+    /// Sets the message `line` sends, or none. Not a way to mask it: see [`MsiLine`].
     pub fn route_msi(&self, line: &MsiLine, msi: Option<Msi>) -> Result<()> {
         self.route(line.gsi, msi)
     }
