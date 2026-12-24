@@ -25,6 +25,7 @@ on:
       - crates/emu-lapic/**
       - crates/emu-x86walk/**
       - crates/emu-vsockcredit/**
+      - crates/emu-x86math/**
       - verify/**
       - scripts/verify.sh
       - rust-toolchain.toml
@@ -49,6 +50,7 @@ on:
       - crates/emu-lapic/**
       - crates/emu-x86walk/**
       - crates/emu-vsockcredit/**
+      - crates/emu-x86math/**
       - verify/**
       - scripts/verify.sh
       - .github/workflows/verify.yml
