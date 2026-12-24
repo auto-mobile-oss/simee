@@ -73,6 +73,10 @@ counts every wrong answer. In the Android guest (run 51512990810, one boot an ar
 | `huge`: wrong answers | 80 | 77 | **0** |
 | The other six tests | 0 | 0 | 0 |
 
+QEMU's own tests (`check-tcg` for x86_64 system and x86_64 and i386 user mode, `check-unit`, `check-qtest`, built with
+`--enable-debug-tcg`) end the same with and without the patches: one failure, stock's too, a memory plugin test that runs
+into its time limit on a hosted runner.
+
 A guest meets this when a process drops transparent huge pages that held code and maps code there again. No crash in an app
 has been traced to it.
 
