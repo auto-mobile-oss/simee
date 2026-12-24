@@ -47,7 +47,8 @@
 //! +COPS?`, answered as `+COPS: 0,0,<long>\r+COPS: 0,1,<short>\r+COPS: 0,2,<numeric>\rOK\r`
 //! with unquoted names (the HAL keeps quotes verbatim and slices MCC/MNC out of the numeric).
 //! A standalone `AT+COPS?` only parses as `<mode>,2,<numeric>` or `<mode>,0,0`, so the name
-//! format defaults to numeric. `AT+CTEC?` answers `<current>,<preferred hex>` where `<current>`
+//! format defaults to numeric, and a command line that fails leaves it as it was (#4908).
+//! `AT+CTEC?` answers `<current>,<preferred hex>` where `<current>`
 //! is a bit mask (`1 << tech`, LTE = 32); `AT+CTEC=?` lists technology indices (GSM 0,
 //! WCDMA 1, CDMA 2, EVDO 3, TD-SCDMA 4, LTE 5, NR 6).
 //!
@@ -727,6 +728,7 @@ impl Modem {
         let mut lines = Vec::new();
         let mut result = Ok(());
         let mut prompt = None;
+        let cops_format = self.cops_format;
         match split_commands(&text[2..]) {
             Some(cmds) => {
                 for cmd in cmds {
@@ -744,6 +746,11 @@ impl Modem {
                 }
             }
             None => result = Err(Fail::Error),
+        }
+        // The compound that asks for the operator sets each format before its query, the last one the
+        // default. One that fails half way must not leave a format the HAL can't parse on its own.
+        if result.is_err() {
+            self.cops_format = cops_format;
         }
         for l in &lines {
             push_line(&mut out, l);
