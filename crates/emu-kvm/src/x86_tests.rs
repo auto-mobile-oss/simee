@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
 
-use crate::{Exit, Kicks, Vcpu, Vm};
+use crate::{Exit, Kicks, LongMode, Segment, Table, Vcpu, Vm};
 
 const CODE: u64 = 0x1000;
 /// A guest physical address with no memory slot: stores there are MMIO.
@@ -260,4 +260,82 @@ fn a_kick_forces_a_running_vcpu_out() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(t.join().expect("vcpu thread") >= 1);
+}
+
+const PML4: u64 = 0x2000;
+const STACK: u64 = 0x8000;
+
+/// A VM with 64 KiB of memory and `cpus` vCPUs in 64-bit mode at [`CODE`], as a kernel is entered:
+/// CPUID, firmware state, then long mode. The first 2 MiB are mapped one-to-one.
+fn long_mode_vm(cpus: u32, code: &[u8], prepare: impl FnOnce(&Vm)) -> (Vm, Vec<Vcpu>, Arc<GuestRam>) {
+    let kvm = crate::open().expect("open");
+    let vm = kvm.create_vm(0).expect("vm");
+    prepare(&vm);
+    let ram = Arc::new(GuestRam::new(0, 0x1_0000).expect("ram"));
+    ram.write(CODE, code).expect("code");
+    for (at, entry) in [(PML4, 0x3000 | 3), (0x3000, 0x4000 | 3), (0x4000, 0x83u64)] {
+        ram.write(at, &entry.to_le_bytes()).expect("page table");
+    }
+    vm.map_ram(&ram).expect("map");
+    let flat = |selector, attrs| Segment { selector, base: 0, limit: 0xffff_ffff, attrs };
+    let state = LongMode {
+        rip: CODE,
+        rsp: STACK,
+        rsi: 0x7000,
+        rflags: 2,
+        cr0: 0x8000_0011,
+        cr3: PML4,
+        cr4: 1 << 5,
+        efer: 1 << 8 | 1 << 10,
+        cs: flat(0x10, 0xa09b),
+        ds: flat(0x18, 0xc093),
+        gdt: Table { base: 0x500, limit: 31 },
+    };
+    let host = kvm.supported_cpuid().expect("cpuid");
+    let vcpus = (0..cpus)
+        .map(|i| {
+            let v = vm.create_vcpu(u64::from(i)).expect("vcpu");
+            v.set_cpuid(&host, i, cpus, kvm.tsc_deadline()).expect("set cpuid");
+            v.set_firmware_state().expect("firmware state");
+            v.set_long_mode(&state).expect("long mode");
+            v
+        })
+        .collect();
+    (vm, vcpus, ram)
+}
+
+/// The guest's own view: it executes `cpuid` and 64-bit instructions, and writes what it sees to a
+/// port.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn each_vcpu_enters_64_bit_code_with_its_own_apic_id() {
+    const OUT: [u8; 6] = [0xba, 0x70, 0x00, 0x00, 0x00, 0xef]; // mov edx, 0x70; out dx, eax
+    let code = [
+        [0x89, 0xf0].as_slice(), // mov eax, esi: the entry's rsi
+        &OUT,
+        // mov eax, 1; cpuid; mov eax, ebx: the initial APIC ID is the top byte
+        &[0xb8, 1, 0, 0, 0, 0x0f, 0xa2, 0x89, 0xd8],
+        &OUT,
+        // mov eax, 0xb; mov ecx, 1; cpuid; mov eax, edx: the x2APIC ID
+        &[0xb8, 0xb, 0, 0, 0, 0xb9, 1, 0, 0, 0, 0x0f, 0xa2, 0x89, 0xd0],
+        &OUT,
+        // mov rax, 0x1234567800000000; shr rax, 32: only 64-bit code has these
+        &[0x48, 0xb8, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12, 0x48, 0xc1, 0xe8, 0x20],
+        &OUT,
+        &[0xf4],
+    ]
+    .concat();
+    let has_topology = crate::open().expect("open").supported_cpuid().expect("cpuid")[0].eax >= 0xb;
+    let (_vm, vcpus, _ram) = long_mode_vm(3, &code, |_| {});
+    for (i, mut vcpu) in vcpus.into_iter().enumerate() {
+        let out = run_ports(&mut vcpu, |port, _| panic!("unexpected read of port {port:#x}"));
+        let seen: Vec<u32> = out.iter().map(|(_, b)| u32::from_le_bytes(b[..].try_into().expect("4 bytes"))).collect();
+        assert_eq!(seen[0], 0x7000, "rsi");
+        assert_eq!(seen[1] >> 24, i as u32, "leaf 1");
+        if has_topology {
+            assert_eq!(seen[2], i as u32, "leaf 0xb");
+        }
+        assert_eq!(seen[3], 0x1234_5678);
+        assert!(vcpu.describe().contains("cs 0x10 cr0 0x80000011"), "{}", vcpu.describe());
+    }
 }
