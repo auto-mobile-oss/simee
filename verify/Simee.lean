@@ -6,6 +6,7 @@ import Simee.Diskmath.Proofs
 import Simee.Gpumath.Proofs
 import Simee.Guestclock.Proofs
 import Simee.Ioapic.Proofs
+import Simee.Lapic.Proofs
 import Simee.Netpkt.Proofs
 import Simee.Peermem.Proofs
 import Simee.Pipeframe.Proofs

@@ -56,6 +56,7 @@ emu-ext4 = { package = "simee-emu-ext4", path = "crates/emu-ext4", version = "=0
 emu-fdt = { package = "simee-emu-fdt", path = "crates/emu-fdt", version = "=0.5.1" }
 emu-diskmath = { package = "simee-emu-diskmath", path = "crates/emu-diskmath", version = "=0.5.1" }
 emu-ioapic = { package = "simee-emu-ioapic", path = "crates/emu-ioapic", version = "=0.5.1" }
+emu-lapic = { package = "simee-emu-lapic", path = "crates/emu-lapic", version = "=0.5.1" }
 emu-vsockcredit = { package = "simee-emu-vsockcredit", path = "crates/emu-vsockcredit", version = "=0.5.1" }
 emu-netpkt = { package = "simee-emu-netpkt", path = "crates/emu-netpkt", version = "=0.5.1" }
 emu-gpumath = { package = "simee-emu-gpumath", path = "crates/emu-gpumath", version = "=0.5.1" }
