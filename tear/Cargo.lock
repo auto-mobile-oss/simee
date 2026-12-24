@@ -2109,6 +2109,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-ticks"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-virtq"
 version = "0.5.1"
 
@@ -2139,6 +2143,7 @@ dependencies = [
  "simee-emu-proto",
  "simee-emu-rammap",
  "simee-emu-sparse",
+ "simee-emu-ticks",
  "simee-emu-virtq",
  "simee-emu-vsockcredit",
  "simee-emu-whpx",
