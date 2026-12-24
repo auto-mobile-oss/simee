@@ -718,6 +718,8 @@ pub fn fake_adb(android: &Android) -> FakeAdb {
     std::fs::create_dir_all(&shims).expect("shims");
     write_script(&shims.join("date"), FAKE_DATE);
     write_script(&shims.join("cmd"), FAKE_CMD);
+    // `svc power stayon true|false` writes the row `settings get` reads back.
+    write_script(&shims.join("svc"), "case \"$*\" in 'power stayon true') v=15;; *) v=0;; esac\necho $v > \"${0%/*}/../stay_on\"\n");
     FakeAdb { log: dir.join("adb.log") }
 }
 
@@ -2754,6 +2756,12 @@ case "$2" in
     "settings put global http_proxy "*) echo "${2##* }" > "$d/http_proxy";;
     "settings delete global http_proxy") rm -f "$d/http_proxy";;
     "settings get global http_proxy") cat "$d/http_proxy" 2>/dev/null || echo null;;
+    # sim_api's `screen_awake` (#2463): the stay-on (the `svc` shim sets it too) and the timeout, a
+    # file each beside the script.
+    "settings get global "*stay_on_while_plugged_in*) cat "$d/stay_on" 2>/dev/null || echo null;;
+    "settings put global "*stay_on_while_plugged_in*) echo "${2##* }" | tr -d "'" > "$d/stay_on";;
+    "settings get system "*screen_off_timeout*) cat "$d/screen_timeout" 2>/dev/null || echo null;;
+    "settings put system "*screen_off_timeout*) echo "${2##* }" | tr -d "'" > "$d/screen_timeout";;
     "settings get global airplane_mode_on") cat "${0%/*}/airplane" 2>/dev/null || echo 0;;
     "settings put global airplane_mode_on "*) echo "${2##* }" > "${0%/*}/airplane";;
     # After the airplane-mode arm above: case takes the first match.

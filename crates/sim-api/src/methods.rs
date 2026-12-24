@@ -1648,8 +1648,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          when nothing was recorded. Returns {on, stay_on_while_plugged_in, screen_timeout_ms, commands}, with prior \
          {stay_on_while_plugged_in, screen_timeout_ms} for on: true and restored (the settings put back) for on: false. \
          Under a `device_lease` the priors are put back when the lease ends (release, force, its connection closing or its \
-         ttl); `device_lease`'s release and force list them in restored. backend: stock is adb's shell; native (the guest \
-         channel's settings call) isn't built yet, so auto runs stock. iOS: a simulator never locks itself, so nothing \
+         ttl); `device_lease`'s release and force list them in restored. backend: stock is adb's shell; native writes \
+         the same settings through simee's guest agent (API 30+), and auto prefers it. A server a signal stops puts back what \
+         it holds first. iOS: a simulator never locks itself, so nothing \
          changes: {on: true, changed: false, prior: null, note}",
     ),
     ("location", "device, latitude, longitude; iOS: set?", "Simulated location"),

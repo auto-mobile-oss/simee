@@ -2941,6 +2941,7 @@ fn mcp_drain(sig: i32) -> ! {
         let _ = writeln!(std::io::stderr(), "simee: calls still running after {} s: stopping anyway", sim_mcp::drain::DRAIN.as_secs());
     }
     sim_api::stop_streams();
+    sim_api::restore_devices();
     sim_mcp::daemon::remove_registered();
     sim_api::shutdown::exit(sig)
 }

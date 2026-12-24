@@ -1747,19 +1747,32 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_system::system(&adb, &req),
             ),
         ),
-        // Keep the screen on (#2463): the same two backends, native missing. What it replaces is
+        // Keep the screen on (#2463): the same two backends. What it replaces is
         // recorded under the device's lease (`awake.rs`), and on: false puts it back.
         "screen_awake" => {
             let plan = crate::awake::android_plan(udid, crate::params::opt_bool(p, "on")?);
+            // Read by the paths that need it: a reused answer of the backend's own check.
+            let api = std::cell::OnceCell::new();
+            let api = || *api.get_or_init(|| d.api_level(&android));
             let result = crate::backend::run(
                 "screen_awake",
                 sim_core::platform::Platform::Android,
                 p,
                 &mut (),
-                |_| None,
+                |_| api(),
                 (
-                    |_: &mut ()| -> Result<(), String> { Err("no native screen_awake path yet".into()) },
-                    |_: &mut (), ()| -> Result<Value, String> { Err("no native screen_awake path yet".into()) },
+                    |_: &mut ()| {
+                        let adb = d.adb(&android)?;
+                        sim_android::settings_agent::available(&android)?;
+                        Ok(crate::android_ime::DeviceAgent { adb, android: &android })
+                    },
+                    |_: &mut (), agent| {
+                        crate::android_system::run_native(&agent, |g| {
+                            let (value, priors) = crate::android_system::screen_awake(g, &plan, sim_core::awake::stay_on_mask(api()))?;
+                            crate::awake::recorded(udid, &priors);
+                            Ok(value)
+                        })
+                    },
                 ),
                 (
                     |_: &mut ()| {
@@ -1768,7 +1781,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                         Ok(adb)
                     },
                     |_: &mut (), adb| {
-                        let (value, priors) = crate::android_system::screen_awake(&adb, &plan)?;
+                        let (value, priors) = crate::android_system::screen_awake(&adb, &plan, sim_core::awake::STAY_ON_ALL)?;
                         crate::awake::recorded(udid, &priors);
                         Ok(value)
                     },
@@ -3559,6 +3572,60 @@ mod tests {
             let e = run(&mut s, method, json!({"backend": "native"})).expect_err("no native");
             assert!(e.contains("native"), "{e}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `screen_awake`'s native path (#2463): the settings `svc power stayon` and the timeout are,
+    /// written and put back through the agent with no `svc`, which it can't run.
+    #[test]
+    fn screen_awake_native_writes_the_settings_through_the_agent() {
+        let (mut s, root, adb, _emulator, agent) = agent_session("awake-native");
+        let key = crate::lease::device_key(&mut s, &json!({"device": "phone", "platform": "android"})).expect("key");
+        crate::awake::own_key_for_test(&key);
+        run(&mut s, "settings", json!({"action": "put", "namespace": "system", "key": "screen_off_timeout", "value": "60000"}))
+            .expect("60 s");
+        let on = run(&mut s, "screen_awake", json!({"on": true})).expect("on");
+        assert_eq!((&on["backend_used"], &on["on"], &on["stay_on_while_plugged_in"]), (&json!("native"), &json!(true), &json!(15)), "{on}");
+        assert_eq!(on["prior"], json!({"stay_on_while_plugged_in": 0, "screen_timeout_ms": 60000}), "{on}");
+        let read = run(&mut s, "screen_awake", json!({"backend": "native"})).expect("read");
+        assert_eq!((&read["on"], &read["screen_timeout_ms"]), (&json!(true), &json!(2_147_483_647)), "{read}");
+        let off = run(&mut s, "screen_awake", json!({"on": false})).expect("off");
+        assert_eq!(
+            (&off["on"], &off["screen_timeout_ms"], &off["backend_used"]),
+            (&json!(false), &json!(60000), &json!("native")),
+            "{off}"
+        );
+        assert!(agent.requests.lock().expect("requests").iter().all(|r| r["op"] != "svc"), "settings only");
+        assert!(!adb.calls().iter().any(|c| c.contains("svc power")), "{:?}", adb.calls());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A server that exits puts back what its `screen_awake` replaced (#2463), with no lease and
+    /// under one that outlives it; the `appearance` of a lease that outlives it stays.
+    #[test]
+    fn an_exit_puts_back_screen_awake_whoever_holds_the_device() {
+        let (mut s, root, adb, _emulator, _agent) = agent_session("awake-exit");
+        let key = crate::lease::device_key(&mut s, &json!({"device": "phone", "platform": "android"})).expect("key");
+        crate::awake::own_key_for_test(&key);
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(tools.join("screen_timeout"), "60000\n").expect("60 s");
+        let row = |name: &str| std::fs::read_to_string(tools.join(name)).unwrap_or_default().trim().to_owned();
+        for lease in [None, Some(json!({"action": "acquire", "owner": "o", "ttl_s": 600, "persist": true}))] {
+            let owner = lease.as_ref().map(|_| "o");
+            if let Some(lease) = lease {
+                run(&mut s, "device_lease", lease).expect("lease");
+                run(&mut s, "appearance", json!({"mode": "dark", "owner": owner})).expect("dark");
+            }
+            run(&mut s, "screen_awake", json!({"on": true, "backend": "stock", "owner": owner})).expect("on");
+            assert_eq!((row("stay_on"), row("screen_timeout")), ("15".into(), "2147483647".into()));
+            let rows = crate::awake::put_back_at_exit(&mut s, |k| k == key);
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert!(rows[0]["error"].is_null(), "{rows:?} {:?}", adb.calls());
+            assert_eq!((row("stay_on"), row("screen_timeout")), ("0".into(), "60000".into()), "{owner:?}");
+            assert!(crate::awake::put_back_at_exit(&mut s, |k| k == key).is_empty(), "once");
+        }
+        assert_eq!(row("shims/night"), "yes", "the lease goes on, and its appearance with it");
+        run(&mut s, "device_lease", json!({"action": "release", "owner": "o"})).expect("release");
         let _ = std::fs::remove_dir_all(root);
     }
 
