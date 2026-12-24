@@ -5,6 +5,7 @@ import Simee.Blockmath.Proofs
 import Simee.Diskmath.Proofs
 import Simee.Gpumath.Proofs
 import Simee.Guestclock.Proofs
+import Simee.Ioapic.Proofs
 import Simee.Netpkt.Proofs
 import Simee.Pciaddr.Proofs
 import Simee.Peermem.Proofs

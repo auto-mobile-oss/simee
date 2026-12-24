@@ -17,6 +17,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths: &paths
+      - "crates/emu-ioapic/**"
       - "crates/emu-pciaddr/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"

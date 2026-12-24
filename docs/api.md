@@ -278,14 +278,15 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `notifications` | simee's guest agent dumping the notification service through its binder (API 30+), no adb shell | `adb shell dumpsys notification --noredact`, the `Notification List:` read into one notification type | n/a | n/a |
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
+| `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
 | `app_state`, `wait_for_app_state` | one `adb shell` of `pidof`, the process's `cgroup.freeze` and `dumpsys activity activities`, over simee's own adb client | the same over `adb` | the process by its launchd label (libproc), its threads' run state, `foreground`'s native read | `simctl spawn` `launchctl list`, the host's `ps -o stat=`, `foreground`'s stock read |
 | `background_app` | `input keyevent 3` and `am kill` over simee's own adb client, reads as `app_state` | the same over `adb` | the HID's Home, SIGKILL with kill(2) | missing (simctl has no Home) |
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
-| `system` | missing | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
-| `clock` | missing (emu's console `clock` is guest timer rate, not wall time) | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
+| `system` | simee's guest agent: the settings calls and `cmd notification set_dnd`, as shell (API 30+) | `adb shell settings`, `cmd notification set_dnd` | n/a | n/a |
+| `clock` | simee's guest agent, `cmd alarm set-time` and the reads (API 30+); emu's console `clock` is guest timer rate, not wall time | `adb shell date`, `cmd alarm set-time` | n/a | n/a |
 | `content` | simee's guest agent calling the provider's IContentProvider as shell (API 30+); a provider's SecurityException makes auto run stock for that call | `adb shell content query\|insert\|update\|delete\|call` | n/a | n/a |
 | `ime` | simee's guest agent: IInputMethodManager's lists and the input_method service's shell command (what `ime` is), as shell (API 30+); a SecurityException makes auto run stock for that call | `adb shell ime`, `settings get secure default_input_method` | n/a | n/a |
 | `intent` | simee's guest agent (the settings agent): a typed intent through `am`'s binder calls (API 30+) | `adb shell am start\|broadcast\|startservice` | n/a | n/a |
@@ -354,6 +355,7 @@ has none). The dispatcher sets it in one place, from what the method reports:
 | --- | --- |
 | `wait_idle` | the input it waited to see drawn never produced a frame (`first_frame_ms` is null) |
 | `wait_for_app_state` | `matched` is false |
+| `wait_for` | `matched` is false |
 | `audio_wait` | `matched` is false |
 | `prototype` (`await_event`) | `timed_out` is true |
 | `plan_run` | `status` is anything but `passed` or `skipped` (a plan whose `requires:` the device doesn't meet isn't a failure) |
@@ -465,6 +467,36 @@ simee tap booted --on '{"elementId": "wifi_switch"}' --ensure-checked true
 simee type booted "Ada" --on "Name"
 simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
+```
+
+## Waiting for the screen (`wait_for`)
+
+One call instead of a loop of `observe` calls (#4768): AutoMobile's `observe {waitFor, settled}`. simee reads the main display every
+`poll_ms` (150) and answers as soon as the condition holds.
+
+| `for` | Holds when |
+| --- | --- |
+| `appear` (default) | `selector` matches an element. |
+| `disappear` | Nothing matches `selector`, in a read that shows a screen: a failed or empty read never counts. |
+| `clickable` | The element is enabled, takes taps, and has a point no keyboard or window covers. |
+| `focused` | The element has the input focus; without `selector`, anything has. |
+| `text_equals` | The element shows exactly `text`, case included; without `selector`, anything on screen does. |
+| `count_stable` | The number of matches stayed the same for `quiet_ms`. |
+| `stable` | Everything on screen stayed the same for `quiet_ms`; no `selector`. |
+
+- `selector` takes the keys listed under "Gestures on an element".
+- `quiet_ms` on any condition asks that it held, with nothing on screen changing, for that long. It is 300 for `count_stable` and `stable`, else 0.
+- It answers `{for, matched, waited_ms, polls, target?, count?}`; `target`'s `x`, `y` is where a `tap` would land.
+- The time counts from the end of the first read, which can take seconds when it starts the device's reader.
+- After `timeout_ms` (5000, at most 60000) `matched` is false with the `reason` and the first texts `on_screen`, and the CLI exits non-zero.
+  A first read that fails is an error at once.
+- `wait_idle` watches pixels instead, so it also sees an animation that no element shows.
+
+```bash
+simee wait-for booted "Order placed"
+simee wait-for booted "Loading" --for disappear --timeout-ms 20000
+simee wait-for booted '{"elementId": "total"}' --for text_equals --text '$12'
+simee wait-for booted --for stable
 ```
 
 ## Typing text (`type`)
