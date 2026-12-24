@@ -524,7 +524,7 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
         if: steps.scope.outputs.run == 'true'
-      # Two tests per CPU (sixteen on a Fly runner's eight CPUs; eight on the four of a hosted one,
+      # Two tests per CPU (sixteen on a Fly or Namespace runner's eight CPUs; eight on the four of a hosted one,
       # unmeasured at more): most of the slow tests wait (on a socket, a timer, a child process)
       # rather than compute. Under coverage, eight on four CPUs took the tests from 71 s to 43 s; on
       # a Fly runner sixteen took the 13,050 tests from 93 s to 58 s (eight 93 s, 32 52 s, 48 52 s,
@@ -547,7 +547,7 @@ jobs:
         if: steps.scope.outputs.run == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
         env:
           CARGO_INCREMENTAL: ${{ startsWith(runner.name, 'simee-fly') && '1' || '0' }}
-          TEST_THREADS: ${{ startsWith(runner.name, 'simee-fly') && '16' || '8' }}
+          TEST_THREADS: ${{ (startsWith(runner.name, 'simee-fly') || startsWith(runner.name, 'nsc-')) && '16' || '8' }}
         # `--tests`: the targets with `test = true` (libraries, binaries, integration tests). Without it
         # cargo also builds and links every example (28 of 96 links), none of which a test runs
         # (docs/build.md "The linux job on Fly: the build"); `linux-lint` still compiles them.
