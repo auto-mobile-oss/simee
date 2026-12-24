@@ -42,6 +42,7 @@ crates=(
   "crates/emu-diskmath Simee/Diskmath simee.diskmath"
   "crates/emu-virtq Simee/Virtq simee.virtq"
   "crates/emu-vsockcredit Simee/Vsockcredit simee.vsockcredit"
+  "crates/emu-ioapic Simee/Ioapic simee.ioapic"
   "crates/emu-gpumath Simee/Gpumath simee.gpumath"
   "crates/emu-guestclock Simee/Guestclock simee.guestclock"
   "crates/emu-netpkt Simee/Netpkt simee.netpkt"
