@@ -709,7 +709,7 @@ pub(crate) fn is_alert_view(automation_type: Option<i64>, class: Option<&str>) -
     automation_type == Some(kind::ALERT) || class.is_some_and(|c| ALERT_VIEW_CLASSES.contains(&c))
 }
 
-/// [`is_alert_view`], or an action sheet, for an observed node by its `native` fields.
+/// `is_alert_view`, or an action sheet, for an observed node by its `native` fields.
 pub fn is_alert_node(native: &BTreeMap<String, Value>) -> bool {
     let kind = native.get("automation_type").and_then(Value::as_i64);
     is_sheet_type(kind) || is_alert_view(kind, native.get("class").and_then(Value::as_str))
