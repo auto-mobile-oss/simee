@@ -128,10 +128,37 @@ a short callee and 6 to 68 ns behind one that has pushed the caller out of the b
 | `rdtsc` and an add | 9.5 | 11.2 | 12.2 |
 | `clock_gettime` | 23.5 | 28.3 | 21.7 |
 
+## How often Android misses
+
+`scripts/qemu/tlb-trace.c`, a plugin for QEMU, ran every load and store of a guest through the design's TLB in several
+shapes: Android 36 on 4 vCPUs, `mitigations=off`, run
+[51668874458](https://github.com/auto-mobile-oss/simee/actions/runs/51668874458). One run, and a guest that the counting makes several
+times slower, so timers and process switches weigh more than they would. Misses for each access of any kind:
+
+| Entries | Boot, 41.7 G instructions | In use (idle, launcher swipes, Settings), 38.9 G |
+|---|---|---|
+| 256 | 1.16% | 1.39% |
+| **512** | **0.72%** | **0.89%** |
+| 1,024 | 0.46% | 0.60% |
+| 2,048 | 0.34% | 0.46% |
+| 512, index folded with the next page bits | 0.67% | 0.87% |
+| 512, and the 4,096-entry second table misses too: a walk | 0.08% | 0.18% |
+
+- An instruction makes 0.40 to 0.43 accesses. **A third of all accesses hit the one entry kept for `rsp`** and never reach the
+  table.
+- With 512 entries, one access in 110 to 140 misses, against the one in 20 where misses would cost more than hits. Nine
+  misses in ten (four in five in use) stop at the second table.
+- One walk for every 550 to 1,250 accesses. A mapped page would need at least 1,100 to 33,000 loads to repay its SIGSEGV
+  (above), so the counts favor the TLB too. The second table's own capacity misses are in that figure, so pages that stay
+  mapped serve more than it says.
+- Eight PCID views are enough: Linux used six, and none was ever reused for another.
+
+Left out, each of which adds misses: the first write to a clean page, pages that hold code, and a 2 MiB page's other
+entries on `invlpg`. The accesses of string instructions (3 to 5 for every
+1,000 instructions) are counted apart, since they run a page at a time.
+
 ## What this doesn't show
 
-- **Hit rates.** No Android memory trace ran through a TLB of any size here. The arms say what a hit and a miss cost, not
-  how many there are.
 - **Cold code.** Each arm is a small loop the branch predictor and the instruction cache hold whole. A guest that runs
   a million different blocks pays for code size and mispredicted jumps this can't show.
 - **Stores.** The write check is the same instructions against another tag, and wasn't timed.

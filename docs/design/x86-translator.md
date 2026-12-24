@@ -133,12 +133,16 @@ mov  rax, [r10 + r11]
 An entry is `{read tag, write tag, host page, what the walk said}`. A tag is the page's address, or all ones. One compare
 finds a wrong page, an invalid entry and an access that crosses pages. `emu-x86math` proves it.
 
+**512 entries** hold: in a traced boot and use of Android 36, 0.7 to 0.9% of accesses missed and 0.08 to 0.18% needed a walk
+(measured). 1,024 would save a third of the misses and take a whole 32 KiB first-level cache for each table; the size is one
+constant, so piece 11 can try it on real code.
+
 Three kinds of operand, chosen when the block is translated:
 
 | Kind | When | Cost over native |
 |---|---|---|
 | **Group** | several accesses in a block off one unchanged register, at constant distances inside 512 bytes | one check, then nothing measurable for each |
-| **Stack** | the base is rsp | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
+| **Stack** | the base is rsp: a third of all accesses hit it (measured) | one kept entry at a fixed place in GS: 2 cycles on a dependent load |
 | **Table** | everything else | the check above |
 
 - A group that crosses a page, or misses, goes to an out-of-line copy that makes each access on its own, in order, so
@@ -748,20 +752,16 @@ the address space device need the same call when a command completes. KVM and WH
 
 Riskiest first.
 
-1. **The TLB's hit rate under Android.** The memory choice rests on what a hit and a miss cost, both measured, and on misses being
-   rare, which isn't. A table of 512 entries reaches 2 MiB. At 16 KiB it also takes half of a 32 KiB first-level cache next to
-   the kernel's. If one access in 20 misses, misses cost more than hits. Before piece 5 fixes the entry layout, a memory trace from #4832's
-   coverage boot should run through tables of 256 to 2,048 entries.
-2. **Code size.** An estimated 200 bytes a block against roughly 40 of guest code. The lab's loops fit in the
+1. **Code size.** An estimated 200 bytes a block against roughly 40 of guest code. The lab's loops fit in the
    instruction cache; Android's million blocks don't. Piece 11 measures front-end stalls in a boot.
-3. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
-4. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block
+2. **How often flags need saving** at a check, poll or link. Piece 5 counts it over #4832's corpus.
+3. **How many device paths write RAM** without going through a queue. A missed one runs stale code. In a debug build, each block
    lookup compares a checksum of the guest's bytes.
-5. **Executing a jump while it is patched**: relied on by others, not promised by Intel. Hence the pointer option.
-6. **How many blocks run once**, which decides whether interpreting first is worth it.
-7. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
+4. **Executing a jump while it is patched**: relied on by others, not promised by Intel. Hence the pointer option.
+5. **How many blocks run once**, which decides whether interpreting first is worth it.
+6. **Processes that map a library at different addresses** each translate it. If that is over a third of translations,
    blocks need position-independent code.
-8. **A CPU without BMI2, or a host with `split_lock_detect`**: the lab had neither.
+7. **A CPU without BMI2, or a host with `split_lock_detect`**: the lab had neither.
 
 ## Sources
 
