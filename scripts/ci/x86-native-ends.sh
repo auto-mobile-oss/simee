@@ -80,13 +80,14 @@ for n in $(seq 1 "$reboots"); do
   held "$n"
 done
 # The renderer and allocator warm up over the first boots; compare the median of boots 2 to 6 with
-# the last five's.
+# the last five's. What the renderer has open depends on what is drawn as the count is taken, and
+# swings by 25 files from boot to boot; a leak of one a reboot is 14 between the medians.
 python3 -I - "$out/held.txt" <<'PY'
 import statistics, sys
 rows = [list(map(int, l.split())) for l in open(sys.argv[1])]
 early, late = rows[2:7], rows[-5:]
 bad = []
-for i, (name, slack) in enumerate([("other memory MiB", 100), ("threads", 4), ("files", 4)], 2):
+for i, (name, slack) in enumerate([("other memory MiB", 100), ("threads", 4), ("files", 12)], 2):
     a, b = (statistics.median(r[i] for r in part) for part in (early, late))
     print(f"{name}: {a:g} early, {b:g} late")
     if b > a + slack:
