@@ -700,8 +700,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `subscribe_storage / unsubscribe_storage` (Android WebSocketRequest.kt:719) | Push on storage changes | `prefs_watch` | covered | - |
 | `delete_keychain_item` (iOS RequestType.swift:77) | Delete one keychain item | `reset_keychain` (every item only) | partial: no single-item delete | #2518 |
 | `set_network_mock_rules` (Android WebSocketRequest.kt:829; iOS RequestType.swift:80) | Mock responses by rule | `network_mock` | covered | - |
-| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_shape` | partial: device-wide loss, latency, offline; per-rule error kinds not checked | unverified |
-| `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: rules cover responses and delays; fault kinds not checked | unverified |
+| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_mock`, `network_shape` | partial: HTTP errors, timeouts and TLS failures, by rule, for a count or a time; refused connections and DNS failures to come | #4769 |
+| `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: responses, delays, timeouts and TLS failures by rule, with `limit` and `duration_s`; no per-rule bandwidth, dropped bytes or closed connection | #4769 |
 | `query_core_data` (iOS RequestType.swift:86) | Query Core Data entities | none | gap | #2518 |
 | `execute_sql` (iOS RequestType.swift:87) | Run SQL on an app database | `db_query` (read), `db_exec` (write) | covered | - |
 | `list_databases` (iOS RequestType.swift:88) | List an app's databases | `db_list` | covered | - |
@@ -729,7 +729,7 @@ above, each needing an issue before it is worked.
   and the unverified `pm has-feature` mapping.
 - simctl: `simctl io enumerate`, content-size reads, `location clear`, privacy `reset`
   and the TCC read, `plutil` of an arbitrary path, ad-hoc signing a fixture.
-- CtrlProxy: single-key preference clear, per-rule network fault kinds, `validate_frame_context`.
+- CtrlProxy: single-key preference clear, `validate_frame_context`.
 - Daemon settings ([farm.md](farm.md#mapping-automobiles-daemon-settings)): a derived isolation suffix, PID and lock file
   paths, an HTTP port scan, log directory, format and level, the orphan watchdog and harness-private variables, the
   shared-namespace guard, device recovery on loss, a tool outputs directory, per-tool enable and disable lists, and the
