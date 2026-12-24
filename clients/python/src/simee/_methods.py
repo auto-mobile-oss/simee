@@ -1118,15 +1118,15 @@ class Methods:
         params.update(extra)
         return self.call("prototype", {k: v for k, v in params.items() if v is not None})
 
-    def clipboard_get(self, *, device: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "platform": platform, "set": set}
+    def clipboard_get(self, *, device: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """The device clipboard's plain text, exact (unicode, newlines): returns {text}. iOS: native reads it in process, through CoreSimulator; stock is `simctl pbpaste`. Android: emu's clipboard pipe (`clipboard get-hex` on its console, any API level whose guest runs the clipboard agent; not under the stock emulator) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clipboard_get", {k: v for k, v in params.items() if v is not None})
 
-    def clipboard_set(self, *, device: str, text: str, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm it: iOS reads it back (`simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's `clipboard set-hex` and `clipboard status`; not under the stock emulator) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "text": text, "platform": platform, "set": set}
+    def clipboard_set(self, *, device: str, text: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm it: iOS reads it back (native in process, through CoreSimulator; stock `simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's `clipboard set-hex` and `clipboard status`; not under the stock emulator) Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "text": text, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("clipboard_set", {k: v for k, v in params.items() if v is not None})
 
@@ -1136,9 +1136,9 @@ class Methods:
         params.update(extra)
         return self.call("locale", {k: v for k, v in params.items() if v is not None})
 
-    def add_media(self, *, device: str, paths: List[Any], album: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS: `simctl addmedia` (no WebM). Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: `simctl addmedia` can't pick or create one Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "paths": paths, "album": album, "platform": platform, "set": set}
+    def add_media(self, *, device: str, paths: List[Any], album: Optional[str] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Add photos and videos (paths: absolute host paths; JPEG, PNG, GIF, WebP, BMP, HEIC, AVIF, MP4, MOV, 3GP, WebM) to the device's library, so its photo picker and Photos app show them; each file's name and first bytes must agree, and every file is checked before the device is touched. Returns {added: [{path, kind, format, ...}], ...}. iOS (no WebM): native through CoreSimulator, stock `simctl addmedia`. Android over adb: `adb push` to /sdcard/DCIM/<album> (album: default simee) under a safe name that replaces nothing already there, a media scan (`content call ... scan_file` from API 30, else the MEDIA_SCANNER_SCAN_FILE broadcast; scan is null when it was refused, and from API 30 the provider's index on close then lists the file), then the media store read until it lists each file by its exact path (device_path, uri, indexed); names are unique ignoring case, as /sdcard is; HEIC from API 28, AVIF 31. iOS refuses `album`: neither path can pick or create one Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "paths": paths, "album": album, "backend": backend, "platform": platform, "set": set}
         params.update(extra)
         return self.call("add_media", {k: v for k, v in params.items() if v is not None})
 
@@ -1700,9 +1700,9 @@ class Methods:
         params.update(extra)
         return self.call("certs", {k: v for k, v in params.items() if v is not None})
 
-    def cert_install(self, *, device: str, pem: str, platform: Optional[Literal["ios", "android"]] = None, scope: Optional[Literal["system", "user"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only by apps whose network security config opts in. iOS: a root in the device's trust store (simctl keychain add-root-cert), needs it booted; scope user only Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "pem": pem, "platform": platform, "scope": scope, "set": set}
+    def cert_install(self, *, device: str, pem: str, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, scope: Optional[Literal["system", "user"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Trust a CA certificate (PEM, or base64 DER) on the device; one it already trusts changes nothing (already: true). Android, needs a google_apis image (root): scope system (the default) is trusted by every app until reboot, through a tmpfs over the system store (and on Android 14+ over Conscrypt's APEX store); user goes in the user store, trusted only by apps whose network security config opts in. iOS: a root in the device's trust store (native through CoreSimulator, stock `simctl keychain add-root-cert`), needs it booted; scope user only Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "pem": pem, "backend": backend, "platform": platform, "scope": scope, "set": set}
         params.update(extra)
         return self.call("cert_install", {k: v for k, v in params.items() if v is not None})
 

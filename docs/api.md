@@ -468,7 +468,7 @@ other text (accents, other scripts, emoji).
   `{"warning": "the field kept N characters..."}`, and one it can't read (no adb, no dump, a password field)
   `{"warning": "...may have kept its text..."}`, instead of null. A field holding exactly its hint reads as empty.
 - The app sees a paste: no IME composing events and no per-character `TextWatcher` calls.
-- iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme
+- iOS sets the device pasteboard (in process through CoreSimulator, or `simctl pbcopy` where it can't), reads it back to confirm, sends Cmd+V and pastes whole grapheme
   clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an
   emoji sequence is never split).
 - On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next
@@ -487,7 +487,7 @@ other text (accents, other scripts, emoji).
 
 ### What iOS's `restore_clipboard` puts back
 
-Only plain text is restored. Before the first paste `type` reads the pasteboard's text (`simctl pbpaste`) and its item
+Only plain text is restored. Before the first paste `type` reads the pasteboard's text and its item
 types (`simctl pbinfo`: `Item <n>: <type>: Promised`, one line per item and type). The answer then says what is left:
 
 - `not_restored` lists the types that were not put back: an image item (`public.png`), or the image of a mixed item that
@@ -495,7 +495,7 @@ types (`simctl pbinfo`: `Item <n>: <type>: Promised`, one line per item and type
   `note` says so.
 - If `pbinfo` fails, or prints something simee doesn't recognize, `type` still types and still restores the text. What
   else the pasteboard held is unknown, so `not_restored` is `["unknown"]` and `reason` carries the error.
-- If the old text can't be read (`pbpaste` fails, or it isn't UTF-8), `type` is an error before the first key: pasting
+- If the old text can't be read (the read fails, or it isn't UTF-8), `type` is an error before the first key: pasting
   would lose the clipboard.
 - A failure to put the text back is an error, as before.
 
@@ -976,7 +976,7 @@ says what an agent needs to choose and call it. The rest is here.
   in its whole log (about 6 s a day of uptime), else the lit screen, else refused. Log reads try the hour first. A new
   angle and orientation pair first parses SpringBoard's settings (about 4 s, once).
 - `type`: on iOS the hardware keyboard sends a key report every 3 ms. Android's `mode` and `clear` chords are under
-  [Typing text](#typing-text-type). Both platforms type US ASCII and control keys (Return, Tab, Escape, Backspace) as key events and paste other text (accents, other scripts, emoji). Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the guest, and presses Paste through adb (KEYCODE_PASTE); it needs simee's emu (a stock emulator refuses) and adb. iOS sets the device pasteboard (`simctl pbcopy`), reads it back to confirm, sends Cmd+V and pastes whole grapheme clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an emoji sequence is never split). On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste: raising it slows every paste, lowering it risks the paste landing after later keys. The clipboard then holds the pasted text, unless `restore_clipboard` is true, which puts the previous contents back `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, …}`. Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does anything say whether a paste landed: with no focused field, or a field that refuses paste, `type` still succeeds on both platforms (check the screen or the field). iOS restores only plain text: a pasteboard that held something else (an image) is left holding the old text or empty, and the answer says so (`not_restored`)
+  [Typing text](#typing-text-type). Both platforms type US ASCII and control keys (Return, Tab, Escape, Backspace) as key events and paste other text (accents, other scripts, emoji). Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the guest, and presses Paste through adb (KEYCODE_PASTE); it needs simee's emu (a stock emulator refuses) and adb. iOS sets the device pasteboard (in process through CoreSimulator, or `simctl pbcopy` where it can't), reads it back to confirm, sends Cmd+V and pastes whole grapheme clusters within whole words (UIKit's smart insert spaces a paste inside a word; a decomposed accent, a keycap or an emoji sequence is never split). On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste: raising it slows every paste, lowering it risks the paste landing after later keys. The clipboard then holds the pasted text, unless `restore_clipboard` is true, which puts the previous contents back `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, …}`. Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does anything say whether a paste landed: with no focused field, or a field that refuses paste, `type` still succeeds on both platforms (check the screen or the field). iOS restores only plain text: a pasteboard that held something else (an image) is left holding the old text or empty, and the answer says so (`not_restored`)
 - `carplay`: the `off` that `shutdown` runs first also clears the shim for the next boot; a shutdown through `simctl` or Simulator.app keeps the CarPlay setup and still writes the report. `network_shape` `inject:"boot"`'s reboot, deleting a parked device and the desktop's Shut Down go through the same step. `on` can take over 30 s (two 12 s waits for CarPlayApp after the attach), so MCP runs it as a task
 - `launch`: `restart` false brings a running app to the front (Android: `am start -S` otherwise); it returns the pid, and on
   Android the `activity` it started. On iOS `args` and `env` are passed to the app, `shaped` injects the network shaper; `malloc_stack_logging` sets `MallocStackLogging=1` for the stacks
@@ -1038,7 +1038,7 @@ any spelling. A CA the image or runtime ships is listed and never removed.
 | --- | --- | --- |
 | System CAs | the runtime's `Certificates.bundle/certsTable.data`, read-only | the store apps read: Conscrypt's APEX store on Android 14+, `/system/etc/security/cacerts` before and on 14+ when `dalvik.vm.extra-opts` sets `-Dsystem.certs.enabled=true` (a CA declared through the image, listed with `declared: true`; a note names a declaration the guest hasn't booted with yet); readable without root |
 | Added CAs | rows of the device's `TrustStore.sqlite3` | `scope: system` (the default): a tmpfs over the system store, bind-mounted over the APEX store in zygote's and every app's mount namespace on 14+, gone at reboot; `scope: user`: `/data/misc/user/0/cacerts-added` |
-| Install | `simctl keychain add-root-cert` (device booted) | as root (`su`, a google_apis image) |
+| Install | native: CoreSimulator in process; stock: `simctl keychain add-root-cert` (device booted) | as root (`su`, a google_apis image) |
 | Remove | the `tsettings` row deleted, trustd restarted (`simctl keychain` can't remove one) | the file deleted; simee's tmpfs and its binds go with the last CA simee added, and another tool's mount over a store stays (the answer's `note` says so); when another mount covers one of simee's (over either store, in any namespace) the removal is refused before anything changes, so the CA stays listed and a retry once that mount goes removes it |
 
 **Why Android's default is the system store.** Apps targeting API 24 and later trust user CAs only
@@ -1105,7 +1105,7 @@ its Network page (docs/desktop.md "Settings window").
 
 **What the device trusts, and only while inspection is on.**
 
-- **iOS:** the CA as a trusted root through `simctl keychain <udid> add-root-cert` (in the device's
+- **iOS:** the CA as a trusted root through CoreSimulator, or `simctl keychain <udid> add-root-cert` where it can't (in the device's
   own set; the device must be booted). Off deletes its row from the device's trust store
   (`TrustStore.sqlite3`, which `simctl` can't remove from) and restarts the device's trustd. The
   device's proxy is the shaping proxy (`configd_sim`), started for inspection if shaping hadn't

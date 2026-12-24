@@ -313,6 +313,17 @@ pub(crate) fn nsbool(v: bool) -> Obj {
     unsafe { msg_send![class!(NSNumber), numberWithBool: v] }
 }
 
+/// An `NSArray` of `items`.
+pub(crate) fn object_array(items: &[Obj]) -> Obj {
+    // SAFETY: `+[NSMutableArray array]` returns a new empty mutable array.
+    let array: Obj = unsafe { msg_send![class!(NSMutableArray), array] };
+    for item in items {
+        // SAFETY: `addObject:` takes a non-nil object.
+        let _: () = unsafe { msg_send![&*array, addObject: &**item] };
+    }
+    array
+}
+
 /// An `NSArray` of strings.
 pub(crate) fn string_array(items: &[String]) -> Obj {
     // SAFETY: `+[NSMutableArray array]` returns a new empty mutable array.

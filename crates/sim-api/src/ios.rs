@@ -283,8 +283,18 @@ fn inspect_off(d: &Device) -> Result<Value, String> {
         "recovered": rec.is_some() && !was}))
 }
 
-/// Adds the CA at `cert` to the device's trusted roots, through `simctl` (in the device's own set).
+/// Adds the CA at `cert` to the device's trusted roots: in process (#2535), else through `simctl`
+/// where this CoreSimulator can't.
+#[cfg(feature = "inspect")]
 fn keychain_trust(d: &Device, cert: &Path) -> Result<(), String> {
+    match d.can_add_root_certificate() {
+        Ok(()) => d.add_root_certificate(&cert.to_string_lossy()).map_err(err),
+        Err(_) => simctl_trust(d, cert),
+    }
+}
+
+/// [`keychain_trust`]'s stock path (in the device's own set).
+fn simctl_trust(d: &Device, cert: &Path) -> Result<(), String> {
     let mut cmd = simctl_for(d);
     let out = cmd.args(["keychain", &d.info().udid, "add-root-cert"]).arg(cert).output().map_err(|e| format!("xcrun simctl: {e}"))?;
     if out.status.success() {
@@ -367,22 +377,37 @@ fn certs_list(d: &Device, via: Via) -> Result<Value, String> {
     Ok(crate::certs::listing("ios", certs, &simee, notes, false))
 }
 
-/// `cert_install` on iOS: the CA as a root in the device's trust store, through `simctl`.
+/// `cert_install` on iOS: the CA as a root in the device's trust store. Native: CoreSimulator's
+/// `addCertificateAtURL:` (#2535). Stock: `simctl keychain add-root-cert`.
 fn cert_install(d: &Device, p: &Value) -> Result<Value, String> {
     let cert = crate::certs::ios_install(p)?;
     if d.state() != DeviceState::Booted {
-        return Err("boot the device first: simctl adds a root to a booted device's trust store".into());
+        return Err("boot the device first: a root is added to a booted device's trust store".into());
     }
-    let already = keychain_trusts(d, &cert.sha256);
-    if !already {
-        let file = std::env::temp_dir().join(format!("simee-cert-{}-{}.pem", std::process::id(), &cert.sha256[..16]));
-        std::fs::write(&file, cert.pem()).map_err(|e| format!("{}: {e}", file.display()))?;
-        let added = keychain_trust(d, &file);
-        let _ = std::fs::remove_file(&file);
-        added?;
-    }
-    Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
-        "store": "user", "note": "a root in the device's trust store: apps trust it for TLS from their next connection"}))
+    let install = |trust: &dyn Fn(&Path) -> Result<(), String>| {
+        let already = keychain_trusts(d, &cert.sha256);
+        if !already {
+            let file = std::env::temp_dir().join(format!("simee-cert-{}-{}.pem", std::process::id(), &cert.sha256[..16]));
+            std::fs::write(&file, cert.pem()).map_err(|e| format!("{}: {e}", file.display()))?;
+            let added = trust(&file);
+            let _ = std::fs::remove_file(&file);
+            added?;
+        }
+        Ok(json!({"installed": true, "already": already, "sha256": cert.sha256, "label": cert.label(), "subject": cert.subject,
+            "store": "user", "note": "a root in the device's trust store: apps trust it for TLS from their next connection"}))
+    };
+    crate::backend::run(
+        "cert_install",
+        sim_core::platform::Platform::Ios,
+        p,
+        &mut (),
+        |_| None,
+        (
+            |_: &mut ()| d.can_add_root_certificate().map_err(err),
+            |_: &mut (), ()| install(&|file| d.add_root_certificate(&file.to_string_lossy()).map_err(err)),
+        ),
+        (|_: &mut ()| simctl_found(), |_: &mut (), ()| install(&|file| simctl_trust(d, file))),
+    )
 }
 
 /// `cert_remove` on iOS: the root's row leaves the device's trust store, and trustd restarts.
@@ -3211,13 +3236,21 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                     |_| Ok(()),
                     |input, ()| {
                         let set = input.set.clone();
-                        let board = paste::Simctl { set: set.as_deref(), udid };
+                        let device = match sim_core::paste::pasted_runs(text) {
+                            0 => None,
+                            _ => connect_on(input.open.as_ref(), set.as_deref()).ok().and_then(|ctx| ctx.device(udid).ok()),
+                        };
+                        // `simctl`'s only where this CoreSimulator has no pasteboard of its own to call.
+                        let board: Box<dyn paste::Pasteboard + '_> = match device.as_ref().map(Device::pasteboard) {
+                            Some(Ok(native)) => Box::new(paste::Native(native)),
+                            _ => Box::new(paste::Simctl { set: set.as_deref(), udid }),
+                        };
                         let type_it = |input: &mut Input| {
                             input.run(udid, false, |hid, _| {
                                 if clear {
                                     send_keys(hid, &sim_core::textedit::ios_clear_events())?;
                                 }
-                                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| {
+                                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &*board, &mut |keys| {
                                     send_keys(hid, keys)
                                 })
                             })
@@ -3281,6 +3314,30 @@ fn refuse_absent_display(s: &mut Session, p: &Value) -> Result<(), String> {
         sim_core::carplay::device_plan(&info).map_err(|e| format!("display=carplay: {e}"))?;
     }
     Ok(())
+}
+
+/// Runs `act` on the device's pasteboard by its `backend` (#2535): native in process, stock through
+/// `simctl`.
+fn clipboard(
+    s: &mut Session,
+    method: &str,
+    p: &Value,
+    act: &dyn Fn(&dyn paste::Pasteboard) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let (set, d) = (s.set()?, s.device(p)?);
+    if d.state() != DeviceState::Booted {
+        return Err(format!("boot the device first: `{method}` needs its pasteboard"));
+    }
+    let udid = d.udid();
+    crate::backend::run(
+        method,
+        sim_core::platform::Platform::Ios,
+        p,
+        &mut (),
+        |_| None,
+        (|_: &mut ()| d.pasteboard().map_err(err), |_: &mut (), board| act(&paste::Native(board))),
+        (|_: &mut ()| simctl_found(), |_: &mut (), ()| act(&paste::Simctl { set: set.as_deref(), udid: &udid })),
+    )
 }
 
 /// `clipboard_get` (#162): the pasteboard's plain text, as {text}.
@@ -3570,8 +3627,6 @@ fn keyboard_layout(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, St
     Ok(answer)
 }
 
-/// `add_media` (#163): photos and videos from host files into the device's Photos library through
-/// `simctl addmedia` (in the device's own set), every file checked on the host first.
 /// A setter's answer on iOS: the parameters of `keys` it was given, as applied, and the path
 /// that ran, so the answer is not a bare `null` (#4208).
 fn applied_answer(p: &Value, keys: &[&str]) -> Value {
@@ -3585,20 +3640,46 @@ fn applied_answer(p: &Value, keys: &[&str]) -> Value {
     Value::Object(out)
 }
 
+/// `add_media` (#163): photos and videos from host files into the device's Photos library, every
+/// file checked on the host first. Native: CoreSimulator's `addMedia:` (#2535). Stock: `simctl
+/// addmedia` (in the device's own set).
 fn add_media(d: &Device, p: &Value) -> Result<Value, String> {
     crate::android_media::refuse_ios_album(p)?;
     let files = crate::android_media::host_files(p, sim_core::platform::Platform::Ios, None)?;
     if d.state() != DeviceState::Booted {
-        return Err("boot the device first: `simctl addmedia` adds to a booted device's Photos library".into());
+        return Err("boot the device first: media is added to a booted device's Photos library".into());
     }
-    let mut cmd = simctl_for(d);
-    cmd.args(["addmedia", &d.info().udid]).args(files.iter().map(|f| &f.path));
-    let out = cmd.output().map_err(|e| format!("xcrun simctl: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("simctl addmedia: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    let added: Vec<Value> = files.iter().map(crate::android_media::describe).collect();
-    Ok(json!({"added": added, "note": "each file is in the device's Photos library; the photo picker lists it"}))
+    let done = || {
+        let added: Vec<Value> = files.iter().map(crate::android_media::describe).collect();
+        json!({"added": added, "note": "each file is in the device's Photos library; the photo picker lists it"})
+    };
+    crate::backend::run(
+        "add_media",
+        sim_core::platform::Platform::Ios,
+        p,
+        &mut (),
+        |_| None,
+        (
+            |_: &mut ()| d.can_add_media().map_err(err),
+            |_: &mut (), ()| {
+                let paths: Vec<String> = files.iter().map(|f| f.path.to_string_lossy().into_owned()).collect();
+                d.add_media(&paths).map_err(err)?;
+                Ok(done())
+            },
+        ),
+        (
+            |_: &mut ()| simctl_found(),
+            |_: &mut (), ()| {
+                let mut cmd = simctl_for(d);
+                cmd.args(["addmedia", &d.info().udid]).args(files.iter().map(|f| &f.path));
+                let out = cmd.output().map_err(|e| format!("xcrun simctl: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!("simctl addmedia: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                }
+                Ok(done())
+            },
+        ),
+    )
 }
 
 /// `type`'s answer when `restore_clipboard` was asked for: the pasteboard's text is back (a call
@@ -6336,13 +6417,10 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         // The pasteboard's plain text (#162), through the simctl helpers `type` pastes with. The
         // device is looked up first, so one the set lacks is named as every other method names it.
-        "clipboard_get" => {
-            let (set, udid) = (s.set()?, s.device(p)?.udid());
-            clipboard_get(&paste::Simctl { set: set.as_deref(), udid: &udid })
-        }
+        "clipboard_get" => clipboard(s, method, p, &|board| clipboard_get(board)),
         "clipboard_set" => {
-            let (set, udid) = (s.set()?, s.device(p)?.udid());
-            clipboard_set(&paste::Simctl { set: set.as_deref(), udid: &udid }, need_str(p, "text")?)
+            let text = need_str(p, "text")?;
+            clipboard(s, method, p, &|board| clipboard_set(board, text))
         }
         // Language, locale, an app's language, time zone and right-to-left (#164).
         "locale" => locale(s.set()?.as_deref(), &s.device(p)?, p),

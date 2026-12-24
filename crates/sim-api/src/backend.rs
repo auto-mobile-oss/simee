@@ -292,6 +292,15 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     ("containers", Platform::Ios, Support::All, Support::All),
     ("certs", Platform::Ios, Support::All, Support::All),
     ("cert_remove", Platform::Ios, Support::All, Support::All),
+    // `clipboard_get`, `clipboard_set`, `add_media` and `cert_install` on iOS (#2535). Native:
+    // CoreSimulator in process (its `SimPasteboardInterface`, `addMedia:` and
+    // `addCertificateAtURL:`). Stock: `simctl pbpaste`, `pbcopy`, `addmedia` and `keychain
+    // add-root-cert`. Android's have one path and refuse `backend`. `clipboard_set` answers null,
+    // which the report can't stamp.
+    ("clipboard_get", Platform::Ios, Support::All, Support::All),
+    ("clipboard_set", Platform::Ios, Support::All, Support::All),
+    ("add_media", Platform::Ios, Support::All, Support::All),
+    ("cert_install", Platform::Ios, Support::All, Support::All),
     // `add_files` (#3047). Android: both push over adb and run `add_media`'s scan and media store
     // read; native asks simee's guest agent (the provider's `scan_file` call and a query as shell,
     // from API 30, the agent's floor), stock runs the guest's `content` command. iOS: native copies
@@ -575,8 +584,11 @@ mod tests {
                 crate::highlight::is_method(m) && include_str!("highlight.rs").contains("crate::backend::run(\n        \"highlight\",");
             // `sdk_request` and `sdk_capabilities` run through one call, given the method's name.
             let sdk = crate::sdk_request::is_method(m) && include_str!("sdk_request.rs").contains("crate::backend::run(\n        method,");
+            // iOS's clipboard methods run through one call (`ios.rs`'s `clipboard`), given the method's name.
+            let clipboard = matches!(*m, "clipboard_get" | "clipboard_set")
+                && include_str!("ios.rs").contains("crate::backend::run(\n        method,\n        sim_core::platform::Platform::Ios,");
             assert!(
-                source.contains(&arm) || call || keyboard || highlight || a11y || sdk,
+                source.contains(&arm) || call || keyboard || highlight || a11y || sdk || clipboard,
                 "{m} declares two backends on {} but its arm doesn't call backend::run",
                 platform.as_str()
             );
