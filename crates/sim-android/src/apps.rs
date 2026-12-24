@@ -1417,7 +1417,13 @@ mod tests {
         std::fs::write(&aab, b"PK").expect("aab");
         let tool = f.root.join("bundletool");
         let log = f.root.join("bundletool.log");
-        crate::testing::write_script(&tool, &format!("echo \"$@\" >> {}\nfor a in \"$@\"; do case \"$a\" in --output=*) : > \"${{a#--output=}}\";; esac; done\n", log.display()));
+        crate::testing::write_script(
+            &tool,
+            &format!(
+                "echo \"$@\" >> {}\nfor a in \"$@\"; do case \"$a\" in --output=*) : > \"${{a#--output=}}\";; esac; done\n",
+                log.display()
+            ),
+        );
         f.adb.bundletool = Some(tool);
         assert_eq!(f.adb.install(&aab), Ok(()));
         let log = std::fs::read_to_string(&log).expect("log");

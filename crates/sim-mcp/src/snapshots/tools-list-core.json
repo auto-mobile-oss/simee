@@ -1325,9 +1325,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. Acts on the device. Long-running: runs as a task.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
+      "description": "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer. Acts on the device. Long-running: runs as a task. Needs the user's confirmation with `allow_destructive_recovery: true` (Android: it may uninstall the app with its data): an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
+          "allow_destructive_recovery": {
+            "type": "boolean"
+          },
           "backend": {
             "description": "auto prefers native",
             "enum": [
@@ -1336,6 +1339,13 @@
               "stock"
             ],
             "type": "string"
+          },
+          "bundle": {
+            "type": "object"
+          },
+          "confirm": {
+            "description": "true only once the user agreed (clients that can't ask)",
+            "type": "boolean"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -1377,6 +1387,12 @@
           "set": {
             "type": "string"
           },
+          "signing_sha256": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "test": {
             "type": "boolean"
           },
@@ -1402,7 +1418,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Uninstall an app (Android: the package name; `pm uninstall`). Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?; iOS: set?. Toolsets: core, apps.",
+      "description": "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have. Destructive: deletes or overwrites data; not recovered. Needs the user's confirmation every time: an elicitation client asks the user; any other passes `confirm: true`, only on a person's agreement.\n\nPlatforms: Android, iOS. Parameters: device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "bundle_id": {
@@ -1417,6 +1433,9 @@
             "description": "UDID, name or `booted`",
             "type": "string"
           },
+          "keep_data": {
+            "type": "boolean"
+          },
           "package": {
             "type": "string"
           },
@@ -1429,6 +1448,12 @@
           },
           "set": {
             "type": "string"
+          },
+          "signing_sha256": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "user": {
             "type": [
@@ -1447,6 +1472,9 @@
       "outputSchema": {
         "properties": {
           "already": {
+            "type": "boolean"
+          },
+          "data_kept": {
             "type": "boolean"
           },
           "unparked": {
