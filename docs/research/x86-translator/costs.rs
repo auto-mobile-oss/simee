@@ -689,6 +689,7 @@ mod lab {
     /// `rdx` is n: the target an indirect jump there compares.
     macro_rules! blocks {
         ($exit:expr $(; before $before:expr;)? $(, $name:ident = const $v:expr)*) => {{
+            let mut last = u64::MAX;
             let t = Instant::now();
             // SAFETY: registers, the area, and jumps between the labels below.
             unsafe {
@@ -703,10 +704,12 @@ mod lab {
                     "9:", "mov rax, 0",
                     "8:",
                     $($name = const $v,)*
-                    inout("rcx") BLOCKS / 8 => _, inout("rax") u64::MAX => _, out("rdx") _, out("r8") _,
+                    inout("rcx") BLOCKS / 8 => _, inout("rax") last, out("rdx") _, out("r8") _,
                 );
             }
-            t.elapsed().as_nanos() as f64 / BLOCKS as f64
+            let ns = t.elapsed().as_nanos() as f64 / BLOCKS as f64;
+            assert!(last == BLOCKS - 1, "a check failed in an arm that only passes");
+            ns
         }};
     }
 
@@ -734,6 +737,15 @@ mod lab {
             blocks!(
             "cmp dword ptr gs:[{req}], 0\n jne 9f\n jmp 7f\n .byte 0x0f, 0x0b\n 7:", req = const REQUEST),
         );
+        // `jrcxz` tests without writing flags; `rcx`, a guest register, goes through `r8`.
+        t.add(
+            NEXT,
+            "direct jump, request polled, flags kept",
+            blocks!(
+            "mov r8, rcx\n mov ecx, gs:[{req}]\n jrcxz 6f\n jmp 9f\n 6: mov rcx, r8\n jmp 7f\n .byte 0x0f, 0x0b\n 7:", req = const REQUEST),
+        );
+        t.add(NEXT, "direct jump, page checked, flags kept", blocks!(
+            "mov r8, rcx\n mov ecx, gs:[{id}]\n lea rcx, [rcx - 77]\n jrcxz 6f\n jmp 9f\n 6: mov rcx, r8\n jmp 7f\n .byte 0x0f, 0x0b\n 7:", id = const LINK_ID));
         t.add(
             NEXT,
             "indirect jump, target and page compared in line",
