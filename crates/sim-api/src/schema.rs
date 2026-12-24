@@ -254,6 +254,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
+        // A named baseline (#4772): `target` is an identifier or a rectangle.
+        "mode" if method == "screenshot_compare" => Str,
+        "target" if method == "screenshot_compare" => Doc,
+        "pixel_ratio" => Num,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,

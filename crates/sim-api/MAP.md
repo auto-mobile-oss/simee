@@ -54,6 +54,8 @@ the JSON-lines unix socket API:
 - `catalog.rs` (each method's effect (read-only or not, for approval prompts) and group (the MCP toolsets), classified on purpose with a test for any method left out)
 - `certs.rs` (`certs`, `cert_install` and `cert_remove` (#685) on both platforms: the shared result shapes and Android's trust stores over adb; only CAs added to the device can be removed; iOS's are in `ios.rs`)
 - `compare.rs` (`screenshot_compare` and `screen_compare`, #3044: two images or two saved observe frames, or a fresh capture of a device, through `sim_core::diff`'s pixel diff (YIQ, SSIM, CIEDE2000) and same-screen score; the parameters are checked before any capture, and a `Capture` stands for the device so a test drives both with a fake; fixtures in `tests/fixtures/compare/`)
+- `compare_baseline.rs` (`screenshot_compare {baseline}`, #4772: the live screen or one element against a named screenshot of the same kind of screen, recorded with `mode`)
+- `compare_baseline_tests.rs` (`compare_baseline.rs` on a fake `Capture`: a recording, a match, a changed picture or text, and what is refused)
 - `compare_tests.rs` (`compare.rs`'s tests: the fixture images and observe frames, a fake `Capture`, the size cap on a PNG's header and the file-source refusals)
 - `contrast.rs` (`contrast_check`: text and controls below WCAG contrast read from a screenshot's pixels, over a `Target` each backend supplies so a test drives it with a fake device)
 - `db.rs` (an app's SQLite databases on both platforms, #185: `db_list` finds them, `db_tables` lists tables and columns, `db_query` reads read-only with a row limit and `db_exec` writes, through `sqlite3 -json` on the host (iOS) or as the app's uid through `run-as` (Android); its tests in `db/tests.rs`)

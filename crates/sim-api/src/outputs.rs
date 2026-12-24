@@ -190,6 +190,10 @@ const DEFS: &[(&str, &str)] = &[
             lease_expires_in_s?: number, warnings: [string], error?: string"#,
     ),
     (
+        "visual_profile",
+        "{platform: string, width: number, height: number, density: number, text_size: number|null, theme: string|null}",
+    ),
+    (
         "recording_summary",
         r#"{id: string, device: string, name: string, platform: "ios"|"android"|null, state: string, origin: object, keep: boolean, label: string|null,
             started_unix_ms: number, span: {t0_ns: number, t1_ns: number}, video: object|null, markers: number, warnings: [string]}"#,
@@ -1308,8 +1312,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        r#"{same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
-            compared: number, differing: number, antialiased: number, a: string, b: string, masks: [{x: number, y: number, width: number, height: number}],
+        r#"{same: boolean, recorded: boolean, baseline: string, baseline_path: string, profile: @visual_profile, target: {x: number, y: number, width: number, height: number}} |
+            {same: boolean, score: number, changed_pct: number, metric: "pixel"|"ssim"|"delta_e", width: number, height: number,
+            compared: number, differing: number, antialiased: number, a?: string, b?: string, recorded?: boolean, baseline?: string, baseline_path?: string,
+            baseline_recorded_unix?: number, profile?: @visual_profile, target?: {x: number, y: number, width: number, height: number}, diff_path?: string|null,
+            text_changes?: [{kind: "changed"|"moved"|"appeared"|"disappeared", text: string, was?: string, bounds: object, from?: object}], text_changes_total?: number, masks: [{x: number, y: number, width: number, height: number}],
             regions: [{rect: {x: number, y: number, width: number, height: number}, kind: "noise"|"content", ssim: number, shift: number,
             pixels: number, node?: {id: string, role: string, label: string|null, identifier: string|null}}]}"#,
     ),
