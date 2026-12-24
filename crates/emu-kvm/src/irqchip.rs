@@ -87,6 +87,14 @@ impl MsiLine {
 }
 
 impl Vm {
+    /// Gives KVM four pages of guest address space at `at`, outside RAM and devices. An Intel host
+    /// runs real-mode code from them (an identity map, then a TSS) where the CPU can't run it
+    /// directly. Before the first vCPU.
+    pub fn reserve_real_mode_pages(&self, at: u64) -> Result<()> {
+        self.fd.set_identity_map_address(at).map_err(kvm_err("KVM_SET_IDENTITY_MAP_ADDR"))?;
+        self.fd.set_tss_address(at as usize + 0x1000).map_err(kvm_err("KVM_SET_TSS_ADDR"))
+    }
+
     /// Puts the local APICs in the kernel and leaves the IOAPIC, PIC and PIT to the VMM. Before the
     /// first vCPU: KVM gives each vCPU its local APIC when it creates it. vCPU 0 starts runnable,
     /// the others wait for the guest's INIT and SIPI, all in the kernel, which also waits out `hlt`.
