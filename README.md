@@ -217,8 +217,9 @@ iOS's foldable is the iPhone Duo. The matrix and its gaps:
   `injectAudio`, `getStatus`, `sendTouch`, `sendKey`, `getScreenshot` and `setVmState`; every other
   method answers UNIMPLEMENTED, so Android Studio's Running Devices still doesn't work.
 - Under emu's defaults, played video shows solid green in simee's frame and streams on API 30 and 33 images, and on API 35 google_apis video playback restarts SurfaceFlinger ([#1542](https://github.com/auto-mobile-oss/simee/issues/1542)).
-- AutoMobile's Android harness: 38 of 41 tools pass (2026-11-24). Open: network shaping and VM
-  snapshots.
+- simee does not replace AutoMobile yet: its harness drives simee's devices, but only through `adb`,
+  `simctl` and its own daemon, and with those taken away none of its tools run
+  ([the score](docs/automobile-tool-matrix.md#harness-score)).
 - Automotive and Android XR images have their devices implemented but have not been booted.
 - iOS microphone injection still needs a loopback audio device.
 - Android system images below API 29 are refused with the reason; emu hasn't been brought up on
