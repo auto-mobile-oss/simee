@@ -302,16 +302,19 @@ mod tests {
         let a = dex_args("//m:tests_dex", Some("--config=android"), Path::new("/t t/e.json"));
         assert_eq!((a[0].as_str(), a[1].as_str(), a.last().map(String::as_str)), ("build", "--config=android", Some("//m:tests_dex")));
         assert!(a.contains(&"--build_event_json_file=/t t/e.json".to_owned()), "{a:?}");
+        // A Windows host's file URLs name a drive (`file:///C:/x`).
+        let drive = if cfg!(windows) { "C:/" } else { "" };
         let events = |scheme: &str| {
             format!(
                 r#"{{"id":{{"started":{{}}}},"started":{{"uuid":"x"}}}}
-{{"id":{{"namedSet":{{"id":"0"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/libraries.jar","uri":"file:///o%20o/libraries.jar"}},{{"name":"m/tests_dex/tests.jar","uri":"{scheme}:///o%20o/tests.jar"}}]}}}}
-{{"id":{{"namedSet":{{"id":"1"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/project.jar","uri":"file:///o%20o/project.jar"}}]}}}}
+{{"id":{{"namedSet":{{"id":"0"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/libraries.jar","uri":"file:///{drive}o%20o/libraries.jar"}},{{"name":"m/tests_dex/tests.jar","uri":"{scheme}:///{drive}o%20o/tests.jar"}}]}}}}
+{{"id":{{"namedSet":{{"id":"1"}}}},"namedSetOfFiles":{{"files":[{{"name":"m/tests_dex/project.jar","uri":"file:///{drive}o%20o/project.jar"}}]}}}}
 {{"id":{{"targetComp"#
             )
         };
         let jars = dex_jars(&events("file"), "//m:tests_dex").expect("all three");
-        assert_eq!(jars, ["/o o/tests.jar", "/o o/project.jar", "/o o/libraries.jar"].map(PathBuf::from));
+        let root = if cfg!(windows) { "C:/o o" } else { "/o o" };
+        assert_eq!(jars, ["tests.jar", "project.jar", "libraries.jar"].map(|j| PathBuf::from(format!("{root}/{j}"))));
         let e = dex_jars(&events("bytestream"), "//m:tests_dex").expect_err("one is remote");
         assert!(e.contains("//m:tests_dex") && e.contains("no tests.jar"), "{e}");
     }

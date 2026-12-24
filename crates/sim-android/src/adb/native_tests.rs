@@ -835,6 +835,7 @@ fn an_exec_out_read_needs_no_adb_binary() {
 
 /// #4749: a recording's log tap and its clock reads ran `adb logcat` and `adb shell`. Over simee's
 /// own client the guest runs them, and stopping one ends its stream.
+#[cfg(unix)] // the fake runs commands in the host's `/bin/sh`
 #[test]
 fn a_live_logcat_and_a_kept_shell_need_no_adb_binary() {
     use crate::guest_clock::{PersistentShell, ShellRunner};
