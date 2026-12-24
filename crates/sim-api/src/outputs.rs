@@ -1370,6 +1370,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             needs?: ["macos"|"ios-simulator"|"android-emulator"|"synthetic"], synthetic?: boolean, steps?: number, error?: string}]}"#,
     ),
     (
+        "build_app",
+        r#"{status: "built"|"failed"|"timeout"|"no_artifact", built: boolean, tool: "xcode"|"gradle"|"bazel",
+            target_os: "ios"|"tvos"|"watchos"|"visionos"|"android"|null, artifact?: string, artifacts?: [string], errors?: [string], exit_code?: number,
+            duration_ms: number, command: [string], output: string, output_truncated: boolean}"#,
+    ),
+    (
         "host_test",
         r#"{status: "passed"|"failed"|"timeout"|"exit"|"crash"|"no_tests", passed: boolean, summary: string, tests: number, ok: number, failures: number,
             errors: number, ignored: number, assumption_failures: number, duration_ms: number,

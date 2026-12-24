@@ -14,6 +14,7 @@ mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
+mod build_app_cli;
 mod host_test_cli;
 mod license_cli;
 mod log_cli;
@@ -2139,6 +2140,10 @@ enum Cmd {
     /// unit test task (`--project`, `--module`). Prints each test that didn't pass and `am instrument`'s
     /// summary; exits non-zero unless every test ran and passed.
     HostTest(host_test_cli::HostTestArgs),
+    /// Builds a project's app with Xcode (`--scheme`), Gradle (`--module`, `--variant`) or Bazel
+    /// (`--target`) and prints the artifact's path, for `simee install`. A failed build prints its
+    /// first errors and exits non-zero.
+    BuildApp(build_app_cli::BuildAppArgs),
     /// A device's accessibility tree, read from the host with nothing installed in the device or
     /// the app: `tree` prints each element's role, label, bounds and state in reading order;
     /// `element` names the one at a screen pixel; `audit` runs the WCAG rules
@@ -5003,6 +5008,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             // here, sees the signal and ends them.
             sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
             host_test_cli::run(a, &mut |method, params| transport.call_here(method, params), out)?;
+        }
+        Cmd::BuildApp(a) => {
+            // As `HostTest`: the build is in a group of its own, which a Ctrl-C reaches only through this call.
+            sim_api::shutdown::watch(|_| {}).context("watching SIGINT and SIGTERM")?;
+            build_app_cli::run(&a, &mut |method, params| transport.call_here(method, params), out, err)?;
         }
         Cmd::A11y { command } => a11y_cli::run(command, &mut call, out)?,
         Cmd::Perf { command } => perf_cli::run(command, &mut call, out)?,

@@ -59,6 +59,7 @@ pub mod broker;
 // Not on wasm (no threads there).
 #[cfg(not(target_family = "wasm"))]
 pub mod bounded;
+pub mod build_app;
 pub mod ca_image;
 pub mod ca_trust;
 pub mod car_handshake;

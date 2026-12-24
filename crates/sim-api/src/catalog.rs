@@ -236,6 +236,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "demo_render" => Act,
         // Runs the code in the files it is given, on the host (host ART) or through Gradle (#4486).
         "host_test" => Danger,
+        // Runs the build code of the project it is given, on the host (#4784).
+        "build_app" => Danger,
         "pool_run" => Act,
         // `pool_set` writes the pool's file, replacing the one there; `pool_delete` shuts down its idle members and removes its files (#2466).
         "pool_set" => Set,
@@ -712,6 +714,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "demo_list"
         | "demo_render"
         | "host_test"
+        | "build_app"
         | "pool_run"
         | "pool_set"
         | "pool_delete"
