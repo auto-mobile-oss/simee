@@ -57,7 +57,7 @@ ended() {
 # held <boot>: what emu holds, once the boot has settled a little. The guest's RAM is new each boot,
 # so resident memory apart from it is what a leak would grow.
 held() {
-  sleep 5
+  sleep 2
   local shared private threads files
   private=$(awk '/^RssAnon/ {print int($2 / 1024)}' "/proc/$pid/status")
   shared=$(awk '/^VmRSS/ {print int($2 / 1024)}' "/proc/$pid/status")
@@ -109,7 +109,7 @@ echo "::endgroup::"
 echo "::group::Power-off and emu kill"
 adb shell reboot -p >/dev/null 2>&1 || true
 ended "a guest power-off" 0
-grep -q 'stopped after.*PowerOff\|PowerOff' "$log" || fail "emu doesn't say the guest powered off"
+grep -q 'stopped after.*PowerOff' "$log" || fail "emu doesn't say the guest powered off"
 boot "$out/kill.log"
 adb emu kill
 ended "emu kill" 0
