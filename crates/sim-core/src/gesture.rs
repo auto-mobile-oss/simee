@@ -126,6 +126,70 @@ pub fn swipe(from: Point, to: Point, duration: Duration, step: Duration, settle:
     out
 }
 
+/// The way back of a swipe that returns to where it began in the same touch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Return {
+    /// How long the finger rests at the turn.
+    pub pause: Duration,
+    /// How long the way back takes.
+    pub duration: Duration,
+}
+
+impl Return {
+    pub const DEFAULT_PAUSE: Duration = Duration::from_millis(100);
+    pub const MAX_PAUSE: Duration = Duration::from_secs(3);
+
+    /// The way back of a swipe that takes `out`, at `speed` times its speed; the whole gesture stays
+    /// within what one may run.
+    pub fn plan(out: Duration, pause: Duration, speed: f64) -> Result<Return, String> {
+        if pause > Self::MAX_PAUSE {
+            return Err(format!("`return_pause_ms` is at most {}", Self::MAX_PAUSE.as_millis()));
+        }
+        if !(speed.is_finite() && speed > 0.0) {
+            return Err(format!("`return_speed` is a number over 0 (2 comes back twice as fast), not {speed}"));
+        }
+        let most = crate::input::MAX_DURATION;
+        let back = out.as_secs_f64() / speed;
+        if out.as_secs_f64() + pause.as_secs_f64() + back > most.as_secs_f64() {
+            return Err(format!("out, pause and back take over the {} s one gesture may run", most.as_secs()));
+        }
+        Ok(Return { pause, duration: Duration::from_secs_f64(back) })
+    }
+}
+
+/// [`swipe`] from `from` to `to`, then back to `from` without lifting. `settle` holds the finger
+/// where it lifts, back at `from`.
+pub fn swipe_and_return(from: Point, to: Point, duration: Duration, back: Return, step: Duration, settle: bool) -> Vec<Sample> {
+    let mut out = swipe(from, to, duration, step, false);
+    out.pop();
+    let mut home = swipe(to, from, back.duration, step, settle).split_off(1);
+    if let Some(first) = home.first_mut() {
+        first.delay += back.pause;
+    }
+    out.extend(home);
+    out
+}
+
+/// How far in from its edge an edge swipe starts, in pixels, unless the call says.
+pub const EDGE_INSET: f64 = 4.0;
+pub const MAX_EDGE_INSET: f64 = 50.0;
+/// How much of the screen an edge swipe crosses.
+const EDGE_TRAVEL: f64 = 0.7;
+
+/// A swipe inward from `edge` of a `width` by `height` screen: it starts `inset` pixels in, `at` (0
+/// to 1) of the way along the edge, and crosses 70% of the screen.
+pub fn edge_swipe(edge: ScreenEdge, (width, height): (f64, f64), inset: f64, at: f64) -> (Point, Point) {
+    let (last_x, last_y) = (width - 1.0, height - 1.0);
+    let point = |x: f64, y: f64| Point::new(x.round().clamp(0.0, last_x), y.round().clamp(0.0, last_y));
+    let (x, y, far_x, far_y) = (at * width, at * height, inset + width * EDGE_TRAVEL, inset + height * EDGE_TRAVEL);
+    match edge {
+        ScreenEdge::Left => (point(inset, y), point(far_x, y)),
+        ScreenEdge::Right => (point(last_x - inset, y), point(last_x - far_x, y)),
+        ScreenEdge::Top => (point(x, inset), point(x, far_y)),
+        ScreenEdge::Bottom => (point(x, last_y - inset), point(x, last_y - far_y)),
+    }
+}
+
 /// Plays `delays` (each the wait before its step, as in [`Sample::delay`]) against absolute
 /// deadlines measured from the start of the gesture: step `i` is due at the sum of the first
 /// `i + 1` delays, however long the earlier sends and sleeps actually took. Sleeping each delay
@@ -208,6 +272,38 @@ mod tests {
             assert_eq!((edge.as_str(), edge.apple_edge()), (name, apple));
         }
         assert_eq!(ScreenEdge::parse("bezel"), None);
+    }
+
+    #[test]
+    fn a_swipe_that_returns_is_one_touch_with_its_own_pause_and_speed() {
+        let ms = Duration::from_millis;
+        let (a, b) = (Point::new(100.0, 800.0), Point::new(100.0, 200.0));
+        let back = Return::plan(ms(300), ms(250), 2.0).expect("plan");
+        assert_eq!(back, Return { pause: ms(250), duration: ms(150) });
+        let s = swipe_and_return(a, b, ms(300), back, ms(10), false);
+        let of = |phase| s.iter().filter(|x| x.phase == phase).count();
+        assert_eq!((of(Phase::Down), of(Phase::Up), s.first().map(|x| x.point), s.last().map(|x| x.point)), (1, 1, Some(a), Some(a)));
+        let turn = s.iter().position(|x| x.point == b).expect("reaches the far end");
+        let took = |part: &[Sample]| part.iter().map(|x| x.delay).sum::<Duration>().as_millis();
+        assert_eq!(took(&s[..=turn]), 300);
+        // The pause, the way back and the step before the lift.
+        assert_eq!(took(&s[turn + 1..]), 250 + 150 + 10);
+        assert!(s.windows(2).all(|w| w[0].point != w[1].point || w[1].phase == Phase::Up), "the pause is one wait: {s:?}");
+        for (pause, speed, why) in [(3001, 1.0, "at most 3000"), (0, 0.0, "over 0"), (0, f64::NAN, "over 0"), (0, 0.001, "60 s")] {
+            let e = Return::plan(ms(300), ms(pause), speed).expect_err(why);
+            assert!(e.contains(why), "{e}");
+        }
+    }
+
+    #[test]
+    fn an_edge_swipe_starts_inside_its_edge_and_crosses_the_screen() {
+        let of = |edge| edge_swipe(edge, (1000.0, 2000.0), EDGE_INSET, 0.5);
+        assert_eq!(of(ScreenEdge::Left), (Point::new(4.0, 1000.0), Point::new(704.0, 1000.0)));
+        assert_eq!(of(ScreenEdge::Right), (Point::new(995.0, 1000.0), Point::new(295.0, 1000.0)));
+        assert_eq!(of(ScreenEdge::Top), (Point::new(500.0, 4.0), Point::new(500.0, 1404.0)));
+        assert_eq!(of(ScreenEdge::Bottom), (Point::new(500.0, 1995.0), Point::new(500.0, 595.0)));
+        // Every point is on the screen, however small it is.
+        assert_eq!(edge_swipe(ScreenEdge::Left, (60.0, 60.0), 50.0, 1.0), (Point::new(50.0, 59.0), Point::new(59.0, 59.0)));
     }
 
     #[test]
