@@ -224,7 +224,7 @@ fn shapes(i: &Insn) -> Vec<Shape> {
                 };
                 let (base, disp) = match (m.rip_relative, m.addr_size) {
                     (true, 4) => ("eip".into(), i64::from((m.disp.wrapping_sub(i.next_pc())) as i32)),
-                    (true, _) => ("rip".into(), m.disp.wrapping_sub(i.next_pc()) as i64, 64),
+                    (true, _) => ("rip".into(), m.disp.wrapping_sub(i.next_pc()) as i64),
                     _ => (m.base.map(reg).unwrap_or_default(), disp),
                 };
                 Shape::Mem { base, index: m.index.map(reg).unwrap_or_default(), scale: m.scale, disp }
