@@ -114,7 +114,8 @@ mod tests {
         run(&a, &mut built, &mut out, &mut err).unwrap();
         assert_eq!((String::from_utf8(out).unwrap().as_str(), err.len()), ("/dd/App.app\n", 0));
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut failed = |_: &str, _: Value| Ok(json!({"built": false, "errors": ["a.swift:1: error: x"], "failure": "the build failed: x"}));
+        let mut failed =
+            |_: &str, _: Value| Ok(json!({"built": false, "errors": ["a.swift:1: error: x"], "failure": "the build failed: x"}));
         let e = run(&a, &mut failed, &mut out, &mut err).unwrap_err().to_string();
         assert_eq!((e.as_str(), out.len(), String::from_utf8(err).unwrap().as_str()), ("the build failed: x", 0, "a.swift:1: error: x\n"));
     }

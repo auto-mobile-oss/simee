@@ -9,12 +9,12 @@
 
 mod a11y_cli;
 mod autostart;
+mod build_app_cli;
 mod create_cli;
 mod desktop_cli;
 mod doctor;
 mod fast_args;
 mod generic_cli;
-mod build_app_cli;
 mod host_test_cli;
 mod license_cli;
 mod log_cli;

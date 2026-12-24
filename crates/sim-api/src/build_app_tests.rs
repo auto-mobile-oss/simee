@@ -22,7 +22,11 @@ fn a_gradle_project_answers_its_variants_apk_and_a_failure_its_errors() {
     let v = run_with(&Host::default(), &json!({"project": d.join("")})).expect("builds");
     let apk = d.join("app/build/outputs/apk/debug/app-debug.apk");
     assert_eq!((v["status"].as_str(), v["built"].as_bool(), v["tool"].as_str()), (Some("built"), Some(true), Some("gradle")), "{v}");
-    assert_eq!((v["artifact"].as_str(), v["artifacts"].as_array().map(Vec::len), v["target_os"].as_str()), (apk.to_str(), Some(1), Some("android")), "{v}");
+    assert_eq!(
+        (v["artifact"].as_str(), v["artifacts"].as_array().map(Vec::len), v["target_os"].as_str()),
+        (apk.to_str(), Some(1), Some("android")),
+        "{v}"
+    );
     assert_eq!(std::fs::read_to_string(d.join("calls")).expect("calls"), ":app:assembleDebug --console=plain\n");
 
     std::fs::write(d.join("broken"), "").expect("file");
@@ -43,7 +47,8 @@ fn a_module_built_elsewhere_is_found_by_asking_gradle() {
             out.display()
         ),
     );
-    let ask = |variant: &str| run_with(&Host::default(), &json!({"project": d.join(""), "module": ":mobile", "variant": variant})).expect("runs");
+    let ask =
+        |variant: &str| run_with(&Host::default(), &json!({"project": d.join(""), "module": ":mobile", "variant": variant})).expect("runs");
     assert_eq!(ask("freeRelease")["artifact"], json!(out.join("outputs/apk/free/release/a.apk")));
     let none = ask("paidRelease");
     assert_eq!((none["status"].as_str(), none["built"].as_bool()), (Some("no_artifact"), Some(false)), "{none}");

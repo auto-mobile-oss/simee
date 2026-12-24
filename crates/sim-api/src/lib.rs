@@ -101,6 +101,7 @@ mod device_queue;
 /// The per-device call queue's steps for the Tear models (`tear/`).
 #[cfg(feature = "tear")]
 pub use device_queue::tear as tear_device_queue;
+mod build_app;
 mod demo_list;
 mod demo_render;
 mod device_reset;
@@ -113,7 +114,6 @@ mod forward;
 pub mod frames;
 mod gym_check;
 mod highlight;
-mod build_app;
 mod host_test;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;

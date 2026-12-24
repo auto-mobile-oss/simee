@@ -238,7 +238,9 @@ fn run_with(host: &Host, p: &Value) -> Result<Value, String> {
         Ending::Completed => {
             crate::progress::call_progress("looking for the app it built");
             let found = host.artifacts(&plan)?;
-            let os = plan.os.or_else(|| found.apps.first().map(|a| if a.extension().is_some_and(|e| e == "apk") { Target::Android } else { Target::Ios }));
+            let os = plan.os.or_else(|| {
+                found.apps.first().map(|a| if a.extension().is_some_and(|e| e == "apk") { Target::Android } else { Target::Ios })
+            });
             v["target_os"] = json!(os.map(Target::name));
             v["artifacts"] = json!(found.apps);
             match found.apps.first() {
@@ -276,7 +278,9 @@ fn lock(plan: &Plan, timeout: Duration) -> Result<emu_hostart::lock::Lock, Strin
         &|| crate::progress::call_progress("waiting for another build_app of this project"),
         &crate::progress::call_canceled,
     )
-    .map_err(|e| if crate::progress::call_canceled() { "canceled: build_app was canceled while it waited".to_owned() } else { e.to_string() })
+    .map_err(|e| {
+        if crate::progress::call_canceled() { "canceled: build_app was canceled while it waited".to_owned() } else { e.to_string() }
+    })
 }
 
 fn tail(output: &str) -> &str {
@@ -355,7 +359,11 @@ impl Host {
             // The configuration a workspace keeps its Android SDK behind, as `host_test` takes it.
             None if !apple => {
                 let root = req.project.ancestors().find(|d| bazel_test::WORKSPACE_FILES.iter().any(|f| d.join(f).is_file()));
-                bazel_test::config(&rc(root.unwrap_or(&req.project))).iter().filter_map(|c| c.strip_prefix("--config=")).map(str::to_owned).collect()
+                bazel_test::config(&rc(root.unwrap_or(&req.project)))
+                    .iter()
+                    .filter_map(|c| c.strip_prefix("--config="))
+                    .map(str::to_owned)
+                    .collect()
             }
             None => Vec::new(),
         };
@@ -390,7 +398,8 @@ impl Host {
                     // Settings can put a module or its build directory elsewhere: ask Gradle where.
                     let command = self.command(plan, &core::gradle_properties_args(module)?);
                     let said = crate::memtools::run_command(command, "gradle properties", QUESTION)?;
-                    apps = core::gradle_build_dir(&said.stdout).filter(|d| *d != usual).map(|d| variant_apks(&d, variant)).unwrap_or_default();
+                    apps =
+                        core::gradle_build_dir(&said.stdout).filter(|d| *d != usual).map(|d| variant_apks(&d, variant)).unwrap_or_default();
                 }
                 let missing = format!(
                     "the build succeeded, and there is no signed {variant} APK under {} (an `-unsigned.apk` needs a signingConfig before it installs)",
@@ -403,7 +412,10 @@ impl Host {
                 let (mut apps, ipas) = core::bazel_apps(&files);
                 apps.retain(|a| a.exists());
                 let missing = match ipas.first() {
-                    Some(ipa) => format!("{label} made {}, which a simulator can't install: give `target_os` (ios) to build it as a .app", ipa.display()),
+                    Some(ipa) => format!(
+                        "{label} made {}, which a simulator can't install: give `target_os` (ios) to build it as a .app",
+                        ipa.display()
+                    ),
                     None => format!("the build succeeded, and {label} made no .apk or .app"),
                 };
                 Ok(Found { apps, missing })

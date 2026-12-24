@@ -292,9 +292,7 @@ pub fn errors(output: &str) -> Vec<String> {
 /// causes it lists (`> `), which its progress lines begin with too.
 fn is_error(line: &str) -> bool {
     let lower = line.to_lowercase();
-    let word = lower
-        .match_indices("error:")
-        .any(|(i, _)| lower[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && c != '_'));
+    let word = lower.match_indices("error:").any(|(i, _)| lower[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric() && c != '_'));
     let cause = line.strip_prefix("> ").is_some_and(|rest| !["Task ", "Configure ", "Transform "].iter().any(|p| rest.starts_with(p)));
     word || cause
         || line.starts_with("e: ")
@@ -361,7 +359,11 @@ mod tests {
     fn gradle_assembles_a_variant_and_its_apks_are_told_from_the_others() {
         assert_eq!(gradle_args("app", "freeDebug").unwrap(), [":app:assembleFreeDebug", "--console=plain"]);
         assert_eq!(gradle_args("", "debug").unwrap()[0], ":assembleDebug");
-        assert!(gradle_args("app", "debug --init-script x").is_err() && gradle_args("app", "").is_err() && gradle_args("../x", "debug").is_err());
+        assert!(
+            gradle_args("app", "debug --init-script x").is_err()
+                && gradle_args("app", "").is_err()
+                && gradle_args("../x", "debug").is_err()
+        );
         for (path, variant, yes) in [
             ("debug/app-debug.apk", "debug", true),
             ("free/debug/app-free-debug.apk", "freeDebug", true),
@@ -405,7 +407,10 @@ mod tests {
         let found = errors(gradle);
         assert_eq!(found[0], "e: file:///p/Main.kt:3:9 Unresolved reference 'nope'.", "{found:?}");
         assert!(found.iter().all(|l| !l.contains("Task :app:pre")), "{found:?}");
-        assert_eq!(errors("/p/A.swift:1:5: error: cannot find 'x'\n/p/A.swift:1:5: error: cannot find 'x'\nnote: y"), ["/p/A.swift:1:5: error: cannot find 'x'"]);
+        assert_eq!(
+            errors("/p/A.swift:1:5: error: cannot find 'x'\n/p/A.swift:1:5: error: cannot find 'x'\nnote: y"),
+            ["/p/A.swift:1:5: error: cannot find 'x'"]
+        );
         assert_eq!(errors("one\n\ntwo\n"), ["one", "two"], "nothing matched: the last lines");
         assert_eq!(errors("ld: no_error: here\nx").len(), 2, "no word of its own: the tail");
         let many: String = (0..200).map(|i| format!("a.c:{i}: error: {}\n", "é".repeat(900))).collect();
