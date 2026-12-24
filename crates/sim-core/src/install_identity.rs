@@ -161,25 +161,42 @@ pub fn apk_version_name(apk: &[u8]) -> Option<String> {
 }
 
 fn apk_manifest_attr(apk: &[u8], attr: &str) -> Option<String> {
+    manifest_attr(&entry(apk, |name| name == b"AndroidManifest.xml", MAX_MANIFEST)?, attr)
+}
+
+/// The largest base APK read out of an APK set.
+const MAX_BASE: u64 = 1 << 30;
+
+/// The base APK in the bundletool APK set `apks` (its whole bytes): `splits/base-master.apk`, or
+/// for a set built otherwise `universal.apk` or the first standalone. `None` when it has none.
+pub fn apk_set_base(apks: &[u8]) -> Option<Vec<u8>> {
+    let named = |wanted: fn(&[u8]) -> bool| entry(apks, wanted, MAX_BASE);
+    named(|n| n == b"splits/base-master.apk")
+        .or_else(|| named(|n| n == b"universal.apk"))
+        .or_else(|| named(|n| n.starts_with(b"splits/base-master") && n.ends_with(b".apk")))
+        .or_else(|| named(|n| n.starts_with(b"standalones/") && n.ends_with(b".apk")))
+}
+
+/// The first entry of the ZIP `apk` whose name is `wanted`, inflated; at most `max` bytes.
+fn entry(apk: &[u8], wanted: impl Fn(&[u8]) -> bool, max: u64) -> Option<Vec<u8>> {
     let tail = &apk[apk.len().saturating_sub(crate::apk_sign::TAIL_LEN as usize)..];
     let (cd_at, cd_len) = crate::apk_sign::end_record(tail)?;
     let cd = apk.get(usize::try_from(cd_at).ok()?..usize::try_from(cd_at.checked_add(cd_len)?).ok()?)?;
-    let (offset, method, compressed, size) = manifest_entry(cd)?;
+    let (offset, method, compressed, size) = find_entry(cd, wanted, max)?;
     let local = apk.get(usize::try_from(offset).ok()?..)?;
     let entry = crate::apk_sign::Entry { offset, method, compressed, size };
     let start = usize::try_from(crate::apk_sign::data_offset(&entry, local)?).ok()?;
     let data = apk.get(start..start.checked_add(usize::try_from(compressed).ok()?)?)?;
-    let xml = match method {
-        0 => data.to_vec(),
-        8 => inflate(data, size)?,
-        _ => return None,
-    };
-    manifest_attr(&xml, attr)
+    match method {
+        0 => Some(data.to_vec()),
+        8 => inflate(data, size),
+        _ => None,
+    }
 }
 
-/// The `AndroidManifest.xml` entry in the central directory `cd`: its local header's offset, method
-/// and compressed and inflated sizes. `None` for an encrypted, ZIP64 or oversized one.
-fn manifest_entry(cd: &[u8]) -> Option<(u64, u16, u64, u64)> {
+/// The first entry named as `wanted` in the central directory `cd`: its local header's offset, method
+/// and compressed and inflated sizes. `None` for an encrypted or ZIP64 one, or one over `max` bytes.
+fn find_entry(cd: &[u8], wanted: impl Fn(&[u8]) -> bool, max: u64) -> Option<(u64, u16, u64, u64)> {
     let mut at = 0usize;
     loop {
         let h = cd.get(at..at.checked_add(46)?).filter(|h| h[..4] == [0x50, 0x4b, 0x01, 0x02])?;
@@ -187,9 +204,9 @@ fn manifest_entry(cd: &[u8]) -> Option<(u64, u16, u64, u64)> {
         let half = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
         let name_len = usize::from(half(28));
         let name = cd.get(at + 46..at + 46 + name_len)?;
-        if name == b"AndroidManifest.xml" {
+        if wanted(name) {
             let (compressed, size, offset) = (word(20), word(24), word(42));
-            let ok = h[8] & 1 == 0 && ![compressed, size, offset].contains(&u32::MAX) && u64::from(size) <= MAX_MANIFEST;
+            let ok = h[8] & 1 == 0 && ![compressed, size, offset].contains(&u32::MAX) && u64::from(size) <= max;
             return ok.then(|| (u64::from(offset), half(10), u64::from(compressed), u64::from(size)));
         }
         at += 46 + name_len + usize::from(half(30)) + usize::from(half(32));
@@ -200,7 +217,7 @@ fn manifest_entry(cd: &[u8]) -> Option<(u64, u16, u64, u64)> {
 fn inflate(data: &[u8], size: u64) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let mut out = Vec::new();
-    flate2::read::DeflateDecoder::new(data).take(MAX_MANIFEST + 1).read_to_end(&mut out).ok()?;
+    flate2::read::DeflateDecoder::new(data).take(size.saturating_add(1)).read_to_end(&mut out).ok()?;
     (out.len() as u64 == size).then_some(out)
 }
 
@@ -439,6 +456,16 @@ mod tests {
             assert_eq!(apk_package(&apk).as_deref(), Some("com.example.app"), "deflate {deflate}");
         }
         assert_eq!(apk_package(&crate::apk_sign::testing::zip(&[("classes.dex", b"dex", false)])), None);
+        // An APK set's base is an entry of its own.
+        let set = crate::apk_sign::testing::zip(&[
+            ("toc.pb", b"t", true),
+            ("splits/base-en.apk", b"en", false),
+            ("splits/base-master.apk", b"base", true),
+        ]);
+        assert_eq!(apk_set_base(&set).as_deref(), Some(b"base".as_slice()));
+        let universal = crate::apk_sign::testing::zip(&[("toc.pb", b"t", true), ("universal.apk", b"all", false)]);
+        assert_eq!(apk_set_base(&universal).as_deref(), Some(b"all".as_slice()));
+        assert_eq!(apk_set_base(&crate::apk_sign::testing::zip(&[("toc.pb", b"t", false)])), None);
         assert_eq!(apk_package(b"PK"), None);
     }
 

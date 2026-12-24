@@ -393,7 +393,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "route" => Str,
         // install's `user` is an id, `current` or `all`; intent's is a user spec of any shape.
         "user" if method == "install" => Str,
-        "reset_data" if method == "install" => Bool,
+        "reset_data" | "allow_destructive_recovery" if method == "install" => Bool,
+        "bundle" if method == "install" => Obj,
+        "keep_data" if method == "uninstall" => Bool,
+        "signing_sha256" => Strings,
         "flags" | "user" => Doc,
         "modifiers" => Strings,
         "long_press" => Bool,
@@ -586,6 +589,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_ms" if method == "highlight" => Int,
         "append" if method == "highlight" => Bool,
         "highlights" if method == "screenshot" => Bool,
+        // swipe's way back and its place along an edge (#4781).
+        "return" if method == "swipe" => Bool,
+        "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,
         // Part of the screen (#4778): a rectangle or a selector; what of the tree to keep.
         "crop" if method == "screenshot" => Obj,
         "padding" if method == "screenshot" => Int,

@@ -6,6 +6,9 @@ name: QEMU arms
 #
 #   gh workflow run qemu-arms.yml --ref <branch> -f builds='...' -f arms='...'
 #
+# An arm with `;TLBTRACE`, on a build with `--configure --enable-plugins`, counts how often the guest would
+# miss the TLB of simee's own translator (scripts/qemu/tlb-trace.c).
+#
 # `builds` is one QEMU build a line, `NAME [qemu-build.sh options]`, or `NAME release=TAG` for a
 # published build of auto-mobile-oss/qemu; `arms` is one arm a line,
 # `NAME=BUILD[;cpu=FLAGS][;append=WORDS][;drop=WORDS][;accel=OPTS]`. Each `bench` job boots every arm
@@ -122,6 +125,10 @@ jobs:
           "$bin" -version
           prefix=$(dirname "$(dirname "$bin")")
           basename "$prefix" > "$prefix/BUILD"
+          if [ -f "$prefix/include/qemu-plugin.h" ]; then
+            read -r -a glib <<<"$(pkg-config --cflags glib-2.0)"
+            cc -O2 -Wall -shared -fPIC -I"$prefix/include" "${glib[@]}" -o "$prefix/tlb-trace.so" scripts/qemu/tlb-trace.c
+          fi
           tar -czf "$RUNNER_TEMP/qemu.tar.gz" -C "$prefix" .
           # A build under test may be wrong on purpose: say so and go on.
           scripts/qemu/bare-test.sh "$bin" || echo "::warning::$NAME: stale translations (scripts/qemu/tcg-bare.c)"
@@ -229,11 +236,15 @@ jobs:
           PERF: ${{ inputs.perf }}
           REPLICA: ${{ matrix.replica }}
         run: |
+          # Counting every access makes a boot several times slower.
+          if [[ $ARMS == *TLBTRACE* ]]; then export BOOT_TIMEOUT=3000; fi
           arms=()
           while IFS= read -r line; do
             [ -n "$line" ] || continue
             spec=${line#*=}
             build=${spec%%;*}
+            # TLBTRACE: this build's plugin (scripts/qemu/tlb-trace.c), its counts beside the results.
+            spec=${spec//TLBTRACE/arg=-plugin;arg=$RUNNER_TEMP/qemu/$build/tlb-trace.so,out=$PWD/bench/results/tlb.tsv}
             arms+=(--arm "${line%%=*}=$RUNNER_TEMP/qemu/$build/bin/qemu-system-x86_64${spec#"$build"}")
           done <<<"$ARMS"
           perf=()
