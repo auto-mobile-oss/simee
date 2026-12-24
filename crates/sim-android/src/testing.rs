@@ -353,7 +353,17 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                         }
                         ["avd", "snapshot", ..] => "OK".to_owned(),
                         // simee's own: stock's console has no such sub-command.
-                        ["network", "loss" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "loss" | "fail" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
+                        ["network", "fail"] => match &flows.lock().expect("flows").fail {
+                            None => "OK".to_owned(),
+                            Some(f) => format!("{}\r\nOK", f.report(std::time::Instant::now()).line()),
+                        },
+                        ["network", "fail", words @ ..] => {
+                            let fail = sim_core::net_fail::Fail::from_words(words).ok();
+                            flows.lock().expect("flows").fail =
+                                fail.map(|f| sim_core::net_fail::Failing::new(f, std::time::Instant::now()));
+                            "OK".to_owned()
+                        }
                         ["network", "flows"] => match flows.lock().expect("flows").report() {
                             r if r.is_empty() => "OK".to_owned(),
                             r => format!("{}\r\nOK", r.replace('\n', "\r\n")),

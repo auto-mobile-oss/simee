@@ -117,6 +117,13 @@
 // ActivityManager.getCurrentUser. Replies {"ok":true,"users":[{"id","name","flags","running"},..],
 // "current":<id>}.
 //
+// And `apps`' native path (#4770), every app installed for the current user, with the name its launcher shows:
+//   {"v","op":"apps"}
+// IPackageManager's getInstalledPackages, and queryIntentActivities for MAIN with LAUNCHER and with
+// LEANBACK_LAUNCHER. The name is the launcher activity's own when the app has one such activity, else
+// the app's, read from the APKs' resources in the device's language. Replies {"ok":true,"apps":[{"id",
+// "label":<string|null>,"system","launchable","version":<string|null>,"code"},..]}.
+//
 // And `logs`' native path (#2477): the device's log read from logd's own sockets, as logcat reads
 // and clears it, with no `logcat` process:
 //   {"v","op":"logs","lids":[<logd log id>,..],"start_ms":<Unix ms>|null,"last_ms":<ms>|null,
@@ -506,6 +513,9 @@ public final class SimeeSettings {
         }
         if (op.equals("users")) {
             return Users.list();
+        }
+        if (op.equals("apps")) {
+            return Apps.list();
         }
         if (op.equals("widgets")) {
             return Widgets.run(req);
@@ -1749,6 +1759,103 @@ public final class SimeeSettings {
             }
             out.put("ok", true);
             return out;
+        }
+    }
+
+    // ---- apps (#4770) ----------------------------------------------------------------------------
+
+    static final class Apps {
+        static JSONObject list() throws Exception {
+            JSONObject out = new JSONObject();
+            try {
+                Object pm = systemService("package", "android.content.pm.IPackageManager$Stub");
+                int user = currentUser();
+                Map<String, java.util.List<android.content.pm.ActivityInfo>> starts = new java.util.HashMap<>();
+                for (String category : new String[] {Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER}) {
+                    Intent main = new Intent(Intent.ACTION_MAIN).addCategory(category);
+                    for (Object o : slice(call(pm, "queryIntentActivities", main, null, 0L, user))) {
+                        android.content.pm.ActivityInfo a = ((android.content.pm.ResolveInfo) o).activityInfo;
+                        java.util.List<android.content.pm.ActivityInfo> own = starts.get(a.packageName);
+                        if (own == null) {
+                            starts.put(a.packageName, own = new ArrayList<>());
+                        }
+                        own.add(a);
+                    }
+                }
+                Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+                android.content.res.Configuration config = (android.content.res.Configuration) invoke(method(am, "getConfiguration", 0), am);
+                JSONArray apps = new JSONArray();
+                for (Object o : slice(call(pm, "getInstalledPackages", 0L, user))) {
+                    android.content.pm.PackageInfo info = (android.content.pm.PackageInfo) o;
+                    if (info.applicationInfo == null) {
+                        continue;
+                    }
+                    java.util.List<android.content.pm.ActivityInfo> own = starts.get(info.packageName);
+                    String label = null;
+                    try {
+                        label = label(info.applicationInfo, own != null && own.size() == 1 ? own.get(0) : null, config);
+                    } catch (Throwable ignored) {
+                        // An APK whose resources can't be read has no name to give; the rest of the list stands.
+                    }
+                    JSONObject app = new JSONObject();
+                    app.put("id", info.packageName);
+                    app.put("label", label == null ? JSONObject.NULL : label);
+                    app.put("system", (info.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+                    app.put("launchable", own != null);
+                    app.put("version", info.versionName == null ? JSONObject.NULL : info.versionName);
+                    app.put("code", info.getLongVersionCode());
+                    apps.put(app);
+                }
+                out.put("apps", apps);
+            } catch (Exception e) {
+                return thrown("apps", e);
+            }
+            out.put("ok", true);
+            return out;
+        }
+
+        /** Calls `name` with these arguments; the flags are a long from API 33 and an int before. */
+        static Object call(Object pm, String name, Object... args) throws Exception {
+            Method m = method(pm, name, args.length);
+            if (m == null) {
+                throw new IllegalStateException("IPackageManager has no " + name + " this agent knows");
+            }
+            Class<?>[] types = m.getParameterTypes();
+            for (int i = 0; i < args.length; i++) {
+                if (args[i] instanceof Long && types[i] == int.class) {
+                    args[i] = ((Long) args[i]).intValue();
+                }
+            }
+            return invoke(m, pm, args);
+        }
+
+        /** A ParceledListSlice's list. */
+        static java.util.List<?> slice(Object o) throws Exception {
+            return o == null ? java.util.Collections.emptyList() : (java.util.List<?>) o.getClass().getMethod("getList").invoke(o);
+        }
+
+        /** The activity's label, else the app's; null when neither names one. */
+        static String label(android.content.pm.ApplicationInfo app, android.content.pm.ActivityInfo activity,
+                android.content.res.Configuration config) throws Exception {
+            boolean own = activity != null && (activity.nonLocalizedLabel != null || activity.labelRes != 0);
+            CharSequence text = own ? activity.nonLocalizedLabel : app.nonLocalizedLabel;
+            int res = own ? activity.labelRes : app.labelRes;
+            if (text == null && res != 0) {
+                android.content.res.AssetManager assets = android.content.res.AssetManager.class.getDeclaredConstructor().newInstance();
+                try {
+                    Method add = android.content.res.AssetManager.class.getMethod("addAssetPath", String.class);
+                    add.invoke(assets, app.sourceDir);
+                    // A language's strings can be in a split of their own.
+                    for (String split : app.splitSourceDirs == null ? new String[0] : app.splitSourceDirs) {
+                        add.invoke(assets, split);
+                    }
+                    text = new android.content.res.Resources(assets, new android.util.DisplayMetrics(), config).getText(res);
+                } finally {
+                    assets.close();
+                }
+            }
+            String name = text == null ? "" : text.toString().trim();
+            return name.isEmpty() ? null : name;
         }
     }
 

@@ -173,7 +173,12 @@ impl Helper {
     fn arrange(&self, o: &mut Observation, shown: &Shown) {
         // An iPhone Duo's inner panel turns its windows itself (`Shown::place`).
         let rotation = if shown.panel.is_some() { 0 } else { shown.rotation };
-        self.order.lock().unwrap_or_else(PoisonError::into_inner).apply(o, rotation);
+        let mut order = self.order.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pid) = LAUNCHES.take_for(&self.udid, Instant::now(), |pid| o.windows.iter().any(|w| w.pid == pid)) {
+            order.launched(pid);
+        }
+        order.apply(o, rotation);
+        drop(order);
         shown.place(o);
     }
 
@@ -285,6 +290,38 @@ fn device_type(set: Option<&str>, udid: &str) -> Option<String> {
 
 /// The helpers `observe` and `watch` keep, one per device, while this process outlives each call.
 static IOS_CONNS: Conns<Helper> = Conns::new(crate::holds_across_calls);
+
+/// How long after a launch the app it replaced may still be on screen beside it: about 1 s on iOS
+/// 27.2 (seven switches between three apps), and more on a busy host.
+const SWITCHING: Duration = Duration::from_secs(3);
+
+/// Each device's last launch by this process that no read has shown yet: the app and when.
+struct Launches(Mutex<BTreeMap<String, (i32, Instant)>>);
+
+static LAUNCHES: Launches = Launches(Mutex::new(BTreeMap::new()));
+
+impl Launches {
+    fn note(&self, udid: &str, pid: i32, now: Instant) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(udid.to_owned(), (pid, now));
+    }
+
+    /// The app launched on `udid` within [`SWITCHING`], once `shown` says a read has it: given once.
+    fn take_for(&self, udid: &str, now: Instant, shown: impl FnOnce(i32) -> bool) -> Option<i32> {
+        let mut launches = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (pid, at) = *launches.get(udid)?;
+        let recent = now.saturating_duration_since(at) < SWITCHING;
+        if recent && !shown(pid) {
+            return None;
+        }
+        launches.remove(udid);
+        recent.then_some(pid)
+    }
+}
+
+/// `pid` was just launched on `udid` and is in front: the next read that shows it says so (#4849).
+pub(crate) fn launched(udid: &str, pid: i32) {
+    LAUNCHES.note(udid, pid, Instant::now());
+}
 
 /// Stops every kept helper (a long-lived process's shutdown), each putting back what it asserted.
 pub(crate) fn close_kept() {

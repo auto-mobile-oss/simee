@@ -576,6 +576,9 @@ static BOOL automationOn(void);
 // its cells 0.3 to 0.5 s later, three runs of three; iOS's apps don't answer until then, and are retried).
 static const useconds_t LABELS_LOAD_US = 700 * 1000;
 
+// How many times one observe lists the apps on screen: each time but the first only after a read.
+static const int MAX_LISTS = 4;
+
 static NSDictionary *observe(NSDictionary *req) {
     double t0 = now_ms();
     NSNumber *wait = number(req[@"wait_ms"]);
@@ -591,20 +594,39 @@ static NSDictionary *observe(NSDictionary *req) {
     }
 #endif
     gElements = [NSMutableDictionary dictionary];
-    NSMutableArray *processes = [NSMutableArray array];
-    NSMutableSet *done = [NSMutableSet set];
     NSNumber *sb = number(req[@"springboard"]);
-    if (sb.intValue > 0) {
-        [done addObject:sb];
-        NSString *shell = text(req[@"springboard_bundle"]);
-        [processes addObject:readProcess(sb.intValue, shell ? shell : @"com.apple.springboard", @"springboard", deadline)];
+    NSString *shell = text(req[@"springboard_bundle"]);
+    if (!shell) shell = @"com.apple.springboard";
+    NSDictionary *home = sb.intValue > 0 ? readProcess(sb.intValue, shell, @"springboard", deadline) : nil;
+    // The apps are listed again once they are read (#4849): a new app's accessibility server loads
+    // for about 4 s, and by then the app it replaced has left the screen. Its tree is dropped, an app
+    // that came since is read, and SpringBoard, read before all that, is read again.
+    NSMutableDictionary<NSNumber *, NSDictionary *> *read = [NSMutableDictionary dictionary];
+    NSMutableArray *apps = nil;
+    BOOL again = NO;
+    for (int pass = 0; pass < MAX_LISTS; pass++) {
+        apps = [NSMutableArray array];
+        NSMutableSet *listed = [NSMutableSet set];
+        BOOL fresh = NO;
+        for (NSDictionary *app in visibleApps()) {
+            NSNumber *pid = app[@"pid"];
+            if (pid.intValue <= 0 || [pid isEqual:sb] || [listed containsObject:pid]) continue;
+            [listed addObject:pid];
+            NSDictionary *tree = read[pid];
+            if (!tree) {
+                fresh = YES;
+                tree = read[pid] = readProcess(pid.intValue, app[@"bundle"], @"app", deadline);
+                again = again || [number(tree[@"attempts"]) intValue] > 1;
+            }
+            [apps addObject:tree];
+        }
+        again = again || listed.count != read.count || (pass > 0 && fresh);
+        if (!fresh) break;
     }
-    for (NSDictionary *app in visibleApps()) {
-        NSNumber *pid = app[@"pid"];
-        if (pid.intValue <= 0 || [done containsObject:pid]) continue;
-        [done addObject:pid];
-        [processes addObject:readProcess(pid.intValue, app[@"bundle"], @"app", deadline)];
-    }
+    if (home && again) home = readProcess(sb.intValue, shell, @"springboard", deadline);
+    NSMutableArray *processes = [NSMutableArray array];
+    if (home) [processes addObject:home];
+    [processes addObjectsFromArray:apps];
     return @{@"t": @"observe", @"v": @1, @"processes": processes, @"enabled_app_accessibility": @(enabledNow),
              @"automation": @(automationOn()), @"ms": @(now_ms() - t0)};
 }

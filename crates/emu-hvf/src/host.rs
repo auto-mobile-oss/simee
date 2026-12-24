@@ -14,6 +14,45 @@ pub fn socket_drained(sock: std::os::fd::BorrowedFd<'_>) -> std::io::Result<bool
     Ok(unread == 0)
 }
 
+/// Gives the host the memory this process freed but its allocator still holds, and returns how much
+/// went back in bytes. glibc keeps a heap per thread, so what many threads freed at once (a guest's
+/// renderer contexts at a reboot) otherwise stays resident; 0 with any other allocator, which this
+/// leaves alone.
+pub fn trim_heap() -> u64 {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let resident = || -> Option<u64> { std::fs::read_to_string("/proc/self/statm").ok()?.split(' ').nth(1)?.parse().ok() };
+        let before = resident();
+        // SAFETY: takes no pointer; it locks each heap in turn, as an allocation does.
+        unsafe { libc::malloc_trim(0) };
+        let pages = before.zip(resident()).map_or(0, |(b, a)| b.saturating_sub(a));
+        pages * rustix::param::page_size() as u64
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    0
+}
+
+/// Heaps glibc may spread this process's threads over. Its default is 8 for each CPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAPS: libc::c_int = 8;
+
+/// Has glibc share 8 heaps between this process's threads, before it starts any. emu and its
+/// renderer run over a hundred threads, new ones each boot, and what one frees stays resident in
+/// its heap between what others still use: with the default 32 heaps of a 4 CPU host, emu grew 2 to
+/// 4 MiB at each reboot with nothing leaked, and not at all with 8. `MALLOC_ARENA_MAX` and a
+/// `GLIBC_TUNABLES` that names it still decide. Does nothing with any other allocator.
+pub fn share_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let chosen = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+            || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.arena_max"));
+        if !chosen {
+            // SAFETY: takes no pointer; it sets a limit the allocator reads when a thread needs a heap.
+            unsafe { libc::mallopt(libc::M_ARENA_MAX, HEAPS) };
+        }
+    }
+}
+
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
 /// every thread at that parent's QoS, which keeps it on efficiency cores.

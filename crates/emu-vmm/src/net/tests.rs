@@ -586,6 +586,48 @@ fn a_syn_past_the_tcp_cap_is_reset() {
     drop(listener);
 }
 
+/// NAT flows with this `network fail` in force.
+fn failing(words: &str) -> Arc<std::sync::Mutex<sim_core::network::NatFlows>> {
+    let fail = sim_core::net_fail::Fail::from_words(&words.split(' ').collect::<Vec<_>>()).expect("fail");
+    let failing = sim_core::net_fail::Failing::new(fail, Instant::now());
+    let mut flows = sim_core::network::NatFlows::default();
+    flows.fail = Some(failing);
+    Arc::new(std::sync::Mutex::new(flows))
+}
+
+#[test]
+fn a_connection_network_fail_refuses_is_reset_and_the_next_goes_through() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut g = Guest::new(Config { flows: failing(&format!("refused {GW} 1 0")), ..Config::default() });
+    let a = g.connect(port, 49170);
+    g.until("the first is reset", |g| g.sock(a).state() == tcp::State::Closed);
+    assert_eq!(g.nat.flows(), 0, "the host is never asked");
+    let b = g.connect(port, 49171);
+    g.until("the second is established", |g| g.sock(b).state() == tcp::State::Established);
+}
+
+#[test]
+fn a_lookup_network_fail_fails_is_answered_with_no_such_name() {
+    let resolver = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let at = resolver.local_addr().expect("addr");
+    let flows = failing("dns google.com 1 0");
+    let mut n = nat(Config { dns: Dns::Fixed(at), flows: flows.clone(), ..Config::default() });
+    let src = SocketAddrV4::new(GUEST, 51001);
+    let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x06google\x03com\x00\x00\x01\x00\x01";
+    n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
+    let answer = next_frame(&mut n, Duration::from_secs(5), |f| f.len() > 34 && f[23] == packet::PROTO_UDP).expect("the answer");
+    let Frame::Udp { src: from, payload, .. } = packet::parse(&answer) else { panic!("not UDP") };
+    assert_eq!(from, SocketAddrV4::new(DNS, 53));
+    let m = sim_core::dns::parse(payload).expect("DNS");
+    assert_eq!((m.id, m.response, m.rcode), (0x1234, true, 3));
+    // The same lookup again is the next call, past the limit: it reaches the resolver.
+    n.transmit(&udp_frame(src, SocketAddrV4::new(DNS, 53), query));
+    assert_eq!(received_one(&resolver, Duration::from_secs(5)).as_deref(), Some(&query[..]));
+    let seen = sim_core::dns::Lookup::parse_report(&flows.lock().expect("flows").dns.report());
+    assert_eq!(seen[0].rcode, Some(3), "{seen:?}");
+}
+
 #[test]
 fn a_dns_flow_is_dropped_once_every_query_is_answered() {
     let resolver = UdpSocket::bind("127.0.0.1:0").expect("bind");

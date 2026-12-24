@@ -39,6 +39,7 @@ the JSON-lines unix socket API:
 - `app_series.rs` (per-device and per-app CPU, memory and energy for the perf store (#666), sampled with the frame samples under `SIMEE_PERF_SAMPLE` (off by default))
 - `app_state.rs` (an app's lifecycle on both platforms, #2442: `app_state`, `wait_for_app_state`, `background_app` and `crash_app` as one `Request` run over a platform's `Lifecycle`: the order of reads, Home, kills and the crash's report wait, and the answers)
 - `app_info.rs` (`app_info`, #2443: Android's stock path over adb (`dumpsys package` and the base APK's signing block), the iOS bundle reader both iOS paths share (Info.plist binary or XML, the executable's signature and entitlements), and iOS native's bundle-container lookup; the arms and iOS stock's `simctl get_app_container` are in `android.rs` and `ios.rs`)
+- `app_list.rs` (`apps` with details, #4770: which call asks for them, and both platforms' two paths into `sim_core::app_list`)
 - `app_shim.rs` (simee's in-app shim, #2948: `native/app_shim.c`, built on demand and inserted by `launch` into an app one of its modules applies to, never device-wide; its mic module wraps the app's HAL IOProc and feeds it `mic_source`'s tone, file or silence (`sim_audio::mic`); `mic_source`'s parameters and answer; its portable C core is tested on the host by `native/app_shim_test.c` through `tests/app_shim.rs`)
 - `audio_wait.rs` (`audio_wait` on both platforms, #2951: the device's audio tap, the one a recording's audio track reads (`record::audio::host_sources`), fed on a thread of its own into `sim_core::vad`'s detector until the wait is met or times out; time with no buffers is silence)
 - `awake.rs` (`screen_awake` and `appearance`'s `follow_host`, #2463: the process's ledger of what a leased change replaced, put back when the lease ends (`device_lease` release and force at once, a closed connection or a ttl by the maintainer thread), the devices following the host's appearance, and macOS's `AppleInterfaceStyle` read)
@@ -53,6 +54,8 @@ the JSON-lines unix socket API:
 - `catalog.rs` (each method's effect (read-only or not, for approval prompts) and group (the MCP toolsets), classified on purpose with a test for any method left out)
 - `certs.rs` (`certs`, `cert_install` and `cert_remove` (#685) on both platforms: the shared result shapes and Android's trust stores over adb; only CAs added to the device can be removed; iOS's are in `ios.rs`)
 - `compare.rs` (`screenshot_compare` and `screen_compare`, #3044: two images or two saved observe frames, or a fresh capture of a device, through `sim_core::diff`'s pixel diff (YIQ, SSIM, CIEDE2000) and same-screen score; the parameters are checked before any capture, and a `Capture` stands for the device so a test drives both with a fake; fixtures in `tests/fixtures/compare/`)
+- `compare_baseline.rs` (`screenshot_compare {baseline}`, #4772: the live screen or one element against a named screenshot of the same kind of screen, recorded with `mode`)
+- `compare_baseline_tests.rs` (`compare_baseline.rs` on a fake `Capture`: a recording, a match, a changed picture or text, and what is refused)
 - `compare_tests.rs` (`compare.rs`'s tests: the fixture images and observe frames, a fake `Capture`, the size cap on a PNG's header and the file-source refusals)
 - `contrast.rs` (`contrast_check`: text and controls below WCAG contrast read from a screenshot's pixels, over a `Target` each backend supplies so a test drives it with a fake device)
 - `db.rs` (an app's SQLite databases on both platforms, #185: `db_list` finds them, `db_tables` lists tables and columns, `db_query` reads read-only with a row limit and `db_exec` writes, through `sqlite3 -json` on the host (iOS) or as the app's uid through `run-as` (Android); its tests in `db/tests.rs`)
@@ -95,8 +98,10 @@ the JSON-lines unix socket API:
 - `mic_source.rs` (`mic_source`'s parameters and reply on both platforms, #2948, #2520, and its Android side: emu's console `audio mic`; iOS's is `app_shim.rs`)
 - `outputs.rs` (what each method returns as a JSON Schema, written in a short type grammar like `METHODS` writes parameters, for the MCP server's output schemas)
 - `park.rs` (the platform-independent part of `park` and `unpark` (#653): per-device ledgers under `<simee state>/parked/` written under a file lock, the sweeper that stops jobs `launchd_sim` starts in parked devices, and what a call does to a parked device)
+- `part_of_screen.rs` (`screenshot`'s `crop` and `observe`'s `scope`, #4778: the parameters, the element looked up, the picture cut; tests in `part_of_screen_tests.rs`)
 - `plan_run.rs` (`plan_run`, `plan_status` and `plan_cancel`, #3339: `sim_plan`'s executor with the method table as its step port: element, wait and gesture steps resolved against an observe frame, the record kept in memory and under `<state dir>/broker/plans/<run>/`, a record file without a live run read as `interrupted`, step timings as a perf series; tests in `plan_run_tests.rs`, over a fake `Dispatch`; docs/plans.md)
 - `plan_run_pair.rs` (a `doubleTap`'s retry under `plan_run`, #4639: the pair judged and sent again as one gesture through `sim_core::act_retry`, over the run's `observe`, clock and cancel; a child module of `plan_run.rs`, whose tests cover it)
+- `plan_runs.rs`, `plan_runs_tests.rs` (`plan_runs`, #4777: the records `plan_run` left under the state directory, read and handed to `sim_plan::history`; a record that says `running` with nothing running it reads `interrupted`, as `plan_status` says)
 - `plan_suite.rs` (`plan_suite` and `plan_list`, #4118: a directory's plans (`sim_plan::suite::discover`) each run through `plan_run`'s `execute`, one report with a rerun command per failure, kept under `<state dir>/broker/plan-suites/<suite>/` and written as JSON lines to `report`; tests in `plan_suite_tests.rs`, over a fake `Dispatch`; docs/plans.md)
 - `pool_runner.rs` (`pools` and `pool_run`, #3435: one pass of the pool runner carries out `sim_core::broker::pool::plan`'s actions through the `Methods` seam (`devices`, `farm_status`, `boot_many` with admission refuse, `park`, `unpark`, `shutdown`) on a clock the caller passes, so tests run a fake table with an explicit `now`; pool files under `<state dir>/broker/pools/`, members under `broker/pool-members/`; a farm ceiling or a hold boots nothing; tests are `pool_runner::tests`)
 - `lease.rs` (`device_lease`, #2461: the process's lease table over `sim_core::device_lease`, and the gate `methods::call` runs before a mutating call on a device: refuse another owner's, then take a turn in `device_queue.rs`)
@@ -120,6 +125,8 @@ the JSON-lines unix socket API:
 - `thumbnail.rs` (`thumbnail` (#1351): a device's last frame kept as a small PNG on disk (beside the AVD for Android, in the state directory for iOS) so a shut-down device still shows it)
 - `transcode/` (the background VP9 and Opus WebM transcode of a saved recording (#1048): `drain` takes the host lock and runs ffmpeg at low priority over each pending recording, keeping the segments on failure or interruption; tests in `transcode/tests.rs`)
 - `usage.rs` (`devices_usage`: the host sampler's per-device usage (`sim_host::usage`) labeled with each device's name, platform and form factor)
+- `ui_state.rs` (`set_ui_state`, #4776: a form's text fields, switches, wheels and menus set to the values asked for, what already has its value left alone and what is changed read back, by `observe`, `act` and `tap`)
+- `ui_state_tests.rs` (`ui_state.rs` on a fake form that answers taps and actions)
 - `wait_for.rs` (`wait_for`: a condition on the screen, judged on repeated `observe` reads, #4768)
 - `wait_for_tests.rs` (`wait_for.rs` on a fake device)
 - `wear.rs` (`wear` on Android, #2523: stock only; ambient by the power keys read back from `dumpsys power`, and the tile, complication and watch face broadcasts with their answers read)
@@ -138,6 +145,7 @@ the JSON-lines unix socket API:
   - `worker.rs` who starts the transcode worker (startup scan, the detached child);
   - `read.rs` `recording_events` (pages of a track, `q`, redaction, `reveal`);
   - `export.rs` `recording_export` (a registry of formats; `har` first, #1069);
+  - `export_mp4.rs` (format `mp4`, #4771: the segments copied into one file, ffmpeg only for sound, a WebM or a changed picture size);
   - `attach.rs` `recording_attach` and the automatic attach of a perf record committed during a recording (#1045);
   - `perf_window.rs` `perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop;
   - `frame.rs` `recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache);

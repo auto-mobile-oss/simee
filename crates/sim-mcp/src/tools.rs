@@ -136,6 +136,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "hit_test",
     // Waits up to 60 s, and its first read may start the reader as observe does (#4768).
     "wait_for",
+    // Up to two minutes of typing and scrolling (#4776).
+    "set_ui_state",
     // Up to 50 starts, each a few seconds (a cold start of a heavy app, or Back/Home and a 0.7 s settle on Android) (#166).
     "startup_time",
     "erase",
@@ -1174,7 +1176,7 @@ fn summary_text(value: &Value) -> Option<String> {
 }
 
 /// Whether `value`'s JSON is longer than `limit` bytes, stopping as soon as it is.
-fn exceeds(value: &Value, limit: usize) -> bool {
+pub(crate) fn exceeds(value: &Value, limit: usize) -> bool {
     struct Cap(usize);
     impl std::io::Write for Cap {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
