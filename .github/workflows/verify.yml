@@ -15,6 +15,7 @@ on:
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
       - crates/emu-netpkt/**
+      - crates/emu-pciaddr/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
@@ -33,6 +34,7 @@ on:
       - crates/emu-gpumath/**
       - crates/emu-guestclock/**
       - crates/emu-netpkt/**
+      - crates/emu-pciaddr/**
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**

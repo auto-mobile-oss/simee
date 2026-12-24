@@ -2050,6 +2050,10 @@ name = "simee-emu-netpkt"
 version = "0.5.1"
 
 [[package]]
+name = "simee-emu-pciaddr"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-peermem"
 version = "0.5.1"
 
@@ -2119,6 +2123,7 @@ dependencies = [
  "simee-emu-hvf",
  "simee-emu-kvm",
  "simee-emu-netpkt",
+ "simee-emu-pciaddr",
  "simee-emu-peermem",
  "simee-emu-pipeframe",
  "simee-emu-proto",

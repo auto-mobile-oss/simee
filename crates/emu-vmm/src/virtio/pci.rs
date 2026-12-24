@@ -24,6 +24,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use emu_hvf::GuestRam;
+use emu_pciaddr::{MsixByte, PENDING, doorbell, msix_byte};
 
 use super::transport::Core;
 use super::{ID_BLOCK, ID_NET, INT_CONFIG, INT_USED_RING, Interrupt, InterruptMessage, VirtioDevice, queue_bit};
@@ -54,7 +55,7 @@ const COMMON_LEN: usize = 0x38;
 /// Queue `n`'s doorbell is at `NOTIFY + n * NOTIFY_MULTIPLIER` (its notify offset is `n`).
 const NOTIFY_MULTIPLIER: u32 = 4;
 /// The pending bits, after the table in the MSI-X BAR.
-const PBA: u64 = 0x800;
+const PBA: u64 = PENDING;
 
 /// The most MSI-X table entries: one word of pending bits.
 const MSIX_MAX: usize = 64;
@@ -131,6 +132,22 @@ struct Entry {
     addr: u64,
     data: u32,
     masked: bool,
+}
+
+impl Entry {
+    /// The entry as the table shows it: address low and high, data, vector control.
+    fn bytes(&self) -> [u8; 16] {
+        let mut raw = [0; 16];
+        raw[..8].copy_from_slice(&self.addr.to_le_bytes());
+        raw[8..12].copy_from_slice(&self.data.to_le_bytes());
+        raw[12] = u8::from(self.masked);
+        raw
+    }
+
+    fn from_bytes(raw: [u8; 16]) -> Entry {
+        let all = u128::from_le_bytes(raw);
+        Entry { addr: all as u64, data: (all >> 64) as u32, masked: raw[12] & 1 != 0 }
+    }
 }
 
 /// MSI-X and the vectors the driver assigned, under their own lock: a device raises from its
@@ -424,9 +441,9 @@ impl VirtioPci {
                 }
             }
             (CFG_BAR, NOTIFY..CFG_BAR_SIZE) => {
-                let off = offset - NOTIFY;
-                if off.is_multiple_of(u64::from(NOTIFY_MULTIPLIER)) {
-                    self.lock().core.notify((off / u64::from(NOTIFY_MULTIPLIER)) as u32);
+                let mut s = self.lock();
+                if let Some(q) = doorbell(offset - NOTIFY, NOTIFY_MULTIPLIER, s.core.queues.len() as u16) {
+                    s.core.notify(u32::from(q));
                 }
             }
             _ => {}
@@ -556,42 +573,29 @@ impl VirtioPci {
     /// pending bits.
     fn msix_read(&self, offset: u64, data: &mut [u8]) {
         let m = self.router.lock();
-        if offset >= PBA {
-            let v = if offset == PBA { m.pending } else { 0 };
-            set_le(data, v);
-            return;
-        }
-        let mut t = vec![0u8; 16 * m.table.len()];
-        for (i, e) in m.table.iter().enumerate() {
-            t[16 * i..16 * i + 8].copy_from_slice(&e.addr.to_le_bytes());
-            t[16 * i + 8..16 * i + 12].copy_from_slice(&e.data.to_le_bytes());
-            t[16 * i + 12] = u8::from(e.masked);
-        }
         for (i, b) in data.iter_mut().enumerate() {
-            *b = t.get(offset as usize + i).copied().unwrap_or(0);
+            *b = match msix_byte(offset, i, m.table.len()) {
+                MsixByte::Entry { entry, byte } => m.table[entry].bytes()[byte],
+                MsixByte::Pending { shift } => (m.pending >> shift) as u8,
+                MsixByte::Reserved => 0,
+            };
         }
     }
 
     fn msix_write(&self, offset: u64, data: &[u8]) {
         let mut m = self.router.lock();
-        let i = (offset / 16) as usize;
-        if offset >= PBA || i >= m.table.len() {
-            return;
-        }
-        let e = &mut m.table[i];
-        let mut raw = [0u8; 16];
-        raw[..8].copy_from_slice(&e.addr.to_le_bytes());
-        raw[8..12].copy_from_slice(&e.data.to_le_bytes());
-        raw[12] = u8::from(e.masked);
-        let at = (offset % 16) as usize;
-        for (j, &b) in data.iter().enumerate() {
-            if let Some(r) = raw.get_mut(at + j) {
-                *r = b;
+        let vectors = m.table.len();
+        // An access is to one entry; bytes past its end are dropped.
+        let MsixByte::Entry { entry, .. } = msix_byte(offset, 0, vectors) else { return };
+        let mut raw = m.table[entry].bytes();
+        for (i, &b) in data.iter().enumerate() {
+            if let MsixByte::Entry { entry: e, byte } = msix_byte(offset, i, vectors)
+                && e == entry
+            {
+                raw[byte] = b;
             }
         }
-        e.addr = u64::from_le_bytes(raw[..8].try_into().unwrap_or_default());
-        e.data = u32::from_le_bytes(raw[8..12].try_into().unwrap_or_default());
-        e.masked = raw[12] & 1 != 0;
+        m.table[entry] = Entry::from_bytes(raw);
         m.release(&*self.router.sink);
     }
 
@@ -1141,6 +1145,22 @@ mod tests {
         assert!(b.msi.take().is_empty(), "the reset dropped it");
         b.set16(9, msix + 2, 0);
         assert!(!b.intx.level(), "and the ISR's bit");
+    }
+
+    /// The pending word reads the same in any width: its high half, a byte of it, and nothing past it.
+    #[test]
+    fn pending_bits_read_in_any_width() {
+        let b = board(None);
+        let f = b.f(RNG_SLOT);
+        f.router.lock().pending = 0x8000_0001_0000_0200;
+        let read = |offset, len: usize| {
+            let mut b = [0u8; 8];
+            f.bar_read(MSIX_BAR, offset, &mut b[..len]);
+            u64::from_le_bytes(b)
+        };
+        assert_eq!(read(PBA, 8), 0x8000_0001_0000_0200);
+        assert_eq!([read(PBA, 4), read(PBA + 4, 4)], [0x200, 0x8000_0001], "each half");
+        assert_eq!([read(PBA + 1, 1), read(PBA + 7, 1), read(PBA + 8, 4)], [2, 0x80, 0]);
     }
 
     #[test]
