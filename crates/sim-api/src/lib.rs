@@ -178,6 +178,7 @@ mod app_series;
 mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
+mod part_of_screen;
 mod perf;
 pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -219,6 +220,7 @@ pub(crate) use sim_api_stream as stream;
 mod stream_host;
 #[cfg(test)]
 mod stream_tests;
+mod swipe_edge;
 mod system_alert;
 mod system_alert_ios;
 mod system_alert_policy;

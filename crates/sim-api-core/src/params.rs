@@ -334,7 +334,28 @@ pub fn swipe_samples(p: &Value) -> Result<Vec<Sample>, String> {
     let to = Point::new(need_f64(p, "x2")?, need_f64(p, "y2")?);
     let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
     let settle = p.get("settle").and_then(Value::as_bool).unwrap_or(false);
-    Ok(gesture::swipe(from, to, duration, Duration::from_millis(17), settle))
+    let step = Duration::from_millis(17);
+    Ok(match swipe_return(p, duration)? {
+        Some(back) => gesture::swipe_and_return(from, to, duration, back, step, settle),
+        None => gesture::swipe(from, to, duration, step, settle),
+    })
+}
+
+/// `swipe`'s way back in the same touch (#4781): `return`, with `return_pause_ms` and `return_speed`.
+pub fn swipe_return(p: &Value, out: Duration) -> Result<Option<gesture::Return>, String> {
+    let (pause, speed) = (opt_number(p, "return_pause_ms")?, opt_number(p, "return_speed")?);
+    if opt_bool(p, "return")? != Some(true) {
+        return match (pause, speed) {
+            (None, None) => Ok(None),
+            _ => Err("`return_pause_ms` and `return_speed` are about the way back: give `return: true` too".into()),
+        };
+    }
+    let pause = match pause {
+        Some(ms) if ms >= 0.0 => Duration::from_secs_f64(ms.min(1e9) / 1000.0),
+        Some(ms) => return Err(format!("`return_pause_ms` is 0 or more, not {ms}")),
+        None => gesture::Return::DEFAULT_PAUSE,
+    };
+    gesture::Return::plan(out, pause, speed.unwrap_or(1.0)).map(Some)
 }
 
 /// `scroll`: the point under the finger and how far the content moves, in pixels. `dx` and `dy`

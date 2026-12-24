@@ -267,7 +267,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
 | `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
-| `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` | n/a | n/a |
+| `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` and `return` | n/a | n/a |
 | `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | simee's guest agent (API 30+): the activity service's own dump of `activities`, with no shell | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
@@ -998,6 +998,10 @@ says what an agent needs to choose and call it. The rest is here.
   settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later than `log show`'s.
 - `swipe`: on iOS the samples are sent on schedule, so a busy host doesn't stretch `duration_ms`. `edge` is a drag from
   Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top; Android's edge gestures need only the start point.
+  `edge` without points swipes inward across 70% of the screen, from `inset` pixels inside the edge and `at` along it (#4781). Android's
+  start point is measured from the physical edge, so it is the system's back gesture where AutoMobile's default stays inside the gesture
+  inset: raise `inset`, or give points, to swipe the app instead. `return: true` comes back in the same touch, so an app sees one
+  gesture; AutoMobile's `boomerang` sends two.
 - `scroll` (#1243): planned in `sim_core::scroll`. A stroke moves 2 pixels per millisecond (60 to 400 ms), rests 150 ms where it
   lifts so the velocity at the lift is zero, and the next one touches down 40 ms later; at most 32 strokes a call (a longer scroll is
   refused, not cut short). A stroke stays 8% in from each side of the screen and within a quarter of the side of (x, y);
@@ -1069,6 +1073,12 @@ says what an agent needs to choose and call it. The rest is here.
     screenshot. `tap` and `swipe` take the units of `screen`: the same as `width` and `height` except on a folded Android
     foldable, where the screenshot is the scanout (949x1840) and `screen` the guest's layout (1080x2092), so convert
     through the two sizes.
+  - `crop` (#4778) gives part of the screen: `{x, y, width, height}` in the units `tap` takes and `observe`'s bounds are
+    in, or an element's selector (`{"text": "Save"}`, the main display's), with `padding` (0-1000) on every side. The part
+    is clipped to the screen and rounded outwards to whole pixels; one wholly outside it is an error. `width` and `height`
+    are then the part's, and `crop` in the answer says `requested`, `shown`, `clipped`, `pixels` (its box in the whole
+    screenshot), `screen`, `scale` and the `element` found. The element is looked up just before the picture is taken, so
+    on a moving screen wait for it to settle first.
   - Without these parameters nothing changes: the full-size PNG, from the iOS screenshot cache or the emulator's own file.
     With them, iOS captures the frame and shapes it per call (the cache holds full-size PNGs), and Android decodes the
     emulator's PNG, shrinks and re-encodes it. Sizes and timings on devices: `docs/benchmarks.md` once measured.

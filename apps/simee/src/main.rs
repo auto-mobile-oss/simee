@@ -727,6 +727,12 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
+        /// Only this part: X,Y,WIDTH,HEIGHT in the units `tap` takes, an element's text, or a selector as JSON.
+        #[arg(long, value_parser = part)]
+        crop: Option<Value>,
+        /// Widen `--crop` by this much on every side (0-1000).
+        #[arg(long, requires = "crop")]
+        padding: Option<u32>,
         /// Shrink each side by this factor (over 0, at most 1).
         #[arg(long, conflicts_with = "max_size", value_parser = sim_core::screenshot::parse_scale)]
         scale: Option<f64>,
@@ -799,13 +805,13 @@ enum Cmd {
     /// Swipe between two points, in pixels, or --direction across a list, until --look-for shows.
     Swipe {
         device: String,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         x1: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         y1: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         x2: Option<f64>,
-        #[arg(required_unless_present = "direction")]
+        #[arg(required_unless_present_any = ["direction", "edge"])]
         y2: Option<f64>,
         #[command(flatten)]
         toward: Toward,
@@ -818,10 +824,26 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
-        /// iOS: the touch comes in from this screen edge (top, bottom, left, right), as a drag from
-        /// Simulator.app's bezel: `--edge bottom` from the bottom goes home.
+        /// Swipe inward from this screen edge (top, bottom, left, right) instead of between points:
+        /// Android's back gesture, or as a drag from Simulator.app's bezel (`--edge bottom` goes home;
+        /// on iOS it also goes with points).
         #[arg(long)]
         edge: Option<String>,
+        /// With --edge: how many pixels in from the edge to start, 0 to 50 (default 4).
+        #[arg(long)]
+        inset: Option<f64>,
+        /// With --edge: where along the edge, 0 to 1 (default 0.5).
+        #[arg(long)]
+        at: Option<f64>,
+        /// Come back to the start without lifting.
+        #[arg(long)]
+        r#return: bool,
+        /// With --return: how long to rest at the turn, in milliseconds (default 100).
+        #[arg(long)]
+        return_pause: Option<f64>,
+        /// With --return: how many times as fast to come back (default 1).
+        #[arg(long)]
+        return_speed: Option<f64>,
     },
     /// Scroll what is at a point by --dx/--dy pixels (dy > 0 scrolls down, dx > 0 right), with
     /// touch drags that rest before each lift (no fling), or on an iPad as a trackpad does. Prints
@@ -4090,7 +4112,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
+        Cmd::Screenshot { device, path, display, crop, padding, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -4099,6 +4121,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let mut params = json!({"device": device, "display": display});
             for (key, value) in [
+                ("crop", json!(crop)),
+                ("padding", json!(padding)),
                 ("scale", json!(scale)),
                 ("max_size", json!(max_size)),
                 ("format", json!(format)),
@@ -4170,7 +4194,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge } => {
+        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge, inset, at, r#return, return_pause, return_speed } => {
             // A search times its own swipes.
             let duration = duration.or(toward.look_for.is_none().then_some(300));
             let mut params = json!({"device": device, "settle": settle, "display": display});
@@ -4179,6 +4203,11 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
             );
             put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
+            let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
+            put(
+                &mut params,
+                [("inset", json!(inset)), ("at", json!(at)), ("return", json!(r#return.then_some(true)))].into_iter().chain(back),
+            );
             let r = call("swipe", params)?;
             if let Some(line) = found_line(&r) {
                 writeln!(out, "{line}")?;
@@ -6164,6 +6193,15 @@ fn form_fields(s: &str) -> Result<Value, String> {
 fn place(s: &str) -> Result<Value, String> {
     match s.split_once(',').map(|(x, y)| (x.trim().parse::<f64>(), y.trim().parse::<f64>())) {
         Some((Ok(x), Ok(y))) => Ok(json!({"x": x, "y": y})),
+        _ => element(s),
+    }
+}
+
+/// A part of the screen on the command line: `X,Y,WIDTH,HEIGHT`, else an element.
+pub(crate) fn part(s: &str) -> Result<Value, String> {
+    let sides: Vec<_> = s.split(',').map(|n| n.trim().parse::<i32>()).collect();
+    match sides.as_slice() {
+        [Ok(x), Ok(y), Ok(width), Ok(height)] => Ok(json!({"x": x, "y": y, "width": width, "height": height})),
         _ => element(s),
     }
 }
