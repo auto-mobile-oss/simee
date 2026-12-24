@@ -4226,33 +4226,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
             input = true;
         }
-        Cmd::Swipe { device, x1, y1, x2, y2, coordinate_space, toward, duration, settle, display, edge } => {
-            // A search times its own swipes.
-            let duration = duration.or(toward.look_for.is_none().then_some(300));
-            let mut params = json!({"device": device, "settle": settle, "display": display});
-            put(
-                &mut params,
-                [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
-            );
-<<<<<<< ours
-            put(&mut params, [("edge", json!(edge)), ("coordinate_space", json!(coordinate_space))].into_iter().chain(toward.fields()));
-||||||| base
-            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
-=======
-            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
-            let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
-            put(
-                &mut params,
-                [("inset", json!(inset)), ("at", json!(at)), ("return", json!(r#return.then_some(true)))].into_iter().chain(back),
-            );
->>>>>>> theirs
-            let r = call("swipe", params)?;
-            if let Some(line) = found_line(&r) {
-                writeln!(out, "{line}")?;
-            }
-            input = true;
-        }
-        Cmd::Swipe { device, x1, y1, x2, y2, toward, duration, settle, display, edge, inset, at, r#return, return_pause, return_speed } => {
+        Cmd::Swipe {
+            device,
+            x1,
+            y1,
+            x2,
+            y2,
+            coordinate_space,
+            toward,
+            duration,
+            settle,
+            display,
+            edge,
+            inset,
+            at,
+            r#return,
+            return_pause,
+            return_speed,
+        } => {
             // A search times its own swipes.
             let duration = duration.or(toward.look_for.is_none().then_some(300));
             let mut params = json!({"device": device, "settle": settle, "display": display});
@@ -4261,7 +4252,6 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 [("x1", json!(x1)), ("y1", json!(y1)), ("x2", json!(x2)), ("y2", json!(y2)), ("duration_ms", json!(duration))],
             );
             put(&mut params, [("edge", json!(edge)), ("coordinate_space", json!(coordinate_space))].into_iter().chain(toward.fields()));
-            put(&mut params, [("edge", json!(edge))].into_iter().chain(toward.fields()));
             let back = [("return_pause_ms", json!(return_pause)), ("return_speed", json!(return_speed))];
             put(
                 &mut params,

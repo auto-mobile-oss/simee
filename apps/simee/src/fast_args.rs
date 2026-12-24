@@ -272,15 +272,13 @@ mod tests {
             Cmd::Tap { device, x, y, on, search_ms, ensure_checked, coordinate_space, hold, display } => {
                 format!("tap {device} {x:?} {y:?} {coordinate_space:?} {on:?} {search_ms:?} {ensure_checked:?} {hold:?} {display}")
             }
-            Cmd::Swipe { device, x1, y1, x2, y2, coordinate_space, toward, duration, settle, display, edge } => {
-                format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?}")
-            }
             Cmd::Swipe {
                 device,
                 x1,
                 y1,
                 x2,
                 y2,
+                coordinate_space,
                 toward,
                 duration,
                 settle,
@@ -293,7 +291,7 @@ mod tests {
                 return_speed,
             } => {
                 format!(
-                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
                     r#return
                 )
             }

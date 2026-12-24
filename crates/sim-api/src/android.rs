@@ -1595,8 +1595,6 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("touchpad", |p| touchpad_request(p).map(drop)),
     ("stylus", |p| stylus_request(p).map(drop)),
     ("pointer", |p| crate::android_motion::hover_request(p).map(drop)),
-    ("uninstall", |p| package_user(p).map(drop)),
-    ("stylus", |p| crate::params::stylus_samples(p).map(drop)),
     ("uninstall", |p| {
         package_user(p)?;
         opt_bool(p, "keep_data")?;
