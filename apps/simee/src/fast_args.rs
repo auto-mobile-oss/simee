@@ -208,7 +208,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             edge: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
-        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None },
+        ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None, mode: None, keyboard_profile: None },
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
@@ -258,7 +258,7 @@ mod tests {
                 format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?}")
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
-            Cmd::Type { device, text, on, search_ms } => format!("type {device} {text} {on:?} {search_ms:?}"),
+            Cmd::Type { device, text, on, search_ms, mode, keyboard_profile } => format!("type {device} {text} {on:?} {search_ms:?} {mode:?} {keyboard_profile:?}"),
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }

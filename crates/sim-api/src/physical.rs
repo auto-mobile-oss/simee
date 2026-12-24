@@ -111,6 +111,7 @@ pub(crate) const SUPPORTED: &[&str] = &[
     // Runs a module's tests on the host; names no device (#4486).
     "host_test",
     "prototype",
+    "keyboard_profiles",
     "help",
     "identity",
     "host",
