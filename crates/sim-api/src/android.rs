@@ -1365,6 +1365,9 @@ fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
         return Err("`settle` needs the native path: `adb shell input swipe` can't hold the finger at the end".into());
     }
     let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
+    if crate::params::swipe_return(p, duration)?.is_some() {
+        return Err("`return` needs the native path: `adb shell input swipe` lifts the finger at the end".into());
+    }
     let command =
         sim_core::input::swipe_command((need_f64(p, "x1")?, need_f64(p, "y1")?), (need_f64(p, "x2")?, need_f64(p, "y2")?), duration)?;
     Ok((command, duration))
