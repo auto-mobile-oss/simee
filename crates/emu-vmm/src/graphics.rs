@@ -496,6 +496,18 @@ impl Drop for LateGpu {
     }
 }
 
+/// What a reboot does once the old machine is gone: the display goes blank, and the memory its
+/// renderer threads freed goes back to the host, which their heaps would otherwise keep: about 40 MiB
+/// more each reboot, to over 1 GiB (#4805).
+pub(crate) fn between_boots(display: &dyn crate::display::DisplaySink, verbose: bool) {
+    blank_until_next_post(display, verbose);
+    let t = Instant::now();
+    let bytes = emu_hvf::host::trim_heap();
+    if verbose && bytes > 0 {
+        eprintln!("emu: reboot: {} MiB of freed memory given back to the host in {} ms", bytes >> 20, t.elapsed().as_millis());
+    }
+}
+
 /// After a guest reset, the screen is black until the next boot posts, not the last boot's final
 /// frame. A Vulkan-only renderer's post notices are held until then too: they come with fences,
 /// which the next boot signals well before its first post, and would have readers read back the
@@ -503,7 +515,7 @@ impl Drop for LateGpu {
 /// another color buffer, or the same handle on a buffer it created (handles can be resource ids,
 /// which every boot allocates alike); in the second case a reader may see that buffer before its
 /// first post.
-pub(crate) fn blank_until_next_post(display: &dyn crate::display::DisplaySink, verbose: bool) {
+fn blank_until_next_post(display: &dyn crate::display::DisplaySink, verbose: bool) {
     let hold = next_post_hold(verbose);
     hold_then_blank(display, hold.as_ref().map(|(t, h)| (&**t, h.clone())));
 }

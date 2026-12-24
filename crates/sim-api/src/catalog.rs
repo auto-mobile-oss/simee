@@ -59,7 +59,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // nothing more.
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
-        "act" | "global_action" => Act,
+        "act" | "global_action" | "set_ui_state" => Act,
         "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
@@ -218,13 +218,15 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Listens to the device's audio tap until it hears what it waits for (#2951).
         "audio_wait" => Read,
         // Reads two images or two saved observe frames on the host, and a device's screen only as a source (#3044).
-        "screenshot_compare" | "screen_compare" => Read,
+        // Recording a baseline replaces one (`call_effect`: any other call only reads).
+        "screenshot_compare" => Act,
+        "screen_compare" => Read,
         // Every check reads through a read method; nothing is written (#2563).
         "gym_check" => Read,
         // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
         "plan_run" | "plan_suite" => Danger,
         "plan_list" => Read,
-        "plan_status" => Read,
+        "plan_status" | "plan_runs" => Read,
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
@@ -411,6 +413,9 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // With no ceiling given, `farm_ceiling` only reads it.
     if method == "farm_ceiling" && params.get("ceiling").is_none_or(serde_json::Value::is_null) {
+        return Some(Effect::Read);
+    }
+    if method == "screenshot_compare" && !crate::compare::baseline::records(params) {
         return Some(Effect::Read);
     }
     // With no shapes and no `clear`, `highlight` only reads what shows.
@@ -701,6 +706,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "plan_suite"
         | "plan_list"
         | "plan_status"
+        | "plan_runs"
         | "plan_cancel"
         | "pools"
         | "demo_list"
@@ -719,7 +725,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "repair_input" | "siri" => Input,
         // Wake and unlock (#2450): the wake key or Home, then a dismissal and the PIN.
         "wake_and_unlock" => Input,
-        "act" | "global_action" => Input,
+        "act" | "global_action" | "set_ui_state" => Input,
         "keyboard" | "ime_action" | "focus_navigate" | "system_alert" => Input,
         "pinch" | "multi_touch" | "drag_path" | "drag_and_drop" => Input,
         "open_url" | "install" | "uninstall" | "launch" | "startup_time" | "terminate" | "apps" | "privacy" | "push" => Apps,

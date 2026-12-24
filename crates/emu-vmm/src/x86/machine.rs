@@ -622,6 +622,8 @@ mod tests {
         use super::super::{Running, X86Config, start};
         use super::bzimage;
         use crate::vcpu::StopReason;
+        use crate::x86::layout::{PM1A_CNT, RESET_PORT, SLP_TYP_S5};
+        use crate::x86::pm::{SLP_EN, SLP_TYP_SHIFT};
 
         struct Console(Sender<u8>);
 
@@ -679,14 +681,61 @@ mod tests {
             }
         }
 
+        /// What this process holds of a machine: its threads but this one, by name, and its KVM file
+        /// descriptors (the VM, whose end frees its memory slots, and the vCPUs).
+        fn held() -> Vec<String> {
+            let mut held = Vec::new();
+            for task in std::fs::read_dir("/proc/self/task").expect("tasks").flatten() {
+                let name = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+                if ["vcpu", "x86-timers", "virtio", "kvm"].iter().any(|p| name.starts_with(p)) {
+                    held.push(name.trim().to_owned());
+                }
+            }
+            let fds = std::fs::read_dir("/proc/self/fd").expect("fds").flatten().filter_map(|f| std::fs::read_link(f.path()).ok());
+            held.extend(fds.map(|l| l.display().to_string()).filter(|l| l.contains("kvm")));
+            held
+        }
+
+        /// mov dx, `port`; mov ax, `value`; out dx, ax (or al, for a byte)
+        fn store(port: u16, value: u16, byte: bool) -> Vec<u8> {
+            let (p, v) = (port.to_le_bytes(), value.to_le_bytes());
+            let mut code = vec![0x66, 0xba, p[0], p[1], 0x66, 0xb8, v[0], v[1]];
+            code.extend(if byte { &[0xee][..] } else { &[0x66, 0xef] });
+            code
+        }
+
+        /// Each way a guest ends: the reason the machine reports, and nothing of it left after.
         #[test]
         #[ignore = "needs /dev/kvm (x86_64)"]
-        fn the_guests_reset_stops_every_cpu() {
-            // mov dx, 0xcf9; mov al, 6; out dx, al; hlt; jmp $-1
-            let reset = [0x66, 0xba, 0xf9, 0x0c, 0xb0, 0x06, 0xee, 0xf4, 0xeb, 0xfd];
-            let running = boot(4, &[&PRINT[..], &reset].concat());
-            assert_eq!(running.wait_stop(Duration::from_secs(5)), Some(StopReason::Reset));
-            assert_eq!(stop(running), StopReason::Reset);
+        fn each_way_a_guest_ends_is_told_and_leaves_nothing() {
+            const PARK: [u8; 3] = [0xf4, 0xeb, 0xfd];
+            let s5 = SLP_EN | u16::from(SLP_TYP_S5) << SLP_TYP_SHIFT;
+            let ways: [(&str, Vec<u8>, Option<StopReason>); 4] = [
+                ("ACPI S5", store(PM1A_CNT, s5, false), Some(StopReason::PowerOff)),
+                ("the reset port", store(RESET_PORT, 6, true), Some(StopReason::Reset)),
+                // ud2: the entry state has no interrupt table, so the fault's fault faults too.
+                ("a triple fault", vec![0x0f, 0x0b], None),
+                ("a stop from the host", Vec::new(), Some(StopReason::Requested)),
+            ];
+            for (way, code, want) in ways {
+                let running = boot(4, &[&PRINT[..], &code, &PARK].concat());
+                assert!(held().len() > 4, "{way}: the machine's threads and descriptors are seen");
+                if want != Some(StopReason::Requested) {
+                    assert!(running.wait_stop(Duration::from_secs(5)).is_some(), "{way}: still running");
+                }
+                let reason = stop(running);
+                match want {
+                    Some(want) => assert_eq!(reason, want, "{way}"),
+                    // Told with where it was, not taken for a reboot, which would hide it in a boot loop.
+                    None => assert!(matches!(&reason, StopReason::Fault(why) if why.contains("vcpu0: triple fault")), "{way}: {reason:?}"),
+                }
+                // The thread that kicks vCPUs out of the guest ends on its own, just after them.
+                let since = Instant::now();
+                while !held().is_empty() {
+                    assert!(since.elapsed() < Duration::from_secs(1), "{way}: left {:?}", held());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
         }
     }
 

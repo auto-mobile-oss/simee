@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** yes
 - **MCP toolsets:** `core`, `apps`
-- **Parameters:** `device; iOS: set?; all?`
+- **Parameters:** `device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?`
 
-Installed bundle ids (third-party apps; all adds the system's)
+Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels
