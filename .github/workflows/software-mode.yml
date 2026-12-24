@@ -36,6 +36,7 @@ on:
       - "crates/emu-sdk/**"
       - "crates/emu-sparse/**"
       - "crates/emu-virtq/**"
+      - "crates/emu-ioapic/**"
       - "crates/emu-adbframe/**"
       - "crates/emu-blockmath/**"
       - "crates/emu-diskmath/**"
