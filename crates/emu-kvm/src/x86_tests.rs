@@ -179,6 +179,20 @@ fn ioeventfd_stores_never_leave_the_kernel_and_other_values_still_exit() {
     assert!(!bell.drain(), "drained in one read (an eventfd counts)");
 }
 
+/// A device's own eventfd: the kernel rings it, for as long as the VM lives.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_store_rings_an_eventfd_the_caller_brought() {
+    const N: u32 = 1000;
+    let (vm, mut vcpu, _ram) = vm_with(&doorbell_loop(N));
+    let mine = vmm_sys_util::eventfd::EventFd::new(vmm_sys_util::eventfd::EFD_NONBLOCK).expect("eventfd");
+    // SAFETY: `mine` owns the descriptor and outlives the borrow.
+    let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(std::os::fd::AsRawFd::as_raw_fd(&mine)) };
+    vm.ioeventfd_to(fd, DOORBELL, None).expect("ioeventfd");
+    assert_eq!(run_to_halt(&mut vcpu), 0, "no store reached userspace");
+    assert_eq!(mine.read().expect("rung"), u64::from(N), "every store counted");
+}
+
 /// What a virtio QueueNotify costs the vCPU: a store that exits to userspace (emu's path on
 /// Hypervisor.framework) against one ioeventfd completes in the kernel.
 /// `cargo test --release -p simee-emu-kvm notify_cost -- --ignored --nocapture`

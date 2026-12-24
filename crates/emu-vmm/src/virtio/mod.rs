@@ -3,6 +3,7 @@ pub mod balloon;
 pub mod blk;
 pub mod console;
 pub mod deferred;
+mod doorbell;
 // Wherever the renderer loads: emu's own machine on Apple silicon, and vhost-user on Linux.
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), target_os = "linux"))]
 pub mod gpu;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use emu_hvf::GuestRam;
 
 use crate::irq::IrqLine;
+pub use doorbell::Doorbell;
 use queue::QueueConfig;
 
 pub const ID_NET: u32 = 1;
@@ -56,6 +58,13 @@ pub trait VirtioDevice: Send {
     fn write_config(&mut self, _offset: u64, _data: &[u8]) {}
     fn activate(&mut self, act: Activation) -> Result<(), String>;
     fn notify(&mut self, queue: u16);
+    /// The doorbell `queue`'s worker sleeps on, when ringing it is all `notify` does: a hypervisor
+    /// that can ring it for the guest ([`Doorbell::kernel_fd`]) then leaves `notify` out. The same
+    /// one for as long as the device lives. A ring before the driver is ready may still be there
+    /// when the worker starts.
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        None
+    }
     /// Driver reset: stop workers and forget queue state.
     fn reset(&mut self);
     /// Shared memory region `id` as (guest physical base, length), if the device has one.
@@ -179,64 +188,6 @@ impl Interrupt {
         if *level != want {
             *level = want;
             self.line.set(want);
-        }
-    }
-}
-
-/// Wakeup for a device worker thread: notifications coalesce into one pending flag.
-#[derive(Default)]
-pub struct Doorbell {
-    state: Mutex<(bool, bool)>, // (pending, stop)
-    cv: std::sync::Condvar,
-}
-
-impl Doorbell {
-    pub fn ring(&self) {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !s.0 {
-            s.0 = true;
-            self.cv.notify_one();
-        }
-    }
-
-    pub fn stop(&self) {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        s.1 = true;
-        self.cv.notify_one();
-    }
-
-    /// Blocks until rung (true) or stopped (false).
-    pub fn wait(&self) -> bool {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            if s.1 {
-                return false;
-            }
-            if s.0 {
-                s.0 = false;
-                return true;
-            }
-            s = self.cv.wait(s).unwrap_or_else(|p| p.into_inner());
-        }
-    }
-
-    /// Blocks until rung (`Some(true)`), `timeout` passes (`Some(false)`) or stopped (`None`).
-    pub fn wait_timeout(&self, timeout: std::time::Duration) -> Option<bool> {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            if s.1 {
-                return None;
-            }
-            if s.0 {
-                s.0 = false;
-                return Some(true);
-            }
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return Some(false);
-            }
-            s = self.cv.wait_timeout(s, left).unwrap_or_else(|p| p.into_inner()).0;
         }
     }
 }
