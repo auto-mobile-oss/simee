@@ -797,7 +797,9 @@ fn press_button(p: &mut Params) -> Result<Vec<Call>, PlanError> {
             return Err(unsupported(
                 p.step.at,
                 "pressButton",
-                format!("pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power, siri, action, up, down, left, right, select, playPause)"),
+                format!(
+                    "pressButton `{other}` is not supported (home, back, menu, recents, volume_up, volume_down, power, siri, action, up, down, left, right, select, playPause)"
+                ),
             ));
         }
     };

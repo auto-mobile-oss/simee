@@ -20,7 +20,11 @@ fn end(device: &str) -> Live {
 fn an_action_is_named_and_a_name_goes_with_two_of_them() {
     assert_eq!(parse(&json!({"action": "begin", "name": " login "})), Ok(("begin", Some("login"))));
     assert_eq!(parse(&json!({"action": "end", "name": " "})), Ok(("end", None)));
-    for (p, why) in [(json!({}), "missing `action`"), (json!({"action": "stop"}), "not `stop`"), (json!({"action": "status", "name": "a"}), "`begin` or `end`")] {
+    for (p, why) in [
+        (json!({}), "missing `action`"),
+        (json!({"action": "stop"}), "not `stop`"),
+        (json!({"action": "status", "name": "a"}), "`begin` or `end`"),
+    ] {
         assert!(parse(&p).unwrap_err().contains(why), "{p}");
     }
 }

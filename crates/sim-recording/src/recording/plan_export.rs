@@ -231,7 +231,9 @@ fn step(e: &Event, opts: &Options, n: usize) -> Result<Step, String> {
                 (format!("${{KEY_{n}}}"), Some(format!("key withheld: set KEY_{n} to the key pressed before running")))
             } else {
                 let Some(usage) = a.get("usage").and_then(Value::as_u64) else { return Err("key:no usage".into()) };
-                let Some(name) = u32::try_from(usage).ok().and_then(sim_core::keys::plan_key) else { return Err("key:no sendKeys name".into()) };
+                let Some(name) = u32::try_from(usage).ok().and_then(sim_core::keys::plan_key) else {
+                    return Err("key:no sendKeys name".into());
+                };
                 (name, None)
             };
             let command = format!("{{action: key, key: {}}}", quote(&key));

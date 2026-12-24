@@ -163,7 +163,9 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
                 step.insert("container".into(), Value::Object(container));
             }
             if let Some(mut look_for) = a.selector("look_for") {
-                for (key, limit) in [("max_swipes", "maxSwipes"), ("max_time_ms", "maxTime"), ("max_unchanged_swipes", "maxUnchangedSwipes")] {
+                for (key, limit) in
+                    [("max_swipes", "maxSwipes"), ("max_time_ms", "maxTime"), ("max_unchanged_swipes", "maxUnchangedSwipes")]
+                {
                     if let Some(n) = a.take(key) {
                         look_for.insert(limit.into(), n);
                     }
@@ -203,7 +205,9 @@ fn steps(method: &str, args: &Map<String, Value>, platform: Platform, screen: Op
             selector.iter().map(|s| wait(s, search_ms)).chain([one("sendKeys", step)]).collect()
         }
         "key" => {
-            if let Some(k) = ["modifiers", "long_press", "hold_ms"].iter().find(|k| a.0.get(**k).is_some_and(|v| *v != json!(false) && !v.is_null())) {
+            if let Some(k) =
+                ["modifiers", "long_press", "hold_ms"].iter().find(|k| a.0.get(**k).is_some_and(|v| *v != json!(false) && !v.is_null()))
+            {
                 return Err(format!("a plan's keys take no `{k}`"));
             }
             let code = a.take("android_keycode").and_then(|v| v.as_str().map(str::to_owned).or_else(|| Some(v.as_u64()?.to_string())));

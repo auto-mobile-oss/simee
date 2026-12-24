@@ -1249,7 +1249,7 @@ enum Cmd {
         name: Option<String>,
         /// With `end`: the file to write the plan to.
         #[arg(long, short)]
-        output: Option<PathBuf>,
+        output: Option<std::path::PathBuf>,
     },
     /// Cancel a running plan: the step in progress finishes (a wait or a read in it gives way at once), then the run ends `canceled`.
     PlanCancel { run: String },

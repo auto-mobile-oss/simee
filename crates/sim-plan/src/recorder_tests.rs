@@ -140,7 +140,8 @@ fn a_recording_stops_growing_and_says_so() {
 
 #[test]
 fn tap_at_and_swipe_at_say_what_they_lack() {
-    let map = |step: &str| Plan::parse(&format!("name: a\nplatform: ios\nsteps:\n  - {step}\n")).unwrap().map(None).map(|s| s[0].calls.clone());
+    let map =
+        |step: &str| Plan::parse(&format!("name: a\nplatform: ios\nsteps:\n  - {step}\n")).unwrap().map(None).map(|s| s[0].calls.clone());
     let two = map("{tool: tapAt, x: 10, y: 20, action: doubleTap}").unwrap();
     assert_eq!((two.len(), &two[1].args["x"], &two[1].resolve), (2, &json!(10), &Some(Resolve::Points { space: Space::Native })));
     let held = map("{tool: tapAt, x: 50, y: 20, action: longPress, coordinateSpace: percent}").unwrap();

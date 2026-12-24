@@ -178,9 +178,13 @@ pub(crate) fn call(s: &mut Session, p: &Value) -> Result<Value, String> {
                 LIVE.store(table.len(), Ordering::Release);
                 live
             };
-            let live = live.ok_or_else(|| format!("no calls are being recorded on {device}: `record_calls` with `action: begin` starts it"))?;
+            let live =
+                live.ok_or_else(|| format!("no calls are being recorded on {device}: `record_calls` with `action: begin` starts it"))?;
             let mut out = state(&device, &live);
-            let (name, plan) = live.recorder.plan(name, &format!("recorded-{}", live.started_ms)).map_err(|e| format!("the recording ended with no plan: {e}"))?;
+            let (name, plan) = live
+                .recorder
+                .plan(name, &format!("recorded-{}", live.started_ms))
+                .map_err(|e| format!("the recording ended with no plan: {e}"))?;
             out["recording"] = json!(false);
             out["name"] = json!(name);
             out["plan"] = json!(plan);
