@@ -36,7 +36,7 @@ pub fn trim_heap() -> u64 {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const HEAPS: libc::c_int = 8;
 
-/// Has glibc share [`HEAPS`] heaps between this process's threads, before it starts any. emu and its
+/// Has glibc share 8 heaps between this process's threads, before it starts any. emu and its
 /// renderer run over a hundred threads, new ones each boot, and what one frees stays resident in
 /// its heap between what others still use: with the default 32 heaps of a 4 CPU host, emu grew 2 to
 /// 4 MiB at each reboot with nothing leaked, and not at all with 8. `MALLOC_ARENA_MAX` and a
