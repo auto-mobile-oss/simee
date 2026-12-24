@@ -118,6 +118,29 @@ done
 unset SIMEE_GATE_LOG
 export SIMEE_GATE_LOG=$log
 
+# The iOS harness's install_fixtures (#2488), cut out of the script and run with a fake simee.
+{
+  echo 'set -euo pipefail'
+  sed -n '/^install_fixtures() {$/,/^}$/p' "$here/automobile-harness.sh"
+  echo 'install_fixtures'
+} >"$work/fixtures.sh"
+mkdir -p "$work/apps/Playground.app" "$work/apps/FilesFixture.app" "$work/apps/Broken.app" "$work/none"
+# shellcheck disable=SC2016 # the fake expands it
+printf '#!/bin/sh\ncase "$3" in *Broken*) exit 1 ;; esac\necho "$SIMEE_IN_PROCESS $*" >>"$FAKE_SIMEE_LOG"\n' >"$work/fake-simee"
+chmod +x "$work/fake-simee"
+fixtures() { env repo="$work" udid=UDID SIMEE="$work/fake-simee" FAKE_SIMEE_LOG="$work/simee.log" "$@" bash "$work/fixtures.sh" 2>&1; }
+out=$(fixtures SIMEE_IOS_FIXTURES_DIR="$work/apps")
+check "the iOS harness installs every fixture app with simee, in its own process" \
+  "$(is [ "$(sort "$work/simee.log")" = "1 install UDID $work/apps/FilesFixture.app
+1 install UDID $work/apps/Playground.app" ])"
+check "an app that doesn't install is a note" "$(is grep -qx 'note: Broken.app did not install on UDID' <<<"$out")"
+out=$(fixtures SIMEE_IOS_FIXTURES_DIR="$work/apps" HARNESS_FIXTURES='^Files')
+check "HARNESS_FIXTURES picks the apps" "$(is [ "$out" = 'fixture: installed FilesFixture.app' ])"
+out=$(fixtures SIMEE_IOS_FIXTURES_DIR="$work/none")
+rc=$?
+check "no fixture apps built is a note, not a failure" "$(is grep -q '^note: no fixture apps matching' <<<"$out")"
+check "no fixture apps built exits 0" "$(is [ "$rc" -eq 0 ])"
+
 # AutoMobile runs $ANDROID_HOME/platform-tools/adb before it looks at PATH: that adb is the shim
 # too, and the rest of the SDK is the real one.
 mkdir -p "$work/sdk/platform-tools" "$work/sdk/emulator"

@@ -35,6 +35,7 @@ emu-hvf.workspace = true
 emu-sparse.workspace = true
 emu-virtq.workspace = true
 emu-ioapic.workspace = true
+emu-pciaddr.workspace = true
 emu-vsockcredit.workspace = true
 emu-netpkt.workspace = true
 emu-gpumath.workspace = true
