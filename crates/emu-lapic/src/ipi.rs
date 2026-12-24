@@ -1,4 +1,4 @@
-//! The interrupt command register (SDM vol. 3A, 11.6.1 and 11.12.9): the IPI a write of it sends.
+//! The interrupt command register (SDM 13.6.1 and 13.12.9): the IPI a write of it sends.
 
 /// Physical and logical broadcast, as 32 bits. [`message_destination`] widens the 8-bit one.
 pub const BROADCAST: u32 = 0xffff_ffff;
@@ -33,7 +33,7 @@ pub enum Target {
 }
 
 /// An interprocessor interrupt. Always edge-triggered: the ICR's trigger mode means something only
-/// for INIT level de-assert (SDM 11.6.1, "Trigger Mode").
+/// for INIT level de-assert (SDM 13.6.1, "Trigger Mode").
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Ipi {
@@ -60,18 +60,19 @@ const ASSERT: u64 = 1 << 14;
 const LEVEL: u64 = 1 << 15;
 
 /// The 32-bit form of an 8-bit destination (an xAPIC ICR's, an I/O APIC entry's or an MSI's):
-/// all ones is a broadcast in both (SDM 11.6.2.1, 11.6.2.2 and 11.12.9).
+/// all ones is a broadcast in both (SDM 13.6.2.1, 13.6.2.2 and 13.12.9).
 pub fn message_destination(dest: u8) -> u32 {
     if dest == 0xff { BROADCAST } else { dest as u32 }
 }
 
-/// The ICR's delivery mode field, bits 10:8; `None` for the reserved ones.
-pub fn delivery(icr: u64) -> Option<Delivery> {
+/// The ICR's delivery mode field, bits 10:8; `None` for the reserved ones, which lowest priority is in
+/// x2APIC mode (SDM figure 13-28, AMD 16.13).
+pub fn delivery(icr: u64, x2apic: bool) -> Option<Delivery> {
     let mode = (icr >> 8) & 7;
     if mode == 0 {
         Some(Delivery::Fixed)
     } else if mode == 1 {
-        Some(Delivery::LowestPriority)
+        if x2apic { None } else { Some(Delivery::LowestPriority) }
     } else if mode == 2 {
         Some(Delivery::Smi)
     } else if mode == 4 {
@@ -104,7 +105,7 @@ pub fn target(icr: u64, x2apic: bool) -> Target {
 }
 
 /// Whether `delivery` may go to `target`: the two shorthands that include the sender are for fixed
-/// IPIs only (SDM table 11-3).
+/// IPIs only (SDM table 13-3).
 pub fn allowed(delivery: Delivery, target: Target) -> bool {
     match target {
         Target::Myself | Target::All => matches!(delivery, Delivery::Fixed),
@@ -120,7 +121,7 @@ pub fn is_deassert(icr: u64, delivery: Delivery) -> bool {
 /// What a write of the ICR value `icr` sends.
 pub fn decode(icr: u64, x2apic: bool) -> Command {
     let vector = (icr & 0xff) as u8;
-    match delivery(icr) {
+    match delivery(icr, x2apic) {
         Some(delivery) => {
             let target = target(icr, x2apic);
             if vector < 16 && matches!(delivery, Delivery::Fixed | Delivery::LowestPriority) {

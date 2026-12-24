@@ -1,5 +1,5 @@
 //! The 256-bit registers (IRR, ISR and TMR): one bit per vector, in eight 32-bit words, vector `v`
-//! at bit `v % 32` of word `v / 32` (SDM vol. 3A, 11.8.4, figure 11-20).
+//! at bit `v % 32` of word `v / 32` (SDM 13.8.4, figure 13-20).
 
 /// Whether vector `v`'s bit is set.
 pub fn test(words: &[u32; 8], v: u8) -> bool {

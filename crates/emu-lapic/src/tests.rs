@@ -34,6 +34,11 @@ fn fixed(a: &mut Lapic, vector: u8, level: bool) {
     assert_eq!(a.accept(Delivery::Fixed, vector, level), Event::None);
 }
 
+/// What an EOI says, for the I/O APICs and for LINT0.
+fn ended(vector: u8, broadcast: bool, lint0: bool) -> Ended {
+    Ended { vector, broadcast, lint0 }
+}
+
 fn sent(e: Effect) -> Ipi {
     match e {
         Effect::Send(ipi) => ipi,
@@ -83,7 +88,7 @@ fn the_highest_class_above_the_processor_priority_is_delivered() {
     assert_eq!(a.pending(), None);
     fixed(&mut a, 0x51, false);
     assert_eq!(a.acknowledge(), Some(0x51));
-    assert_eq!(a.eoi(), None, "edge: no broadcast");
+    assert_eq!(a.eoi(), Some(ended(0x51, false, false)), "edge: no broadcast");
     assert_eq!(a.pending(), None);
     a.eoi();
     assert_eq!(a.pending(), Some(0x41));
@@ -112,16 +117,16 @@ fn only_a_level_vector_is_broadcast_unless_suppressed() {
     let mut a = enabled(0);
     fixed(&mut a, 0x31, true);
     assert_eq!(a.acknowledge(), Some(0x31));
-    assert_eq!(a.mmio_write(EOI, 0, T0), Effect::Eoi(0x31));
+    assert_eq!(a.mmio_write(EOI, 0, T0), Effect::Eoi(ended(0x31, true, false)));
     assert_eq!(a.mmio_write(EOI, 0, T0), Effect::None, "nothing in service");
     // The trigger mode is the last one accepted.
     fixed(&mut a, 0x31, false);
     a.acknowledge();
-    assert_eq!(a.eoi(), None);
+    assert_eq!(a.eoi(), Some(ended(0x31, false, false)));
     a.mmio_write(SVR, 0x11ff, T0);
     fixed(&mut a, 0x31, true);
     a.acknowledge();
-    assert_eq!(a.eoi(), None);
+    assert_eq!(a.eoi(), Some(ended(0x31, false, false)));
     assert_eq!(a.isr, [0; 8]);
 }
 
@@ -330,16 +335,118 @@ fn a_performance_interrupt_masks_its_entry() {
     a.mmio_write(0x340, 0x400, T0);
     assert_eq!(a.raise(Source::Performance), Event::Nmi);
     assert_eq!(a.raise(Source::Performance), Event::None);
-    a.mmio_write(0x340, 0x700, T0);
-    assert_eq!(a.raise(Source::Performance), Event::None, "ExtINT is for the pins");
+}
+
+#[test]
+fn only_the_pins_deliver_init_and_the_8259s_vector() {
+    let mut a = enabled(0);
+    for (source, offset, pin) in
+        [(Source::Thermal, 0x330, false), (Source::Performance, 0x340, false), (Source::Lint0, 0x350, true), (Source::Lint1, 0x360, true)]
+    {
+        for (mode, event) in [(0x500, Event::Init), (0x700, Event::ExtInt)] {
+            a.mmio_write(offset, mode, T0);
+            assert_eq!(a.raise(source), if pin { event } else { Event::None }, "{source:?} {mode:#x}");
+        }
+        for (mode, event) in [(0x200, Event::Smi), (0x400, Event::Nmi), (0x100, Event::None), (0x300, Event::None), (0x600, Event::None)] {
+            a.mmio_write(offset, mode, T0);
+            assert_eq!(a.raise(source), event, "{source:?} {mode:#x}");
+        }
+    }
+    assert_eq!(a.irr, [0; 8]);
+}
+
+#[test]
+fn level_lint0_waits_for_its_eoi() {
+    let mut a = enabled(0);
+    assert!(!a.lint0_is_open(), "masked");
+    a.mmio_write(0x350, 0x8031, T0);
+    assert!(a.lint0_is_open());
+    assert_eq!(a.mmio_read(0x350, T0), 0x8031);
+    a.raise(Source::Lint0);
+    assert_eq!(a.mmio_read(0x350, T0), 0xc031, "remote IRR");
+    assert_eq!(a.acknowledge(), Some(0x31));
+    a.raise(Source::Lint0);
+    assert_eq!(a.irr, [0; 8], "no second request before the EOI");
+    // The guest can't write the bit, and another vector's EOI leaves it.
+    a.mmio_write(0x350, 0x8031, T0);
+    fixed(&mut a, 0x51, false);
+    a.acknowledge();
+    assert_eq!(a.eoi(), Some(ended(0x51, false, false)));
+    assert_eq!(a.mmio_read(0x350, T0), 0xc031);
+    assert_eq!(a.mmio_write(EOI, 0, T0), Effect::Eoi(ended(0x31, true, true)));
+    assert_eq!(a.mmio_read(0x350, T0), 0x8031);
+    a.raise(Source::Lint0);
+    assert_eq!(a.pending(), Some(0x31), "the line is still up");
+}
+
+#[test]
+fn lint0_hears_of_its_eoi_without_a_broadcast() {
+    let mut a = enabled(0);
+    a.mmio_write(SVR, 0x11ff, T0);
     a.mmio_write(0x350, 0x8031, T0);
     a.raise(Source::Lint0);
     a.acknowledge();
-    assert_eq!(a.eoi(), Some(0x31), "level");
-    a.mmio_write(0x360, 0x8031, T0);
-    a.raise(Source::Lint1);
+    assert_eq!(a.mmio_write(EOI, 0, T0), Effect::Eoi(ended(0x31, false, true)), "suppressed");
+    // An edge interrupt on the same vector clears its TMR bit.
+    a.mmio_write(SVR, 0x1ff, T0);
+    a.raise(Source::Lint0);
+    fixed(&mut a, 0x31, false);
     a.acknowledge();
-    assert_eq!(a.eoi(), None, "LINT1 is edge only");
+    assert_eq!(a.eoi(), Some(ended(0x31, false, true)));
+}
+
+#[test]
+fn a_new_lint0_vector_waits_for_the_old_ones_eoi() {
+    let mut a = enabled(0);
+    a.mmio_write(0x350, 0x8031, T0);
+    a.raise(Source::Lint0);
+    a.acknowledge();
+    a.mmio_write(0x350, 0x8061, T0);
+    a.raise(Source::Lint0);
+    assert_eq!(a.pending(), None);
+    assert_eq!(a.eoi(), Some(ended(0x31, true, true)));
+    a.raise(Source::Lint0);
+    assert_eq!(a.pending(), Some(0x61));
+    // Turning the APIC off, or an INIT, forgets it.
+    a.init();
+    assert_eq!(a.mmio_read(0x350, T0), LVT_MASKED);
+}
+
+#[test]
+fn lint0_that_is_not_accepted_waits_for_nothing() {
+    let mut a = enabled(0);
+    a.mmio_write(0x350, 0x8005, T0);
+    a.raise(Source::Lint0);
+    assert_eq!(a.mmio_read(0x350, T0), 0x8005);
+    a.mmio_write(ESR, 0, T0);
+    assert_eq!(a.mmio_read(ESR, T0), ESR_RECEIVE_VECTOR);
+    // Edge-triggered: every edge is a request.
+    a.mmio_write(0x350, 0x31, T0);
+    a.raise(Source::Lint0);
+    assert_eq!(a.mmio_read(0x350, T0), 0x31);
+    a.acknowledge();
+    a.raise(Source::Lint0);
+    assert_eq!(a.eoi(), Some(ended(0x31, false, false)));
+    assert_eq!(a.pending(), Some(0x31));
+    // LINT1 is edge only.
+    a.acknowledge();
+    a.eoi();
+    a.mmio_write(0x360, 0x8041, T0);
+    a.raise(Source::Lint1);
+    assert_eq!(a.mmio_read(0x360, T0), 0x8041);
+    a.acknowledge();
+    assert_eq!(a.eoi(), Some(ended(0x41, false, false)));
+}
+
+#[test]
+fn lowest_priority_is_reserved_in_the_x2apic_icr() {
+    let mut a = enabled(0);
+    assert_eq!(sent(a.mmio_write(ICR, 0x4141, T0)).delivery, Delivery::LowestPriority);
+    let mut b = x2apic(0);
+    assert_eq!(b.msr_write(0x830, 0x4141, T0), Ok(Effect::None));
+    assert_eq!(b.msr_write(0x830, 0x4105, T0), Ok(Effect::None));
+    b.msr_write(0x828, 0, T0).expect("zero");
+    assert_eq!(b.msr_read(0x828, T0), Ok(0), "no error is logged for a reserved mode");
 }
 
 #[test]

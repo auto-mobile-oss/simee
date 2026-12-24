@@ -61,13 +61,13 @@ inductive ipi.Command where
 | Nothing : ipi.Command
 
 /-- [simee_emu_lapic::Fault]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 77:0-77:17
+    Source: 'crates/emu-lapic/src/lib.rs', lines 97:0-97:17
     Visibility: public -/
 @[reducible]
 def Fault := Unit
 
 /-- [simee_emu_lapic::Access]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 82:0-89:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 102:0-109:1
     Visibility: public -/
 @[discriminant isize]
 inductive Access where
@@ -75,17 +75,25 @@ inductive Access where
 | XApic : Access
 | X2Apic : Access
 
+/-- [simee_emu_lapic::Ended]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 124:0-131:1
+    Visibility: public -/
+structure Ended where
+  vector : Std.U8
+  broadcast : Bool
+  lint0 : Bool
+
 /-- [simee_emu_lapic::Effect]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 94:0-99:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 114:0-119:1
     Visibility: public -/
 @[discriminant isize]
 inductive Effect where
 | None : Effect
-| Eoi : Std.U8 → Effect
+| Eoi : Ended → Effect
 | Send : ipi.Ipi → Effect
 
 /-- [simee_emu_lapic::Event]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 104:0-114:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 136:0-146:1
     Visibility: public -/
 @[discriminant isize]
 inductive Event where
@@ -97,7 +105,7 @@ inductive Event where
 | ExtInt : Event
 
 /-- [simee_emu_lapic::Source]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 119:0-124:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 151:0-156:1
     Visibility: public -/
 @[discriminant isize]
 inductive Source where
@@ -107,7 +115,7 @@ inductive Source where
 | Lint1 : Source
 
 /-- [simee_emu_lapic::Lvt]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 129:0-136:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 161:0-168:1
     Visibility: public -/
 structure Lvt where
   timer : Std.U32
@@ -128,7 +136,7 @@ structure timer.Timer where
   deadline : Std.U64
 
 /-- [simee_emu_lapic::Lapic]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 142:0-162:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 175:0-199:1
     Visibility: public -/
 structure Lapic where
   id : Std.U32
@@ -144,6 +152,7 @@ structure Lapic where
   errors : Std.U32
   icr : Std.U64
   lvt : Lvt
+  lint0_vector : Option Std.U8
   timer : timer.Timer
 
 /-- [simee_emu_lapic::timer::Mode]
@@ -172,7 +181,7 @@ inductive timer.Wake where
 | Tsc : Std.U64 → timer.Wake
 
 /-- [simee_emu_lapic::regs::Reg]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 8:0-43:1
+    Source: 'crates/emu-lapic/src/regs.rs', lines 9:0-44:1
     Visibility: public -/
 @[discriminant isize]
 inductive regs.Reg where

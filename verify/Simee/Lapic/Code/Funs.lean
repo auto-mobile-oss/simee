@@ -438,16 +438,19 @@ def ipi.message_destination (dest : Std.U8) : Result Std.U32 := do
   else ok (UScalar.cast .U32 dest)
 
 /-- [simee_emu_lapic::ipi::delivery]:
-    Source: 'crates/emu-lapic/src/ipi.rs', lines 69:0-86:1
+    Source: 'crates/emu-lapic/src/ipi.rs', lines 70:0-87:1
     Visibility: public -/
-def ipi.delivery (icr : Std.U64) : Result (Option ipi.Delivery) := do
+def ipi.delivery
+  (icr : Std.U64) (x2apic : Bool) : Result (Option ipi.Delivery) := do
   let i ← icr >>> 8#i32
   let mode ← lift (i &&& 7#u64)
   if mode = 0#u64
   then ok (some ipi.Delivery.Fixed)
   else
     if mode = 1#u64
-    then ok (some ipi.Delivery.LowestPriority)
+    then if x2apic
+         then ok none
+         else ok (some ipi.Delivery.LowestPriority)
     else
       if mode = 2#u64
       then ok (some ipi.Delivery.Smi)
@@ -462,7 +465,7 @@ def ipi.delivery (icr : Std.U64) : Result (Option ipi.Delivery) := do
                else ok none
 
 /-- [simee_emu_lapic::ipi::target]:
-    Source: 'crates/emu-lapic/src/ipi.rs', lines 90:0-104:1
+    Source: 'crates/emu-lapic/src/ipi.rs', lines 91:0-105:1
     Visibility: public -/
 def ipi.target (icr : Std.U64) (x2apic : Bool) : Result ipi.Target := do
   let i ← icr >>> 18#i32
@@ -490,7 +493,7 @@ def ipi.target (icr : Std.U64) (x2apic : Bool) : Result ipi.Target := do
           ok (ipi.Target.Apic i5 (i2 != 0#u64))
 
 /-- [simee_emu_lapic::ipi::allowed]:
-    Source: 'crates/emu-lapic/src/ipi.rs', lines 108:0-113:1
+    Source: 'crates/emu-lapic/src/ipi.rs', lines 109:0-114:1
     Visibility: public -/
 def ipi.allowed
   (delivery : ipi.Delivery) (target : ipi.Target) : Result Bool := do
@@ -517,7 +520,7 @@ def ipi.allowed
   | ipi.Target.AllButSelf => ok true
 
 /-- [simee_emu_lapic::ipi::is_deassert]:
-    Source: 'crates/emu-lapic/src/ipi.rs', lines 116:0-118:1
+    Source: 'crates/emu-lapic/src/ipi.rs', lines 117:0-119:1
     Visibility: public -/
 def ipi.is_deassert
   (icr : Std.U64) (delivery : ipi.Delivery) : Result Bool := do
@@ -542,12 +545,12 @@ def ipi.is_deassert
   else ok false
 
 /-- [simee_emu_lapic::ipi::decode]:
-    Source: 'crates/emu-lapic/src/ipi.rs', lines 121:0-136:1
+    Source: 'crates/emu-lapic/src/ipi.rs', lines 122:0-137:1
     Visibility: public -/
 def ipi.decode (icr : Std.U64) (x2apic : Bool) : Result ipi.Command := do
   let i ← lift (icr &&& 255#u64)
   let vector ← lift (UScalar.cast .U8 i)
-  let o ← ipi.delivery icr
+  let o ← ipi.delivery icr x2apic
   match o with
   | none => ok ipi.Command.Nothing
   | some delivery =>
@@ -585,118 +588,123 @@ def ipi.decode (icr : Std.U64) (x2apic : Bool) : Result ipi.Command := do
         else ok ipi.Command.Nothing
 
 /-- [simee_emu_lapic::VERSION]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 51:0-51:37
+    Source: 'crates/emu-lapic/src/lib.rs', lines 70:0-70:37
     Visibility: public -/
 @[global_simps, irreducible] def VERSION : Std.U32 := 17104916#u32
 
 /-- [simee_emu_lapic::BASE_BSP]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 54:0-54:33
+    Source: 'crates/emu-lapic/src/lib.rs', lines 73:0-73:33
     Visibility: public -/
 @[global_simps, irreducible] def BASE_BSP : Result Std.U64 := 1#u64 <<< 8#i32
 
 /-- [simee_emu_lapic::BASE_X2APIC]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 55:0-55:37
+    Source: 'crates/emu-lapic/src/lib.rs', lines 74:0-74:37
     Visibility: public -/
 @[global_simps, irreducible]
 def BASE_X2APIC : Result Std.U64 := 1#u64 <<< 10#i32
 
 /-- [simee_emu_lapic::BASE_ENABLE]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 56:0-56:37
+    Source: 'crates/emu-lapic/src/lib.rs', lines 75:0-75:37
     Visibility: public -/
 @[global_simps, irreducible]
 def BASE_ENABLE : Result Std.U64 := 1#u64 <<< 11#i32
 
 /-- [simee_emu_lapic::BASE_ADDRESS]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 58:0-58:42
+    Source: 'crates/emu-lapic/src/lib.rs', lines 77:0-77:42
     Visibility: public -/
 @[global_simps, irreducible] def BASE_ADDRESS : Std.U64 := 4276092928#u64
 
 /-- [simee_emu_lapic::BASE_RESERVED]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 59:0-59:33 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 78:0-78:33 -/
 @[global_simps, irreducible] def BASE_RESERVED : Std.U64 := 767#u64
 
 /-- [simee_emu_lapic::LVT_MASKED]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 62:0-62:36
+    Source: 'crates/emu-lapic/src/lib.rs', lines 81:0-81:36
     Visibility: public -/
 @[global_simps, irreducible]
 def LVT_MASKED : Result Std.U32 := 1#u32 <<< 16#i32
 
 /-- [simee_emu_lapic::LVT_LEVEL]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 63:0-63:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 82:0-82:31 -/
 @[global_simps, irreducible] def LVT_LEVEL : Result Std.U32 := 1#u32 <<< 15#i32
 
+/-- [simee_emu_lapic::LVT_DELIVERY]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 83:0-83:33 -/
+@[global_simps, irreducible]
+def LVT_DELIVERY : Result Std.U32 := 7#u32 <<< 8#i32
+
 /-- [simee_emu_lapic::SVR_ENABLE]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 66:0-66:35
+    Source: 'crates/emu-lapic/src/lib.rs', lines 86:0-86:35
     Visibility: public -/
 @[global_simps, irreducible] def SVR_ENABLE : Result Std.U32 := 1#u32 <<< 8#i32
 
 /-- [simee_emu_lapic::SVR_SUPPRESS_EOI]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 67:0-67:42
+    Source: 'crates/emu-lapic/src/lib.rs', lines 87:0-87:42
     Visibility: public -/
 @[global_simps, irreducible]
 def SVR_SUPPRESS_EOI : Result Std.U32 := 1#u32 <<< 12#i32
 
 /-- [simee_emu_lapic::ESR_SEND_VECTOR]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 70:0-70:40
+    Source: 'crates/emu-lapic/src/lib.rs', lines 90:0-90:40
     Visibility: public -/
 @[global_simps, irreducible]
 def ESR_SEND_VECTOR : Result Std.U32 := 1#u32 <<< 5#i32
 
 /-- [simee_emu_lapic::ESR_RECEIVE_VECTOR]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 71:0-71:43
+    Source: 'crates/emu-lapic/src/lib.rs', lines 91:0-91:43
     Visibility: public -/
 @[global_simps, irreducible]
 def ESR_RECEIVE_VECTOR : Result Std.U32 := 1#u32 <<< 6#i32
 
 /-- [simee_emu_lapic::ESR_REGISTER]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 72:0-72:37
+    Source: 'crates/emu-lapic/src/lib.rs', lines 92:0-92:37
     Visibility: public -/
 @[global_simps, irreducible]
 def ESR_REGISTER : Result Std.U32 := 1#u32 <<< 7#i32
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Fault}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:9-75:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:9-95:14
     Visibility: public -/
 def Fault.Insts.CoreCloneClone.clone (self : Fault) : Result Fault := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Fault}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:9-75:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:9-95:14 -/
 @[reducible]
 def Fault.Insts.CoreCloneClone : core.clone.Clone Fault := {
   clone := Fault.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Fault}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:16-75:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:16-95:20 -/
 @[reducible]
 def Fault.Insts.CoreMarkerCopy : core.marker.Copy Fault := {
   cloneInst := Fault.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Fault> for simee_emu_lapic::Fault}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:22-75:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:22-95:31
     Visibility: public -/
 def Fault.Insts.CoreCmpPartialEqFault.eq
   (self : Fault) (other : Fault) : Result Bool := do
   ok true
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Fault> for simee_emu_lapic::Fault}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:22-75:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:22-95:31 -/
 @[reducible]
 def Fault.Insts.CoreCmpPartialEqFault : core.cmp.PartialEq Fault Fault := {
   eq := Fault.Insts.CoreCmpPartialEqFault.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Fault}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:22-75:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:22-95:31 -/
 @[reducible]
 def Fault.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Fault := {
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Fault}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 75:33-75:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 95:33-95:35 -/
 @[reducible]
 impl_def Fault.Insts.CoreCmpEq : core.cmp.Eq Fault := {
   partialEqInst := Fault.Insts.CoreCmpPartialEqFault
@@ -705,27 +713,27 @@ impl_def Fault.Insts.CoreCmpEq : core.cmp.Eq Fault := {
 }
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Access}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:9-80:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:9-100:14
     Visibility: public -/
 def Access.Insts.CoreCloneClone.clone (self : Access) : Result Access := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Access}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:9-80:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:9-100:14 -/
 @[reducible]
 def Access.Insts.CoreCloneClone : core.clone.Clone Access := {
   clone := Access.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Access}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:16-80:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:16-100:20 -/
 @[reducible]
 def Access.Insts.CoreMarkerCopy : core.marker.Copy Access := {
   cloneInst := Access.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Access> for simee_emu_lapic::Access}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:22-80:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:22-100:31
     Visibility: public -/
 def Access.Insts.CoreCmpPartialEqAccess.eq
   (self : Access) (other : Access) : Result Bool := do
@@ -734,21 +742,21 @@ def Access.Insts.CoreCmpPartialEqAccess.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Access> for simee_emu_lapic::Access}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:22-80:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:22-100:31 -/
 @[reducible]
 def Access.Insts.CoreCmpPartialEqAccess : core.cmp.PartialEq Access Access := {
   eq := Access.Insts.CoreCmpPartialEqAccess.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Access}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:22-80:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:22-100:31 -/
 @[reducible]
 def Access.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Access := {
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Access}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 80:33-80:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 100:33-100:35 -/
 @[reducible]
 impl_def Access.Insts.CoreCmpEq : core.cmp.Eq Access := {
   partialEqInst := Access.Insts.CoreCmpPartialEqAccess
@@ -757,27 +765,46 @@ impl_def Access.Insts.CoreCmpEq : core.cmp.Eq Access := {
 }
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Effect}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:9-92:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:9-112:14
     Visibility: public -/
 def Effect.Insts.CoreCloneClone.clone (self : Effect) : Result Effect := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Effect}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:9-92:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:9-112:14 -/
 @[reducible]
 def Effect.Insts.CoreCloneClone : core.clone.Clone Effect := {
   clone := Effect.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Effect}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:16-92:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:16-112:20 -/
 @[reducible]
 def Effect.Insts.CoreMarkerCopy : core.marker.Copy Effect := {
   cloneInst := Effect.Insts.CoreCloneClone
 }
 
+/-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Ended> for simee_emu_lapic::Ended}::eq]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:22-122:31
+    Visibility: public -/
+def Ended.Insts.CoreCmpPartialEqEnded.eq
+  (self : Ended) (other : Ended) : Result Bool := do
+  if self.vector = other.vector
+  then
+    if self.broadcast = other.broadcast
+    then ok (self.lint0 = other.lint0)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Ended> for simee_emu_lapic::Ended}]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:22-122:31 -/
+@[reducible]
+def Ended.Insts.CoreCmpPartialEqEnded : core.cmp.PartialEq Ended Ended := {
+  eq := Ended.Insts.CoreCmpPartialEqEnded.eq
+}
+
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Effect> for simee_emu_lapic::Effect}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:22-92:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:22-112:31
     Visibility: public -/
 def Effect.Insts.CoreCmpPartialEqEffect.eq
   (self : Effect) (other : Effect) : Result Bool := do
@@ -791,7 +818,7 @@ def Effect.Insts.CoreCmpPartialEqEffect.eq
       match other with
       | Effect.None => ok true
       | Effect.Eoi __arg1_0 =>
-        lift (core.cmp.impls.PartialEqU8.eq __self_0 __arg1_0)
+        Ended.Insts.CoreCmpPartialEqEnded.eq __self_0 __arg1_0
       | Effect.Send _ => ok true
     | Effect.Send __self_0 =>
       match other with
@@ -802,56 +829,98 @@ def Effect.Insts.CoreCmpPartialEqEffect.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Effect> for simee_emu_lapic::Effect}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:22-92:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:22-112:31 -/
 @[reducible]
 def Effect.Insts.CoreCmpPartialEqEffect : core.cmp.PartialEq Effect Effect := {
   eq := Effect.Insts.CoreCmpPartialEqEffect.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Effect}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:22-92:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:22-112:31 -/
 @[reducible]
 def Effect.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Effect := {
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Effect}::assert_fields_are_eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:33-92:35
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:33-112:35
     Visibility: public -/
 def Effect.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Effect) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Effect}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 92:33-92:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 112:33-112:35 -/
 @[reducible]
 def Effect.Insts.CoreCmpEq : core.cmp.Eq Effect := {
   partialEqInst := Effect.Insts.CoreCmpPartialEqEffect
   assert_fields_are_eq := Effect.Insts.CoreCmpEq.assert_fields_are_eq
 }
 
+/-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Ended}::clone]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:9-122:14
+    Visibility: public -/
+def Ended.Insts.CoreCloneClone.clone (self : Ended) : Result Ended := do
+  ok self
+
+/-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Ended}]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:9-122:14 -/
+@[reducible]
+def Ended.Insts.CoreCloneClone : core.clone.Clone Ended := {
+  clone := Ended.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Ended}]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:16-122:20 -/
+@[reducible]
+def Ended.Insts.CoreMarkerCopy : core.marker.Copy Ended := {
+  cloneInst := Ended.Insts.CoreCloneClone
+}
+
+/-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Ended}]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:22-122:31 -/
+@[reducible]
+def Ended.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
+  Ended := {
+}
+
+/-- [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Ended}::assert_fields_are_eq]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:33-122:35
+    Visibility: public -/
+def Ended.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : Ended) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Ended}]
+    Source: 'crates/emu-lapic/src/lib.rs', lines 122:33-122:35 -/
+@[reducible]
+def Ended.Insts.CoreCmpEq : core.cmp.Eq Ended := {
+  partialEqInst := Ended.Insts.CoreCmpPartialEqEnded
+  assert_fields_are_eq := Ended.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Event}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:9-102:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:9-134:14
     Visibility: public -/
 def Event.Insts.CoreCloneClone.clone (self : Event) : Result Event := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Event}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:9-102:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:9-134:14 -/
 @[reducible]
 def Event.Insts.CoreCloneClone : core.clone.Clone Event := {
   clone := Event.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Event}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:16-102:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:16-134:20 -/
 @[reducible]
 def Event.Insts.CoreMarkerCopy : core.marker.Copy Event := {
   cloneInst := Event.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Event> for simee_emu_lapic::Event}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:22-102:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:22-134:31
     Visibility: public -/
 def Event.Insts.CoreCmpPartialEqEvent.eq
   (self : Event) (other : Event) : Result Bool := do
@@ -877,28 +946,28 @@ def Event.Insts.CoreCmpPartialEqEvent.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Event> for simee_emu_lapic::Event}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:22-102:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:22-134:31 -/
 @[reducible]
 def Event.Insts.CoreCmpPartialEqEvent : core.cmp.PartialEq Event Event := {
   eq := Event.Insts.CoreCmpPartialEqEvent.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Event}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:22-102:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:22-134:31 -/
 @[reducible]
 def Event.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Event := {
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Event}::assert_fields_are_eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:33-102:35
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:33-134:35
     Visibility: public -/
 def Event.Insts.CoreCmpEq.assert_fields_are_eq
   (self : Event) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Event}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 102:33-102:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 134:33-134:35 -/
 @[reducible]
 def Event.Insts.CoreCmpEq : core.cmp.Eq Event := {
   partialEqInst := Event.Insts.CoreCmpPartialEqEvent
@@ -906,27 +975,27 @@ def Event.Insts.CoreCmpEq : core.cmp.Eq Event := {
 }
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Source}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:9-117:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:9-149:14
     Visibility: public -/
 def Source.Insts.CoreCloneClone.clone (self : Source) : Result Source := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Source}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:9-117:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:9-149:14 -/
 @[reducible]
 def Source.Insts.CoreCloneClone : core.clone.Clone Source := {
   clone := Source.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Source}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:16-117:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:16-149:20 -/
 @[reducible]
 def Source.Insts.CoreMarkerCopy : core.marker.Copy Source := {
   cloneInst := Source.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Source> for simee_emu_lapic::Source}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:22-117:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:22-149:31
     Visibility: public -/
 def Source.Insts.CoreCmpPartialEqSource.eq
   (self : Source) (other : Source) : Result Bool := do
@@ -935,21 +1004,21 @@ def Source.Insts.CoreCmpPartialEqSource.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Source> for simee_emu_lapic::Source}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:22-117:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:22-149:31 -/
 @[reducible]
 def Source.Insts.CoreCmpPartialEqSource : core.cmp.PartialEq Source Source := {
   eq := Source.Insts.CoreCmpPartialEqSource.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Source}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:22-117:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:22-149:31 -/
 @[reducible]
 def Source.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq Source := {
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Source}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 117:33-117:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 149:33-149:35 -/
 @[reducible]
 impl_def Source.Insts.CoreCmpEq : core.cmp.Eq Source := {
   partialEqInst := Source.Insts.CoreCmpPartialEqSource
@@ -958,27 +1027,27 @@ impl_def Source.Insts.CoreCmpEq : core.cmp.Eq Source := {
 }
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Lvt}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:9-127:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:9-159:14
     Visibility: public -/
 def Lvt.Insts.CoreCloneClone.clone (self : Lvt) : Result Lvt := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Lvt}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:9-127:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:9-159:14 -/
 @[reducible]
 def Lvt.Insts.CoreCloneClone : core.clone.Clone Lvt := {
   clone := Lvt.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Lvt}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:16-127:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:16-159:20 -/
 @[reducible]
 def Lvt.Insts.CoreMarkerCopy : core.marker.Copy Lvt := {
   cloneInst := Lvt.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Lvt> for simee_emu_lapic::Lvt}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:22-127:31
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:22-159:31
     Visibility: public -/
 def Lvt.Insts.CoreCmpPartialEqLvt.eq
   (self : Lvt) (other : Lvt) : Result Bool := do
@@ -999,27 +1068,27 @@ def Lvt.Insts.CoreCmpPartialEqLvt.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Lvt> for simee_emu_lapic::Lvt}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:22-127:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:22-159:31 -/
 @[reducible]
 def Lvt.Insts.CoreCmpPartialEqLvt : core.cmp.PartialEq Lvt Lvt := {
   eq := Lvt.Insts.CoreCmpPartialEqLvt.eq
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Lvt}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:22-127:31 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:22-159:31 -/
 @[reducible]
 def Lvt.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
   Lvt := {
 }
 
 /-- [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Lvt}::assert_fields_are_eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:33-127:35
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:33-159:35
     Visibility: public -/
 def Lvt.Insts.CoreCmpEq.assert_fields_are_eq (self : Lvt) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Lvt}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 127:33-127:35 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 159:33-159:35 -/
 @[reducible]
 def Lvt.Insts.CoreCmpEq : core.cmp.Eq Lvt := {
   partialEqInst := Lvt.Insts.CoreCmpPartialEqLvt
@@ -1027,132 +1096,27 @@ def Lvt.Insts.CoreCmpEq : core.cmp.Eq Lvt := {
 }
 
 /-- [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Lapic}::clone]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:9-140:14
+    Source: 'crates/emu-lapic/src/lib.rs', lines 173:9-173:14
     Visibility: public -/
 def Lapic.Insts.CoreCloneClone.clone (self : Lapic) : Result Lapic := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::clone::Clone for simee_emu_lapic::Lapic}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:9-140:14 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 173:9-173:14 -/
 @[reducible]
 def Lapic.Insts.CoreCloneClone : core.clone.Clone Lapic := {
   clone := Lapic.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::{impl core::marker::Copy for simee_emu_lapic::Lapic}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:16-140:20 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 173:16-173:20 -/
 @[reducible]
 def Lapic.Insts.CoreMarkerCopy : core.marker.Copy Lapic := {
   cloneInst := Lapic.Insts.CoreCloneClone
 }
 
-/-- [simee_emu_lapic::timer::{impl core::cmp::PartialEq<simee_emu_lapic::timer::Timer> for simee_emu_lapic::timer::Timer}::eq]:
-    Source: 'crates/emu-lapic/src/timer.rs', lines 36:22-36:31
-    Visibility: public -/
-def timer.Timer.Insts.CoreCmpPartialEqTimer.eq
-  (self : timer.Timer) (other : timer.Timer) : Result Bool := do
-  if self.initial = other.initial
-  then
-    if self.divide = other.divide
-    then
-      if self.count = other.count
-      then
-        if self.start = other.start
-        then ok (self.deadline = other.deadline)
-        else ok false
-      else ok false
-    else ok false
-  else ok false
-
-/-- [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Lapic> for simee_emu_lapic::Lapic}::eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:22-140:31
-    Visibility: public -/
-def Lapic.Insts.CoreCmpPartialEqLapic.eq
-  (self : Lapic) (other : Lapic) : Result Bool := do
-  if self.id = other.id
-  then
-    if self.base = other.base
-    then
-      if self.tpr = other.tpr
-      then
-        if self.ldr = other.ldr
-        then
-          if self.dfr = other.dfr
-          then
-            if self.svr = other.svr
-            then
-              if self.esr = other.esr
-              then
-                if self.errors = other.errors
-                then
-                  if self.icr = other.icr
-                  then
-                    let b ←
-                      core.array.equality.PartialEqArray.eq
-                        core.cmp.PartialEqU32 self.irr other.irr
-                    if b
-                    then
-                      let b1 ←
-                        core.array.equality.PartialEqArray.eq
-                          core.cmp.PartialEqU32 self.isr other.isr
-                      if b1
-                      then
-                        let b2 ←
-                          core.array.equality.PartialEqArray.eq
-                            core.cmp.PartialEqU32 self.tmr other.tmr
-                        if b2
-                        then
-                          let b3 ←
-                            Lvt.Insts.CoreCmpPartialEqLvt.eq self.lvt other.lvt
-                          if b3
-                          then
-                            timer.Timer.Insts.CoreCmpPartialEqTimer.eq
-                              self.timer other.timer
-                          else ok false
-                        else ok false
-                      else ok false
-                    else ok false
-                  else ok false
-                else ok false
-              else ok false
-            else ok false
-          else ok false
-        else ok false
-      else ok false
-    else ok false
-  else ok false
-
-/-- Trait implementation: [simee_emu_lapic::{impl core::cmp::PartialEq<simee_emu_lapic::Lapic> for simee_emu_lapic::Lapic}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:22-140:31 -/
-@[reducible]
-def Lapic.Insts.CoreCmpPartialEqLapic : core.cmp.PartialEq Lapic Lapic := {
-  eq := Lapic.Insts.CoreCmpPartialEqLapic.eq
-}
-
-/-- Trait implementation: [simee_emu_lapic::{impl core::marker::StructuralPartialEq for simee_emu_lapic::Lapic}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:22-140:31 -/
-@[reducible]
-def Lapic.Insts.CoreMarkerStructuralPartialEq : core.marker.StructuralPartialEq
-  Lapic := {
-}
-
-/-- [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Lapic}::assert_fields_are_eq]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:33-140:35
-    Visibility: public -/
-def Lapic.Insts.CoreCmpEq.assert_fields_are_eq
-  (self : Lapic) : Result Unit := do
-  ok ()
-
-/-- Trait implementation: [simee_emu_lapic::{impl core::cmp::Eq for simee_emu_lapic::Lapic}]
-    Source: 'crates/emu-lapic/src/lib.rs', lines 140:33-140:35 -/
-@[reducible]
-def Lapic.Insts.CoreCmpEq : core.cmp.Eq Lapic := {
-  partialEqInst := Lapic.Insts.CoreCmpPartialEqLapic
-  assert_fields_are_eq := Lapic.Insts.CoreCmpEq.assert_fields_are_eq
-}
-
 /-- [simee_emu_lapic::access_of]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 165:0-173:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 202:0-210:1
     Visibility: public -/
 def access_of (base : Std.U64) : Result Access := do
   let i ← BASE_ENABLE
@@ -1167,7 +1131,7 @@ def access_of (base : Std.U64) : Result Access := do
     else ok Access.X2Apic
 
 /-- [simee_emu_lapic::is_valid_base]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 176:0-181:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 213:0-218:1
     Visibility: public -/
 def is_valid_base
   (value : Std.U64) (physical_bits : Std.U8) : Result Bool := do
@@ -1198,7 +1162,7 @@ def is_valid_base
     else ok false
 
 /-- [simee_emu_lapic::processor_priority]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 185:0-196:1
+    Source: 'crates/emu-lapic/src/lib.rs', lines 222:0-233:1
     Visibility: public -/
 def processor_priority
   (tpr : Std.U8) (in_service : Option Std.U8) : Result Std.U8 := do
@@ -1212,8 +1176,9 @@ def processor_priority
     else ok tpr
 
 /-- [simee_emu_lapic::lvt_delivery]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 199:0-214:1 -/
-def lvt_delivery (entry : Std.U32) : Result (Option ipi.Delivery) := do
+    Source: 'crates/emu-lapic/src/lib.rs', lines 237:0-254:1 -/
+def lvt_delivery
+  (entry : Std.U32) (pin : Bool) : Result (Option ipi.Delivery) := do
   let i ← entry >>> 8#i32
   let mode ← lift (i &&& 7#u32)
   if mode = 0#u32
@@ -1225,11 +1190,14 @@ def lvt_delivery (entry : Std.U32) : Result (Option ipi.Delivery) := do
       if mode = 4#u32
       then ok (some ipi.Delivery.Nmi)
       else
-        if mode = 5#u32
-        then ok (some ipi.Delivery.Init)
-        else if mode = 7#u32
-             then ok (some ipi.Delivery.ExtInt)
-             else ok none
+        if pin
+        then
+          if mode = 5#u32
+          then ok (some ipi.Delivery.Init)
+          else if mode = 7#u32
+               then ok (some ipi.Delivery.ExtInt)
+               else ok none
+        else ok none
 
 /-- [simee_emu_lapic::timer::{simee_emu_lapic::timer::Timer}::reset]:
     Source: 'crates/emu-lapic/src/timer.rs', lines 97:4-99:5
@@ -1245,7 +1213,7 @@ def timer.Timer.reset : Result timer.Timer := do
     }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::new]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 219:4-244:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 259:4-285:5
     Visibility: public -/
 def Lapic.new (id : Std.U32) (bsp : Bool) : Result Lapic := do
   let base ←
@@ -1287,24 +1255,25 @@ def Lapic.new (id : Std.U32) (bsp : Bool) : Result Lapic := do
           lint1 := i,
           error := i
         },
+      lint0_vector := none,
       timer := t
     }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::init]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 248:4-252:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 289:4-293:5
     Visibility: public -/
 def Lapic.init (self : Lapic) : Result Lapic := do
   let self1 ← Lapic.new self.id false
   ok { self1 with base := self.base }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::access]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 254:4-256:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 295:4-297:5
     Visibility: public -/
 def Lapic.access (self : Lapic) : Result Access := do
   access_of self.base
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::is_off]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 259:4-261:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 300:4-302:5
     Visibility: public -/
 def Lapic.is_off (self : Lapic) : Result Bool := do
   let i ← BASE_ENABLE
@@ -1312,7 +1281,7 @@ def Lapic.is_off (self : Lapic) : Result Bool := do
   ok (i1 = 0#u64)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::is_enabled]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 264:4-266:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 305:4-307:5
     Visibility: public -/
 def Lapic.is_enabled (self : Lapic) : Result Bool := do
   let b ← Lapic.is_off self
@@ -1323,7 +1292,7 @@ def Lapic.is_enabled (self : Lapic) : Result Bool := do
        ok (i1 != 0#u32)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::set_base]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 271:4-284:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 312:4-325:5
     Visibility: public -/
 def Lapic.set_base
   (self : Lapic) (value : Std.U64) (physical_bits : Std.U8) :
@@ -1364,14 +1333,14 @@ def Lapic.set_base
   else ok (core.result.Result.Err (), self)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::ppr]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 289:4-291:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 330:4-332:5
     Visibility: public -/
 def Lapic.ppr (self : Lapic) : Result Std.U8 := do
   let o ← bits.highest self.isr
   processor_priority self.tpr o
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::pending]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 295:4-304:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 337:4-346:5
     Visibility: public -/
 def Lapic.pending (self : Lapic) : Result (Option Std.U8) := do
   let b ← Lapic.is_enabled self
@@ -1390,7 +1359,7 @@ def Lapic.pending (self : Lapic) : Result (Option Std.U8) := do
   else ok none
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::acknowledge]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 309:4-318:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 351:4-360:5
     Visibility: public -/
 def Lapic.acknowledge (self : Lapic) : Result ((Option Std.U8) × Lapic) := do
   let o ← Lapic.pending self
@@ -1402,39 +1371,49 @@ def Lapic.acknowledge (self : Lapic) : Result ((Option Std.U8) × Lapic) := do
     ok (o, { self with irr := a, isr := a1 })
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::spurious_vector]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 320:4-322:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 362:4-364:5
     Visibility: public -/
 def Lapic.spurious_vector (self : Lapic) : Result Std.U8 := do
   let i ← lift (self.svr &&& 255#u32)
   ok (UScalar.cast .U8 i)
 
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::end_lint0]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 382:4-390:5 -/
+def Lapic.end_lint0
+  (self : Lapic) (vector : Std.U8) : Result (Bool × Lapic) := do
+  match self.lint0_vector with
+  | none => ok (false, self)
+  | some v =>
+    if v = vector
+    then ok (true, { self with lint0_vector := none })
+    else ok (false, self)
+
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::eoi]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 327:4-335:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 368:4-378:5
     Visibility: public -/
-def Lapic.eoi (self : Lapic) : Result ((Option Std.U8) × Lapic) := do
+def Lapic.eoi (self : Lapic) : Result ((Option Ended) × Lapic) := do
   let o ← bits.highest self.isr
   match o with
   | none => ok (none, self)
   | some v =>
     let a ← bits.clear self.isr v
-    let b ← bits.test self.tmr v
+    let (lint0, self1) ← Lapic.end_lint0 { self with isr := a } v
+    let b ← bits.test self1.tmr v
     if b
     then
       let i ← SVR_SUPPRESS_EOI
-      let i1 ← lift (self.svr &&& i)
-      if i1 = 0#u32
-      then ok (o, { self with isr := a })
-      else ok (none, { self with isr := a })
-    else ok (none, { self with isr := a })
+      let i1 ← lift (self1.svr &&& i)
+      ok (some { vector := v, broadcast := (i1 = 0#u32), lint0 }, self1)
+    else ok (some { vector := v, broadcast := false, lint0 }, self1)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::cr8]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 338:4-340:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 393:4-395:5
     Visibility: public -/
 def Lapic.cr8 (self : Lapic) : Result Std.U8 := do
   self.tpr / 16#u8
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::set_cr8]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 343:4-345:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 398:4-400:5
     Visibility: public -/
 def Lapic.set_cr8 (self : Lapic) (value : Std.U8) : Result Lapic := do
   let i ← value % 16#u8
@@ -1442,7 +1421,7 @@ def Lapic.set_cr8 (self : Lapic) (value : Std.U8) : Result Lapic := do
   ok { self with tpr := i1 }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::latch]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 363:4-370:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 418:4-425:5 -/
 def Lapic.latch
   (self : Lapic) (vector : Std.U8) (level : Bool) : Result Lapic := do
   let a ← bits.set self.irr vector
@@ -1454,7 +1433,7 @@ def Lapic.latch
     ok { self with irr := a, tmr := a1 }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::log_error]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 374:4-385:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 429:4-440:5 -/
 def Lapic.log_error (self : Lapic) (error : Std.U32) : Result Lapic := do
   let i ← lift (self.errors ||| error)
   if self.errors = 0#u32
@@ -1479,7 +1458,7 @@ def Lapic.log_error (self : Lapic) (error : Std.U32) : Result Lapic := do
   else ok { self with errors := i }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::request]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 351:4-360:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 406:4-415:5 -/
 def Lapic.request
   (self : Lapic) (vector : Std.U8) (level : Bool) : Result Lapic := do
   let b ← Lapic.is_enabled self
@@ -1492,7 +1471,7 @@ def Lapic.request
   else ok self
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::accept]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 389:4-411:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 444:4-466:5
     Visibility: public -/
 def Lapic.accept
   (self : Lapic) (delivery : ipi.Delivery) (vector : Std.U8) (level : Bool) :
@@ -1519,8 +1498,83 @@ def Lapic.accept
       then ok (Event.ExtInt, self)
       else ok (Event.None, self)
 
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::lint0_is_level]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 508:4-510:5 -/
+def Lapic.lint0_is_level (self : Lapic) : Result Bool := do
+  let i ← LVT_LEVEL
+  let i1 ← LVT_DELIVERY
+  let i2 ← lift (i ||| i1)
+  let i3 ← lift (self.lvt.lint0 &&& i2)
+  ok (i3 = i)
+
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::lint0_is_open]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 514:4-519:5
+    Visibility: public -/
+def Lapic.lint0_is_open (self : Lapic) : Result Bool := do
+  match self.lint0_vector with
+  | none =>
+    let b ← Lapic.is_enabled self
+    if b
+    then
+      let i ← LVT_MASKED
+      let i1 ← lift (self.lvt.lint0 &&& i)
+      if i1 = 0#u32
+      then Lapic.lint0_is_level self
+      else ok false
+    else ok false
+  | some _ => ok false
+
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::raise_level]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 524:4-533:5 -/
+def Lapic.raise_level (self : Lapic) : Result Lapic := do
+  let b ← Lapic.lint0_is_open self
+  if b
+  then
+    let i ← lift (self.lvt.lint0 &&& 255#u32)
+    let vector ← lift (UScalar.cast .U8 i)
+    let self1 ← Lapic.request self vector true
+    if vector >= 16#u8
+    then ok { self1 with lint0_vector := (some vector) }
+    else ok self1
+  else ok self
+
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::raise_edge]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 486:4-504:5 -/
+def Lapic.raise_edge
+  (self : Lapic) (source : Source) : Result (Event × Lapic) := do
+  let (entry, pin) ←
+    match source with
+    | Source.Thermal => ok (self.lvt.thermal, false)
+    | Source.Performance => ok (self.lvt.performance, false)
+    | Source.Lint0 => ok (self.lvt.lint0, true)
+    | Source.Lint1 => ok (self.lvt.lint1, true)
+  let i ← LVT_MASKED
+  let i1 ← lift (entry &&& i)
+  if i1 != 0#u32
+  then ok (Event.None, self)
+  else
+    let b ←
+      match source with
+      | Source.Thermal => ok false
+      | Source.Performance => ok true
+      | Source.Lint0 => ok false
+      | Source.Lint1 => ok false
+    let i2 ←
+      if b
+      then ok (self.lvt.performance ||| i)
+      else ok self.lvt.performance
+    let o ← lvt_delivery entry pin
+    match o with
+    | none =>
+      ok (Event.None, { self with lvt := { self.lvt with performance := i2 } })
+    | some delivery =>
+      let i3 ← lift (entry &&& 255#u32)
+      let i4 ← lift (UScalar.cast .U8 i3)
+      Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
+        delivery i4 false
+
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::raise]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 415:4-448:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 470:4-483:5
     Visibility: public -/
 def Lapic.raise
   (self : Lapic) (source : Source) : Result (Event × Lapic) := do
@@ -1533,80 +1587,23 @@ def Lapic.raise
     | Source.Lint0 => ok (Event.ExtInt, self)
     | Source.Lint1 => ok (Event.Nmi, self)
   else
-    let (entry, level, pin) ←
+    let b1 ←
       match source with
-      | Source.Thermal => ok (self.lvt.thermal, false, false)
-      | Source.Performance => ok (self.lvt.performance, false, false)
-      | Source.Lint0 =>
-        do
-        let i ← LVT_LEVEL
-        let i1 ← lift (self.lvt.lint0 &&& i)
-        ok (self.lvt.lint0, i1 != 0#u32, true)
-      | Source.Lint1 => ok (self.lvt.lint1, false, true)
-    let i ← LVT_MASKED
-    let i1 ← lift (entry &&& i)
-    if i1 != 0#u32
-    then ok (Event.None, self)
-    else
-      let b1 ←
-        match source with
-        | Source.Thermal => ok false
-        | Source.Performance => ok true
-        | Source.Lint0 => ok false
-        | Source.Lint1 => ok false
-      let i2 ←
-        if b1
-        then ok (self.lvt.performance ||| i)
-        else ok self.lvt.performance
-      let o ← lvt_delivery entry
-      match o with
-      | none =>
-        ok (Event.None,
-          { self with lvt := { self.lvt with performance := i2 } })
-      | some d =>
-        match d with
-        | ipi.Delivery.Fixed =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.Fixed i4 level
-        | ipi.Delivery.LowestPriority =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.LowestPriority i4 level
-        | ipi.Delivery.Smi =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.Smi i4 level
-        | ipi.Delivery.Nmi =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.Nmi i4 level
-        | ipi.Delivery.Init =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.Init i4 level
-        | ipi.Delivery.StartUp =>
-          let i3 ← lift (entry &&& 255#u32)
-          let i4 ← lift (UScalar.cast .U8 i3)
-          Lapic.accept { self with lvt := { self.lvt with performance := i2 } }
-            ipi.Delivery.StartUp i4 level
-        | ipi.Delivery.ExtInt =>
-          if pin
-          then
-            Lapic.accept
-              { self with lvt := { self.lvt with performance := i2 } }
-              ipi.Delivery.ExtInt 0#u8 false
-          else
-            ok (Event.None,
-              { self with lvt := { self.lvt with performance := i2 } })
+      | Source.Thermal => ok false
+      | Source.Performance => ok false
+      | Source.Lint0 => ok true
+      | Source.Lint1 => ok false
+    if b1
+    then
+      let b2 ← Lapic.lint0_is_level self
+      if b2
+      then let self1 ← Lapic.raise_level self
+           ok (Event.None, self1)
+      else Lapic.raise_edge self source
+    else Lapic.raise_edge self source
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::logical_id]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 454:4-459:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 539:4-544:5
     Visibility: public -/
 def Lapic.logical_id (self : Lapic) : Result Std.U32 := do
   let a ← Lapic.access self
@@ -1621,7 +1618,7 @@ def Lapic.logical_id (self : Lapic) : Result Std.U32 := do
     ok (i1 ||| i3)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::is_destination]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 463:4-491:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 548:4-576:5
     Visibility: public -/
 def Lapic.is_destination
   (self : Lapic) (dest : Std.U32) (logical : Bool) : Result Bool := do
@@ -1671,7 +1668,7 @@ def Lapic.is_destination
       else ok (dest = self.id)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::is_target]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 494:4-504:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 579:4-589:5
     Visibility: public -/
 def Lapic.is_target
   (self : Lapic) (target : ipi.Target) (sender : Bool) : Result Bool := do
@@ -1686,7 +1683,7 @@ def Lapic.is_target
     | ipi.Target.AllButSelf => ok (¬ sender)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::arbitration_priority]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 508:4-510:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 596:4-598:5
     Visibility: public -/
 def Lapic.arbitration_priority (self : Lapic) : Result (Option Std.U8) := do
   let b ← Lapic.is_enabled self
@@ -1847,7 +1844,7 @@ def timer.mode (lvt : Std.U32) : Result timer.Mode := do
       else ok timer.Mode.Reserved
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::advance]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 516:4-521:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 604:4-609:5
     Visibility: public -/
 def Lapic.advance (self : Lapic) (now : timer.Time) : Result Lapic := do
   let m ← timer.mode self.lvt.timer
@@ -1895,7 +1892,7 @@ def timer.Timer.next_expiry
   | timer.Mode.Reserved => ok none
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::next_timer]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 525:4-527:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 613:4-615:5
     Visibility: public -/
 def Lapic.next_timer (self : Lapic) : Result (Option timer.Wake) := do
   let i ← LVT_MASKED
@@ -1906,7 +1903,7 @@ def Lapic.next_timer (self : Lapic) : Result (Option timer.Wake) := do
        timer.Timer.next_expiry self.timer m
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::tsc_deadline]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 531:4-534:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 619:4-622:5
     Visibility: public -/
 def Lapic.tsc_deadline
   (self : Lapic) (now : timer.Time) : Result (Std.U64 × Lapic) := do
@@ -1931,7 +1928,7 @@ def timer.Timer.set_deadline
   else ok self
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::set_tsc_deadline]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 537:4-541:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 625:4-629:5
     Visibility: public -/
 def Lapic.set_tsc_deadline
   (self : Lapic) (deadline : Std.U64) (now : timer.Time) : Result Lapic := do
@@ -1941,7 +1938,7 @@ def Lapic.set_tsc_deadline
   Lapic.advance { self1 with timer := t } now
 
 /-- [simee_emu_lapic::regs::register]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 58:0-95:1
+    Source: 'crates/emu-lapic/src/regs.rs', lines 61:0-98:1
     Visibility: public -/
 def regs.register (index : Std.U8) : Result regs.Reg := do
   if index >= 16#u8
@@ -2009,8 +2006,22 @@ def regs.register (index : Std.U8) : Result regs.Reg := do
     | 63#uscalar => ok regs.Reg.SelfIpi
     | _ => ok regs.Reg.Reserved
 
+/-- [simee_emu_lapic::regs::REMOTE_IRR]
+    Source: 'crates/emu-lapic/src/regs.rs', lines 59:0-59:36
+    Visibility: public -/
+@[global_simps, irreducible]
+def regs.REMOTE_IRR : Result Std.U32 := 1#u32 <<< 14#i32
+
+/-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::lint0_value]:
+    Source: 'crates/emu-lapic/src/lib.rs', lines 786:4-791:5 -/
+def Lapic.lint0_value (self : Lapic) : Result Std.U32 := do
+  match self.lint0_vector with
+  | none => ok self.lvt.lint0
+  | some _ => let i ← regs.REMOTE_IRR
+              ok (self.lvt.lint0 ||| i)
+
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::register_value]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 672:4-695:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 760:4-783:5 -/
 def Lapic.register_value
   (self : Lapic) (register : regs.Reg) (now : timer.Time) :
   Result Std.U32
@@ -2045,7 +2056,7 @@ def Lapic.register_value
   | regs.Reg.LvtTimer => ok self.lvt.timer
   | regs.Reg.LvtThermal => ok self.lvt.thermal
   | regs.Reg.LvtPerformance => ok self.lvt.performance
-  | regs.Reg.LvtLint0 => ok self.lvt.lint0
+  | regs.Reg.LvtLint0 => Lapic.lint0_value self
   | regs.Reg.LvtLint1 => ok self.lvt.lint1
   | regs.Reg.LvtError => ok self.lvt.error
   | regs.Reg.InitialCount => ok self.timer.initial
@@ -2057,7 +2068,7 @@ def Lapic.register_value
   | regs.Reg.Reserved => ok 0#u32
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::mmio_read]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 547:4-565:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 635:4-653:5
     Visibility: public -/
 def Lapic.mmio_read
   (self : Lapic) (offset : Std.U16) (now : timer.Time) :
@@ -2172,7 +2183,7 @@ def Lapic.mmio_read
   else ok (0#u32, self)
 
 /-- [simee_emu_lapic::regs::ICR_LOW]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 47:0-47:37
+    Source: 'crates/emu-lapic/src/regs.rs', lines 49:0-49:37
     Visibility: public -/
 @[global_simps, irreducible] def regs.ICR_LOW : Std.U32 := 839679#u32
 
@@ -2239,32 +2250,32 @@ def timer.Timer.set_initial
   else ok self
 
 /-- [simee_emu_lapic::regs::LVT_ERROR]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 53:0-53:39
+    Source: 'crates/emu-lapic/src/regs.rs', lines 55:0-55:39
     Visibility: public -/
 @[global_simps, irreducible] def regs.LVT_ERROR : Std.U32 := 65791#u32
 
 /-- [simee_emu_lapic::regs::LVT_LINT]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 52:0-52:38
+    Source: 'crates/emu-lapic/src/regs.rs', lines 54:0-54:38
     Visibility: public -/
 @[global_simps, irreducible] def regs.LVT_LINT : Std.U32 := 108543#u32
 
 /-- [simee_emu_lapic::regs::LVT_THERMAL]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 51:0-51:41
+    Source: 'crates/emu-lapic/src/regs.rs', lines 53:0-53:41
     Visibility: public -/
 @[global_simps, irreducible] def regs.LVT_THERMAL : Std.U32 := 67583#u32
 
 /-- [simee_emu_lapic::regs::LVT_TIMER]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 49:0-49:39
+    Source: 'crates/emu-lapic/src/regs.rs', lines 51:0-51:39
     Visibility: public -/
 @[global_simps, irreducible] def regs.LVT_TIMER : Std.U32 := 459007#u32
 
 /-- [simee_emu_lapic::regs::SVR]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 48:0-48:28
+    Source: 'crates/emu-lapic/src/regs.rs', lines 50:0-50:28
     Visibility: public -/
 @[global_simps, irreducible] def regs.SVR : Std.U32 := 5119#u32
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::write_svr]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 737:4-747:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 833:4-843:5 -/
 def Lapic.write_svr (self : Lapic) (value : Std.U32) : Result Lapic := do
   let i ← lift (value &&& regs.SVR)
   let i1 ← SVR_ENABLE
@@ -2296,7 +2307,7 @@ def Lapic.write_svr (self : Lapic) (value : Std.U32) : Result Lapic := do
   else ok { self with svr := i }
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::lvt_entry]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 731:4-734:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 827:4-830:5 -/
 def Lapic.lvt_entry
   (self : Lapic) (value : Std.U32) (writable : Std.U32) : Result Std.U32 := do
   let entry ← lift (value &&& writable)
@@ -2308,7 +2319,7 @@ def Lapic.lvt_entry
   else ok entry
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::write_register]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 698:4-727:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 794:4-823:5 -/
 def Lapic.write_register
   (self : Lapic) (register : regs.Reg) (value : Std.U32) (now : timer.Time) :
   Result (Effect × Lapic)
@@ -2326,7 +2337,7 @@ def Lapic.write_register
     let (o, self1) ← Lapic.eoi self
     match o with
     | none => ok (Effect.None, self1)
-    | some v => ok (Effect.Eoi v, self1)
+    | some ended => ok (Effect.Eoi ended, self1)
   | regs.Reg.RemoteRead => ok (Effect.None, self)
   | regs.Reg.Ldr => ok (Effect.None, self)
   | regs.Reg.Dfr => ok (Effect.None, self)
@@ -2375,7 +2386,7 @@ def Lapic.write_register
   | regs.Reg.Reserved => ok (Effect.None, self)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::send]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 651:4-661:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 739:4-749:5 -/
 def Lapic.send
   (self : Lapic) (icr : Std.U64) (x2apic : Bool) :
   Result (Effect × Lapic)
@@ -2390,7 +2401,7 @@ def Lapic.send
   | ipi.Command.Nothing => ok (Effect.None, { self with icr })
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::mmio_write]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 568:4-599:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 656:4-687:5
     Visibility: public -/
 def Lapic.mmio_write
   (self : Lapic) (offset : Std.U16) (value : Std.U32) (now : timer.Time) :
@@ -2479,7 +2490,7 @@ def Lapic.mmio_write
   else ok (Effect.None, self)
 
 /-- [simee_emu_lapic::regs::x2apic_readable]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 98:0-100:1
+    Source: 'crates/emu-lapic/src/regs.rs', lines 101:0-103:1
     Visibility: public -/
 def regs.x2apic_readable (register : regs.Reg) : Result Bool := do
   let b ←
@@ -2514,7 +2525,7 @@ def regs.x2apic_readable (register : regs.Reg) : Result Bool := do
   ok (¬ b)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::x2apic_value]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 663:4-669:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 751:4-757:5 -/
 def Lapic.x2apic_value
   (self : Lapic) (register : regs.Reg) (now : timer.Time) :
   Result Std.U64
@@ -2599,7 +2610,7 @@ def Lapic.x2apic_value
     ok (UScalar.cast .U64 i)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::x2apic_register]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 642:4-648:5 -/
+    Source: 'crates/emu-lapic/src/lib.rs', lines 730:4-736:5 -/
 def Lapic.x2apic_register
   (self : Lapic) (msr : Std.U32) : Result (Option regs.Reg) := do
   let a ← Lapic.access self
@@ -2623,7 +2634,7 @@ def Lapic.x2apic_register
   else ok none
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::msr_read]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 603:4-613:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 691:4-701:5
     Visibility: public -/
 def Lapic.msr_read
   (self : Lapic) (msr : Std.U32) (now : timer.Time) :
@@ -2641,18 +2652,13 @@ def Lapic.msr_read
       ok (core.result.Result.Ok i, self1)
     else ok (core.result.Result.Err (), self)
 
-/-- [simee_emu_lapic::regs::REMOTE_IRR]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 56:0-56:32 -/
-@[global_simps, irreducible]
-def regs.REMOTE_IRR : Result Std.U32 := 1#u32 <<< 14#i32
-
 /-- [simee_emu_lapic::regs::DELIVERY_STATUS]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 55:0-55:37 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 57:0-57:37 -/
 @[global_simps, irreducible]
 def regs.DELIVERY_STATUS : Result Std.U32 := 1#u32 <<< 12#i32
 
 /-- [simee_emu_lapic::regs::x2apic_writable]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 104:0-119:1
+    Source: 'crates/emu-lapic/src/regs.rs', lines 107:0-122:1
     Visibility: public -/
 def regs.x2apic_writable (register : regs.Reg) : Result (Option Std.U64) := do
   match register with
@@ -2719,7 +2725,7 @@ def regs.x2apic_writable (register : regs.Reg) : Result (Option Std.U64) := do
   | regs.Reg.Reserved => ok none
 
 /-- [simee_emu_lapic::regs::x2apic_accepts]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 122:0-127:1
+    Source: 'crates/emu-lapic/src/regs.rs', lines 125:0-130:1
     Visibility: public -/
 def regs.x2apic_accepts
   (register : regs.Reg) (value : Std.U64) : Result Bool := do
@@ -2732,7 +2738,7 @@ def regs.x2apic_accepts
     ok (i1 = 0#u64)
 
 /-- [simee_emu_lapic::{simee_emu_lapic::Lapic}::msr_write]:
-    Source: 'crates/emu-lapic/src/lib.rs', lines 617:4-639:5
+    Source: 'crates/emu-lapic/src/lib.rs', lines 705:4-727:5
     Visibility: public -/
 def Lapic.msr_write
   (self : Lapic) (msr : Std.U32) (value : Std.U64) (now : timer.Time) :
@@ -2895,28 +2901,28 @@ def Lapic.msr_write
     else ok (core.result.Result.Err (), self)
 
 /-- [simee_emu_lapic::regs::{impl core::clone::Clone for simee_emu_lapic::regs::Reg}::clone]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:9-6:14
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:9-7:14
     Visibility: public -/
 def regs.Reg.Insts.CoreCloneClone.clone
   (self : regs.Reg) : Result regs.Reg := do
   ok self
 
 /-- Trait implementation: [simee_emu_lapic::regs::{impl core::clone::Clone for simee_emu_lapic::regs::Reg}]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:9-6:14 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:9-7:14 -/
 @[reducible]
 def regs.Reg.Insts.CoreCloneClone : core.clone.Clone regs.Reg := {
   clone := regs.Reg.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [simee_emu_lapic::regs::{impl core::marker::Copy for simee_emu_lapic::regs::Reg}]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:16-6:20 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:16-7:20 -/
 @[reducible]
 def regs.Reg.Insts.CoreMarkerCopy : core.marker.Copy regs.Reg := {
   cloneInst := regs.Reg.Insts.CoreCloneClone
 }
 
 /-- [simee_emu_lapic::regs::{impl core::cmp::PartialEq<simee_emu_lapic::regs::Reg> for simee_emu_lapic::regs::Reg}::eq]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:22-6:31
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:22-7:31
     Visibility: public -/
 def regs.Reg.Insts.CoreCmpPartialEqReg.eq
   (self : regs.Reg) (other : regs.Reg) : Result Bool := do
@@ -3042,7 +3048,7 @@ def regs.Reg.Insts.CoreCmpPartialEqReg.eq
   else ok false
 
 /-- Trait implementation: [simee_emu_lapic::regs::{impl core::cmp::PartialEq<simee_emu_lapic::regs::Reg> for simee_emu_lapic::regs::Reg}]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:22-6:31 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:22-7:31 -/
 @[reducible]
 def regs.Reg.Insts.CoreCmpPartialEqReg : core.cmp.PartialEq regs.Reg regs.Reg
   := {
@@ -3050,21 +3056,21 @@ def regs.Reg.Insts.CoreCmpPartialEqReg : core.cmp.PartialEq regs.Reg regs.Reg
 }
 
 /-- Trait implementation: [simee_emu_lapic::regs::{impl core::marker::StructuralPartialEq for simee_emu_lapic::regs::Reg}]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:22-6:31 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:22-7:31 -/
 @[reducible]
 def regs.Reg.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq regs.Reg := {
 }
 
 /-- [simee_emu_lapic::regs::{impl core::cmp::Eq for simee_emu_lapic::regs::Reg}::assert_fields_are_eq]:
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:33-6:35
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:33-7:35
     Visibility: public -/
 def regs.Reg.Insts.CoreCmpEq.assert_fields_are_eq
   (self : regs.Reg) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [simee_emu_lapic::regs::{impl core::cmp::Eq for simee_emu_lapic::regs::Reg}]
-    Source: 'crates/emu-lapic/src/regs.rs', lines 6:33-6:35 -/
+    Source: 'crates/emu-lapic/src/regs.rs', lines 7:33-7:35 -/
 @[reducible]
 def regs.Reg.Insts.CoreCmpEq : core.cmp.Eq regs.Reg := {
   partialEqInst := regs.Reg.Insts.CoreCmpPartialEqReg
@@ -3278,6 +3284,24 @@ def timer.Timer.Insts.CoreCloneClone : core.clone.Clone timer.Timer := {
 def timer.Timer.Insts.CoreMarkerCopy : core.marker.Copy timer.Timer := {
   cloneInst := timer.Timer.Insts.CoreCloneClone
 }
+
+/-- [simee_emu_lapic::timer::{impl core::cmp::PartialEq<simee_emu_lapic::timer::Timer> for simee_emu_lapic::timer::Timer}::eq]:
+    Source: 'crates/emu-lapic/src/timer.rs', lines 36:22-36:31
+    Visibility: public -/
+def timer.Timer.Insts.CoreCmpPartialEqTimer.eq
+  (self : timer.Timer) (other : timer.Timer) : Result Bool := do
+  if self.initial = other.initial
+  then
+    if self.divide = other.divide
+    then
+      if self.count = other.count
+      then
+        if self.start = other.start
+        then ok (self.deadline = other.deadline)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
 
 /-- Trait implementation: [simee_emu_lapic::timer::{impl core::cmp::PartialEq<simee_emu_lapic::timer::Timer> for simee_emu_lapic::timer::Timer}]
     Source: 'crates/emu-lapic/src/timer.rs', lines 36:22-36:31 -/

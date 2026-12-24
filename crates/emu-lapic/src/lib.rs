@@ -1,16 +1,20 @@
-//! An x86 local APIC (SDM vol. 3A, chapter 11; AMD APM vol. 2, chapter 16) for a CPU whose
-//! hypervisor provides none: the software CPU's, and Hypervisor.framework's on Intel Macs. No I/O,
-//! no clock, no threads and no dependencies.
+//! An x86 local APIC for a CPU whose hypervisor provides none: the software CPU's, and
+//! Hypervisor.framework's on Intel Macs. No I/O, no clock, no threads and no dependencies.
+//!
+//! "SDM" in this crate is Intel's manual vol. 3A, order number 253668-093 (its chapter 13 is the
+//! APIC), and "AMD" is AMD's manual vol. 2, publication 24593 revision 3.38 (chapter 16).
 //!
 //! The caller owns one [`Lapic`] per vCPU and moves what comes out of it:
 //!
 //! - it brings the timer up to date with [`Lapic::advance`], and wakes for [`Lapic::next_timer`];
-//! - a register write returns an [`Effect`]: an EOI for the I/O APIC, or an IPI, which goes to
+//! - a register write returns an [`Effect`]: an EOI, for the I/O APICs and LINT0, or an IPI, which goes to
 //!   [`Lapic::accept`] of every local APIC that [`Lapic::is_target`] names (one of them for
 //!   lowest-priority delivery, by [`Lapic::arbitration_priority`]);
 //! - an I/O APIC entry or an MSI goes to [`Lapic::accept`] of those [`Lapic::is_destination`]
 //!   names, its 8-bit destination widened by [`message_destination`];
 //! - an [`Event`] is for the CPU itself: NMI, SMI, INIT, a startup IPI, or the 8259's vector;
+//! - while LINT0's line is up and [`Lapic::lint0_is_open`], it calls [`Lapic::raise`] for it: when the
+//!   line goes up, when an EOI says so ([`Ended::lint0`]), and when the guest unmasks the entry;
 //! - when the CPU can take an interrupt it asks [`Lapic::pending`] and [`Lapic::acknowledge`].
 //!
 //! The guest writes every register, so every value here may be anything. Charon and Aeneas translate
@@ -22,13 +26,28 @@
 //! - [`Lapic::acknowledge`] moves that vector and nothing else, and the [`Lapic::eoi`] after it ends
 //!   that vector and nothing else, naming it for the I/O APICs exactly when it was level-triggered
 //!   and the broadcast isn't suppressed;
+//! - level-triggered LINT0 is requested at most once until its EOI, and stays requested or in service
+//!   until then, so the EOI that lets it in again can't be missed;
 //! - a register access, tick or interrupt never loses a request, never requests a vector below 16 and
 //!   never puts one into service;
 //! - the timer expires exactly at the time [`Lapic::next_timer`] gives, a one-shot timer once.
 //!
-//! The model: version 0x14, six LVT entries (no CMCI), EOI-broadcast suppression, x2APIC, and
-//! TSC-deadline mode. Level-triggered LINT0 is delivered as level, but its LVT remote IRR bit reads
-//! 0 and the caller raises it again after the EOI if the line is still up.
+//! The model is Intel's: version 0x14, six LVT entries (no CMCI), EOI-broadcast suppression, x2APIC,
+//! and TSC-deadline mode. If CPUID says AMD, some registers differ: AMD's chapter has no EOI-broadcast
+//! suppression or TSC-deadline mode, gives LINT1 a remote IRR too, and adds registers at 0x400 and up.
+//!
+//! Where the manuals leave a choice, this crate:
+//!
+//! - delivers nothing while the APIC is disabled by software, and holds the IRR and ISR until it is
+//!   enabled again (SDM 13.4.7.2 says held, "and require masking or handling by the CPU");
+//! - reads the task priority's low 4 bits in the PPR when its class equals the one in service
+//!   (SDM 13.8.3.1: those or 0, by model);
+//! - reports an LVT entry's illegal vector when its interrupt arrives, not when the guest writes the
+//!   entry (SDM 13.5.2: the APIC "may" signal it then);
+//! - drops an INIT level de-assert, as processors since the Pentium 4 don't support it (SDM 13.6.1);
+//! - accepts a reserved delivery mode, timer mode or shorthand combination in an x2APIC register
+//!   without a fault, and sends or delivers nothing for it (SDM 13.12.1.3 faults for reserved bits, and
+//!   doesn't say whether that includes a field's reserved values).
 //!
 //! Keep it inside the Rust that Aeneas translates (docs/verification.md "Writing a verified
 //! crate"): `Debug` is derived for the tests only, as Aeneas has no model of an enum's.
@@ -50,7 +69,7 @@ pub use timer::{Mode, Time, Timer, Wake};
 /// suppression.
 pub const VERSION: u32 = 0x0105_0014;
 
-/// `IA32_APIC_BASE` bits (SDM 11.4.4 and 11.12.1).
+/// `IA32_APIC_BASE` bits (SDM 13.4.4 and 13.12.1).
 pub const BASE_BSP: u64 = 1 << 8;
 pub const BASE_X2APIC: u64 = 1 << 10;
 pub const BASE_ENABLE: u64 = 1 << 11;
@@ -61,12 +80,13 @@ const BASE_RESERVED: u64 = 0x2ff;
 /// An LVT entry's mask bit.
 pub const LVT_MASKED: u32 = 1 << 16;
 const LVT_LEVEL: u32 = 1 << 15;
+const LVT_DELIVERY: u32 = 7 << 8;
 
-/// Spurious vector register bits (SDM 11.9).
+/// Spurious vector register bits (SDM 13.9).
 pub const SVR_ENABLE: u32 = 1 << 8;
 pub const SVR_SUPPRESS_EOI: u32 = 1 << 12;
 
-/// Error status register bits (SDM 11.5.3).
+/// Error status register bits (SDM 13.5.3).
 pub const ESR_SEND_VECTOR: u32 = 1 << 5;
 pub const ESR_RECEIVE_VECTOR: u32 = 1 << 6;
 pub const ESR_REGISTER: u32 = 1 << 7;
@@ -93,9 +113,21 @@ pub enum Access {
 #[cfg_attr(test, derive(Debug))]
 pub enum Effect {
     None,
-    /// Tell the I/O APICs that this level-triggered vector ended.
-    Eoi(u8),
+    /// The guest ended an interrupt.
+    Eoi(Ended),
     Send(Ipi),
+}
+
+/// What the end of an interrupt asks of the caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
+pub struct Ended {
+    pub vector: u8,
+    /// Tell the I/O APICs that `vector` ended: it was level-triggered.
+    pub broadcast: bool,
+    /// It was LINT0's level-triggered interrupt: raise LINT0 again if its line is still up, whatever
+    /// `broadcast` says.
+    pub lint0: bool,
 }
 
 /// What an interrupt asks of the CPU at once. Fixed interrupts wait in the IRR instead.
@@ -123,7 +155,7 @@ pub enum Source {
     Lint1,
 }
 
-/// The local vector table (SDM 11.5.1).
+/// The local vector table (SDM 13.5.1).
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
 pub struct Lvt {
@@ -137,8 +169,9 @@ pub struct Lvt {
 
 /// One local APIC's state. The fields are public to save and restore it; no function here panics
 /// for any value of them.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(Debug))]
+// Aeneas has no model of `==` on an `Option`.
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub struct Lapic {
     /// The x2APIC ID; its low 8 bits are the xAPIC ID.
     pub id: u32,
@@ -158,6 +191,10 @@ pub struct Lapic {
     pub errors: u32,
     pub icr: u64,
     pub lvt: Lvt,
+    /// LINT0's remote IRR: the vector of its level-triggered interrupt while the EOI is still to come.
+    /// The guest may give the entry another vector meanwhile. A state to restore needs that vector
+    /// requested or in service, or no EOI clears this.
+    pub lint0_vector: Option<u8>,
     pub timer: Timer,
 }
 
@@ -180,7 +217,7 @@ pub fn is_valid_base(value: u64, physical_bits: u8) -> bool {
     value & BASE_RESERVED == 0 && value & (BASE_ENABLE | BASE_X2APIC) != BASE_X2APIC
 }
 
-/// The processor priority (SDM 11.8.3.1) for a task priority and the highest vector in service: the
+/// The processor priority (SDM 13.8.3.1) for a task priority and the highest vector in service: the
 /// task priority unless the vector's class (its high 4 bits) is higher.
 pub fn processor_priority(tpr: u8, in_service: Option<u8>) -> u8 {
     match in_service {
@@ -195,8 +232,9 @@ pub fn processor_priority(tpr: u8, in_service: Option<u8>) -> u8 {
     }
 }
 
-/// The delivery mode of a thermal, performance or LINT entry; `None` for the reserved ones.
-fn lvt_delivery(entry: u32) -> Option<Delivery> {
+/// The delivery mode of a thermal, performance or LINT entry; `None` for the reserved ones, and for
+/// INIT and ExtINT unless it is a `pin`'s (SDM 13.5.1, "Delivery Mode"; AMD table 16-1).
+fn lvt_delivery(entry: u32, pin: bool) -> Option<Delivery> {
     let mode = (entry >> 8) & 7;
     if mode == 0 {
         Some(Delivery::Fixed)
@@ -204,6 +242,8 @@ fn lvt_delivery(entry: u32) -> Option<Delivery> {
         Some(Delivery::Smi)
     } else if mode == 4 {
         Some(Delivery::Nmi)
+    } else if !pin {
+        None
     } else if mode == 5 {
         Some(Delivery::Init)
     } else if mode == 7 {
@@ -214,7 +254,7 @@ fn lvt_delivery(entry: u32) -> Option<Delivery> {
 }
 
 impl Lapic {
-    /// The local APIC of the CPU with this ID after power-up (SDM 11.4.7.1): in xAPIC mode, disabled
+    /// The local APIC of the CPU with this ID after power-up (SDM 13.4.7.1): in xAPIC mode, disabled
     /// by software. `bsp`: this is the bootstrap processor.
     pub fn new(id: u32, bsp: bool) -> Lapic {
         let base = if bsp { BASE_ADDRESS | BASE_ENABLE | BASE_BSP } else { BASE_ADDRESS | BASE_ENABLE };
@@ -239,12 +279,13 @@ impl Lapic {
                 lint1: LVT_MASKED,
                 error: LVT_MASKED,
             },
+            lint0_vector: None,
             timer: Timer::reset(),
         }
     }
 
     /// An INIT: every register as after power-up, but the ID and `IA32_APIC_BASE` stay, and so does
-    /// x2APIC mode (SDM 11.4.7.3 and 11.12.5.1).
+    /// x2APIC mode (SDM 13.4.7.3 and 13.12.5.1).
     pub fn init(&mut self) {
         let base = self.base;
         *self = Lapic::new(self.id, false);
@@ -266,7 +307,7 @@ impl Lapic {
     }
 
     /// The guest writes `IA32_APIC_BASE`, on a CPU with `physical_bits` of physical address. Faults
-    /// for a reserved bit and for the mode changes SDM 11.12.5 forbids. Turning the APIC off resets
+    /// for a reserved bit and for the mode changes SDM 13.12.5.1 forbids. Turning the APIC off resets
     /// it.
     pub fn set_base(&mut self, value: u64, physical_bits: u8) -> Result<(), Fault> {
         if !is_valid_base(value, physical_bits) {
@@ -275,7 +316,7 @@ impl Lapic {
         match (self.access(), access_of(value)) {
             (Access::Disabled, Access::X2Apic) | (Access::X2Apic, Access::XApic) => return Err(Fault),
             (_, Access::Disabled) => *self = Lapic::new(self.id, false),
-            // The high half of the ICR isn't preserved (SDM 11.12.5).
+            // The high half of the ICR isn't preserved (SDM 13.12.5.1).
             (Access::XApic, Access::X2Apic) => self.icr &= 0xffff_ffff,
             _ => {}
         }
@@ -291,7 +332,8 @@ impl Lapic {
     }
 
     /// The vector the CPU should take now: the highest requested one, if its class is above the
-    /// processor priority's (SDM 11.8.3). While the APIC is disabled by software, requests are held.
+    /// processor priority's (SDM 13.8.3.1). While the APIC is disabled by software, requests are held
+    /// (SDM 13.4.7.2).
     pub fn pending(&self) -> Option<u8> {
         if !self.is_enabled() {
             return None;
@@ -305,7 +347,7 @@ impl Lapic {
 
     /// The CPU takes the interrupt: [`pending`](Self::pending)'s vector goes from requested to in
     /// service. `None` when there is none any more: the CPU takes
-    /// [`spurious_vector`](Self::spurious_vector), which has no EOI (SDM 11.9).
+    /// [`spurious_vector`](Self::spurious_vector), which has no EOI (SDM 13.9).
     pub fn acknowledge(&mut self) -> Option<u8> {
         match self.pending() {
             Some(v) => {
@@ -321,20 +363,33 @@ impl Lapic {
         (self.svr & 0xff) as u8
     }
 
-    /// The end of the highest interrupt in service: its vector when the I/O APICs must hear of it,
-    /// which is when it was level-triggered and the guest didn't suppress the broadcast
-    /// (SDM 11.8.5).
-    pub fn eoi(&mut self) -> Option<u8> {
+    /// The end of the highest interrupt in service; `None` when there is none. The I/O APICs must hear
+    /// of it when it was level-triggered and the guest didn't suppress the broadcast (SDM 13.8.5).
+    pub fn eoi(&mut self) -> Option<Ended> {
         match bits::highest(&self.isr) {
             Some(v) => {
                 bits::clear(&mut self.isr, v);
-                if bits::test(&self.tmr, v) && self.svr & SVR_SUPPRESS_EOI == 0 { Some(v) } else { None }
+                let lint0 = self.end_lint0(v);
+                let broadcast = bits::test(&self.tmr, v) && self.svr & SVR_SUPPRESS_EOI == 0;
+                Some(Ended { vector: v, broadcast, lint0 })
             }
             None => None,
         }
     }
 
-    /// CR8, the task priority's class (SDM 11.8.6).
+    /// Clears LINT0's remote IRR if it waits for the EOI of `vector` (SDM 13.5.1, "Remote IRR Flag"),
+    /// and says whether it did.
+    fn end_lint0(&mut self, vector: u8) -> bool {
+        match self.lint0_vector {
+            Some(v) if v == vector => {
+                self.lint0_vector = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// CR8, the task priority's class (SDM 13.8.6).
     pub fn cr8(&self) -> u8 {
         self.tpr / 16
     }
@@ -346,8 +401,8 @@ impl Lapic {
 
     // Interrupts coming in.
 
-    /// Requests fixed interrupt `vector`. Dropped while the APIC is disabled by software
-    /// (SDM 11.4.7.2); a vector below 16 is an error instead (SDM 11.5.2).
+    /// Requests fixed interrupt `vector`. Dropped while the APIC is disabled by software (AMD 16.3.1;
+    /// the SDM doesn't say); a vector below 16 is an error instead (SDM 13.5.2 and 13.5.3).
     fn request(&mut self, vector: u8, level: bool) {
         if !self.is_enabled() {
             return;
@@ -359,7 +414,7 @@ impl Lapic {
         self.latch(vector, level);
     }
 
-    /// Sets `vector` in the IRR, and in the TMR whether it is level-triggered (SDM 11.8.4).
+    /// Sets `vector` in the IRR, and in the TMR whether it is level-triggered (SDM 13.8.4).
     fn latch(&mut self, vector: u8, level: bool) {
         bits::set(&mut self.irr, vector);
         if level {
@@ -370,7 +425,7 @@ impl Lapic {
     }
 
     /// Logs an error, and requests the error interrupt for the first since the guest last wrote the
-    /// ESR (SDM 11.5.3).
+    /// ESR (SDM 13.5.3).
     fn log_error(&mut self, error: u32) {
         let first = self.errors == 0;
         self.errors |= error;
@@ -399,7 +454,7 @@ impl Lapic {
             Delivery::Nmi => Event::Nmi,
             Delivery::Init => Event::Init,
             Delivery::StartUp => Event::StartUp(vector),
-            // Software disable leaves only INIT, NMI, SMI and startup IPIs (SDM 11.4.7.2).
+            // Software disable leaves only INIT, NMI, SMI and startup IPIs (AMD 16.3.1).
             Delivery::ExtInt => {
                 if self.is_enabled() {
                     Event::ExtInt
@@ -411,7 +466,7 @@ impl Lapic {
     }
 
     /// A local source raises its interrupt, as its LVT entry says. With the APIC off, LINT0 and
-    /// LINT1 are the CPU's INTR and NMI pins (SDM 11.4.3).
+    /// LINT1 are the CPU's INTR and NMI pins (SDM 7.3.1).
     pub fn raise(&mut self, source: Source) -> Event {
         if self.is_off() {
             return match source {
@@ -420,37 +475,67 @@ impl Lapic {
                 Source::Thermal | Source::Performance => Event::None,
             };
         }
-        // Level triggering is LINT0's alone, and ExtINT only the two pins' (SDM 11.5.1).
-        let (entry, level, pin) = match source {
-            Source::Thermal => (self.lvt.thermal, false, false),
-            Source::Performance => (self.lvt.performance, false, false),
-            Source::Lint0 => (self.lvt.lint0, self.lvt.lint0 & LVT_LEVEL != 0, true),
-            Source::Lint1 => (self.lvt.lint1, false, true),
+        if matches!(source, Source::Lint0) && self.lint0_is_level() {
+            self.raise_level();
+            return Event::None;
+        }
+        self.raise_edge(source)
+    }
+
+    /// A source whose entry isn't level-triggered raises its interrupt.
+    fn raise_edge(&mut self, source: Source) -> Event {
+        let (entry, pin) = match source {
+            Source::Thermal => (self.lvt.thermal, false),
+            Source::Performance => (self.lvt.performance, false),
+            Source::Lint0 => (self.lvt.lint0, true),
+            Source::Lint1 => (self.lvt.lint1, true),
         };
         if entry & LVT_MASKED != 0 {
             return Event::None;
         }
-        // Taking a performance interrupt masks its entry (SDM 11.5.1, "Mask").
+        // Taking a performance interrupt masks its entry (SDM 13.5.1, "Mask").
         if matches!(source, Source::Performance) {
             self.lvt.performance |= LVT_MASKED;
         }
-        match lvt_delivery(entry) {
-            Some(Delivery::ExtInt) => {
-                if pin {
-                    self.accept(Delivery::ExtInt, 0, false)
-                } else {
-                    Event::None
-                }
-            }
-            Some(delivery) => self.accept(delivery, (entry & 0xff) as u8, level),
+        match lvt_delivery(entry, pin) {
+            Some(delivery) => self.accept(delivery, (entry & 0xff) as u8, false),
             None => Event::None,
+        }
+    }
+
+    /// Whether LINT0 is level-triggered: no other source can be, nor any but fixed delivery (SDM 13.5.1,
+    /// "Trigger Mode").
+    fn lint0_is_level(&self) -> bool {
+        self.lvt.lint0 & (LVT_LEVEL | LVT_DELIVERY) == LVT_LEVEL
+    }
+
+    /// Whether [`raise`](Self::raise) would take a level-triggered interrupt from LINT0 now: its entry
+    /// is fixed, level-triggered and unmasked, and the last one had its EOI.
+    pub fn lint0_is_open(&self) -> bool {
+        match self.lint0_vector {
+            Some(_) => false,
+            None => self.is_enabled() && self.lvt.lint0 & LVT_MASKED == 0 && self.lint0_is_level(),
+        }
+    }
+
+    /// LINT0's line is up and its entry level-triggered: requests its interrupt, unless one still waits
+    /// for its EOI (SDM 13.5.1, "Remote IRR Flag"; AMD 16.4.2). An illegal vector isn't accepted, so it
+    /// waits for none.
+    fn raise_level(&mut self) {
+        if !self.lint0_is_open() {
+            return;
+        }
+        let vector = (self.lvt.lint0 & 0xff) as u8;
+        self.request(vector, true);
+        if vector >= 16 {
+            self.lint0_vector = Some(vector);
         }
     }
 
     // Destinations.
 
     /// The logical destination register: the guest's in xAPIC mode, and derived from the ID in
-    /// x2APIC mode, cluster `id[19:4]` and bit `id[3:0]` (SDM 11.12.10.2).
+    /// x2APIC mode, cluster `id[19:4]` and bit `id[3:0]` (SDM 13.12.10.2).
     pub fn logical_id(&self) -> u32 {
         match self.access() {
             Access::X2Apic => ((self.id >> 4) << 16) | (1u32 << (self.id & 15)),
@@ -458,7 +543,7 @@ impl Lapic {
         }
     }
 
-    /// Whether an interrupt for `dest` is for this APIC (SDM 11.6.2). An 8-bit destination goes
+    /// Whether an interrupt for `dest` is for this APIC (SDM 13.6.2 and 13.12.10). An 8-bit destination goes
     /// through [`message_destination`] first.
     pub fn is_destination(&self, dest: u32, logical: bool) -> bool {
         match self.access() {
@@ -504,7 +589,10 @@ impl Lapic {
     }
 
     /// This APIC's bid for a lowest-priority interrupt: of those it is for, the one with the lowest
-    /// takes it (SDM 11.6.2.4). `None` when it accepts no fixed interrupts.
+    /// takes it, and the caller breaks a tie by a rule of its own. `None` when it accepts no fixed
+    /// interrupts. Bidding the processor priority is this crate's choice: the manuals use the task
+    /// priority the chipset was told, or an arbitration priority that also counts requests
+    /// (SDM 13.6.2.4, AMD 16.6.2).
     pub fn arbitration_priority(&self) -> Option<u8> {
         if self.is_enabled() { Some(self.ppr()) } else { None }
     }
@@ -543,7 +631,7 @@ impl Lapic {
     // The registers.
 
     /// A 32-bit read at `offset` into the xAPIC page. Only offsets that are a multiple of 16 name a
-    /// register (SDM 11.4.1). 0 unless in xAPIC mode, when the page isn't the APIC's.
+    /// register (SDM 13.4.1). 0 unless in xAPIC mode, when the page isn't the APIC's.
     pub fn mmio_read(&mut self, offset: u16, now: Time) -> u32 {
         if !matches!(self.access(), Access::XApic) {
             return 0;
@@ -599,7 +687,7 @@ impl Lapic {
     }
 
     /// `RDMSR` of `msr`, 0x800 to 0x8ff: faults outside x2APIC mode, and for a register that can't be
-    /// read (SDM 11.12.1.2 and table 11-6).
+    /// read (SDM 13.12.1.2 and table 13-6).
     pub fn msr_read(&mut self, msr: u32, now: Time) -> Result<u64, Fault> {
         let register = match self.x2apic_register(msr) {
             Some(r) => r,
@@ -684,7 +772,7 @@ impl Lapic {
             Reg::LvtTimer => self.lvt.timer,
             Reg::LvtThermal => self.lvt.thermal,
             Reg::LvtPerformance => self.lvt.performance,
-            Reg::LvtLint0 => self.lvt.lint0,
+            Reg::LvtLint0 => self.lint0_value(),
             Reg::LvtLint1 => self.lvt.lint1,
             Reg::LvtError => self.lvt.error,
             Reg::InitialCount => self.timer.initial,
@@ -694,12 +782,20 @@ impl Lapic {
         }
     }
 
+    /// LINT0's entry with its remote IRR.
+    fn lint0_value(&self) -> u32 {
+        match self.lint0_vector {
+            Some(_) => self.lvt.lint0 | regs::REMOTE_IRR,
+            None => self.lvt.lint0,
+        }
+    }
+
     /// The writes that mean the same in both modes. Nothing for the others and the read-only ones.
     fn write_register(&mut self, register: Reg, value: u32, now: Time) -> Effect {
         match register {
             Reg::Eoi => {
                 return match self.eoi() {
-                    Some(v) => Effect::Eoi(v),
+                    Some(ended) => Effect::Eoi(ended),
                     None => Effect::None,
                 };
             }
@@ -727,7 +823,7 @@ impl Lapic {
     }
 
     /// What the guest's write of `value` leaves in an LVT entry with these `writable` bits: masked
-    /// whatever it says while the APIC is disabled by software (SDM 11.4.7.2).
+    /// whatever it says while the APIC is disabled by software (SDM 13.4.7.2).
     fn lvt_entry(&self, value: u32, writable: u32) -> u32 {
         let entry = value & writable;
         if self.svr & SVR_ENABLE == 0 { entry | LVT_MASKED } else { entry }

@@ -1,5 +1,6 @@
-//! Which register an offset or an MSR names, and which bits of each the guest may write
-//! (SDM vol. 3A, tables 11-1 and 11-6).
+//! Which register an offset or an MSR names (SDM tables 13-1 and 13-6), and which bits of each the
+//! guest may write (the register figures: 13-8 for the LVT, 13-10 for the divide configuration, 13-12
+//! and 13-28 for the ICR, 13-23 for the SVR).
 
 /// A register, by its offset into the xAPIC page divided by 16, which is its MSR less 0x800. Not named
 /// `Register`: Aeneas names an enum's Lean instances by its last name alone, and `emu-ioapic` has one.
@@ -42,8 +43,9 @@ pub enum Reg {
     Reserved,
 }
 
-/// The bits the guest can change. Read-only ones (delivery status, bit 12, and remote IRR, bit 14 of
-/// a LINT entry) aren't here, and read as 0: every interrupt is delivered at once.
+/// The bits the guest can change. The read-only ones aren't here: delivery status, bit 12, reads 0, as
+/// every interrupt is delivered at once, and so does LINT1's remote IRR, as it is edge-triggered only.
+/// [`REMOTE_IRR`] is LINT0's.
 pub const ICR_LOW: u32 = 0x000c_cfff;
 pub const SVR: u32 = 0x13ff;
 pub const LVT_TIMER: u32 = 0x0007_00ff;
@@ -53,7 +55,8 @@ pub const LVT_LINT: u32 = 0x0001_a7ff;
 pub const LVT_ERROR: u32 = 0x0001_00ff;
 
 const DELIVERY_STATUS: u32 = 1 << 12;
-const REMOTE_IRR: u32 = 1 << 14;
+/// A LINT entry's remote IRR: a level-triggered interrupt was accepted and had no EOI yet.
+pub const REMOTE_IRR: u32 = 1 << 14;
 
 pub fn register(index: u8) -> Reg {
     if index >= 0x10 && index < 0x28 {
@@ -100,7 +103,7 @@ pub fn x2apic_readable(register: Reg) -> bool {
 }
 
 /// The bits `WRMSR` may set without a fault; `None` for a register it can't write. The ICR's
-/// delivery status bit is gone in x2APIC mode, so it is reserved (SDM 11.12.9).
+/// delivery status bit is gone in x2APIC mode, so it is reserved (SDM 13.12.9).
 pub fn x2apic_writable(register: Reg) -> Option<u64> {
     match register {
         Reg::Tpr | Reg::SelfIpi => Some(0xff),

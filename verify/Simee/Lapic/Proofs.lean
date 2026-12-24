@@ -357,6 +357,7 @@ theorem test_bit64 (e m : U64) (n : Nat) (h : m.bv = BitVec.twoPow 64 n) :
 @[simp] theorem svr_suppress_eq : SVR_SUPPRESS_EOI = ok 4096#u32 := by unfold SVR_SUPPRESS_EOI; rfl
 @[simp] theorem lvt_masked_eq : LVT_MASKED = ok 65536#u32 := by unfold LVT_MASKED; rfl
 @[simp] theorem lvt_level_eq : LVT_LEVEL = ok 32768#u32 := by unfold LVT_LEVEL; rfl
+@[simp] theorem lvt_delivery_eq : LVT_DELIVERY = ok 1792#u32 := by unfold LVT_DELIVERY; rfl
 @[simp] theorem esr_send_eq : ESR_SEND_VECTOR = ok 32#u32 := by unfold ESR_SEND_VECTOR; rfl
 @[simp] theorem esr_receive_eq : ESR_RECEIVE_VECTOR = ok 64#u32 := by unfold ESR_RECEIVE_VECTOR; rfl
 @[simp] theorem esr_register_eq : ESR_REGISTER = ok 128#u32 := by unfold ESR_REGISTER; rfl
@@ -492,13 +493,31 @@ theorem acknowledge_spec (a : Lapic) :
     step as ⟨y, hy⟩
     exact ⟨ho, hx, hy⟩
 
-/-- `eoi` never panics. It ends exactly the highest vector in service, and names it for the I/O
-APICs exactly when it was level-triggered and the guest didn't suppress the broadcast. -/
+/-- `end_lint0` never panics. LINT0's remote IRR is cleared exactly when it waits for `v`'s EOI. -/
+@[step]
+theorem end_lint0_spec (a : Lapic) (v : U8) :
+    Lapic.end_lint0 a v ⦃ r b => (r = true ↔ a.lint0_vector = some v) ∧
+      b = { a with lint0_vector := if r then none else a.lint0_vector } ⦄ := by
+  unfold Lapic.end_lint0
+  cases h : a.lint0_vector with
+  | none => simp only [spec_ok]; exact ⟨by simp, by simp [← h]⟩
+  | some w =>
+    simp only
+    split
+    · rename_i he; simp [he]
+    · rename_i he; simp only [spec_ok]; exact ⟨by simp [he], by simp [← h]⟩
+
+/-- `eoi` never panics. It ends exactly the highest vector in service, which it names; it is for the
+I/O APICs exactly when it was level-triggered and the guest didn't suppress the broadcast. Whether or
+not it is, LINT0's remote IRR is cleared exactly when it waits for that vector, and the caller told. -/
 @[step]
 theorem eoi_spec (a : Lapic) :
-    Lapic.eoi a ⦃ r b => ∃ o, Highest a.isr o ∧ b = { a with isr := b.isr } ∧ match o with
+    Lapic.eoi a ⦃ r b => ∃ o, Highest a.isr o ∧
+      b = { a with isr := b.isr, lint0_vector := b.lint0_vector } ∧ match o with
       | none => r = none ∧ b = a
-      | some v => (r = if has a.tmr v.val && !suppresses a then some v else none) ∧
+      | some v => (∃ e, r = some e ∧ e.vector = v ∧ e.broadcast = (has a.tmr v.val && !suppresses a) ∧
+          (e.lint0 = true ↔ a.lint0_vector = some v) ∧
+          b.lint0_vector = if e.lint0 then none else a.lint0_vector) ∧
         ∀ i < 256, has b.isr i = (has a.isr i && !decide (i = v.val)) ⦄ := by
   unfold Lapic.eoi
   step as ⟨o, ho⟩
@@ -508,20 +527,27 @@ theorem eoi_spec (a : Lapic) :
     have ht := test_bit a.svr 4096#u32 12 (by decide) (by decide)
     have hz : (a.svr &&& 4096#u32) = 0#u32 ↔ suppresses a = false := by
       rw [suppresses, ← ht]; simp
-    simp only [svr_suppress_eq, lift, Aeneas.Std.bind_ok, hz]
+    simp only
     step as ⟨x, hx⟩
+    step as ⟨l, b, hl, hb⟩
+    rw [hb]
+    dsimp only
     step as ⟨t, ht'⟩
+    simp only [svr_suppress_eq, lift, Aeneas.Std.bind_ok, hz]
     rw [ht']
-    cases hl : has a.tmr v.val <;> cases hs : suppresses a <;>
-      simp only [Bool.false_eq_true, Bool.true_eq_false, ite_true, ite_false, spec_ok] <;>
-      exact ⟨some v, ho, rfl, by simp [hl], hx⟩
+    cases hlv : has a.tmr v.val <;>
+      simp only [Bool.false_eq_true, ite_true, ite_false, spec_ok] <;>
+      refine ⟨some v, ho, rfl, ⟨_, rfl, rfl, ?_, hl, rfl⟩, hx⟩
+    · simp [hlv]
+    · cases suppresses a <;> simp [hlv]
 
 /-- An interrupt and its end: after `acknowledge` takes `v`, `eoi` ends `v` and nothing else, so what
 was in service before is again, and the I/O APICs hear of `v` exactly when it was level-triggered and
-the broadcast isn't suppressed. -/
+the broadcast isn't suppressed. LINT0 may interrupt again exactly when `v` was its. -/
 theorem acknowledge_eoi (a : Lapic) :
-    Lapic.acknowledge a ⦃ r b => ∀ v, r = some v → Lapic.eoi b ⦃ e c =>
-      e = (if has a.tmr v.val && !suppresses a then some v else none) ∧
+    Lapic.acknowledge a ⦃ r b => ∀ v, r = some v → Lapic.eoi b ⦃ r c =>
+      (∃ e, r = some e ∧ e.vector = v ∧ e.broadcast = (has a.tmr v.val && !suppresses a) ∧
+        (e.lint0 = true ↔ a.lint0_vector = some v)) ∧
       ∀ i < 256, has c.isr i = has a.isr i ⦄ ⦄ := by
   refine spec_mono (acknowledge_spec a) ?_
   rintro ⟨r, b⟩ ⟨hr, hb⟩ v rfl
@@ -540,9 +566,11 @@ theorem acknowledge_eoi (a : Lapic) :
   simp only at he
   have ht : b.tmr = a.tmr := by rw [hb1]
   have hs : suppresses b = suppresses a := by rw [hb1]; rfl
-  rw [ht, hs] at he
-  refine ⟨he.1, fun i hi => ?_⟩
-  rw [he.2 i hi, hb3 i hi]
+  have hl : b.lint0_vector = a.lint0_vector := by rw [hb1]
+  rw [ht, hs, hl] at he
+  obtain ⟨⟨x, h1, h2, h3, h4, -⟩, he2⟩ := he
+  refine ⟨⟨x, h1, h2, h3, h4⟩, fun i hi => ?_⟩
+  rw [he2 i hi, hb3 i hi]
   by_cases h : i = v.val
   · subst h
     cases hs : has a.isr v.val
@@ -552,24 +580,49 @@ theorem acknowledge_eoi (a : Lapic) :
 
 /-! ## Interrupts coming in -/
 
-/-- What every register access, timer tick and interrupt does to the requests and what is in service:
-no request is lost, none is made for the vectors below 16, and none goes into service (only
-`acknowledge` does that). -/
+/-- While LINT0's remote IRR is set, the vector whose EOI clears it is requested or in service: that
+EOI is still to come, so LINT0 can't be shut out for good. -/
+def Waiting (a : Lapic) : Prop :=
+  ∀ v, a.lint0_vector = some v → has a.irr v.val = true ∨ has a.isr v.val = true
+
+/-- What every register access, timer tick, interrupt and EOI does to the requests and what is in
+service: no request is lost, none is made for the vectors below 16, none goes into service (only
+`acknowledge` does that), and LINT0 waits for nothing but an EOI still to come. -/
 structure Keeps (a b : Lapic) : Prop where
   irr : ∀ i < 256, has a.irr i = true → has b.irr i = true
   new : ∀ i < 256, has b.irr i = true → has a.irr i = true ∨ 16 ≤ i
   isr : ∀ i < 256, has b.isr i = true → has a.isr i = true
+  waiting : Waiting a → Waiting b
 
-theorem Keeps.same {a b : Lapic} (h1 : b.irr = a.irr) (h2 : b.isr = a.isr) : Keeps a b :=
-  ⟨fun _ _ h => by rw [h1]; exact h, fun _ _ h => .inl (by rw [← h1]; exact h),
-    fun _ _ h => by rw [← h2]; exact h⟩
-
-theorem Keeps.refl (a : Lapic) : Keeps a a := .same rfl rfl
+theorem Keeps.refl (a : Lapic) : Keeps a a :=
+  ⟨fun _ _ h => h, fun _ _ h => .inl h, fun _ _ h => h, id⟩
 
 theorem Keeps.trans {a b c : Lapic} (h : Keeps a b) (g : Keeps b c) : Keeps a c :=
   ⟨fun i hi ha => g.irr i hi (h.irr i hi ha),
     fun i hi hc => (g.new i hi hc).elim (h.new i hi) .inr,
-    fun i hi hc => h.isr i hi (g.isr i hi hc)⟩
+    fun i hi hc => h.isr i hi (g.isr i hi hc), fun hw => g.waiting (h.waiting hw)⟩
+
+/-- What everything but an EOI and LINT0's own interrupt does: at most, it adds requests. What is in
+service and LINT0's remote IRR stay as they are. -/
+structure Adds (a b : Lapic) : Prop where
+  irr : ∀ i < 256, has a.irr i = true → has b.irr i = true
+  new : ∀ i < 256, has b.irr i = true → has a.irr i = true ∨ 16 ≤ i
+  isr : b.isr = a.isr
+  lint0 : b.lint0_vector = a.lint0_vector
+
+theorem Adds.keeps {a b : Lapic} (h : Adds a b) : Keeps a b :=
+  ⟨h.irr, h.new, fun _ _ hs => by rw [← h.isr]; exact hs, fun hw v hv =>
+    (hw v (by rw [← h.lint0]; exact hv)).imp (h.irr _ (u8_lt v)) fun hs => by rw [h.isr]; exact hs⟩
+
+theorem Adds.same {a b : Lapic} (h1 : b.irr = a.irr) (h2 : b.isr = a.isr)
+    (h3 : b.lint0_vector = a.lint0_vector) : Adds a b :=
+  ⟨fun _ _ h => by rw [h1]; exact h, fun _ _ h => .inl (by rw [← h1]; exact h), h2, h3⟩
+
+theorem Adds.refl (a : Lapic) : Adds a a := .same rfl rfl rfl
+
+theorem Adds.trans {a b c : Lapic} (h : Adds a b) (g : Adds b c) : Adds a c :=
+  ⟨fun i hi ha => g.irr i hi (h.irr i hi ha),
+    fun i hi hc => (g.new i hi hc).elim (h.new i hi) .inr, g.isr.trans h.isr, g.lint0.trans h.lint0⟩
 
 /-- No vector below 16 is requested or in service. -/
 def Legal (a : Lapic) : Prop := ∀ i < 16, has a.irr i = false ∧ has a.isr i = false
@@ -590,12 +643,13 @@ theorem Keeps.legal {a b : Lapic} (h : Keeps a b) (ha : Legal a) : Legal b := by
 three 256-bit registers. -/
 def Requested (a b : Lapic) (v : U8) (level : Bool) : Prop :=
   (∀ i < 256, has b.irr i = (has a.irr i || decide (i = v.val))) ∧
-  (∀ i < 256, has b.tmr i = if i = v.val then level else has a.tmr i) ∧ b.isr = a.isr
+  (∀ i < 256, has b.tmr i = if i = v.val then level else has a.tmr i) ∧ b.isr = a.isr ∧
+  b.lint0_vector = a.lint0_vector
 
-theorem Requested.keeps {a b : Lapic} {v : U8} {l : Bool} (h : Requested a b v l) (hv : 16 ≤ v.val) :
-    Keeps a b := by
-  obtain ⟨h1, -, h3⟩ := h
-  refine ⟨fun i hi ha => by simp [h1 i hi, ha], fun i hi hb => ?_, fun i _ hb => by rw [← h3]; exact hb⟩
+theorem Requested.adds {a b : Lapic} {v : U8} {l : Bool} (h : Requested a b v l) (hv : 16 ≤ v.val) :
+    Adds a b := by
+  obtain ⟨h1, -, h3, h4⟩ := h
+  refine ⟨fun i hi ha => by simp [h1 i hi, ha], fun i hi hb => ?_, h3, h4⟩
   rw [h1 i hi] at hb
   by_cases he : i = v.val
   · right; omega
@@ -609,32 +663,32 @@ theorem latch_spec (a : Lapic) (v : U8) (l : Bool) :
   split
   · rename_i hl
     step as ⟨y, hy⟩
-    refine ⟨hx, fun i hi => ?_, rfl⟩
+    refine ⟨hx, fun i hi => ?_, rfl, rfl⟩
     simp only [hy i hi, hl]
     by_cases h : i = v.val <;> simp [h]
   · rename_i hl
     step as ⟨y, hy⟩
-    refine ⟨hx, fun i hi => ?_, rfl⟩
+    refine ⟨hx, fun i hi => ?_, rfl, rfl⟩
     simp only [hy i hi]
     by_cases h : i = v.val <;> simp [h, hl]
 
 /-- `log_error` never panics, even for an error vector that is itself illegal. -/
 @[step]
-theorem log_error_spec (a : Lapic) (e : U32) : Lapic.log_error a e ⦃ b => Keeps a b ⦄ := by
+theorem log_error_spec (a : Lapic) (e : U32) : Lapic.log_error a e ⦃ b => Adds a b ⦄ := by
   unfold Lapic.log_error
   simp only [is_enabled_eq, lvt_masked_eq, esr_receive_eq, lift, Aeneas.Std.bind_ok]
   repeat' split
   all_goals first
-    | (simp only [spec_ok]; exact .same rfl rfl)
+    | (simp only [spec_ok]; exact .same rfl rfl rfl)
     | (refine spec_mono (latch_spec _ _ _) fun b hb => ?_
-       have h := hb.keeps (by scalar_tac)
-       exact ⟨h.irr, h.new, h.isr⟩)
+       have h := hb.adds (by scalar_tac)
+       exact ⟨h.irr, h.new, h.isr, h.lint0⟩)
 
 /-- `request` never panics. While the APIC is enabled a legal vector is always requested, with its
 trigger mode; an illegal one never is; and a disabled APIC changes nothing. -/
 @[step]
 theorem request_spec (a : Lapic) (v : U8) (l : Bool) :
-    Lapic.request a v l ⦃ b => Keeps a b ∧ (enabled a = true → 16 ≤ v.val → Requested a b v l) ∧
+    Lapic.request a v l ⦃ b => Adds a b ∧ (enabled a = true → 16 ≤ v.val → Requested a b v l) ∧
       (enabled a = false → b = a) ⦄ := by
   unfold Lapic.request
   simp only [is_enabled_eq, esr_receive_eq, Aeneas.Std.bind_ok]
@@ -648,35 +702,37 @@ theorem request_spec (a : Lapic) (v : U8) (l : Bool) :
     · rename_i hgeq
       have hgeq : 16 ≤ v.val := Nat.le_of_not_lt hgeq
       step as ⟨b, hb⟩
-      exact ⟨hb.keeps hgeq, fun _ _ => hb, fun h => by simp [he] at h⟩
+      exact ⟨hb.adds hgeq, fun _ _ => hb, fun h => by simp [he] at h⟩
   · rename_i he
     simp only [spec_ok]
     exact ⟨.refl a, fun h => absurd h he, fun _ => trivial⟩
 
 /-- `accept` never panics. A fixed or lowest-priority interrupt with a legal vector is always
-requested while the APIC is enabled, and asks nothing else of the CPU. -/
+requested while the APIC is enabled, and asks nothing else of the CPU. Only INIT resets it, and only
+ExtINT asks for the 8259's vector. -/
 @[step]
 theorem accept_spec (a : Lapic) (d : ipi.Delivery) (v : U8) (l : Bool) :
-    Lapic.accept a d v l ⦃ e b => Keeps a b ∧
+    Lapic.accept a d v l ⦃ e b => Adds a b ∧
       (d = .Fixed ∨ d = .LowestPriority → e = .None ∧
-        (enabled a = true → 16 ≤ v.val → Requested a b v l)) ⦄ := by
+        (enabled a = true → 16 ≤ v.val → Requested a b v l)) ∧
+      (e = .Init → d = .Init) ∧ (e = .ExtInt → d = .ExtInt) ⦄ := by
   unfold Lapic.accept
   simp only [is_off_eq, is_enabled_eq, Aeneas.Std.bind_ok]
   split
   · rename_i h
     simp only [spec_ok]
-    refine ⟨.refl a, fun _ => ⟨rfl, fun he => ?_⟩⟩
+    refine ⟨.refl a, fun _ => ⟨rfl, fun he => ?_⟩, by simp, by simp⟩
     simp [enabled] at he
     simp [he.1] at h
   · cases d <;> simp only
     case Fixed =>
       step as ⟨b, h1, h2, h3⟩
-      exact ⟨h1, fun _ => h2⟩
+      exact ⟨h1, fun _ => h2, by simp, by simp⟩
     case LowestPriority =>
       step as ⟨b, h1, h2, h3⟩
-      exact ⟨h1, fun _ => h2⟩
-    case ExtInt => split <;> simp [Keeps.refl]
-    all_goals simp [Keeps.refl]
+      exact ⟨h1, fun _ => h2, by simp, by simp⟩
+    case ExtInt => split <;> simp [Adds.refl]
+    all_goals simp [Adds.refl]
 
 /-- A fixed interrupt for an enabled APIC is never lost: if nothing else is requested or in service
 and the task priority is below its class, the CPU gets it. -/
@@ -686,9 +742,9 @@ theorem accept_pending (a : Lapic) (v : U8) (l : Bool) (he : enabled a = true) (
     Lapic.accept a .Fixed v l ⦃ _ b => enabled b = true → b.tpr = a.tpr →
       Lapic.pending b ⦃ r => r = some v ⦄ ⦄ := by
   refine spec_mono (accept_spec a .Fixed v l) ?_
-  rintro ⟨e, b⟩ ⟨-, h⟩ hb hp
+  rintro ⟨e, b⟩ ⟨-, h, -⟩ hb hp
   obtain ⟨-, h⟩ := h (.inl rfl)
-  obtain ⟨h1, -, h3⟩ := h he hv
+  obtain ⟨h1, -, h3, -⟩ := h he hv
   refine spec_mono (pending_spec b) fun r hr => (hr v).mpr ⟨hb, ⟨?_, ?_⟩, ?_, ?_⟩
   · rw [h1 _ (by scalar_tac)]; simp
   · intro i hi hlt
@@ -697,46 +753,161 @@ theorem accept_pending (a : Lapic) (v : U8) (l : Bool) (he : enabled a = true) (
   · rw [hp]; exact ht
   · intro i hi h; rw [h3, hs i hi] at h; cases h
 
+/-- `lvt_delivery` never panics. INIT and ExtINT are for the two pins only. -/
 @[step]
-theorem lvt_delivery_spec (e : U32) : lvt_delivery e ⦃ _ => True ⦄ := by
+theorem lvt_delivery_spec (e : U32) (pin : Bool) :
+    lvt_delivery e pin ⦃ o => o = some .Init ∨ o = some .ExtInt → pin = true ⦄ := by
   unfold lvt_delivery
-  step*
+  step* <;> simp_all
 
-/-- `raise` never panics, whatever the LVT entry holds. -/
+/-- A LINT entry is level-triggered: bit 15 is set, and the delivery mode, bits 10:8, is fixed. -/
+def level (e : U32) : Bool := decide ((e &&& 34560#u32) = 32768#u32)
+
+@[simp] theorem lint0_is_level_eq (a : Lapic) : Lapic.lint0_is_level a = ok (level a.lvt.lint0) := by
+  simp only [Lapic.lint0_is_level, lvt_level_eq, lvt_delivery_eq, lift, Aeneas.Std.bind_ok]
+  rw [show (32768#u32 ||| 1792#u32) = 34560#u32 by decide]
+  rfl
+
+/-- LINT0 may request its level-triggered interrupt: the APIC is enabled, the entry unmasked and
+level-triggered, and no earlier one waits for its EOI. -/
+def Open (a : Lapic) : Prop :=
+  a.lint0_vector = none ∧ enabled a = true ∧ bit a.lvt.lint0 16 = false ∧ level a.lvt.lint0 = true
+
+/-- `lint0_is_open` never panics, and is `Open`. -/
 @[step]
-theorem raise_spec (a : Lapic) (s : Source) : Lapic.raise a s ⦃ _ b => Keeps a b ⦄ := by
-  have go : ∀ (p : U32) (d : ipi.Delivery) (v : U8) (l : Bool),
-      Lapic.accept { a with lvt := { a.lvt with performance := p } } d v l ⦃ _ b => Keeps a b ⦄ := by
-    intro p d v l
-    refine spec_mono (accept_spec _ d v l) ?_
-    rintro ⟨e, b⟩ ⟨h, -⟩
-    exact ⟨h.irr, h.new, h.isr⟩
-  have same : ∀ p, Keeps a { a with lvt := { a.lvt with performance := p } } := fun _ => .same rfl rfl
+theorem lint0_is_open_spec (a : Lapic) : Lapic.lint0_is_open a ⦃ r => r = true ↔ Open a ⦄ := by
+  have h := test_bit a.lvt.lint0 65536#u32 16 (by decide) (by decide)
+  have hz : (a.lvt.lint0 &&& 65536#u32) = 0#u32 ↔ bit a.lvt.lint0 16 = false := by rw [← h]; simp
+  unfold Lapic.lint0_is_open Open
+  cases hl : a.lint0_vector with
+  | some v => simp
+  | none =>
+    simp only [is_enabled_eq, lint0_is_level_eq, lvt_masked_eq, lift, Aeneas.Std.bind_ok, hz]
+    cases enabled a <;> cases bit a.lvt.lint0 16 <;> simp
+
+/-- The vector of LINT0's entry. -/
+def lint0Vector (a : Lapic) : Nat := a.lvt.lint0.val % 256
+
+/-- `raise_level` never panics. When LINT0 is open and its vector legal, the vector is requested as
+level-triggered and the remote IRR set for it; when it isn't open, nothing changes. -/
+@[step]
+theorem raise_level_spec (a : Lapic) :
+    Lapic.raise_level a ⦃ b => Keeps a b ∧ (¬ Open a → b = a) ∧
+      (Open a → 16 ≤ lint0Vector a → ∃ v : U8, v.val = lint0Vector a ∧ b.lint0_vector = some v ∧
+        has b.irr v.val = true ∧ has b.tmr v.val = true ∧ b.isr = a.isr) ⦄ := by
+  unfold Lapic.raise_level
+  step as ⟨r, hr⟩
+  split
+  · rename_i ho
+    have ho := hr.mp ho
+    simp only [lift, Aeneas.Std.bind_ok]
+    have hv : (UScalar.cast .U8 (a.lvt.lint0 &&& 255#u32) : U8).val = lint0Vector a := by
+      have : (a.lvt.lint0 &&& 255#u32).val = a.lvt.lint0.val % 256 := by
+        rw [UScalar.val_and]; exact Nat.and_two_pow_sub_one_eq_mod a.lvt.lint0.val 8
+      rw [UScalar.cast_val_eq, this, lint0Vector]
+      simp
+    generalize (UScalar.cast .U8 (a.lvt.lint0 &&& 255#u32) : U8) = v at hv
+    step as ⟨b, h1, h2, h3⟩
+    split
+    · rename_i hgeq
+      have hgeq : 16 ≤ v.val := hgeq
+      obtain ⟨g1, g2, g3, -⟩ := h2 ho.2.1 hgeq
+      have hi : has b.irr v.val = true := by rw [g1 _ (u8_lt v)]; simp
+      simp only [spec_ok]
+      refine ⟨⟨h1.irr, h1.new, h1.keeps.isr, fun _ w hw => .inl ?_⟩, fun h => absurd ho h, fun _ _ =>
+        ⟨v, hv, rfl, hi, by rw [g2 _ (u8_lt v)]; simp, g3⟩⟩
+      cases hw
+      exact hi
+    · rename_i hlt
+      have hlt : ¬ 16 ≤ v.val := hlt
+      simp only [spec_ok]
+      exact ⟨h1.keeps, fun h => absurd ho h, fun _ h => absurd h (by omega)⟩
+  · rename_i ho
+    simp only [spec_ok]
+    exact ⟨.refl a, fun _ => trivial, fun h => absurd (hr.mpr h) ho⟩
+
+/-- `raise_edge` never panics, whatever the entry holds. The thermal and performance entries never ask
+the CPU for an INIT or the 8259's vector. -/
+@[step]
+theorem raise_edge_spec (a : Lapic) (s : Source) :
+    Lapic.raise_edge a s ⦃ e b => Adds a b ∧
+      (s = .Thermal ∨ s = .Performance → e ≠ .Init ∧ e ≠ .ExtInt) ⦄ := by
+  have same : ∀ p, Adds a { a with lvt := { a.lvt with performance := p } } := fun _ => .same rfl rfl rfl
+  unfold Lapic.raise_edge
+  refine spec_bind (Pₘ := fun p : U32 × Bool => s = .Thermal ∨ s = .Performance → p.2 = false)
+    (by cases s <;> simp) ?_
+  rintro ⟨entry, pin⟩ hp
+  dsimp only at hp
+  simp only [lvt_masked_eq, lift, Aeneas.Std.bind_ok]
+  change (if (entry &&& 65536#u32 != 0#u32) = true then _ else _) ⦃ _ ⦄
+  by_cases hm : (entry &&& 65536#u32 != 0#u32) = true
+  · simp only [hm, ite_true, spec_ok]; exact ⟨.refl a, by simp⟩
+  · simp only [hm]
+    refine spec_bind (Pₘ := fun _ => True) (by cases s <;> simp) ?_
+    rintro b -
+    refine spec_bind (Pₘ := fun _ => True) (by cases b <;> simp) ?_
+    rintro p -
+    step as ⟨o, ho⟩
+    cases o with
+    | none => simp only [spec_ok]; exact ⟨same _, by simp⟩
+    | some d =>
+      dsimp only
+      refine spec_mono (accept_spec _ d _ false) ?_
+      rintro ⟨e, b⟩ ⟨h, -, h1, h2⟩
+      refine ⟨⟨h.irr, h.new, h.isr, h.lint0⟩, fun hs => ?_⟩
+      have hf := hp hs
+      constructor
+      · intro he; have := ho (.inl (by rw [h1 he])); simp [hf] at this
+      · intro he; have := ho (.inr (by rw [h2 he])); simp [hf] at this
+
+/-- `raise` never panics, whatever the LVT entry holds. While LINT0 is level-triggered:
+
+- one that is open and has a legal vector is never lost: the vector is requested, as
+  level-triggered, and the remote IRR set for it;
+- one that isn't open, as while its last interrupt has no EOI, makes no second request and changes
+  nothing.
+
+The thermal and performance entries never ask for an INIT or the 8259's vector. -/
+@[step]
+theorem raise_spec (a : Lapic) (s : Source) : Lapic.raise a s ⦃ e b => Keeps a b ∧
+    (s = .Lint0 → on a = true → level a.lvt.lint0 = true → e = .None ∧ (¬ Open a → b = a) ∧
+      (Open a → 16 ≤ lint0Vector a → ∃ v : U8, v.val = lint0Vector a ∧ b.lint0_vector = some v ∧
+        has b.irr v.val = true ∧ has b.tmr v.val = true ∧ b.isr = a.isr)) ∧
+    (s = .Thermal ∨ s = .Performance → e ≠ .Init ∧ e ≠ .ExtInt) ⦄ := by
   unfold Lapic.raise
   simp only [is_off_eq, Aeneas.Std.bind_ok]
-  split
+  cases hon : on a
   · cases s <;> simp [Keeps.refl]
-  · refine spec_bind (Pₘ := fun _ => True) (by cases s <;> simp [lift]) ?_
-    rintro ⟨entry, level, pin⟩ -
-    simp only [lvt_masked_eq, lift, Aeneas.Std.bind_ok]
-    change (if (entry &&& 65536#u32 != 0#u32) = true then _ else _) ⦃ _ ⦄
-    by_cases hm : (entry &&& 65536#u32 != 0#u32) = true
-    · simp only [hm, ite_true, spec_ok]; exact .refl a
-    · simp only [hm]
-      refine spec_bind (Pₘ := fun _ => True) (by cases s <;> simp) ?_
-      rintro b -
-      refine spec_bind (Pₘ := fun _ => True) (by cases b <;> simp) ?_
-      rintro p -
-      step as ⟨o⟩
-      cases o with
-      | none => simp only [spec_ok]; exact same _
-      | some d =>
-        cases d <;> dsimp only
-        case ExtInt =>
-          split
-          · exact go _ _ _ _
-          · simp only [spec_ok]; exact same _
-        all_goals exact go _ _ _ _
+  · cases s <;>
+      simp only [Bool.not_true, Bool.false_eq_true, ite_true, ite_false, Aeneas.Std.bind_ok, lint0_is_level_eq]
+    case Lint0 =>
+      cases hl : level a.lvt.lint0 <;> simp only [Bool.false_eq_true, ite_true, ite_false]
+      · step as ⟨e, b, h, h'⟩
+        exact ⟨h.keeps, by simp, by simp⟩
+      · step as ⟨b, h1, h2, h3⟩
+        exact ⟨h1, h2, h3, by simp⟩
+    case Lint1 =>
+      step as ⟨e, b, h, h'⟩
+      exact ⟨h.keeps, by simp, by simp⟩
+    all_goals
+      step as ⟨e, b, h, hi⟩
+      exact ⟨h.keeps, by simp, by simpa using hi⟩
+
+/-- No LINT0 interrupt is lost: one raised while an earlier one waits changes nothing, and the EOI of
+the earlier one's vector says to raise it again, whether or not the I/O APICs hear of that EOI; then
+LINT0 waits for nothing. -/
+theorem lint0_again (a : Lapic) (v : U8) (hw : a.lint0_vector = some v) (hs : Highest a.isr (some v)) :
+    Lapic.raise_level a ⦃ b => b = a ⦄ ∧
+    Lapic.eoi a ⦃ r b => (∃ e, r = some e ∧ e.lint0 = true) ∧ b.lint0_vector = none ⦄ := by
+  constructor
+  · refine spec_mono (raise_level_spec a) fun b hb => hb.2.1 fun h => ?_
+    rw [h.1] at hw; cases hw
+  · refine spec_mono (eoi_spec a) ?_
+    rintro ⟨r, b⟩ ⟨o, ho, -, h⟩
+    obtain rfl := highest_unique ho hs
+    obtain ⟨⟨e, h1, -, -, h2, h3⟩, -⟩ := h
+    have he := h2.mpr hw
+    exact ⟨⟨e, h1, he⟩, by rw [h3, he]; rfl⟩
 
 /-! ## The timer -/
 
@@ -1141,7 +1312,7 @@ theorem set_deadline_spec (t : timer.Timer) (m : timer.Mode) (v : U64) :
 
 /-- `Lapic.advance` never panics. -/
 @[step]
-theorem advance_spec (a : Lapic) (now : timer.Time) : Lapic.advance a now ⦃ b => Keeps a b ⦄ := by
+theorem advance_spec (a : Lapic) (now : timer.Time) : Lapic.advance a now ⦃ b => Adds a b ⦄ := by
   unfold Lapic.advance
   step as ⟨m⟩
   step with (timer_advance_spec a.timer m now) as ⟨r, t⟩
@@ -1150,9 +1321,9 @@ theorem advance_spec (a : Lapic) (now : timer.Time) : Lapic.advance a now ⦃ b 
   · split
     · refine spec_mono (request_spec _ _ _) fun b hb => ?_
       have h := hb.1
-      exact ⟨h.irr, h.new, h.isr⟩
-    · simp only [spec_ok]; exact .same rfl rfl
-  · simp only [spec_ok]; exact .same rfl rfl
+      exact ⟨h.irr, h.new, h.isr, h.lint0⟩
+    · simp only [spec_ok]; exact .same rfl rfl rfl
+  · simp only [spec_ok]; exact .same rfl rfl rfl
 
 @[step]
 theorem next_timer_spec (a : Lapic) : Lapic.next_timer a ⦃ _ => True ⦄ := by
@@ -1165,20 +1336,20 @@ theorem next_timer_spec (a : Lapic) : Lapic.next_timer a ⦃ _ => True ⦄ := by
 
 @[step]
 theorem tsc_deadline_spec (a : Lapic) (now : timer.Time) :
-    Lapic.tsc_deadline a now ⦃ _ b => Keeps a b ⦄ := by
+    Lapic.tsc_deadline a now ⦃ _ b => Adds a b ⦄ := by
   unfold Lapic.tsc_deadline
   step as ⟨b, hb⟩
   exact hb
 
 @[step]
 theorem set_tsc_deadline_spec (a : Lapic) (v : U64) (now : timer.Time) :
-    Lapic.set_tsc_deadline a v now ⦃ b => Keeps a b ⦄ := by
+    Lapic.set_tsc_deadline a v now ⦃ b => Adds a b ⦄ := by
   unfold Lapic.set_tsc_deadline
   step as ⟨b, hb⟩
   step as ⟨m⟩
   step as ⟨t⟩
   step as ⟨c, hc⟩
-  exact hb.trans ⟨hc.irr, hc.new, hc.isr⟩
+  exact hb.trans ⟨hc.irr, hc.new, hc.isr, hc.lint0⟩
 
 /-- How the guest reaches the registers: the APIC is on in x2APIC mode. -/
 def x2 (a : Lapic) : Bool := a.base.bv.getLsbD 10
@@ -1276,9 +1447,10 @@ theorem arbitration_priority_spec (a : Lapic) :
   · rename_i h
     simp [h]
 
-/-- `delivery` never panics. -/
+/-- `delivery` never panics. Lowest priority is reserved in x2APIC mode. -/
 @[step]
-theorem delivery_spec (i : U64) : ipi.delivery i ⦃ _ => True ⦄ := by
+theorem delivery_spec (i : U64) (x : Bool) :
+    ipi.delivery i x ⦃ o => o = some .LowestPriority → x = false ⦄ := by
   unfold ipi.delivery; step*
 
 @[step]
@@ -1298,12 +1470,14 @@ theorem target_spec (i : U64) (x : Bool) : ipi.target i x ⦃ _ => True ⦄ := b
   step*
 
 /-- `decode` never panics, and never sends a fixed or lowest-priority IPI with a vector below 16, nor
-anything but a fixed one to a shorthand that includes the sender. -/
+anything but a fixed one to a shorthand that includes the sender, nor a lowest-priority one in x2APIC
+mode. -/
 @[step]
 theorem decode_spec (i : U64) (x : Bool) :
     ipi.decode i x ⦃ c => ∀ m, c = .Send m →
       (m.delivery = .Fixed ∨ m.delivery = .LowestPriority → 16 ≤ m.vector.val) ∧
-      (m.target = .Myself ∨ m.target = .All → m.delivery = .Fixed) ⦄ := by
+      (m.target = .Myself ∨ m.target = .All → m.delivery = .Fixed) ∧
+      (m.delivery = .LowestPriority → x = false) ⦄ := by
   have de : ∀ d, ipi.is_deassert i d ⦃ _ => True ⦄ := by
     intro d
     unfold ipi.is_deassert
@@ -1315,7 +1489,7 @@ theorem decode_spec (i : U64) (x : Bool) :
     unfold ipi.allowed
     cases t <;> cases d <;> simp
   have fin : ∀ (d : ipi.Delivery) (v : U8) (t : ipi.Target),
-      (d = .Fixed ∨ d = .LowestPriority → 16 ≤ v.val) → (do
+      (d = .Fixed ∨ d = .LowestPriority → 16 ≤ v.val) → (d = .LowestPriority → x = false) → (do
         let b ← ipi.is_deassert i d
         if b then ok ipi.Command.Nothing
         else do
@@ -1323,8 +1497,9 @@ theorem decode_spec (i : U64) (x : Bool) :
           if b1 then ok (ipi.Command.Send { delivery := d, vector := v, target := t })
           else ok ipi.Command.Nothing) ⦃ c => ∀ m, c = .Send m →
       (m.delivery = .Fixed ∨ m.delivery = .LowestPriority → 16 ≤ m.vector.val) ∧
-      (m.target = .Myself ∨ m.target = .All → m.delivery = .Fixed) ⦄ := by
-    intro d v t hv
+      (m.target = .Myself ∨ m.target = .All → m.delivery = .Fixed) ∧
+      (m.delivery = .LowestPriority → x = false) ⦄ := by
+    intro d v t hv hx
     refine spec_bind (de d) fun b _ => ?_
     cases b
     · simp only [Bool.false_eq_true, ite_false]
@@ -1334,24 +1509,25 @@ theorem decode_spec (i : U64) (x : Bool) :
       · simp only [ite_true, spec_ok]
         rintro m hm
         cases hm
-        exact ⟨hv, hb1 rfl⟩
+        exact ⟨hv, hb1 rfl, hx⟩
     · simp
   unfold ipi.decode
   simp only [lift, Aeneas.Std.bind_ok]
   generalize UScalar.cast .U8 (i &&& 255#u64) = v
-  step as ⟨o⟩
+  step as ⟨o, ho⟩
   cases o with
   | none => simp
   | some d =>
+    have ho : d = .LowestPriority → x = false := fun h => ho (by rw [h])
     simp only
     step as ⟨t⟩
     split
     · cases d <;> simp only [Aeneas.Std.bind_ok, Bool.false_eq_true, ite_true, ite_false]
       case Fixed => simp
       case LowestPriority => simp
-      all_goals exact fin _ _ _ (by simp)
+      all_goals exact fin _ _ _ (by simp) (by simp)
     · rename_i h
-      exact fin _ _ _ fun _ => Nat.le_of_not_lt h
+      exact fin _ _ _ (fun _ => Nat.le_of_not_lt h) ho
 
 /-- `register` never panics, and names a word of the ISR, TMR or IRR exactly for its eight indices, so
 the lookup is of a word that exists. -/
@@ -1383,6 +1559,17 @@ theorem register_spec (i : U8) :
         refine ⟨?_, ?_, ?_⟩ <;> scalar_tac
   · split <;> simp only [spec_ok, reduceCtorEq, false_iff] <;> intro w <;>
       refine ⟨?_, ?_, ?_⟩ <;> scalar_tac
+
+@[step]
+theorem lint0_value_spec (a : Lapic) :
+    Lapic.lint0_value a ⦃ r => a.lint0_vector ≠ none → bit r 14 = true ⦄ := by
+  unfold Lapic.lint0_value
+  cases a.lint0_vector with
+  | none => simp
+  | some v =>
+    simp only [remote_irr_eq, Aeneas.Std.bind_ok, spec_ok]
+    intro _
+    rw [bit_or, show bit 16384#u32 14 = true by decide, Bool.or_true]
 
 /-- The registers that read the same in both modes: `register_value` never panics. -/
 @[step]
@@ -1437,7 +1624,7 @@ def Masked (a : Lapic) : Prop :=
 entry. -/
 @[step]
 theorem write_svr_spec (a : Lapic) (v : U32) :
-    Lapic.write_svr a v ⦃ b => Keeps a b ∧ (bit b.svr 8 = false → Masked b) ⦄ := by
+    Lapic.write_svr a v ⦃ b => Adds a b ∧ (bit b.svr 8 = false → Masked b) ⦄ := by
   unfold Lapic.write_svr
   have h := test_bit (v &&& regs.SVR) 256#u32 8 (by decide) (by decide)
   have m : ∀ e : U32, bit (e ||| 65536#u32) 16 = true := by
@@ -1445,56 +1632,84 @@ theorem write_svr_spec (a : Lapic) (v : U32) :
   simp only [svr_enable_eq, lvt_masked_eq, lift, Aeneas.Std.bind_ok]
   split
   · simp only [spec_ok]
-    exact ⟨.same rfl rfl, fun _ => ⟨m _, m _, m _, m _, m _, m _⟩⟩
+    exact ⟨.same rfl rfl rfl, fun _ => ⟨m _, m _, m _, m _, m _, m _⟩⟩
   · rename_i hz
     simp only [spec_ok]
-    refine ⟨.same rfl rfl, fun h8 => ?_⟩
+    refine ⟨.same rfl rfl rfl, fun h8 => ?_⟩
     rw [h8] at h
     exact absurd (by simpa using h) hz
 
-/-- `eoi` takes nothing back into service and leaves the requests. -/
+/-- `eoi` takes nothing back into service, leaves the requests, and never leaves LINT0 waiting for the
+vector it ended. -/
 theorem eoi_keeps (a : Lapic) : Lapic.eoi a ⦃ _ b => Keeps a b ⦄ := by
   refine spec_mono (eoi_spec a) ?_
   rintro ⟨r, b⟩ ⟨o, -, hb, h⟩
-  have h1 : b.irr = a.irr := by rw [hb]
-  refine ⟨fun _ _ h => by rw [h1]; exact h, fun _ _ h => .inl (by rw [← h1]; exact h), fun i hi hs => ?_⟩
   cases o with
-  | none => rw [← h.2]; exact hs
+  | none => rw [show b = a from h.2]; exact .refl a
   | some v =>
-    have := h.2 i hi
-    rw [this] at hs
-    simp only [Bool.and_eq_true] at hs
-    exact hs.1
+    obtain ⟨⟨e, -, -, -, h1, h2⟩, h3⟩ := h
+    have hi : b.irr = a.irr := by rw [hb]
+    refine ⟨fun _ _ h => by rw [hi]; exact h, fun _ _ h => .inl (by rw [← hi]; exact h),
+      fun i hi hs => ?_, fun hw w hl => ?_⟩
+    · rw [h3 i hi] at hs
+      simp only [Bool.and_eq_true] at hs
+      exact hs.1
+    · rw [h2] at hl
+      cases he : e.lint0
+      · simp only [he, Bool.false_eq_true, ite_false] at hl
+        have hne : ¬ w.val = v.val := fun hc => by
+          rw [UScalar.eq_of_val_eq hc] at hl
+          rw [h1.mpr hl] at he; cases he
+        rw [hi, h3 _ (u8_lt w)]
+        simpa [hne] using hw w hl
+      · simp [he] at hl
 
+/-- LINT0's remote IRR stays as it is, or the effect says it is clear. -/
+def Told (a : Lapic) (e : Effect) (b : Lapic) : Prop :=
+  b.lint0_vector = a.lint0_vector ∨ ∃ x, e = .Eoi x ∧ x.lint0 = true ∧ b.lint0_vector = none
+
+/-- A register write never panics, loses no request, and never clears LINT0's remote IRR without
+telling the caller. -/
 @[step]
 theorem write_register_spec (a : Lapic) (r : regs.Reg) (v : U32) (now : timer.Time) :
-    Lapic.write_register a r v now ⦃ _ b => Keeps a b ⦄ := by
+    Lapic.write_register a r v now ⦃ e b => Keeps a b ∧ Told a e b ⦄ := by
+  have adds : ∀ {e : Effect} {b : Lapic}, Adds a b → Keeps a b ∧ Told a e b := fun h => ⟨h.keeps, .inl h.lint0⟩
   unfold Lapic.write_register
   cases r <;> simp only
   case Eoi =>
-    step with (eoi_keeps a) as ⟨o, b, hb⟩
-    cases o <;> simp only [spec_ok] <;> exact hb
+    have h := spec_and (eoi_keeps a) (eoi_spec a)
+    step with h as ⟨r, b, hb, o, ho, he, h⟩
+    cases o with
+    | none => obtain ⟨rfl, rfl⟩ := h; simp only [spec_ok]; exact ⟨hb, .inl rfl⟩
+    | some w =>
+      obtain ⟨⟨e, rfl, -, -, -, h2⟩, -⟩ := h
+      simp only [spec_ok]
+      refine ⟨hb, ?_⟩
+      cases he : e.lint0
+      · exact .inl (by rw [h2, he]; rfl)
+      · exact .inr ⟨e, rfl, he, by rw [h2, he]; rfl⟩
   case Svr =>
     step as ⟨b, hb⟩
-    exact hb
+    exact adds hb
   case LvtTimer =>
-    step as ⟨e⟩; step as ⟨m⟩; step as ⟨n⟩; step as ⟨t⟩; exact .same rfl rfl
-  case InitialCount => step as ⟨m⟩; step as ⟨t⟩; exact .same rfl rfl
-  case Divide => step as ⟨m⟩; step as ⟨t⟩; exact .same rfl rfl
-  case LvtThermal => step as ⟨e⟩; exact .same rfl rfl
-  case LvtPerformance => step as ⟨e⟩; exact .same rfl rfl
-  case LvtLint0 => step as ⟨e⟩; exact .same rfl rfl
-  case LvtLint1 => step as ⟨e⟩; exact .same rfl rfl
-  case LvtError => step as ⟨e⟩; exact .same rfl rfl
-  case Tpr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact .same rfl rfl
-  case Esr => simp only [spec_ok]; exact .same rfl rfl
-  all_goals simp only [spec_ok]; exact .refl a
+    step as ⟨e⟩; step as ⟨m⟩; step as ⟨n⟩; step as ⟨t⟩; exact adds (.same rfl rfl rfl)
+  case InitialCount => step as ⟨m⟩; step as ⟨t⟩; exact adds (.same rfl rfl rfl)
+  case Divide => step as ⟨m⟩; step as ⟨t⟩; exact adds (.same rfl rfl rfl)
+  case LvtThermal => step as ⟨e⟩; exact adds (.same rfl rfl rfl)
+  case LvtPerformance => step as ⟨e⟩; exact adds (.same rfl rfl rfl)
+  case LvtLint0 => step as ⟨e⟩; exact adds (.same rfl rfl rfl)
+  case LvtLint1 => step as ⟨e⟩; exact adds (.same rfl rfl rfl)
+  case LvtError => step as ⟨e⟩; exact adds (.same rfl rfl rfl)
+  case Tpr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact adds (.same rfl rfl rfl)
+  case Esr => simp only [spec_ok]; exact adds (.same rfl rfl rfl)
+  all_goals simp only [spec_ok]; exact adds (.refl a)
 
-/-- A write of the EOI register tells the I/O APICs exactly the vector `eoi` names. -/
+/-- A write of the EOI register tells the caller exactly what `eoi` says. -/
 theorem write_eoi (a : Lapic) (v : U32) (now : timer.Time) :
-    Lapic.write_register a .Eoi v now ⦃ e _ => ∀ o, Highest a.isr o → e = match o with
-      | none => .None
-      | some v => if has a.tmr v.val && !suppresses a then .Eoi v else .None ⦄ := by
+    Lapic.write_register a .Eoi v now ⦃ e _ => ∀ o, Highest a.isr o → match o with
+      | none => e = .None
+      | some v => ∃ x, e = .Eoi x ∧ x.vector = v ∧ x.broadcast = (has a.tmr v.val && !suppresses a) ∧
+          (x.lint0 = true ↔ a.lint0_vector = some v) ⦄ := by
   unfold Lapic.write_register
   dsimp only
   step with (eoi_spec a) as ⟨r, b, o, ho, _, h⟩
@@ -1505,26 +1720,33 @@ theorem write_eoi (a : Lapic) (v : U32) (now : timer.Time) :
     intro o' ho'
     rw [← highest_unique ho ho']
   | some w =>
-    obtain ⟨rfl, -⟩ := h
-    cases hc : (has a.tmr w.val && !suppresses a) <;>
-      simp only [Bool.false_eq_true, ite_true, ite_false, spec_ok] <;>
-      (intro o' ho'; rw [← highest_unique ho ho']; simp [hc])
+    obtain ⟨⟨x, rfl, h1, h2, h3, -⟩, -⟩ := h
+    simp only [spec_ok]
+    intro o' ho'
+    rw [← highest_unique ho ho']
+    exact ⟨x, rfl, h1, h2, h3⟩
+
+/-- What the guest reads of LINT0's entry has the remote IRR, bit 14, set while it waits for an EOI. -/
+theorem lint0_reads_remote_irr (a : Lapic) (now : timer.Time) :
+    Lapic.register_value a .LvtLint0 now ⦃ r => a.lint0_vector ≠ none → bit r 14 = true ⦄ := by
+  unfold Lapic.register_value
+  exact lint0_value_spec a
 
 @[step]
-theorem send_spec (a : Lapic) (i : U64) (x : Bool) : Lapic.send a i x ⦃ _ b => Keeps a b ⦄ := by
+theorem send_spec (a : Lapic) (i : U64) (x : Bool) : Lapic.send a i x ⦃ _ b => Adds a b ⦄ := by
   unfold Lapic.send
   simp only [esr_send_eq, Aeneas.Std.bind_ok]
   step as ⟨c⟩
   cases c <;> simp only
   case IllegalVector =>
     step as ⟨b, hb⟩
-    exact ⟨hb.irr, hb.new, hb.isr⟩
-  all_goals simp only [spec_ok]; exact .same rfl rfl
+    exact ⟨hb.irr, hb.new, hb.isr, hb.lint0⟩
+  all_goals simp only [spec_ok]; exact .same rfl rfl rfl
 
 /-- A read of the xAPIC page never panics, for any offset. -/
 @[step]
 theorem mmio_read_spec (a : Lapic) (o : U16) (now : timer.Time) :
-    Lapic.mmio_read a o now ⦃ _ b => Keeps a b ⦄ := by
+    Lapic.mmio_read a o now ⦃ _ b => Adds a b ⦄ := by
   unfold Lapic.mmio_read
   simp only [access_eq, esr_register_eq, Aeneas.Std.bind_ok]
   refine spec_bind (Pₘ := fun _ => True) (by cases accessOf a <;> simp) fun b _ => ?_
@@ -1541,11 +1763,11 @@ theorem mmio_read_spec (a : Lapic) (o : U16) (now : timer.Time) :
   step as ⟨r⟩
   have e : ∀ r, (do
       let i3 ← Lapic.register_value b r now
-      ok (i3, b)) ⦃ _ c => Keeps a c ⦄ := by
+      ok (i3, b)) ⦃ _ c => Adds a c ⦄ := by
     intro r; step as ⟨v⟩; exact hb
   have g : (do
       let self2 ← Lapic.log_error b 128#u32
-      ok (0#u32, self2)) ⦃ _ c => Keeps a c ⦄ := by
+      ok (0#u32, self2)) ⦃ _ c => Adds a c ⦄ := by
     step as ⟨c, hc⟩; exact hb.trans hc
   cases r <;> simp only
   case Id => step as ⟨x⟩; step as ⟨y⟩; exact hb
@@ -1556,43 +1778,46 @@ theorem mmio_read_spec (a : Lapic) (o : U16) (now : timer.Time) :
   all_goals exact e _
 
 /-- A write to the xAPIC page never panics, for any offset and value: it loses no request, makes none
-below vector 16 and puts nothing into service. -/
+below vector 16, puts nothing into service, and never clears LINT0's remote IRR without telling the
+caller. -/
 @[step]
 theorem mmio_write_spec (a : Lapic) (o : U16) (v : U32) (now : timer.Time) :
-    Lapic.mmio_write a o v now ⦃ _ b => Keeps a b ⦄ := by
+    Lapic.mmio_write a o v now ⦃ e b => Keeps a b ∧ Told a e b ⦄ := by
+  have adds : ∀ {e : Effect} {b : Lapic}, Adds a b → Keeps a b ∧ Told a e b := fun h => ⟨h.keeps, .inl h.lint0⟩
   unfold Lapic.mmio_write
   simp only [access_eq, esr_register_eq, Aeneas.Std.bind_ok]
   refine spec_bind (Pₘ := fun _ => True) (by cases accessOf a <;> simp) fun b _ => ?_
   cases b <;> simp only [Bool.false_eq_true, ite_true, ite_false]
-  · simp only [spec_ok]; exact .refl a
+  · simp only [spec_ok]; exact adds (.refl a)
   step as ⟨b, hb⟩
   step as ⟨i⟩
   split
-  · simp only [spec_ok]; exact hb
+  · simp only [spec_ok]; exact adds hb
   split
-  · simp only [spec_ok]; exact hb
+  · simp only [spec_ok]; exact adds hb
   step as ⟨i1⟩
   step as ⟨i2⟩
   step as ⟨r⟩
-  have e : ∀ r, Lapic.write_register b r v now ⦃ _ c => Keeps a c ⦄ := by
+  have e : ∀ r, Lapic.write_register b r v now ⦃ e c => Keeps a c ∧ Told a e c ⦄ := by
     intro r
     refine spec_mono (write_register_spec b r v now) ?_
-    rintro ⟨_, c⟩ hc; exact hb.trans hc
+    rintro ⟨e, c⟩ ⟨hc, ht⟩
+    exact ⟨hb.keeps.trans hc, by unfold Told; rw [← hb.lint0]; exact ht⟩
   have g : (do
       let self2 ← Lapic.log_error b 128#u32
-      ok (Effect.None, self2)) ⦃ _ c => Keeps a c ⦄ := by
-    step as ⟨c, hc⟩; exact hb.trans hc
+      ok (Effect.None, self2)) ⦃ e c => Keeps a c ∧ Told a e c ⦄ := by
+    step as ⟨c, hc⟩; exact adds (hb.trans hc)
   cases r <;> simp only
-  case Ldr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact ⟨hb.irr, hb.new, hb.isr⟩
-  case Dfr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact ⟨hb.irr, hb.new, hb.isr⟩
+  case Ldr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact adds ⟨hb.irr, hb.new, hb.isr, hb.lint0⟩
+  case Dfr => simp only [lift, Aeneas.Std.bind_ok, spec_ok]; exact adds ⟨hb.irr, hb.new, hb.isr, hb.lint0⟩
   case Icr =>
     simp only [lift, Aeneas.Std.bind_ok]
     refine spec_mono (send_spec _ _ _) ?_
-    rintro ⟨_, c⟩ hc; exact hb.trans hc
+    rintro ⟨_, c⟩ hc; exact adds (hb.trans hc)
   case IcrHigh =>
     simp only [lift, Aeneas.Std.bind_ok]
     step as ⟨x⟩
-    exact ⟨hb.irr, hb.new, hb.isr⟩
+    exact adds ⟨hb.irr, hb.new, hb.isr, hb.lint0⟩
   case SelfIpi => exact g
   case Reserved => exact g
   all_goals exact e _
@@ -1623,7 +1848,7 @@ theorem x2apic_readable_spec (r : regs.Reg) : regs.x2apic_readable r ⦃ _ => Tr
 nothing. -/
 @[step]
 theorem msr_read_spec (a : Lapic) (m : U32) (now : timer.Time) :
-    Lapic.msr_read a m now ⦃ r b => Keeps a b ∧
+    Lapic.msr_read a m now ⦃ r b => Adds a b ∧
       (on a = false ∨ x2 a = false ∨ m.val < 2048 ∨ 2303 < m.val → r = .Err () ∧ b = a) ⦄ := by
   unfold Lapic.msr_read
   step as ⟨o, ho⟩
@@ -1652,15 +1877,16 @@ theorem x2apic_accepts_spec (r : regs.Reg) (v : U64) : regs.x2apic_accepts r v �
   cases o <;> simp [lift]
 
 /-- `WRMSR` never panics, for any MSR and value; it faults outside x2APIC mode and its 256 MSRs,
-changing nothing, and otherwise does what a write to the page does. -/
+changing nothing, and otherwise does what a write to the page does, telling of LINT0's remote IRR as
+it does. -/
 @[step]
 theorem msr_write_spec (a : Lapic) (m : U32) (v : U64) (now : timer.Time) :
-    Lapic.msr_write a m v now ⦃ r b => Keeps a b ∧
+    Lapic.msr_write a m v now ⦃ r b => Keeps a b ∧ (∀ e, r = .Ok e → Told a e b) ∧
       (on a = false ∨ x2 a = false ∨ m.val < 2048 ∨ 2303 < m.val → r = .Err () ∧ b = a) ⦄ := by
   unfold Lapic.msr_write
   step as ⟨o, ho⟩
   cases o with
-  | none => simp only [spec_ok]; exact ⟨.refl a, fun _ => ⟨rfl, rfl⟩⟩
+  | none => simp only [spec_ok]; exact ⟨Keeps.refl a, fun _ _ => .inl rfl, fun _ => ⟨rfl, rfl⟩⟩
   | some r =>
     obtain ⟨h1, h2, h3, h4⟩ := ho (by simp)
     have no : ¬ (on a = false ∨ x2 a = false ∨ m.val < 2048 ∨ 2303 < m.val) := by
@@ -1673,32 +1899,35 @@ theorem msr_write_spec (a : Lapic) (m : U32) (v : U64) (now : timer.Time) :
           let i ← lift (v &&& 4294967295#u64)
           let i1 ← lift (UScalar.cast .U32 i)
           let (e, self2) ← Lapic.write_register c r i1 now
-          ok (core.result.Result.Ok e, self2)) ⦃ (r : core.result.Result Effect Fault) b => Keeps a b ∧
+          ok (core.result.Result.Ok e, self2)) ⦃ (r : core.result.Result Effect Fault) b => Keeps a b ∧ (∀ e, r = .Ok e → Told a e b) ∧
             (on a = false ∨ x2 a = false ∨ m.val < 2048 ∨ 2303 < m.val → r = .Err () ∧ b = a) ⦄ := by
         intro r
         simp only [lift, Aeneas.Std.bind_ok]
-        step as ⟨x, d, hd⟩
-        exact ⟨hc.trans hd, fun h => absurd h no⟩
+        step as ⟨x, d, hd, ht⟩
+        refine ⟨hc.keeps.trans hd, fun e he => ?_, fun h => absurd h no⟩
+        cases he
+        unfold Told; rw [← hc.lint0]; exact ht
       cases r <;> simp only
       case Icr =>
         step as ⟨x, d, hd⟩
-        exact ⟨hc.trans hd, fun h => absurd h no⟩
+        exact ⟨(hc.trans hd).keeps, fun _ _ => .inl (hc.trans hd).lint0, fun h => absurd h no⟩
       case SelfIpi =>
         simp only [esr_send_eq, lift, Aeneas.Std.bind_ok]
         split
         · step as ⟨d, hd⟩
-          exact ⟨hc.trans hd, fun h => absurd h no⟩
+          exact ⟨(hc.trans hd).keeps, fun _ _ => .inl (hc.trans hd).lint0, fun h => absurd h no⟩
         · step as ⟨d, hd⟩
-          exact ⟨hc.trans hd, fun h => absurd h no⟩
+          exact ⟨(hc.trans hd).keeps, fun _ _ => .inl (hc.trans hd).lint0, fun h => absurd h no⟩
       all_goals exact e _
-    · simp only [spec_ok]; exact ⟨.refl a, fun h => absurd h no⟩
+    · simp only [spec_ok]; exact ⟨Keeps.refl a, fun _ _ => .inl rfl, fun h => absurd h no⟩
 
 /-! ## Reset, `IA32_APIC_BASE` and CR8 -/
 
-/-- An APIC after power-up: nothing requested or in service, every LVT entry masked, disabled by
-software. -/
+/-- An APIC after power-up: nothing requested or in service, LINT0 waiting for nothing, every LVT entry
+masked, disabled by software. -/
 def Fresh (a : Lapic) : Prop :=
-  (∀ i < 256, has a.irr i = false ∧ has a.isr i = false) ∧ Masked a ∧ enabled a = false
+  (∀ i < 256, has a.irr i = false ∧ has a.isr i = false) ∧ a.lint0_vector = none ∧ Masked a ∧
+    enabled a = false
 
 @[step]
 theorem new_spec (i : U32) (b : Bool) : Lapic.new i b ⦃ a => a.id = i ∧ Fresh a ∧ bit a.svr 8 = false ⦄ := by
@@ -1712,7 +1941,7 @@ theorem new_spec (i : U32) (b : Bool) : Lapic.new i b ⦃ a => a.id = i ∧ Fres
   unfold Lapic.new
   simp only [base_enable_eq, base_bsp_eq, lvt_masked_eq, timer.Timer.reset, lift, Aeneas.Std.bind_ok]
   cases b <;> simp only [Bool.false_eq_true, ite_true, ite_false, Aeneas.Std.bind_ok, spec_ok] <;>
-    exact ⟨trivial, ⟨fun i hi => ⟨z i hi, z i hi⟩, ⟨m, m, m, m, m, m⟩, by simp [enabled, s]⟩, s⟩
+    exact ⟨trivial, ⟨fun i hi => ⟨z i hi, z i hi⟩, rfl, ⟨m, m, m, m, m, m⟩, by simp [enabled, s]⟩, s⟩
 
 /-- `init` never panics: as after power-up, but for the ID and `IA32_APIC_BASE`. -/
 @[step]
@@ -1720,14 +1949,14 @@ theorem init_spec (a : Lapic) :
     Lapic.init a ⦃ b => b.id = a.id ∧ b.base = a.base ∧ Fresh b ⦄ := by
   unfold Lapic.init
   step as ⟨b, h1, h2, h3⟩
-  exact ⟨h1, h2.1, h2.2.1, by simp [enabled, h3]⟩
+  exact ⟨h1, h2.1, h2.2.1, h2.2.2.1, by simp [enabled, h3]⟩
 
 /-- `set_base` never panics, for any value and address width. A write that faults changes nothing;
 turning the APIC off resets it, and any other keeps every request and what is in service. -/
 @[step]
 theorem set_base_spec (a : Lapic) (v : U64) (p : U8) :
     Lapic.set_base a v p ⦃ r b => (r = .Err () → b = a) ∧ (r = .Ok () → b.base = v) ∧
-      (Fresh b ∨ (b.irr = a.irr ∧ b.isr = a.isr)) ⦄ := by
+      (Fresh b ∨ (b.irr = a.irr ∧ b.isr = a.isr ∧ b.lint0_vector = a.lint0_vector)) ⦄ := by
   have hv : is_valid_base v p ⦃ _ => True ⦄ := by
     unfold is_valid_base
     simp only [base_enable_eq, base_x2apic_eq, lift, Aeneas.Std.bind_ok]
@@ -1735,9 +1964,9 @@ theorem set_base_spec (a : Lapic) (v : U64) (p : U8) :
   have reset : (do
       let self1 ← Lapic.new a.id false
       ok (core.result.Result.Ok (), { self1 with base := v })) ⦃ (r : core.result.Result Unit Fault) b =>
-        (r = .Err () → b = a) ∧ (r = .Ok () → b.base = v) ∧ (Fresh b ∨ (b.irr = a.irr ∧ b.isr = a.isr)) ⦄ := by
+        (r = .Err () → b = a) ∧ (r = .Ok () → b.base = v) ∧ (Fresh b ∨ (b.irr = a.irr ∧ b.isr = a.isr ∧ b.lint0_vector = a.lint0_vector)) ⦄ := by
     step as ⟨b, h1, h2, h3⟩
-    exact ⟨by simp, by simp, .inl ⟨h2.1, h2.2.1, by simp [enabled, h3]⟩⟩
+    exact ⟨by simp, by simp, .inl ⟨h2.1, h2.2.1, h2.2.2.1, by simp [enabled, h3]⟩⟩
   unfold Lapic.set_base
   refine spec_bind hv fun b _ => ?_
   cases b <;> simp only [Bool.false_eq_true, ite_true, ite_false]
@@ -1765,13 +1994,29 @@ theorem acknowledge_legal (a : Lapic) (h : Legal a) : Lapic.acknowledge a ⦃ _ 
       have := hv.1; rw [← he, (h i hi).1] at this; cases this
     simp [h1 i (by omega), h2 i (by omega), h i hi, hne]
 
+/-- Taking an interrupt never leaves LINT0 waiting for an EOI that won't come: its vector goes from
+requested to in service. Every other function's theorem gives `Keeps` or `Adds`, or a fresh APIC. -/
+theorem acknowledge_waiting (a : Lapic) (h : Waiting a) : Lapic.acknowledge a ⦃ _ b => Waiting b ⦄ := by
+  refine spec_mono (acknowledge_spec a) ?_
+  rintro ⟨r, b⟩ ⟨-, hb⟩
+  cases r with
+  | none => rw [show b = a from hb]; exact h
+  | some v =>
+    obtain ⟨h0, h1, h2⟩ := hb
+    intro w hw
+    rw [show b.lint0_vector = a.lint0_vector by rw [h0]] at hw
+    rw [h1 _ (u8_lt w), h2 _ (u8_lt w)]
+    by_cases he : w.val = v.val
+    · simp [he]
+    · simpa [he] using h w hw
+
 @[step]
 theorem set_cr8_spec (a : Lapic) (v : U8) :
-    Lapic.set_cr8 a v ⦃ b => Keeps a b ∧ b.tpr.val = 16 * (v.val % 16) ⦄ := by
+    Lapic.set_cr8 a v ⦃ b => Adds a b ∧ b.tpr.val = 16 * (v.val % 16) ⦄ := by
   unfold Lapic.set_cr8
   step as ⟨i, hi⟩
   step as ⟨j, hj⟩
-  exact ⟨.same rfl rfl, by omega⟩
+  exact ⟨.same rfl rfl rfl, by omega⟩
 
 @[step]
 theorem cr8_spec (a : Lapic) : Lapic.cr8 a ⦃ r => r.val = a.tpr.val / 16 ⦄ := by

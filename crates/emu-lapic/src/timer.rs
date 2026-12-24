@@ -1,4 +1,4 @@
-//! The timer (SDM vol. 3A, 11.5.4) as arithmetic over a time the caller gives: nothing here reads a
+//! The timer (SDM 13.5.4) as arithmetic over a time the caller gives: nothing here reads a
 //! clock. [`Timer::advance`] says whether it expired by then, [`Timer::next_expiry`] when it will.
 
 /// The caller's two clocks, read together.
@@ -69,7 +69,7 @@ pub fn counts(mode: Mode) -> bool {
     matches!(mode, Mode::OneShot | Mode::Periodic)
 }
 
-/// What the divide configuration divides by (SDM figure 11-10): bits 3, 1 and 0 as a number count 2,
+/// What the divide configuration divides by (SDM figure 13-10): bits 3, 1 and 0 as a number count 2,
 /// 4, up to 128, and then 1.
 pub fn divisor(divide: u32) -> u64 {
     let n = ((divide >> 1) & 4) | (divide & 3);
@@ -171,7 +171,7 @@ impl Timer {
     }
 
     /// The guest writes the initial count: the count starts again from it, or stops for 0. In
-    /// TSC-deadline mode the write is ignored (SDM 11.5.4.1).
+    /// TSC-deadline mode the write is ignored (SDM 13.5.4.1).
     pub fn set_initial(&mut self, mode: Mode, initial: u32, ticks: u64) {
         if counts(mode) {
             self.initial = initial;
@@ -189,7 +189,7 @@ impl Timer {
     }
 
     /// The guest changes the timer's mode. Going to or from TSC-deadline mode disarms the timer
-    /// (SDM 11.5.4.1); one-shot and periodic share a count that goes on.
+    /// (SDM 13.5.4.1); one-shot and periodic share a count that goes on.
     pub fn change_mode(&mut self, from: Mode, to: Mode) {
         if !counts(from) || !counts(to) {
             self.count = 0;
