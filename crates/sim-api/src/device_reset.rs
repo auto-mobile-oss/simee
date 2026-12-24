@@ -1,6 +1,7 @@
 //! `reset` (#2464): a device returned to its baseline between sessions, in place, on Android and
-//! iOS. `action: capture` records what the device holds (its apps; on Android also the settings
-//! provider's system, secure and global tables) in `<simee state>/baselines/<platform>/<id>.json`;
+//! iOS. `action: capture` records what the device holds (its apps; on Android the settings
+//! provider's system, secure and global tables; on iOS the appearance, text size, contrast, status bar,
+//! accessibility and language rows of `ios/rows.rs`) in `<simee state>/baselines/<platform>/<id>.json`;
 //! `action: apply` (never the default: no `action` reads `status`, #4207) reads it again and carries out `sim_core::device_baseline`'s plan:
 //! apps installed since are uninstalled, the baseline apps' data cleared, changed settings rows
 //! put back and added ones deleted. The AutoMobile driver and the apps `keep` names are left alone
@@ -23,7 +24,7 @@ use crate::params::{opt_bool, str_param};
 pub(crate) trait Target {
     /// The apps a baseline holds (Android: third-party packages; iOS: every installed app).
     fn apps(&self) -> Result<BTreeSet<String>, String>;
-    /// The settings namespaces this platform captures (none on iOS).
+    /// The settings namespaces this platform captures.
     fn namespaces(&self) -> &'static [&'static str];
     fn list(&self, namespace: &str) -> Result<Rows, String>;
     fn uninstall(&self, app: &str) -> Result<(), String>;
@@ -303,11 +304,32 @@ impl<P: crate::android_settings_provider::Provider> Target for AndroidTarget<'_,
     }
 
     fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        self.apply(namespace, key, Some(value))?;
         self.settings.put(&request(namespace)?, key, value)
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
+        self.apply(namespace, key, None)?;
         self.settings.delete(&request(namespace)?, key).map(|_| ())
+    }
+}
+
+impl<P: crate::android_settings_provider::Provider> AndroidTarget<'_, P> {
+    /// Tells the service that keeps its own copy of the row ([`baseline::android_apply`]); the row
+    /// itself is still written after, so it reads exactly as the baseline did.
+    fn apply(&self, namespace: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+        let Some(command) = baseline::android_apply(namespace, key, value) else { return Ok(()) };
+        if key == "airplane_mode_on" {
+            // Its command came with API 30: the adb client knows the older way.
+            return self.adb.set_airplane_mode(value == Some("1")).map(drop);
+        }
+        let (ok, out) = self.adb.shell_output(&command, PM_LIMIT)?;
+        // `cmd` and `svc` exit 0 for a subcommand the guest lacks.
+        match sim_core::fault::refusal(&out) {
+            Some(why) => Err(format!("`{command}`: {why}")),
+            None if !ok => Err(format!("`{command}`: {}", out.trim())),
+            None => Ok(()),
+        }
     }
 }
 
@@ -430,6 +452,32 @@ mod tests {
         assert_eq!(*f.calls.borrow(), ["uninstall com.session", "clear com.base", "put system/font_scale=1.0", "delete global/added"]);
         let again = run(&f, "android", "phone", &dir, &json!({"action": "status"})).expect("status");
         assert_eq!(again["at_baseline"], true, "{again}");
+    }
+
+    /// Dark mode is the UI mode service's: a reset that only wrote its row back left it on (#2464).
+    #[cfg(unix)]
+    #[test]
+    fn android_dark_mode_goes_back_through_its_service() {
+        let root = sim_core::scratch::Scratch::short("reset-night");
+        let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
+        std::fs::create_dir_all(&image).expect("image dir");
+        std::fs::write(image.join("system.img"), b"s").expect("system.img");
+        std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
+        let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
+        android.running_dir = Some(root.join("running"));
+        android.create("phone-night", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        let fake = sim_android::testing::fake_adb(&android);
+        let _emulator = sim_android::testing::fake_emulator(&android, "phone-night");
+        let adb = android.device("phone-night").expect("device").adb(&android).expect("adb");
+        let t = AndroidTarget { adb: &adb, settings: crate::android_settings_provider::Stock(&adb) };
+        t.put("secure", "ui_night_mode", "2").expect("dark");
+        t.apply("secure", "ui_night_mode", None).expect("unset");
+        t.put("global", "airplane_mode_on", "0").expect("airplane");
+        t.put("system", "font_scale", "1.3").expect("a plain row");
+        let ran: Vec<String> = fake.calls().into_iter().filter(|c| c.contains("shell cmd ")).collect();
+        assert_eq!(ran, ["shell cmd uimode night yes", "shell cmd uimode night no", "shell cmd connectivity airplane-mode disable"]);
+        let written = fake.calls().iter().filter(|c| c.contains("settings put")).count();
+        assert_eq!(written, 3, "each row is written too: {:?}", fake.calls());
     }
 
     #[test]

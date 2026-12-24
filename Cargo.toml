@@ -233,7 +233,7 @@ webpki-roots = { version = "=1.0.12", default-features = false }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 # Objective-C runtime bindings. Only sim-coresim may depend on these.
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSValue"] }
 # Objective-C blocks, for the simulator service's completion handlers (sim-coresim only).
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # Tests only (sim-core's dev-dependencies): a global allocator that counts the allocations of the

@@ -1706,6 +1706,7 @@ case "$2" in
     "cmd package query-receivers --brief --components -a com.google.android.c2dm.intent.RECEIVE com.example.app")
       echo 'com.example.app/com.google.firebase.iid.FirebaseInstanceIdReceiver';;
     "cmd package query-receivers"*) echo "No receivers found";;
+    "cmd uimode night "*) echo "Night mode: ${2##* }";;
     "cmd connectivity airplane-mode enable") echo 1 > "${0%/*}/airplane";;
     "cmd connectivity airplane-mode disable") echo 0 > "${0%/*}/airplane";;
     # sim_android::net's socket listing, as root (google_apis has su), and its traffic counters.

@@ -56,6 +56,7 @@ mod paste;
 mod privacy;
 mod prototype;
 mod ready;
+mod rows;
 mod shake;
 mod siri;
 mod stock_tools;
@@ -3318,9 +3319,13 @@ fn retries_helper(lasts: bool, since: Duration) -> bool {
 /// The simulator's appearance now, `light` or `dark`, read through cfprefsd in the device (fresh,
 /// unlike the plist on disk); the style never set is light.
 pub(crate) fn appearance_now(s: &mut Session, p: &Value) -> Result<&'static str, String> {
+    appearance_of(s.set()?.as_deref(), &s.device(p)?)
+}
+
+fn appearance_of(set: Option<&str>, d: &Device) -> Result<&'static str, String> {
     use sim_core::awake::{IOS_STYLE_DOMAIN, IOS_STYLE_KEY, ios_style};
     let args = ["read".to_owned(), IOS_STYLE_DOMAIN.to_owned(), IOS_STYLE_KEY.to_owned()];
-    let (out, _) = run_defaults(s.set()?.as_deref(), &s.device(p)?, &args, None)?;
+    let (out, _) = run_defaults(set, d, &args, None)?;
     Ok(ios_style(&out))
 }
 
@@ -6376,7 +6381,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         "reset" => {
             let d = s.device(p)?;
             let dir = crate::device_reset::default_dir("ios")?;
-            crate::device_reset::run(&IosResetTarget(&d), "ios", &d.udid(), &dir, p)
+            crate::device_reset::run(&IosResetTarget { d: &d, set: s.set()?.as_deref() }, "ios", &d.udid(), &dir, p)
         }
         "memory_warning" => {
             let d = s.device(p)?;
@@ -6977,41 +6982,45 @@ pub fn displays_of(s: &mut Session, info: &sim_core::device::DeviceInfo) -> Opti
 }
 
 /// `reset`'s iOS side (#2464): the user's apps, uninstalled through the service; an app's
-/// data cleared by stopping it and emptying its data container on the host. No settings.
-struct IosResetTarget<'a>(&'a Device);
+/// data cleared by stopping it and emptying its data container on the host; the device's settings
+/// by `ios/rows.rs`.
+struct IosResetTarget<'a> {
+    d: &'a Device,
+    set: Option<&'a str>,
+}
 
 impl crate::device_reset::Target for IosResetTarget<'_> {
     /// The user's apps: those with a bundle container in the device's data (a system app's
     /// bundle is the runtime's, never uninstalled or cleared).
     fn apps(&self) -> Result<std::collections::BTreeSet<String>, String> {
-        let user = crate::device_reset::ios_user_apps(Path::new(&self.0.data_path()));
-        Ok(self.0.installed_apps().map_err(err)?.into_iter().filter(|a| user.contains(a)).collect())
+        let user = crate::device_reset::ios_user_apps(Path::new(&self.d.data_path()));
+        Ok(self.d.installed_apps().map_err(err)?.into_iter().filter(|a| user.contains(a)).collect())
     }
 
     fn namespaces(&self) -> &'static [&'static str] {
-        &[]
+        &rows::NAMESPACES
     }
 
     fn list(&self, namespace: &str) -> Result<sim_core::device_baseline::Rows, String> {
-        Err(format!("iOS has no `{namespace}` settings table"))
+        rows::list(self.set, self.d, namespace)
     }
 
     fn uninstall(&self, app: &str) -> Result<(), String> {
-        self.0.uninstall(app).map_err(err)
+        self.d.uninstall(app).map_err(err)
     }
 
     fn clear(&self, app: &str) -> Result<(), String> {
         // Not running is not an error: the data is cleared either way.
-        let _ = self.0.terminate(app);
-        crate::device_reset::clear_ios_container(Path::new(&self.0.data_path()), app)
+        let _ = self.d.terminate(app);
+        crate::device_reset::clear_ios_container(Path::new(&self.d.data_path()), app)
     }
 
-    fn put(&self, namespace: &str, key: &str, _: &str) -> Result<(), String> {
-        Err(format!("iOS has no `{namespace}/{key}` setting"))
+    fn put(&self, namespace: &str, key: &str, value: &str) -> Result<(), String> {
+        rows::put(self.set, self.d, namespace, key, Some(value))
     }
 
     fn delete(&self, namespace: &str, key: &str) -> Result<(), String> {
-        Err(format!("iOS has no `{namespace}/{key}` setting"))
+        rows::put(self.set, self.d, namespace, key, None)
     }
 }
 

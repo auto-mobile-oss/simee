@@ -7,7 +7,7 @@ use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{msg_send, sel};
-use objc2_foundation::{NSError, NSString};
+use objc2_foundation::{NSError, NSNumber, NSString};
 use sim_core::boot_watch::{IfStuck, Overran, SERVICE, WATCHDOG, Watchdog, boot_call};
 use sim_core::device::{DeviceInfo, DeviceState, DeviceTypeInfo, RuntimeInfo, Selection, select};
 use sim_core::form_factor::{apple_kind, apple_type_form_factor};
@@ -1293,6 +1293,49 @@ impl Device {
         Ok(())
     }
 
+    /// The status bar overrides in force; an item `None` isn't overridden. The service answers each
+    /// as an object, nil when it has no override.
+    pub fn status_bar(&self) -> Result<StatusBar> {
+        rt::require(
+            &self.obj,
+            sel!(currentStatusBarOverridesForTimeString:dataNetworkType:wiFiMode:wiFiBars:cellularMode:operatorName:cellularBars:batteryState:batteryLevel:showNotCharging:error:),
+        )?;
+        let mut out: [*mut AnyObject; 10] = [ptr::null_mut(); 10];
+        let [time, network, wifi, wifi_bars, cellular, operator, cellular_bars, battery, level, not_charging] = &mut out;
+        // SAFETY: the method exists (checked) and takes ten `id *` out-parameters and an
+        // NSError**, returning BOOL; each points at a slot of `out`, which outlives the call.
+        let done: std::result::Result<(), Retained<NSError>> = unsafe {
+            msg_send![
+                &*self.obj,
+                currentStatusBarOverridesForTimeString: &raw mut *time,
+                dataNetworkType: &raw mut *network,
+                wiFiMode: &raw mut *wifi,
+                wiFiBars: &raw mut *wifi_bars,
+                cellularMode: &raw mut *cellular,
+                operatorName: &raw mut *operator,
+                cellularBars: &raw mut *cellular_bars,
+                batteryState: &raw mut *battery,
+                batteryLevel: &raw mut *level,
+                showNotCharging: &raw mut *not_charging,
+                error: _
+            ]
+        };
+        done.map_err(|e| rt::service_error("read status bar", &e))?;
+        // SAFETY: each slot is nil or an autoreleased object the call stored; retained here.
+        let objects = out.map(|o| unsafe { Retained::retain(o) });
+        let text = |i: usize| objects[i].as_ref().and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string());
+        let num = |i: usize| objects[i].as_ref().and_then(|o| o.downcast_ref::<NSNumber>()).map(|n| n.unsignedLongLongValue());
+        let pair = |mode: usize, value: usize| num(mode).map(|m| (m, num(value).unwrap_or(0)));
+        Ok(StatusBar {
+            time: text(0),
+            data_network: num(1),
+            wifi: pair(2, 3),
+            cellular: pair(4, 6),
+            operator: text(5),
+            battery: pair(7, 8),
+        })
+    }
+
     /// Removes every status bar override.
     pub fn clear_status_bar(&self) -> Result<()> {
         device_call!(self, "clear status bar", clearStatusBarOverrides: u64::MAX)
@@ -1312,9 +1355,31 @@ impl Device {
         done.map_err(|e| rt::service_error("reset keychain", &e))
     }
 
-    /// Sets the Dynamic Type size (0 = extra small … 6 = XXXL, 7… = accessibility sizes).
+    /// Sets the Dynamic Type size (0 = extra small … 6 = XXXL, 7… = accessibility sizes). The
+    /// service counts from 1, 0 being no size (Xcode 27.2: `simctl ui content_size` agrees).
     pub fn set_content_size(&self, category: i64) -> Result<()> {
-        device_call!(self, "content size", setContentSizeCategory: category as isize)
+        device_call!(self, "content size", setContentSizeCategory: category as isize + 1)
+    }
+
+    /// The Dynamic Type size in force, as [`Device::set_content_size`] takes it; `None` when the
+    /// device has none (it is off, or a kind without text sizes).
+    pub fn content_size(&self) -> Result<Option<i64>> {
+        rt::require(&self.obj, sel!(currentContentSizeCategory))?;
+        // SAFETY: the method exists (checked), takes nothing and returns NSInteger.
+        let category: isize = unsafe { msg_send![&*self.obj, currentContentSizeCategory] };
+        Ok((category > 0).then(|| category as i64 - 1))
+    }
+
+    /// Whether Increase Contrast is on; `None` when the device can't say.
+    pub fn increase_contrast(&self) -> Result<Option<bool>> {
+        rt::require(&self.obj, sel!(currentIncreaseContrastMode))?;
+        // SAFETY: the method exists (checked), takes nothing and returns NSInteger.
+        let mode: isize = unsafe { msg_send![&*self.obj, currentIncreaseContrastMode] };
+        Ok(match mode {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
     }
 
     /// Turns Increase Contrast on or off.
