@@ -7933,6 +7933,7 @@ pub(crate) mod tests {
     /// #4785: a tap at a part of the screen lands on its pixels.
     #[test]
     fn a_percent_tap_is_sent_in_the_screens_pixels() {
+        use sim_android::testing::wait_for;
         let (mut s, fake, _root) = running_foldable("percent", false);
         let screen = call(&mut s, "screen", &json!({"device": "fold"})).expect("screen");
         let half = |k: &str| (screen[k].as_f64().expect("size") / 2.0).round();
