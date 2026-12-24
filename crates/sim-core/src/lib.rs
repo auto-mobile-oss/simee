@@ -87,6 +87,7 @@ pub mod content_seed;
 pub mod contrast;
 pub mod coordinate_space;
 pub mod coresim_leftovers;
+pub mod crop;
 pub mod ctrlproxy;
 pub mod db_stamp;
 pub mod debug;

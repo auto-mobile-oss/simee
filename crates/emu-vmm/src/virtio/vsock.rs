@@ -8,7 +8,7 @@ use emu_hvf::GuestRam;
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 use crate::pipe::{PipeCtx, PipeHandler, PipeRegistry, WorkerEvent};
 
 pub const ID_VSOCK: u32 = 19;
@@ -273,7 +273,7 @@ struct Worker {
     tx_chain: Chain,
     /// A queue got used entries the driver wants an interrupt for: raised once per pass, so a
     /// tx completion and the reply it caused cost the guest one interrupt, not two.
-    irq_due: bool,
+    irq_due: u64,
 }
 
 impl Worker {
@@ -305,7 +305,7 @@ impl Worker {
             pkt: Vec::new(),
             scratch: Vec::new(),
             tx_chain: Chain::default(),
-            irq_due: false,
+            irq_due: 0,
         }
     }
 
@@ -334,9 +334,7 @@ impl Worker {
                 self.process_tx();
                 self.flush();
             }
-            if std::mem::take(&mut self.irq_due) {
-                self.irq.raise(INT_USED_RING);
-            }
+            self.irq.raise_queues(std::mem::take(&mut self.irq_due));
         }
     }
 
@@ -402,7 +400,7 @@ impl Worker {
         }
         self.tx_chain = chain;
         if done && self.txq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(TXQ);
         }
     }
 
@@ -595,7 +593,7 @@ impl Worker {
             }
         }
         if used && self.rxq.should_notify(&self.mem) {
-            self.irq_due = true;
+            self.irq_due |= queue_bit(RXQ);
         }
     }
 

@@ -47,6 +47,8 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "simulate long=simulate num_args=1 action=Set",
             "severity long=severity num_args=1 action=Set",
             "backend long=backend num_args=1 action=Set",
+            "crop long=crop num_args=1 action=Set",
+            "padding long=padding num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -83,6 +85,11 @@ pub(crate) const DECLARED: &[(&str, &[&str])] = &[
             "settle long=settle default=false num_args=0 action=SetTrue",
             "display long=display default=main num_args=1 action=Set",
             "edge long=edge num_args=1 action=Set",
+            "inset long=inset num_args=1 action=Set",
+            "at long=at num_args=1 action=Set",
+            "return long=return default=false num_args=0 action=SetTrue",
+            "return_pause long=return-pause num_args=1 action=Set",
+            "return_speed long=return-speed num_args=1 action=Set",
             "help long=help short=h num_args=0 action=Help",
         ],
     ),
@@ -179,6 +186,8 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             device: s(device),
             path: s(path),
             display: main(),
+            crop: None,
+            padding: None,
             scale: None,
             max_size: None,
             format: None,
@@ -210,6 +219,11 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
             settle: false,
             display: main(),
             edge: None,
+            inset: None,
+            at: None,
+            r#return: false,
+            return_pause: None,
+            return_speed: None,
         },
         ["button", device, button] => Cmd::Button { device: s(device), button: s(button), hold: None },
         ["type", device, text] => Cmd::Type { device: s(device), text: s(text), on: None, search_ms: None },
@@ -250,9 +264,9 @@ mod tests {
     fn fields(cli: &Cli) -> String {
         let head = format!("{} {} {} {:?} {:?}", cli.in_process, cli.autostart, cli.verbose, cli.set, cli.owner);
         let body = match &cli.command {
-            Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
+            Cmd::Screenshot { device, path, display, crop, padding, scale, max_size, format, quality, simulate, severity, backend } => {
                 format!(
-                    "screenshot {device} {path} {display} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
+                    "screenshot {device} {path} {display} {crop:?} {padding:?} {scale:?} {max_size:?} {format:?} {quality:?} {simulate:?} {severity:?} {backend:?}"
                 )
             }
             Cmd::Tap { device, x, y, on, search_ms, ensure_checked, coordinate_space, hold, display } => {
@@ -260,6 +274,28 @@ mod tests {
             }
             Cmd::Swipe { device, x1, y1, x2, y2, coordinate_space, toward, duration, settle, display, edge } => {
                 format!("swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {coordinate_space:?} {toward:?} {duration:?} {settle} {display} {edge:?}")
+            }
+            Cmd::Swipe {
+                device,
+                x1,
+                y1,
+                x2,
+                y2,
+                toward,
+                duration,
+                settle,
+                display,
+                edge,
+                inset,
+                at,
+                r#return,
+                return_pause,
+                return_speed,
+            } => {
+                format!(
+                    "swipe {device} {x1:?} {y1:?} {x2:?} {y2:?} {toward:?} {duration:?} {settle} {display} {edge:?} {inset:?} {at:?} {} {return_pause:?} {return_speed:?}",
+                    r#return
+                )
             }
             Cmd::Button { device, button, hold } => format!("button {device} {button} {hold:?}"),
             Cmd::Type { device, text, on, search_ms } => format!("type {device} {text} {on:?} {search_ms:?}"),
