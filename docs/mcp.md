@@ -460,6 +460,7 @@ A test keeps this page honest: it fails if a tool isn't named here.
 | `simee://devices/{device}/prefs/{bundle_id}/{store}` | One preference store of an app (a `store` id from `prefs_stores`); a subscription follows its change feed. Write and delete keys with the `prefs_write`, `prefs_delete` and `prefs_batch` tools |
 | `simee://devices/{device}/sdk-events/{bundle_id}` | The events the AutoMobile SDK in an app sent (`sdk_events` without a cursor): the oldest 1000 the log holds, with `cursor`, `dropped` and `connected`; a subscription says when the log changes |
 | `simee://devices/{device}/db/{bundle_id}/{path}{?sql,limit}` | One read-only query of an app's SQLite database (`db_query`, its answer as JSON with its change `token`): `{path}` as `db_list` lists it, `sql` the query (the database's tables and views when left out), `limit` its rows; a subscription polls the database's change token and re-runs the query only after the app commits (iOS and Android; needs the `files` toolset) |
+| `simee://outputs/{id}{?offset,length}` | A result too big to send inline, or a file a result names on the host (an exported recording, a crash report): see [Large results and host files](#large-results-and-host-files) |
 | `ui://simee/device` | The device view's page (`text/html;profile=mcp-app`) |
 
 A resource read never unparks a parked device (#653, #2717): nobody asked for it, and a subscription
@@ -479,9 +480,10 @@ A resource is served only when the server serves the tool it reads through (`pro
 `form_factors` the `lifecycle` toolset's, `links` (both link resources) the `lifecycle`
 toolset's, `camera_sources` the `camera` toolset's, `db_query` the `files` toolset's, and the prototype guide and starters the `debug` toolset's, since `prototype` is there): a client of the
 default `core` server can't read, list, template or subscribe to them, and a read says which
-toolset has it. `resources/list` includes each device's resources that apply to it (screens for a booted device,
+toolset has it. `simee://outputs/{id}` is served by every
+server, to the client that made the call. `resources/list` includes each device's resources that apply to it (screens for a booted device,
 logs and processes for a booted iOS one, apps for an iOS one), and `resources/templates/list` all
-eleven templates. Preferences and database queries are templates only, since every app has some. Android has no log or
+thirteen templates. Preferences and database queries are templates only, since every app has some. Android has no log or
 process resource (its console is the `console` tool) and no preferences yet (they answer as
 not found, like the tools' "not yet available"). A device that doesn't exist is the
 specification's "resource not found" (`-32602` for the current revision, `-32002` for the earlier
@@ -489,6 +491,27 @@ ones); one that isn't running is an internal error that says so.
 
 `screen` is the one to subscribe to. A client that wants the device's own pixels reads
 `screenshot`, the `screenshot` tool's answer unchanged. Neither takes a size.
+
+### Large results and host files
+
+A result over 64 KiB of JSON is kept as a file (#4774). The answer then has a line of text saying so,
+a `resource_link` to `simee://outputs/{id}`, and a `structuredContent` that still matches the tool's
+output schema, with its lists emptied and its long texts cut. `SIMEE_MCP_INLINE_MAX_BYTES` sets the
+size; `0` sends every result inline. An answer with a picture is always sent whole.
+
+A result that names a file on simee's host carries a link to that file too: an exported recording, a
+crash report, a HAR, a performance record, a pulled file. A client on another machine reads it over
+the connection it already has.
+
+- A read returns at most 1 MiB, or `length` bytes (8 MiB at most) from `offset`. `_meta`
+  `simee/range` has the file's `size` and the `next_offset` to go on from, null at the end. Text is
+  never cut inside a character; anything that isn't text is base64 in `blob`.
+- An output can be read for an hour, by the client that made the call (its bearer token over HTTP),
+  while the device policy still allows that call. After that, or once the file is gone, the read says
+  it expired. The newest 256 are kept.
+- Clients of the 2025-03-26 revision, which has no `resource_link`, are sent every result inline.
+- Kept results are files only their owner can read, under `<state dir>/mcp-outputs/`, deleted after
+  they expire or when the server ends. A file a tool wrote stays where it is.
 
 **Subscriptions.** The API has nothing to subscribe to, so a subscription re-reads: while a client
 is subscribed (`subscriptions/listen` with `resourceSubscriptions`, or `resources/subscribe` for an

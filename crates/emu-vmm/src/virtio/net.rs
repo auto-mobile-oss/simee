@@ -76,7 +76,9 @@ pub struct Net {
     mac: [u8; 6],
     /// Here while no worker runs; the worker hands it back when it stops.
     backend: Option<Box<dyn Backend>>,
-    worker: Option<(Arc<Doorbell>, WorkerHandle)>,
+    /// Both queues' and the backend's.
+    bell: Arc<Doorbell>,
+    worker: Option<WorkerHandle>,
 }
 
 /// The worker thread, which returns the backend when it stops.
@@ -89,15 +91,16 @@ impl Net {
 
     /// A NIC with its own MAC: the segment NIC's, which differs from the NAT NIC's.
     pub fn with_mac(mac: [u8; 6], backend: Box<dyn Backend>) -> Net {
-        Net { mac, backend: Some(backend), worker: None }
+        Net { mac, backend: Some(backend), bell: Arc::default(), worker: None }
     }
 
     fn stop_worker(&mut self) {
-        if let Some((bell, handle)) = self.worker.take() {
-            bell.stop();
+        if let Some(handle) = self.worker.take() {
+            self.bell.stop();
             if let Ok(b) = handle.join() {
                 self.backend = Some(b);
             }
+            self.bell.restart();
         }
     }
 }
@@ -133,8 +136,7 @@ impl VirtioDevice for Net {
         let txq = act.queues.get(TXQ).copied().flatten().ok_or("net tx queue not enabled")?;
         self.stop_worker();
         let mut backend = self.backend.take().ok_or("net backend lost")?;
-        let bell = Arc::new(Doorbell::default());
-        backend.attach(RxReady(bell.clone()));
+        backend.attach(RxReady(self.bell.clone()));
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
         let mut w = Worker {
             mem: act.mem,
@@ -147,7 +149,7 @@ impl VirtioDevice for Net {
             tx_buf: Vec::new(),
             irq_due: false,
         };
-        let b = bell.clone();
+        let b = self.bell.clone();
         let handle = std::thread::Builder::new()
             .name("virtio-net".into())
             .spawn(move || {
@@ -158,13 +160,16 @@ impl VirtioDevice for Net {
                 w.backend
             })
             .map_err(|e| e.to_string())?;
-        self.worker = Some((bell, handle));
+        self.worker = Some(handle);
         Ok(())
     }
     fn notify(&mut self, _queue: u16) {
-        if let Some((bell, _)) = &self.worker {
-            bell.ring();
+        if self.worker.is_some() {
+            self.bell.ring();
         }
+    }
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.bell.clone())
     }
     fn reset(&mut self) {
         self.stop_worker();
