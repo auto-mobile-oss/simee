@@ -271,6 +271,9 @@ pub fn clips_box(role: Role, bounds: Option<Bounds>) -> bool {
 pub struct ClipScope {
     clip: Option<Bounds>,
     context: Option<u64>,
+    /// In a list item that is hidden: iOS gives what is in a row it hasn't laid out a box at the
+    /// list's own corner, over the rows on the screen (#4190).
+    in_hidden_item: bool,
 }
 
 impl ClipScope {
@@ -279,29 +282,35 @@ impl ClipScope {
     /// unclipped, as its boxes may be in its own space.
     pub fn enter(self, native: &BTreeMap<String, Value>) -> ClipScope {
         let own = native.get("window_context").and_then(Value::as_u64);
-        let clip = if own.is_some() && self.context.is_some() && own != self.context { None } else { self.clip };
-        ClipScope { clip, context: own.or(self.context) }
+        let other = own.is_some() && self.context.is_some() && own != self.context;
+        ClipScope { clip: self.clip.filter(|_| !other), context: own.or(self.context), in_hidden_item: self.in_hidden_item && !other }
     }
 
-    /// Whether a node with this box lies wholly outside the clip. A node with no box or an empty
-    /// one is never hidden, and one partly inside stays shown.
+    /// Whether a node with this box lies wholly outside the clip, or is in a list item that does. A
+    /// node with no box or an empty one is never hidden, and one partly inside stays shown.
     pub fn hides(self, bounds: Option<Bounds>) -> bool {
+        if self.in_hidden_item {
+            return bounds.is_some_and(|b| b.width > 0 && b.height > 0);
+        }
         matches!((self.clip, bounds), (Some(c), Some(b)) if b.width > 0 && b.height > 0 && !c.intersects(&b))
     }
 
     /// The scope inside a node of this role and box: a clipping node narrows it to its box.
     pub fn within(self, role: Role, bounds: Option<Bounds>) -> ClipScope {
-        match bounds.filter(|_| clips_box(role, bounds)) {
-            Some(b) => ClipScope { clip: Some(self.clip.map_or(b, |c| c.intersection(&b))), ..self },
-            None => self,
-        }
+        let in_hidden_item = self.in_hidden_item || (role == Role::ListItem && self.hides(bounds));
+        let clip = match bounds.filter(|_| clips_box(role, bounds)) {
+            Some(b) => Some(self.clip.map_or(b, |c| c.intersection(&b))),
+            None => self.clip,
+        };
+        ClipScope { clip, in_hidden_item, ..self }
     }
 }
 
 /// Marks `visible: false` each node whose box lies wholly outside a clipping ancestor's ([`clips`],
 /// each clip within the one around it), such as a row scrolled out of its list (#4190): iOS reads
 /// every row a list has loaded, at the place it would be drawn, so a row scrolled up past the list's
-/// top sits over whatever is above the list. A node with no box or an empty one is left as it is,
+/// top sits over whatever is above the list. What is in a hidden list item is hidden with it,
+/// wherever its box is. A node with no box or an empty one is left as it is,
 /// and a node partly inside stays visible. Another process's view hung in the tree starts
 /// unclipped ([`ClipScope::enter`]). Android's trees don't need it: their readers give such a row
 /// an empty box.

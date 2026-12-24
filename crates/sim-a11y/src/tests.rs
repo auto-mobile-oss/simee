@@ -450,3 +450,91 @@ fn a_secure_ax_element_never_keeps_its_text() {
     assert_eq!(plain.value.as_deref(), Some("zebra-Quartz-42"));
     assert!(!plain.native.contains_key("flags"));
 }
+
+/// iOS 27.2's table view: what is in a row it hasn't laid out has a box at the list's corner, over
+/// the first row on the screen (#4190).
+#[test]
+fn what_is_in_a_hidden_row_is_hidden_wherever_its_box_is() {
+    let item = |label: &str, y, text: (i32, i32, i32, i32)| {
+        placed(Role::ListItem, "", (0, y, 1206, 156), vec![placed(Role::Text, label, text, vec![])])
+    };
+    let mut root = placed(
+        Role::List,
+        "",
+        (0, 960, 1206, 1320),
+        vec![item("Row 0", 960, (60, 960, 1098, 156)), item("Row 9", 2364, (0, 960, 1098, 156))],
+    );
+    finish(&mut root, false);
+    mark_clipped(&mut root);
+    assert_eq!(visibility(&root), [("Row 0".to_string(), true), ("Row 9".to_string(), false)]);
+    let at = hit(&root, 20, 1000).expect("the first row");
+    assert!(at.iter().all(|n| n.id.starts_with('0') && !n.id.starts_with("0.1")), "row 9's text answers nothing");
+}
+
+/// The SwiftUI fixture on iOS 27.2, stock reader: a scroll view's rows hang beside the controls they
+/// were scrolled over, and nothing in the tree names the scroll view.
+fn stock_rows() -> ax::AxElement {
+    let e = |object: u64, role: &str, label: &str, (x, y, width, height): (f64, f64, f64, f64)| ax::AxElement {
+        role: role.into(),
+        label: Some(label.into()),
+        frame: Some(ax::AxFrame { x, y, width, height }),
+        object: Some(object),
+        ..Default::default()
+    };
+    let mut group = e(20, "AXGroup", "cells", (60.0, 220.0, 280.0, 60.0));
+    group.children = vec![e(21, "AXStaticText", "Cell 1", (60.0, 220.0, 270.0, 60.0))];
+    let mut root = e(1, "AXApplication", "app", (0.0, 0.0, 402.0, 874.0));
+    root.children = vec![
+        e(2, "AXButton", "Press", (180.0, 128.0, 42.0, 20.0)),
+        group,
+        e(10, "AXStaticText", "Line 1", (179.0, 124.0, 43.0, 20.0)),
+        e(11, "AXStaticText", "Line 5", (177.0, 290.0, 46.0, 20.0)),
+        e(12, "AXStaticText", "Line 6", (177.0, 344.0, 46.0, 20.0)),
+        e(13, "AXStaticText", "Line 29", (177.0, 1356.0, 46.0, 20.0)),
+    ];
+    root
+}
+
+/// What is drawn on that screen; the scroll view starts at y 300, cutting Line 5 in half.
+fn drawn(x: f64, y: f64) -> Option<u64> {
+    let within = |l: f64, t: f64, r: f64, b: f64| x >= l && x < r && y >= t && y < b;
+    [
+        (2, within(180.0, 128.0, 222.0, 148.0)),
+        (21, within(60.0, 220.0, 330.0, 280.0)),
+        (11, within(177.0, 303.0, 223.0, 310.0)),
+        (12, within(177.0, 344.0, 223.0, 364.0)),
+    ]
+    .into_iter()
+    .find_map(|(object, there)| there.then_some(object))
+}
+
+#[test]
+fn the_stock_reader_hides_what_the_device_says_is_not_drawn() {
+    let mut tree = stock_rows();
+    ax::mark_hidden(&mut tree, &mut drawn);
+    let root = ax::convert(&tree, 3.0);
+    let shown: Vec<String> = visibility(&root).into_iter().filter_map(|(l, v)| v.then_some(l)).collect();
+    assert_eq!(shown, ["app", "Press", "cells", "Cell 1", "Line 5", "Line 6"], "Line 5 is half shown");
+    let at = hit(&root, 600, 410).expect("a control");
+    assert_eq!(at.last().and_then(|n| n.label.as_deref()), Some("Press"), "not Line 1, scrolled over it");
+}
+
+/// Hit tests take the portrait screen's points while a turned app's frames are the turned screen's.
+#[test]
+fn the_stock_readers_hit_tests_follow_a_turned_screen() {
+    for right in [false, true] {
+        let mut tree = stock_rows();
+        tree.frame = Some(ax::AxFrame { x: 0.0, y: 0.0, width: 874.0, height: 402.0 });
+        ax::mark_hidden(&mut tree, &mut |x, y| if right { drawn(874.0 - y, x) } else { drawn(y, 402.0 - x) });
+        let hidden: Vec<_> = tree.children.iter().filter(|c| c.hidden).filter_map(|c| c.label.as_deref()).collect();
+        assert_eq!(hidden, ["Line 1", "Line 29"], "right {right}");
+    }
+}
+
+/// A host whose translator can't hit-test, or answers nothing, leaves every element shown.
+#[test]
+fn the_stock_reader_marks_nothing_when_no_hit_test_answers() {
+    let mut tree = stock_rows();
+    ax::mark_hidden(&mut tree, &mut |_, _| None);
+    assert!(visibility(&ax::convert(&tree, 3.0)).iter().all(|(_, v)| *v));
+}

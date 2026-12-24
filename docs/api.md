@@ -3336,8 +3336,11 @@ toward `max_nodes` (the containers leading to them aren't listed), and `total` c
 On iOS, an element scrolled wholly out of a scroll view or list that holds it (a row scrolled up past
 the list's top, which iOS still lists where it would be drawn) carries `visible: false` (the field is
 left out otherwise): `a11y_element` never answers it, `a11y_audit` doesn't judge it, and `act` neither
-presses it nor counts it as covering another node (#4190). Android's dump gives such a row an empty
-box instead. Not yet: a heading flag, state description, pane title and accessibility
+presses it nor counts it as covering another node (#4190). What is in such a row is hidden with it. The
+stock reader's tree names no scroll view, so it asks the device what is drawn where each element is (about
+4 ms an element) and hides those found nowhere (#4264). iOS counts the neighbor cards a carousel shows
+past its own edges (`clipsToBounds = false`) as not visible, and so do both readers. Android's dump gives
+such a row an empty box instead. Not yet: a heading flag, state description, pane title and accessibility
 focus on Android (the dump has none; #671 follow-up decides a small accessibility service), the focused
 element and traits on iOS, another display than `main`, and the `app` parameter on iOS (it reads the
 frontmost app). The iOS reader is built from the translator's selectors at run time: a host without them
