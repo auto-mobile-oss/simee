@@ -36,6 +36,9 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     if method == "wait_for" {
         return crate::wait_for::Request::parse(p).map(drop);
     }
+    if method == "set_ui_state" {
+        return crate::ui_state::Request::parse(p).map(drop);
+    }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
     let p = aimed.as_ref().unwrap_or(p);
@@ -49,7 +52,7 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
 /// Whether [`refuse`] makes some refusals of `method` on `platform` before an unpark.
 #[cfg(test)]
 pub(crate) fn covered(platform: Platform, method: &str) -> bool {
-    if method == "wait_for" {
+    if matches!(method, "wait_for" | "set_ui_state") {
         return true;
     }
     match platform {

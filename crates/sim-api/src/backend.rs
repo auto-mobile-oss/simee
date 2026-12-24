@@ -224,6 +224,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `wait_for` (#4768) reads by `observe`.
     ("wait_for", Platform::Android, Support::All, Support::All),
     ("wait_for", Platform::Ios, Support::All, Support::Missing),
+    // `set_ui_state` (#4776) reads by `observe`, and sets by `act` and `tap`.
+    ("set_ui_state", Platform::Android, Support::All, Support::All),
+    ("set_ui_state", Platform::Ios, Support::All, Support::Missing),
     // `act` on Android (#2432). Native: the reader's `performAction`. Stock: a stock read finds the
     // node, and `input` taps, holds, swipes or types at its bounds. `auto` acts through input only
     // when the reader couldn't start on the device (nothing was sent).
@@ -482,6 +485,7 @@ pub fn parity_ignored(method: &str) -> &'static [&'static str] {
         // How long each path took, and which report it found (the same one, read the same way).
         // A dump names windows and nodes its own way, and takes longer.
         "wait_for" => &["waited_ms", "polls", "target"],
+        "set_ui_state" => &["waited_ms"],
         "wait_for_app_state" | "background_app" => &["waited_ms"],
         // A crash is of a new process each run: its pid and report differ.
         "crash_app" => &["waited_ms", "pid", "report"],
@@ -575,7 +579,7 @@ mod tests {
                 continue;
             }
             // Each read is an `observe` call with the caller's `backend`, which picks the path (#4768).
-            if *m == "wait_for" {
+            if matches!(*m, "wait_for" | "set_ui_state") {
                 continue;
             }
             // The arm itself, or a call in it or in a module at any depth (`wait_idle` runs its

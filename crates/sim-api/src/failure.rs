@@ -31,6 +31,7 @@ const RULES: &[(&str, Rule)] = &[
     ("wait_idle", wait_idle),
     ("wait_for_app_state", wait_for_app_state),
     ("wait_for", wait_for),
+    ("set_ui_state", set_ui_state),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
     ("plan_run", plan_run),
@@ -73,6 +74,16 @@ fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
 
 fn wait_for(_: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| format!("{} didn't come within {} ms: {}", text(&r["for"]), r["waited_ms"], text(&r["reason"])))
+}
+
+fn set_ui_state(_: &Value, r: &Value) -> Option<String> {
+    let bad = r["fields"].as_array().into_iter().flatten().find(|f| f["ok"] == json!(false) && f["not_attempted"] != json!(true));
+    let bad = bad.or_else(|| r["fields"].as_array().into_iter().flatten().find(|f| f["ok"] == json!(false)));
+    (r["set"] == json!(false)).then(|| {
+        let none = Value::Null;
+        let f = bad.unwrap_or(&none);
+        format!("the form isn't as asked: {}: {}", f["selector"], text(&f["error"]))
+    })
 }
 
 fn audio_wait(_: &Value, r: &Value) -> Option<String> {
