@@ -21,9 +21,10 @@
 //! the kernel's console, `logcat`) is taken on the vCPU that wrote it: Linux's `hvc` driver holds the
 //! port's lock and spins until each write is used, and a boot writes tens of thousands of them.
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
@@ -344,7 +345,12 @@ pub struct PortSpec {
 
 enum Msg {
     Kick,
-    Host { port: u32, data: Vec<u8> },
+    /// A vCPU took output: the guest's interrupt for it is due within [`OUTPUT_INTERRUPT`].
+    Output,
+    Host {
+        port: u32,
+        data: Vec<u8>,
+    },
     Stop,
 }
 
@@ -366,6 +372,10 @@ impl PortHandle {
 /// The most buffers of output a vCPU takes itself before it leaves the rest to the worker thread: more
 /// than a queue holds.
 const INLINE_BUFFERS: usize = 256;
+
+/// How long the interrupt for output a vCPU took may wait for more of it. Linux's `hvc` driver spins
+/// until its write is used, so a line an interrupt is only cost: about 70,000 of them in a boot.
+const OUTPUT_INTERRUPT: Duration = Duration::from_millis(1);
 
 /// The most a backend's replies may leave queued for a guest that isn't reading them. A reply is
 /// kept or dropped whole, so a framed protocol (H4, UCI) never loses half a message.
@@ -468,16 +478,32 @@ impl VirtioDevice for Console {
         let event_idx = act.features & F_RING_EVENT_IDX != 0;
         let queues: Vec<Option<Queue>> = act.queues.iter().map(|q| q.map(|c| Queue::new(c, event_idx))).collect();
         let used = vec![false; queues.len()];
-        let worker = Arc::new(Mutex::new(Worker { mem: act.mem, irq: act.irq, queues, used, ports, ctl_out: VecDeque::new() }));
+        let worker =
+            Arc::new(Mutex::new(Worker { mem: act.mem, irq: act.irq, queues, used, ports, told: false, ctl_out: VecDeque::new() }));
         let shared = worker.clone();
         let h = std::thread::Builder::new()
             .name("virtio-console".into())
             .spawn(move || {
                 crate::device_thread();
-                while let Ok(msg) = rx.recv() {
+                let mut due: Option<Instant> = None;
+                loop {
+                    let msg = match due {
+                        Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
+                        None => rx.recv().map_err(RecvTimeoutError::from),
+                    };
+                    let msg = match msg {
+                        Ok(msg) => msg,
+                        Err(RecvTimeoutError::Timeout) => {
+                            due = None;
+                            lock(&shared).interrupt();
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
                     match msg {
                         Msg::Stop => break,
                         Msg::Kick => lock(&shared).service(),
+                        Msg::Output => due = due.or_else(|| Some(Instant::now() + OUTPUT_INTERRUPT)),
                         Msg::Host { port, data } => {
                             let mut w = lock(&shared);
                             if let Some(p) = w.ports.get_mut(port as usize) {
@@ -495,13 +521,13 @@ impl VirtioDevice for Console {
     }
     fn notify(&mut self, queue: u16) {
         // While the worker holds the lock it may already be past this queue: kick it instead.
-        let taken = self.serves_inline(queue)
-            && self.worker.as_ref().is_some_and(|r| match r.state.try_lock() {
-                Ok(mut w) => w.take_output(queue),
-                Err(_) => false,
-            });
-        if !taken {
-            let _ = self.tx.send(Msg::Kick);
+        let running = self.worker.as_ref().filter(|_| self.serves_inline(queue));
+        let tell = match running.map(|r| r.state.try_lock()) {
+            Some(Ok(mut w)) => w.take_output(queue),
+            _ => Some(Msg::Kick),
+        };
+        if let Some(msg) = tell {
+            let _ = self.tx.send(msg);
         }
     }
     fn serves_inline(&self, queue: u16) -> bool {
@@ -539,6 +565,8 @@ struct Worker {
     /// Queues given used entries since the last interrupt check (by queue index).
     used: Vec<bool>,
     ports: Vec<Port>,
+    /// The worker thread has been told of output whose interrupt is still to be sent ([`Msg::Output`]).
+    told: bool,
     /// Control messages waiting for control receive buffers.
     ctl_out: VecDeque<Vec<u8>>,
 }
@@ -595,14 +623,15 @@ impl Worker {
         left > 0
     }
 
-    /// Serves an output port's transmit queue here and now. False if the worker thread has to finish: a
-    /// guest that writes faster than this empties the queue mustn't hold the vCPU for ever.
-    fn take_output(&mut self, queue: u16) -> bool {
-        let port = (0..self.ports.len() as u32).find(|&p| tx_queue(p) == usize::from(queue));
-        let Some(port) = port else { return false };
-        let all = self.drain_port(port, &mut Chain::default(), INLINE_BUFFERS);
-        self.interrupt();
-        all
+    /// Serves an output port's transmit queue here and now, and returns what the worker thread has to be
+    /// told: to send the interrupt, unless it has been told already, or to finish, since a guest that
+    /// writes faster than this empties the queue mustn't hold the vCPU for ever.
+    fn take_output(&mut self, queue: u16) -> Option<Msg> {
+        let Some(port) = (0..self.ports.len() as u32).find(|&p| tx_queue(p) == usize::from(queue)) else { return Some(Msg::Kick) };
+        if !self.drain_port(port, &mut Chain::default(), INLINE_BUFFERS) {
+            return Some(Msg::Kick);
+        }
+        (self.used[usize::from(queue)] && !std::mem::replace(&mut self.told, true)).then_some(Msg::Output)
     }
 
     fn control(&mut self, m: &[u8]) {
@@ -676,6 +705,7 @@ impl Worker {
     /// Asks every queue that got used entries (each records the check), and gives the guest one
     /// interrupt if any wants it.
     fn interrupt(&mut self) {
+        self.told = false;
         let mut raise = false;
         for (q, used) in self.queues.iter_mut().zip(self.used.iter_mut()) {
             if let (true, Some(q)) = (std::mem::take(used), q.as_mut()) {
@@ -691,7 +721,6 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
-    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::irq::TestLine;
@@ -965,6 +994,65 @@ mod tests {
         }
     }
 
+    /// A guest that sleeps until its output is used gets its interrupt, a moment late.
+    #[test]
+    fn output_is_followed_by_the_interrupt_the_guest_asked_for() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
+        let (mut dev, _host) = Console::new(vec![PortSpec { name: String::new(), backend: Box::new(Sink) }]);
+        let mut q: Vec<Driver> = (0..4).map(|i| Driver::at(RAM_BASE + 0x1000 + i * 0x2000, 16)).collect();
+        let line = Arc::new(TestLine::default());
+        let irq = Arc::new(Interrupt::new(line.clone()));
+        let features = dev.features();
+        dev.activate(Activation { mem: mem.clone(), irq: irq.clone(), queues: q.iter().map(|d| Some(d.cfg)).collect(), features })
+            .expect("activate");
+        let q = &mut q[tx_queue(0)];
+        for n in 0..3 {
+            q.enable_cb(&mem, n, true);
+            q.push(&mem, &[(RAM_BASE + 0x20_0000, 4, false)]);
+            dev.notify(tx_queue(0) as u16);
+            assert_eq!(q.used_idx(&mem), n + 1);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !line.level() {
+                assert!(Instant::now() < deadline, "interrupt {n} never came");
+                std::thread::yield_now();
+            }
+            irq.ack(INT_USED_RING);
+        }
+    }
+
+    /// The worker is told once of a run of output, and a guest that has seen all of it used by the time
+    /// the interrupt is due, as Linux's `hvc` driver has, gets none.
+    #[test]
+    fn output_the_guest_has_seen_used_costs_it_no_interrupt() {
+        let mem = Arc::new(GuestRam::new(RAM_BASE, 0x40_0000).expect("ram"));
+        let ports = vec![Port { name: String::new(), backend: Box::new(Sink), guest_open: false, pending: VecDeque::new() }];
+        let mut q = Driver::at(RAM_BASE + 0x3000, 16);
+        let queues = vec![None, Some(Queue::new(q.cfg, true))];
+        let line = Arc::new(TestLine::default());
+        let irq = Arc::new(Interrupt::new(line.clone()));
+        let mut w =
+            Worker { mem: mem.clone(), irq: irq.clone(), used: vec![false; 2], queues, ports, told: false, ctl_out: VecDeque::new() };
+        let mut run = |w: &mut Worker, seen: u16| {
+            let told: Vec<bool> = (0..10)
+                .map(|_| {
+                    q.push(&mem, &[(RAM_BASE + 0x20_0000, 4, false)]);
+                    matches!(w.take_output(1), Some(Msg::Output))
+                })
+                .collect();
+            assert_eq!(told.iter().filter(|t| **t).count(), 1, "told once: {told:?}");
+            assert!(told[0]);
+            q.enable_cb(&mem, seen, true);
+            w.interrupt();
+        };
+        // A queue's first interrupt is sent whatever the guest has seen.
+        run(&mut w, 10);
+        irq.ack(INT_USED_RING);
+        run(&mut w, 20);
+        assert!(!line.level(), "all ten were seen");
+        run(&mut w, 29);
+        assert!(line.level(), "the last wasn't");
+    }
+
     /// The lost-wakeup window on a transmit queue: the guest writes after the worker's last pop
     /// came back empty but before kicks are back on, so it doesn't kick; the worker's recheck
     /// still takes the write.
@@ -994,7 +1082,7 @@ mod tests {
         }));
         let queues = vec![None, Some(txq)];
         let irq = Arc::new(Interrupt::new(Arc::new(TestLine::default())));
-        let mut w = Worker { mem: mem.clone(), irq, used: vec![false; queues.len()], queues, ports, ctl_out: VecDeque::new() };
+        let mut w = Worker { mem: mem.clone(), irq, used: vec![false; queues.len()], queues, ports, told: false, ctl_out: VecDeque::new() };
         w.service();
         assert_eq!(*missed.lock().expect("missed"), [true], "the guest skipped its kick");
         assert_eq!(tx.lock().expect("tx").used_idx(&mem), 2, "both writes taken");
