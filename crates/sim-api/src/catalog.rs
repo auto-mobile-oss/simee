@@ -395,7 +395,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "delete" | "erase" | "shutdown" | "rm" | "uninstall" | "terminate" | "reset_keychain" | "clear_container" | "write"
         | "defaults_write" | "app_import" => Destroy,
         // A device back at its baseline (#2464): uninstalls apps and clears their data; `status` only reads.
-        "reset" => Destroy,
+        "reset" | "device_snapshot" => Destroy,
         _ => return None,
     })
 }
@@ -500,6 +500,13 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     // `reset` changes nothing with `status`, which is also what it does with no `action` (#2464, #4207).
     if method == "reset" && params.get("action").and_then(serde_json::Value::as_str).is_none_or(|a| a == "status") {
         return Some(Effect::Read);
+    }
+    // `device_snapshot` lists by default; a capture changes no state of the device's, but stops its apps (#2511).
+    if method == "device_snapshot" {
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            None | Some("list") => return Some(Effect::Read),
+            _ => {}
+        }
     }
     // `appearance` with neither a `mode` nor `follow_host` reads the mode in force (#4207).
     if method == "appearance"
@@ -681,8 +688,8 @@ pub fn group(method: &str) -> Option<Group> {
         | "tooling_apply" | "tooling_rollback" | "tooling_cleanup" | "tooling_setup_plan" | "tooling_setup" | "tooling_xcode"
         | "tooling_sdk" | "tooling_images" | "storage" | "reclaim" | "storage_mark" => Host,
         "form_factors" | "devices" | "runtimes" | "device_types" | "create" | "delete" | "boot" | "boot_many" | "admission_check"
-        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "info" | "park" | "unpark"
-        | "device_lease" | "journal" | "journal_revert" => Lifecycle,
+        | "settle" | "profile" | "clone" | "rename" | "export" | "import" | "shutdown" | "erase" | "reset" | "device_snapshot" | "info"
+        | "park" | "unpark" | "device_lease" | "journal" | "journal_revert" => Lifecycle,
         "golden_ensure" | "golden_list" => Lifecycle,
         // Pairing is creating and booting devices together (docs/design/device-links.md).
         "link" | "unlink" | "links" | "link_status" => Lifecycle,

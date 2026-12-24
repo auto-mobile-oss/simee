@@ -49,7 +49,6 @@ pub mod profile;
 pub mod settings;
 pub mod settings_agent;
 pub mod settle;
-pub mod snapshot;
 pub mod state;
 pub mod tasks;
 /// A fake emulator and adb for tests (a Unix socket per device and `/bin/sh` scripts): unix only.
@@ -1649,6 +1648,16 @@ impl Device {
     /// Sends console commands in one session; returns the reply lines.
     pub fn console(&self, commands: &[String]) -> Result<Vec<String>, String> {
         console::send(self.running()?.console_port, commands)
+    }
+
+    /// Saves, loads or deletes a snapshot of the whole machine through the stock emulator's
+    /// console (`verb`: save, load or delete), waiting up to `timeout`. simee's emu can't yet (#173).
+    pub fn vm_snapshot(&self, verb: &str, name: &str, timeout: Duration) -> Result<(), String> {
+        let r = self.running()?;
+        if r.simee {
+            return Err(format!("{} runs in simee's emulator, which can't snapshot the whole machine yet (#173)", self.info.name));
+        }
+        console::send_within(r.console_port, &[format!("avd snapshot {verb} {name}")], timeout).map(drop)
     }
 
     /// A reader of how many frames the guest has posted since emu started (`wait_idle`'s native
