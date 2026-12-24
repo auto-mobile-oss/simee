@@ -55,6 +55,10 @@ check "a bigger Namespace plan takes more" \
 jobs 1 "in_progress simee-fly" "in_progress simee-fly" "in_progress simee-fly" "queued simee-fly" \
   "in_progress nscloud-a" "in_progress nscloud-a" "in_progress nscloud-a" "queued nscloud-a"
 check "both full: everything hosted" "linux_pool=hosted ns_jobs=, " "$(route)"
+jobs 1 "in_progress simee-fly" "in_progress simee-fly" "in_progress simee-fly" "queued simee-fly" \
+  "in_progress nscloud-a" "in_progress nscloud-a" "in_progress nscloud-a" "in_progress nscloud-a"
+check "both full, nothing waiting: linux takes Namespace's next place, the lints go hosted" "linux_pool=ns ns_jobs=, " "$(route)"
+check "no Namespace places: linux doesn't wait for one" "linux_pool=hosted ns_jobs=, " "$(route SIMEE_NS_POOL_SLOTS=0)"
 check "Namespace off: no lint there" "linux_pool=hosted ns_jobs=, " "$(route SIMEE_NS_POOL_ENABLED=false)"
 jobs 9
 check "this run's own jobs don't count" "linux_pool=fly ns_jobs=,kvm-arm64-smoke,mac-cross-lint,linux-tls-off,linux-lint, " \
