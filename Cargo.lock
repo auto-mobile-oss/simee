@@ -3769,6 +3769,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86math"
+version = "0.5.1"
+
+[[package]]
 name = "simee-emu-x86walk"
 version = "0.5.1"
 

@@ -2288,6 +2288,7 @@ dependencies = [
  "simee-emu-avd",
  "simee-emu-ext4",
  "simee-emu-hvf",
+ "simee-emu-kvm",
  "simee-emu-proto",
  "simee-emu-sparse",
  "simee-emu-vmm",
