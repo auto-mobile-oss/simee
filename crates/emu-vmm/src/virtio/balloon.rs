@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::queue::Queue;
-use super::{Activation, ID_BALLOON, INT_CONFIG, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, ID_BALLOON, INT_CONFIG, Interrupt, VirtioDevice, queue_bit};
 use emu_hvf::{DISCARD_GRANULE, GuestRam};
 
 pub const F_MUST_TELL_HOST: u64 = 1 << 0;
@@ -180,12 +180,12 @@ impl Control {
         let mut s = self.lock();
         let Some(a) = s.active.as_mut() else { return false };
         let Some(head) = a.stats_head.take() else { return false };
-        let Some((_, Some(q))) = a.queues.iter_mut().find(|(r, _)| *r == Role::Stats) else { return false };
+        let Some((index, (_, Some(q)))) = a.queues.iter_mut().enumerate().find(|(_, (r, _))| *r == Role::Stats) else { return false };
         if q.add_used(&a.mem, head, 0).is_err() {
             return false;
         }
         if q.should_notify(&a.mem) {
-            a.irq.raise(INT_USED_RING);
+            a.irq.raise_queues(queue_bit(index));
         }
         true
     }
@@ -330,7 +330,7 @@ impl VirtioDevice for Balloon {
             used = true;
         }
         if used && q.should_notify(mem) {
-            a.irq.raise(INT_USED_RING);
+            a.irq.raise_queues(queue_bit(usize::from(queue)));
         }
     }
 

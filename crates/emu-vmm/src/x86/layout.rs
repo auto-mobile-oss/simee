@@ -26,14 +26,14 @@ pub const fn pci_intx_gsi(slot: u8, pin: u8) -> u32 {
 
 /// Each PCI slot's BARs sit in its own window of the PCI hole, from its start: a virtio-pci
 /// function's MSI-X BAR at the window's base, its virtio structures `0x4000` in. The guest keeps
-/// them (the VMM assigns them before boot, as on arm64).
-pub const PCI_SLOT_WINDOW: u64 = 0x1_0000;
-pub const PCI_SLOT_CFG_OFFSET: u64 = 0x4000;
-
+/// them (the VMM assigns them before boot, as on arm64). [`emu_pciaddr::slot_bars`] places them.
+///
 /// Where slot `slot`'s virtio-pci BARs go: (MSI-X BAR, virtio structures BAR).
 pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
-    let base = PCI_MEM_START + slot as u64 * PCI_SLOT_WINDOW;
-    (base, base + PCI_SLOT_CFG_OFFSET)
+    match emu_pciaddr::slot_bars(PCI_MEM_START, slot) {
+        Some(b) => (b.msix, b.cfg),
+        None => panic!("no such PCI slot"),
+    }
 }
 
 /// The goldfish pipe's registers, between the HPET and the local APIC, and its interrupt, past the
@@ -226,6 +226,8 @@ mod tests {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
         const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };
+        // What the proof that slots' BARs stay in the window leaves to the layout.
+        const { assert!(PCI_MEM_START + 32 * emu_pciaddr::SLOT_WINDOW <= PCI_MEM_END) };
         const { assert!(HPET_BASE + 0x1000 <= GOLDFISH_PIPE_BASE) };
         const { assert!(GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE <= LAPIC_BASE) };
         const { assert!(GOLDFISH_PIPE_GSI < IOAPIC_GSIS) };

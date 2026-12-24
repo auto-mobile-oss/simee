@@ -40,6 +40,7 @@ mod sparse;
 mod state_lock;
 mod transcode;
 mod vhal;
+mod virtio_pci;
 mod ws;
 
 fn main() {
@@ -56,6 +57,7 @@ fn main() {
         Box::new(lease::LeaseTest),
         Box::new(lease_conns::LeaseConnsTest),
         Box::new(audio_ring::AudioRingTest),
+        Box::new(virtio_pci::VirtioPciTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
         Box::new(aap_frames::AapFramesTest),
