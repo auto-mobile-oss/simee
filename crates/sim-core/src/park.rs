@@ -453,6 +453,37 @@ const NEVER: &[&str] = &[
     "mem_artifact_delete",
     // A Gradle module's or dex files' tests, on this host (#4486).
     "host_test",
+    // The host's tools, disks, pools, sessions and plan records: none takes a `device`, so `booted` would
+    // stand for one they never touch, waking it or keeping it from being parked (#4689).
+    "doctor",
+    "devtools",
+    "farm_status",
+    "farm_ceiling",
+    "storage",
+    "reclaim",
+    "storage_mark",
+    "tooling_inventory",
+    "tooling_check",
+    "tooling_policy",
+    "tooling_pin",
+    "tooling_sdk",
+    "tooling_images",
+    "tooling_install",
+    "tooling_stage",
+    "tooling_apply",
+    "tooling_rollback",
+    "tooling_cleanup",
+    "tooling_setup_plan",
+    "tooling_setup",
+    "tooling_xcode",
+    "pools",
+    "pool_set",
+    "pool_delete",
+    "sessions",
+    "plan_list",
+    "plan_status",
+    "plan_cancel",
+    "demo_list",
 ];
 
 /// Reads answered from the host, which work on a stopped device, so they leave it parked:

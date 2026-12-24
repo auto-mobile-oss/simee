@@ -7592,6 +7592,9 @@ pub(crate) mod tests {
             assert!(fake.clock.lock().expect("clock").0, "{method}: the guest stays frozen");
             assert_eq!(clock_commands(), commands, "{method}: nothing was sent to the console's clock");
         }
+        // A method that takes no device isn't about the only one running (#4689).
+        call(&mut s, "storage", &json!({"platform": "android", "sizes": false})).expect("storage");
+        assert_eq!(records.read(AVD), Ok(Some(record.clone())), "storage never touches a device");
         // `backend` is refused first, as it always was.
         assert!(call(&mut s, "tap", &json!({"device": AVD, "x": 1, "y": 2, "backend": "nope"})).is_err());
         assert_eq!(records.read(AVD), Ok(Some(record.clone())));
