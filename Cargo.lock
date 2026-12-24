@@ -3754,6 +3754,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86math"
+version = "0.5.1"
+
+[[package]]
 name = "simee-encode"
 version = "0.5.1"
 dependencies = [
