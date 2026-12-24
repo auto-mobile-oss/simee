@@ -19,7 +19,9 @@
 //! - With `wait_settled`, the wait comes after the last tap sent. When the tap isn't retried, the
 //!   judging read is the wait's first read (no lead: it is already [`act_settle::RETRY_AFTER_MS`]
 //!   after the tap), so the wait costs what it did when it also judged; after a retry it starts
-//!   over with its own lead.
+//!   over with its own lead. A judging read that failed or ran out doesn't end the wait (#4657): the
+//!   wait reads on its own inside its own `timeout_ms`, which that read's time is part of, and
+//!   `error` says why the tap wasn't judged.
 
 use std::cell::RefCell;
 
@@ -43,6 +45,9 @@ pub fn double_tap_wait_ms(since_first_ms: u64) -> u64 {
 
 /// How long the judging read may take (`POST_TAP_REFRESH_TIMEOUT_MS`, `androidGhostTapRetry.ts:12`).
 pub const READ_LIMIT_MS: u64 = 1500;
+
+/// The least a read of the wait after a failed judging read gets, however little time is left.
+const LEAST_READ_MS: u64 = 150;
 
 /// Time, so a test runs on a clock it moves.
 pub trait Clock {
@@ -68,7 +73,8 @@ pub struct Retry {
     pub judged: Judgment,
     /// The tap was sent again (even when that failed: `error` says).
     pub retried: bool,
-    /// Why the second tap failed, or that a cancel stopped it.
+    /// Why the tap wasn't judged (the read failed or ran out), why the second tap failed, or that a
+    /// cancel stopped it.
     pub error: Option<String>,
     /// The wait after the last tap sent, when `wait_settled` asked for one.
     pub settled: Option<Outcome>,
@@ -98,12 +104,47 @@ pub fn fingerprint_of(frame: &Value) -> Option<u64> {
 }
 
 /// Reads until the tree holds still, taking `first` as the first read when there is one.
-fn settle(io: &mut dyn TapIo, options: Options, first: Option<Result<Value, String>>) -> Outcome {
+fn settle(io: &mut dyn TapIo, options: Options, first: Option<Value>) -> Outcome {
     let io = RefCell::new(io);
     let mut first = first;
     act_settle::wait(
         options,
-        || first.take().unwrap_or_else(|| io.borrow_mut().read(None)),
+        || first.take().map_or_else(|| io.borrow_mut().read(None), Ok),
+        || io.borrow_mut().now_ms(),
+        |ms| io.borrow_mut().sleep_ms(ms),
+    )
+}
+
+/// The wait after a judging read that failed (#4657): no lead (the read was already
+/// [`RETRY_AFTER_MS`] after the tap), `spent_ms` (what that read took) counted against
+/// `options.timeout_ms`, and every read of the wait cut at what is left of it (of the tick extension,
+/// once the wait is in it), so a server that stays hung costs what the caller allowed. A read gets
+/// [`LEAST_READ_MS`] all the same: one that starts near the end is a healthy server's, not a hung
+/// one's. With nothing left it reads no more and says why.
+fn settle_after_cut(io: &mut dyn TapIo, options: Options, spent_ms: u64, why: &str) -> Outcome {
+    let left = options.timeout_ms.saturating_sub(spent_ms);
+    if left == 0 {
+        return Outcome {
+            settled: false,
+            polls: 0,
+            waited_ms: 0,
+            volatile_nodes: 0,
+            unsettled_by: Vec::new(),
+            frame: None,
+            error: Some(why.to_owned()),
+            fingerprint: None,
+        };
+    }
+    let io = RefCell::new(io);
+    let started = io.borrow_mut().now_ms();
+    act_settle::wait(
+        Options { lead_ms: 0, timeout_ms: left, ..options },
+        || {
+            let mut io = io.borrow_mut();
+            let elapsed = io.now_ms().saturating_sub(started);
+            let end = if elapsed < left { left } else { left.saturating_add(options.tick_extension_ms) };
+            io.read(Some(end.saturating_sub(elapsed).max(LEAST_READ_MS)))
+        },
         || io.borrow_mut().now_ms(),
         |ms| io.borrow_mut().sleep_ms(ms),
     )
@@ -119,10 +160,19 @@ pub fn after_tap(before: Option<u64>, settle_options: Option<Options>, io: &mut 
     if io.canceled() {
         out.error = Some(stopped.into());
     } else {
+        let judging_from = io.now_ms();
         let read = io.read(Some(READ_LIMIT_MS));
         out.judged = act_settle::judge(before, read.as_ref().ok().and_then(fingerprint_of));
         if out.judged != Judgment::Unchanged {
-            out.settled = settle_options.map(|o| settle(io, Options { lead_ms: 0, ..o }, Some(read)));
+            out.settled = match read {
+                Err(e) => {
+                    // A read that was only slow doesn't end the wait the caller asked for (#4657).
+                    let spent = io.now_ms().saturating_sub(judging_from);
+                    out.error = Some(format!("the tap wasn't judged: {e}"));
+                    settle_options.map(|o| settle_after_cut(io, o, spent, &e))
+                }
+                Ok(frame) => settle_options.map(|o| settle(io, Options { lead_ms: 0, ..o }, Some(frame))),
+            };
         } else if io.canceled() {
             out.error = Some(stopped.into());
         } else {
