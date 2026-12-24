@@ -2573,6 +2573,16 @@ mod tests {
         tag: &str,
         setup: impl FnOnce(&mut sim_android::Android, &FakeAdb),
     ) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
+        session_on("phone", tag, setup)
+    }
+
+    /// [`session_with`] on an AVD named `avd`: a test that holds a lease or what a lease's end puts
+    /// back needs its own, as both are kept by name for the whole process and Bazel runs every test in one.
+    fn session_on(
+        avd: &str,
+        tag: &str,
+        setup: impl FnOnce(&mut sim_android::Android, &FakeAdb),
+    ) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator) {
         let root = sim_core::scratch::Scratch::short(&format!("sa-app-{tag}"));
         let image = root.join("sdk/system-images/android-36/google_apis/x86_64");
         std::fs::create_dir_all(&image).expect("image dir");
@@ -2580,9 +2590,9 @@ mod tests {
         std::fs::write(image.join("source.properties"), "AndroidVersion.ApiLevel=36\nSystemImage.TagId=google_apis\n").expect("props");
         let mut android = sim_android::Android::new(emu_avd::Env { sdk_root: Some(root.join("sdk")), avd_home: root.join("avd") });
         android.running_dir = Some(root.join("running"));
-        android.create("phone", "system-images;android-36;google_apis;x86_64", None).expect("create");
+        android.create(avd, "system-images;android-36;google_apis;x86_64", None).expect("create");
         let adb = fake_adb(&android);
-        let emulator = fake_emulator(&android, "phone");
+        let emulator = fake_emulator(&android, avd);
         setup(&mut android, &adb);
         (Session::with_android(android), root, adb, emulator)
     }
@@ -2603,8 +2613,16 @@ mod tests {
     /// [`session`] whose device has simee's settings agent running: a [`FakeSettingsAgent`] that
     /// adb's next forward reaches, and a dex this host would push.
     fn agent_session(tag: &str) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
+        agent_session_on("phone", tag)
+    }
+
+    /// [`agent_session`] on an AVD named `avd` ([`session_on`]).
+    fn agent_session_on(
+        avd: &str,
+        tag: &str,
+    ) -> (Session, sim_core::scratch::Scratch, FakeAdb, FakeEmulator, sim_android::testing::FakeSettingsAgent) {
         let agent = sim_android::testing::FakeSettingsAgent::start();
-        let (s, root, adb, emulator) = session_with(tag, |android, adb| {
+        let (s, root, adb, emulator) = session_on(avd, tag, |android, adb| {
             adb.forward_to(agent.port);
             let dex = android.env.avd_home.with_file_name("simee-settings.dex");
             std::fs::write(&dex, b"dex").expect("dex");
@@ -2614,8 +2632,12 @@ mod tests {
     }
 
     fn run(s: &mut Session, method: &str, p: Value) -> Result<Value, String> {
+        run_on("phone", s, method, p)
+    }
+
+    fn run_on(avd: &str, s: &mut Session, method: &str, p: Value) -> Result<Value, String> {
         let mut p = p;
-        p["device"] = json!("phone");
+        p["device"] = json!(avd);
         p["platform"] = json!("android");
         call(s, method, &p)
     }
@@ -3611,8 +3633,9 @@ mod tests {
     /// written and put back through the agent with no `svc`, which it can't run.
     #[test]
     fn screen_awake_native_writes_the_settings_through_the_agent() {
-        let (mut s, root, adb, _emulator, agent) = agent_session("awake-native");
-        let key = crate::lease::device_key(&mut s, &json!({"device": "phone", "platform": "android"})).expect("key");
+        let (mut s, root, adb, _emulator, agent) = agent_session_on("awake-native", "awake-native");
+        let run = |s: &mut Session, method: &str, p: Value| run_on("awake-native", s, method, p);
+        let key = crate::lease::device_key(&mut s, &json!({"device": "awake-native", "platform": "android"})).expect("key");
         crate::awake::own_key_for_test(&key);
         run(&mut s, "settings", json!({"action": "put", "namespace": "system", "key": "screen_off_timeout", "value": "60000"}))
             .expect("60 s");
@@ -3636,8 +3659,9 @@ mod tests {
     /// under one that outlives it; the `appearance` of a lease that outlives it stays.
     #[test]
     fn an_exit_puts_back_screen_awake_whoever_holds_the_device() {
-        let (mut s, root, adb, _emulator, _agent) = agent_session("awake-exit");
-        let key = crate::lease::device_key(&mut s, &json!({"device": "phone", "platform": "android"})).expect("key");
+        let (mut s, root, adb, _emulator, _agent) = agent_session_on("awake-exit", "awake-exit");
+        let run = |s: &mut Session, method: &str, p: Value| run_on("awake-exit", s, method, p);
+        let key = crate::lease::device_key(&mut s, &json!({"device": "awake-exit", "platform": "android"})).expect("key");
         crate::awake::own_key_for_test(&key);
         let tools = root.join("sdk/platform-tools");
         std::fs::write(tools.join("screen_timeout"), "60000\n").expect("60 s");
