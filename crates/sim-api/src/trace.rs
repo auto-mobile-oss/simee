@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use sim_android::Adb;
+use sim_android::apps::Adb;
 use sim_core::perf::record::{Manifest, Records};
 use sim_core::perf::store::{Store, wall_ms};
 use sim_core::platform::Platform;
