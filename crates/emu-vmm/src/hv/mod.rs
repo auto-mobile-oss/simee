@@ -37,6 +37,8 @@ mod kvm;
 #[cfg(hv_kvm)]
 pub use kvm::*;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
+mod kvm_notify;
+#[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
 #[cfg(hv_kvm_x86)]
 pub use kvm_raw::slots_line;
@@ -53,14 +55,17 @@ pub use whpx::*;
 
 use std::sync::Arc;
 
-/// A guest store the hypervisor may complete in the kernel: `value` (4 bytes) to `addr`, after
-/// which `on` runs on a host thread. A virtio-mmio QueueNotify: the slot's `0x50` and the queue
-/// index. Backends that can't (Hypervisor.framework) leave the store to the MMIO path, which
-/// reaches the same transport.
+/// A guest store the hypervisor may complete in the kernel: `value` (4 bytes) to `addr`, or any
+/// store there with `None`, after which `on` runs on a host thread. A virtio-mmio QueueNotify is
+/// the slot's `0x50` and the queue index; a virtio-pci queue has an address of its own. Backends
+/// that can't (Hypervisor.framework) leave the store to the MMIO path, which reaches the same
+/// transport.
 pub struct QueueNotify {
     pub addr: u64,
-    pub value: u32,
+    pub value: Option<u32>,
     pub on: Arc<dyn Fn() + Send + Sync>,
+    /// What `on` rings, when that is all it does: rung in the kernel then, with no thread between.
+    pub bell: Option<Arc<crate::virtio::Doorbell>>,
 }
 
 /// Addresses and sizes of the interrupt controller (GICv3) once created.

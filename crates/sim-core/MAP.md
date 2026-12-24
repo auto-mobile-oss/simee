@@ -228,6 +228,7 @@
 - `pointer.rs` (the iPad pointer (a mouse): homing it against the screen's edges to a known point and moving it to a target when the guest takes only relative motion)
 - `pointing.rs` (what a press on a drawn screen becomes per form factor: a touch, `vision pinch` on a Vision Pro, `xr hand` on Android XR; #1220)
 - privacy service names
+- `private_file.rs` (`write`: a file only its owner can read, replaced whole or not at all)
 - `prototype_agent.rs` (`prototype_launch` on iOS, #2528: AutoMobile's prototype agent dylib's launch contract: the port and token environment, the `hello` frame and `hello_result` parse with its protocol version, the refusal of Apple's system apps, where the built dylib is looked for)
 - `r8.rs` (R8 `mapping.txt`: names both ways, retrace through residual line ranges and inlined frames)
 - `redact.rs` (secret redaction: the MCP audit log's rules, shared with a recording's export; event and log rows, a `RULES` version)
@@ -295,6 +296,7 @@
 - `vad.rs` (`audio_wait`'s detector, #2951: a tap's stamped s16 buffers cut into 20 ms windows, each's RMS in dBFS (or one frequency's by Goertzel, when it carries 40% of the window), active and quiet with hysteresis, the wait met once the asked-for state holds `min_ms`; holes and idle time past a slack are silence)
 - `vendor_fix.rs` (fixes emu lays over one exact build of a vendor file in an SDK image, pinned by SHA-256 and the bytes it changes: API 35's gralloc allocator gives YV12 buffers their DRM fourcc so ANGLE imports decoded video; #1542)
 - `vision.rs` (visionOS input: the head pose, gaze ray and hands as Paloma events on the simulator's HID channel (visionOS ignores digitizer touches))
+- `visual_baseline.rs` (named screenshot baselines per kind of screen, #4772: the store under the state directory, the text changes between two screens and the picture of the changed pixels)
 - `wake_unlock.rs` (`wake_and_unlock`'s step plan, #2450: wake if off, done if no keyguard, refuse a keyguard an activity shows over, dismiss, then wait out a swipe lock (dismissed twice at most) or type the PIN once SystemUI says the PIN bouncer is on screen (`android_pin_bouncer`), nothing typed if it never shows; `Pin`, never printed; over the `Unlock` trait so it runs on a fake device in `wake_unlock/tests.rs`)
 - `watch_look.rs` (a watchOS runner hierarchy's notification look, #3792, ported from AutoMobile's `WatchNotificationLook.ts`: `system_alert(hierarchy)` is whether an alert with content is up, `look(hierarchy)` is `ShortLook` (content, no control on screen), `LongLook` (a control on screen and an app icon), `Banner` (the title beside the icon) or `Prompt` (controls on screen, no icon), checked against AutoMobile's watchOS 26.5 and 27.2 captures in `testdata/watch-look/`)
 - `wav.rs` (a captured WAV read back: its level and strongest tone, and its channels averaged at another rate, low-passed first when going down: the 16 kHz mono a speech model takes, #2952)

@@ -300,6 +300,8 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+#[cfg(not(target_family = "wasm"))]
+pub mod private_file;
 pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;
@@ -316,6 +318,8 @@ pub mod uikit_updates;
 pub mod vad;
 pub mod vendor_fix;
 pub mod vision;
+#[cfg(not(target_family = "wasm"))]
+pub mod visual_baseline;
 pub mod wake_unlock;
 pub mod watch_look;
 pub mod wav;

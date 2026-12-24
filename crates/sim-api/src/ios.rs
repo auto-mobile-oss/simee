@@ -3005,6 +3005,11 @@ pub fn selection_infos(s: &mut Session) -> Result<Vec<sim_core::device::DeviceIn
     s.ctx()?.selection_infos().map_err(err)
 }
 
+/// The Dynamic Type size in force on the simulator `device` names, as `content_size` takes it.
+pub(crate) fn text_size(s: &mut Session, p: &Value) -> Option<i64> {
+    s.device(p).ok()?.content_size().ok()?
+}
+
 /// What kind of device the simulator `device` names is, when its device type says.
 pub(crate) fn form_factor(s: &mut Session, p: &Value) -> Result<Option<FormFactor>, String> {
     s.device(p).map(|d| d.info().form_factor)

@@ -415,13 +415,20 @@ pub(crate) fn status(state: &Option<PathBuf>, p: &Value) -> Result<Value, String
     }
     match read_file(state, run)? {
         Some(mut rec) => {
-            if rec["status"] == "running" && !running_elsewhere(&rec, std::process::id()) {
-                rec["status"] = json!(outcome_name(Outcome::Interrupted));
-                rec["error"] = json!("the process that ran it is gone; a run is never resumed");
-            }
+            ended_with_its_process(&mut rec);
             Ok(rec)
         }
         None => Err(format!("no run `{run}`")),
+    }
+}
+
+/// A record read from its file as it now stands: one that says `running` with nothing running it
+/// was `interrupted`.
+pub(crate) fn ended_with_its_process(rec: &mut Value) {
+    let live = |rec: &Value| rec["run"].as_str().is_some_and(|run| table().live.contains_key(run));
+    if rec["status"] == "running" && !running_elsewhere(rec, std::process::id()) && !live(rec) {
+        rec["status"] = json!(outcome_name(Outcome::Interrupted));
+        rec["error"] = json!("the process that ran it is gone; a run is never resumed");
     }
 }
 

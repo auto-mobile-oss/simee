@@ -1200,7 +1200,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot_compare",
-        "a, b, device?, mask?, frame?, mask_nodes?, system_masks?(true), metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
+        "a | baseline, b | baseline, mode?(compare|record|record_if_missing), target?, device?, mask?, frame?, mask_nodes?, system_masks?(true), pixel_ratio?, metric?(pixel|ssim|delta_e), threshold?(0.1), delta_e?(2.3), gap?(4); iOS: set?",
         "Compares two same-size screenshots with simee's perceptual diff (#3044), on the host: did the screen change? `a` and `b` are each a \
          PNG file's path, base64 PNG data (`data:image/png;base64,...` or `base64:...`), or `device` (a fresh `screenshot` of the call's \
          `device`, default the booted one; `device:<query>` names another). Pixels count as different by `metric`: `pixel` (default: the YIQ \
@@ -1217,7 +1217,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          region is named by the deepest node that holds it (`node`). Answers `same` (no content region: noise alone is the same screen), \
          `score` (1 for identical, down to 0 when every compared pixel differs), `changed_pct` (the share of compared pixels that differ, as a \
          percentage), `regions` ({rect, kind, ssim, shift, pixels, node?}), `metric`, and the counts compared, differing and antialiased. \
-         Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
+         `pixel_ratio` (0 to 1) decides `same` by the share of compared pixels that differ instead: at most that. \
+         `baseline` names a screenshot kept by simee in place of the two sources: `mode: record` keeps the live screen under that name, `compare` (the default) compares \
+         the live screen with it, and `record_if_missing` does whichever applies. `target` limits both to one element (its identifier or node id) or an {x, y, width, height}. \
+         A baseline belongs to one kind of screen (platform, size, density, text size, theme): another kind has its own, and compare refuses, naming the differences, where there is none. \
+         The status bar, system windows and keyboard are masked unless `system_masks` is false. Answers also `recorded`, `baseline_path`, `profile`, `text_changes` (text that changed, moved, appeared or \
+         disappeared) and, when the screens differ, `diff_path`, a picture with the changed pixels in red. Images of different sizes are refused: scale one with `screenshot`'s `scale` or `max_size` first. Needs no device unless a source is `device`",
     ),
     (
         "screen_compare",
@@ -1307,6 +1312,16 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "run",
         "The record of a plan run (#3339): its status (`running`, `passed`, `failed`, `canceled` or `interrupted`) and its steps. A run whose process is gone \
          reads as `interrupted` and is never resumed. An unknown run is refused. Needs no device",
+    ),
+    (
+        "plan_runs",
+        "plan?, device?, status?(running|passed|failed|canceled|interrupted|skipped), days?(30), latest?, order?(desc|asc), limit?(100)",
+        "The plan runs this host kept (#4777), as AutoMobile's test-runs, test-timings and failures resources list its tests: of the last `days` days, of the \
+         plan named `plan`, on the device id `device`. `runs` are the newest `limit` (500 at most) with what each ended as, how long it took and the step that \
+         failed it; `latest` keeps each plan's newest run, `status` the runs that ended so, `order: asc` lists the oldest first, and `total` counts them before `limit`. \
+         `plans` has, for each plan and each of its steps, over every run that `days`, `plan` and `device` leave: passed, failed, pass_rate (of those two), average_ms and \
+         deviation_ms (of the runs that passed) and the last run's time and status. `failures` groups the failed runs by plan, step and error, whatever numbers are in \
+         it, most frequent first. Needs no device",
     ),
     (
         "plan_cancel",
@@ -3972,6 +3987,7 @@ const ALL_PLATFORMS: &[&str] = &[
     // An AutoMobile plan run through the method table, and its record (`plan_run.rs`, #3339).
     "plan_run",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     // A folder of plans run in order with one report; `plan_list` names what is there (`plan_suite.rs`, #4118).
     "plan_suite",
@@ -6054,6 +6070,7 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
         // Runs its steps through this table, each on the device the call names; the record methods need none (#3339).
         m if crate::plan_run::is_method(m) => crate::plan_run::call(s, m, p),
         // A folder of plans, each run as `plan_run` does; `plan_list` reads files and needs no device (#4118).
+        m if crate::plan_runs::is_method(m) => crate::plan_runs::call(p),
         m if crate::plan_suite::is_method(m) => crate::plan_suite::call(s, m, p),
         // Calls the table for `devices`, `farm_status` and each boot, park and shutdown; names no device (#3435).
         m if crate::pool_runner::is_method(m) => crate::pool_runner::call(s, m, p),
@@ -9832,6 +9849,11 @@ pub(crate) mod tests {
         match method {
             "settle" => vec![("window_s", json!(0)), ("cpu_pct", json!(1000)), ("timeout_s", json!(30))],
             "shake" => vec![("duration_ms", json!(0))],
+            // Two images on disk: neither is required, a baseline taking their place (#4772).
+            "screenshot_compare" => {
+                let screen = json!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/compare/screen.png"));
+                vec![("a", screen.clone()), ("b", screen)]
+            }
             // Without `force` a park first waits for the device to settle (its check runs 10 s on the fake).
             "park" => vec![("force", json!(true))],
             // Without a platform these also ask the Apple tooling, which runs `xcodes` over the network.
