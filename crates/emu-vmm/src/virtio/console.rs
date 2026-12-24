@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use super::mmio::F_RING_EVENT_IDX;
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 use emu_hvf::GuestRam;
 
 pub const ID_CONSOLE: u32 = 3;
@@ -703,18 +703,18 @@ impl Worker {
     }
 
     /// Asks every queue that got used entries (each records the check), and gives the guest one
-    /// interrupt if any wants it.
+    /// interrupt for all that want it (one each, where queues have their own).
     fn interrupt(&mut self) {
         self.told = false;
-        let mut raise = false;
-        for (q, used) in self.queues.iter_mut().zip(self.used.iter_mut()) {
-            if let (true, Some(q)) = (std::mem::take(used), q.as_mut()) {
-                raise |= q.should_notify(&self.mem);
+        let mut due = 0;
+        for (i, (q, used)) in self.queues.iter_mut().zip(self.used.iter_mut()).enumerate() {
+            if let (true, Some(q)) = (std::mem::take(used), q.as_mut())
+                && q.should_notify(&self.mem)
+            {
+                due |= queue_bit(i);
             }
         }
-        if raise {
-            self.irq.raise(INT_USED_RING);
-        }
+        self.irq.raise_queues(due);
     }
 }
 
@@ -724,6 +724,7 @@ mod tests {
 
     use super::*;
     use crate::irq::TestLine;
+    use crate::virtio::INT_USED_RING;
     use crate::virtio::queue::tests::{Driver, RAM_BASE};
 
     /// A modem-like backend: greets on open, answers each write.
