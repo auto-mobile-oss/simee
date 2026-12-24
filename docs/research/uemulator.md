@@ -32,7 +32,7 @@ and didn't pass the quiet-host gate.
   graphics services crashing and restarting on both (tombstones grew on every boot of each). Nothing
   here says how uemulator does with a renderer's shared memory, a launcher or an app.
 - **Correctness.** The kernels logged no fault on either: the lines the script's count of `WARNING`
-  and `BUG` matched are a config notice, and on uemulator two Spectre notices. That is one image and
+  and `BUG` matched are a config notice, and on uemulator two notices about CPU mitigations. That is one image and
   about a minute of uptime, not a test of the translator.
 - **Other hosts.** One Intel model with AVX-512. No AMD, no arm64 host.
 - **Devices.** simee's devices reach QEMU over vfio-user (docs/android.md "Software mode"). uemulator

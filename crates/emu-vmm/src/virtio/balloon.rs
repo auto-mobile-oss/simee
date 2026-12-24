@@ -78,7 +78,7 @@ impl Release for Discard {
 /// Whether guest `[addr, addr + len)` is a non-empty range inside `mem`. A reported range that
 /// isn't is refused, never released.
 pub fn in_ram(mem: &GuestRam, addr: u64, len: u64) -> bool {
-    len > 0 && addr >= mem.base() && addr.checked_add(len).is_some_and(|end| end <= mem.end())
+    len > 0 && usize::try_from(len).is_ok_and(|len| mem.host_range(addr, len).is_some())
 }
 
 /// What the balloon has done, and the guest's latest statistics.

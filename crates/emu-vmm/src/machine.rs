@@ -1,58 +1,25 @@
 //! The machine: builds the board, its devices and vCPUs, and runs the guest (Apple silicon, and arm64
 //! Linux with KVM).
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Weak};
+#[cfg(any(test, target_os = "macos"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use emu_hvf::GuestRam;
 
 use crate::bus::Bus;
-use crate::disk::{DiskMode, DiskSpec};
+use crate::config::{GpuSpec, MachineConfig};
 use crate::hv::Hypervisor;
 use crate::irq::IrqLine;
 use crate::layout::*;
+use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
 use crate::vcpu::Cpus;
-pub use crate::vcpu::StopReason;
 use crate::virtio::Interrupt;
-use crate::virtio::input::Inputs;
 use crate::virtio::mmio::MmioTransport;
-use crate::{board, boot, devices, disk, pipe, telephony, virtio};
-
-/// Host GPU rendering through gfxstream.
-pub struct GpuSpec {
-    /// The renderer's `lib64` (holds the backend, `emu_gfxstream::BACKEND`): the SDK's `emulator/lib64`
-    /// or `<sdk>/simee/renderer/<revision>/lib64`.
-    pub lib64: PathBuf,
-    pub width: u32,
-    pub height: u32,
-    pub verbose: bool,
-    pub display: Arc<dyn crate::display::DisplaySink>,
-    /// The guest's GLES is ANGLE on its Vulkan, so the renderer can run without a GL backend
-    /// (see `init_renderer`).
-    pub vulkan_only: bool,
-    /// Offer a graphics queue family with more than one queue (gfxstream's VulkanVirtualQueue),
-    /// which HWUI on Vulkan asserts: for ANGLE guests on images that advertise the feature (the
-    /// ones emu gives `skiavk`).
-    pub virtual_queue: bool,
-    /// The guest's GLES encoder talks over the goldfish `opengles` pipe (API 29 to 32 images,
-    /// `gltransport=pipe`): the board has no virtio-gpu (API 29–30 kernels' driver oopses on
-    /// it, API 31–32's codec service may not open it, and stock gives none of them one), each
-    /// pipe gets a render channel of its own, and the renderer offers none of the
-    /// virtio-gpu-only extensions.
-    pub pipe_gles: bool,
-    /// Renderer features the image's own feature list asks for, by gfxstream name (`YuvCache`;
-    /// `sim_core::image_features::renderer_features`), each turned on as stock does.
-    pub image_features: Vec<&'static str>,
-    /// `-gpu metal`: posted frames are also copied on the GPU into shared IOSurfaces for clients
-    /// that take them (`emu_gfxstream::metal`, issue #356), besides being read back. macOS only.
-    pub metal_present: bool,
-    /// The guest composer's vsync rate (`hw.lcd.vsync`): a Vulkan-only renderer's post notices
-    /// expect a post once per frame of it.
-    pub vsync_hz: u32,
-}
+use crate::{board, boot, devices, guest_devices, pipe, virtio};
 
 static RENDERER: std::sync::OnceLock<Arc<emu_gfxstream::Renderer>> = std::sync::OnceLock::new();
 
@@ -379,214 +346,14 @@ impl crate::display::SharedSurface for emu_gfxstream::metal::MetalSurface {
     }
 }
 
-pub struct MachineConfig {
-    pub cpus: u32,
-    /// The image's Android API level; sets whether the guest sees BTI (`None` hides it).
-    pub api_level: Option<u32>,
-    pub ram_bytes: u64,
-    pub kernel: PathBuf,
-    /// Where an inflated gzip kernel is cached between launches (none: inflate every launch).
-    pub kernel_cache: Option<PathBuf>,
-    /// Initrd bytes, bootconfig already appended.
-    pub initrd: Option<Vec<u8>>,
-    pub cmdline: String,
-    pub disks: Vec<DiskSpec>,
-    /// fsync persistent disks when the guest flushes (`-disk-cache fsync`); default off.
-    pub disk_fsync: bool,
-    pub rng: bool,
-    /// virtio-balloon with free page reporting (`-balloon`; not on the stock board), and the
-    /// host's handle on it.
-    pub balloon: Option<Arc<virtio::balloon::Control>>,
-    /// Host `madvise` hints for guest RAM (`-thp`, `-ksm`; Linux KVM only).
-    pub ram_advice: emu_hvf::RamAdvice,
-    /// The host TCP port bridged to the guest's adbd (stock: console port + 1), bound by the
-    /// caller once and kept across guest resets.
-    pub adb: Option<Arc<pipe::adb::AdbListener>>,
-    pub gpu: Option<GpuSpec>,
-    /// Served to the guest's `qemu-props` over the `qemud:boot-properties` pipe.
-    pub boot_props: Vec<(String, String)>,
-    /// Guest notifications over `QemuMiscPipe` (`bootcomplete`, `heartbeat`).
-    pub on_guest_event: Option<pipe::misc::GuestEvent>,
-    /// Live sensor values (served over `qemud:sensors`, changed by the console).
-    pub sensors: Arc<pipe::sensors::Sensors>,
-    /// Shared clipboard (served over the `clipboard` pipe).
-    pub clipboard: Arc<pipe::clipboard::Clipboard>,
-    /// Fingerprint sensor events (console `finger touch|remove`).
-    pub fingerprint: Arc<pipe::fingerprint::Fingerprint>,
-    /// GNSS position (console `geo fix`), streamed over `qemud:gps`.
-    pub gps: Arc<pipe::gps::Gps>,
-    /// Battery and AC state (console `power`).
-    pub battery: Arc<devices::goldfish_battery::Battery>,
-    /// The guest's clock (console `clock`), bound to this boot's vCPUs where the backend
-    /// drives it (`Hypervisor::use_clock`), and read by the RTC.
-    pub clock: Arc<crate::clock::GuestClock>,
-    /// The whole-system profiler (console `profile`), bound to this boot's vCPUs where the
-    /// backend samples them (`Hypervisor::use_profiler`).
-    pub profiler: Arc<crate::profile::hub::Hub>,
-    /// The modem on the `modem` vport (console `sms`, `gsm`).
-    pub telephony: Arc<telephony::Telephony>,
-    /// The `bluetooth` port's bridge to a netsimd (#435); `None` for the built-in controller.
-    pub bt_netsim: Option<Arc<crate::bt::netsim::Link>>,
-    /// The `uwb` port is a plain named port, not a console (images whose HAL opens `/dev/uwb0`,
-    /// `emu_avd::uwb_serial_port`); false: hvc2, as through API 37.
-    pub uwb_serial: bool,
-    /// The console's network conditions: the guest's NAT shapes its traffic by them, live.
-    pub network: Arc<Mutex<sim_core::network::Conditions>>,
-    /// When each TCP connection through the guest's NATs started: the console's `network flows`.
-    pub nat_flows: Arc<Mutex<sim_core::network::NatFlows>>,
-    /// The console's `redir` table: host ports eth0's NAT forwards to the guest (#3149).
-    pub redirects: Arc<crate::net::redirect::Redirects>,
-    /// The Unix socket eth0's NAT sends the guest's `10.0.2.2:41000` to ([`crate::net::Config::sdk_socket`]).
-    pub sdk_socket: Option<std::path::PathBuf>,
-    /// `net-segment` (#539): a second NIC, `eth1`, on a link subnet whose frames are relayed to
-    /// the other members' emu processes. `None`: the guest has the NAT's `eth0` alone.
-    pub net_segment: Option<emu_proto::segment::SegmentSpec>,
-    /// Wi-Fi (#836): a mac80211_hwsim radio whose `wlan0` associates with an access point,
-    /// "AndroidWifi", in front of a second NAT.
-    pub wifi: bool,
-    /// The vehicle HAL channel (`qemud:car`, console `car`). Like stock, only for car images;
-    /// other guests asking for the pipe are refused.
-    pub car: Option<Arc<pipe::car::Car>>,
-    /// The virtio-snd card (ALSA card 0) and what it may do on the host.
-    pub sound: Option<crate::audio::Options>,
-    /// Intel HDA instead (API 29 to 31, which don't enable `VirtioSndCard`; #2269, #2094), on the
-    /// PCIe host where stock has it, and what it may do on the host. Shares the tap and injection.
-    pub hda: Option<crate::audio::Options>,
-    /// The tap on the card's playback (console `audio capture`).
-    pub sound_tap: Arc<crate::audio::tap::Tap>,
-    /// Audio injected into the card's capture (gRPC `injectAudio`).
-    pub sound_inject: Arc<crate::audio::inject::Inject>,
-    /// Touchscreen size; enables the virtio-input touchscreen, keyboard and rotary devices.
-    pub input: Option<(u32, u32)>,
-    /// With `input`: a multi-touch screen (false for `hw.screen=no-touch`, TV's).
-    pub touch_screen: bool,
-    /// With `input`: a touchpad of this many units (`hw.touchpad0`).
-    pub touchpad: Option<(u32, u32)>,
-    /// With `input`: a stylus device (`hw.stylus`).
-    pub stylus: bool,
-    /// With `input`: the dual-mode mouse (Android XR headsets' `VirtioDualModeMouse`).
-    pub dual_mode_mouse: bool,
-    /// Android XR: the `qemud:xr_service` link (console `xr`).
-    pub xr: Option<Arc<pipe::xr::Xr>>,
-    /// Receives the input handles of this run (they change when the guest reboots).
-    pub on_input: Option<Arc<dyn Fn(Inputs) + Send + Sync>>,
-    /// Where guest console (PL011) output goes.
-    pub console: Box<dyn Write + Send>,
-    /// `-shell`: host input for the guest console (arm64's PL011; x86 boards don't read it).
-    pub console_in: Option<Arc<devices::pl011::ConsoleIn>>,
-    /// Where the guest's `goldfish-logcat` stream (`/dev/hvc1`) goes; None discards it, as
-    /// stock's null chardev does without `-logcat`. A spool, so a slow destination drops output
-    /// rather than stalling the console worker (which also serves `modem`).
-    pub logcat: Option<virtio::console::Spool>,
-    /// When the process started; set, `run` prints launch timings (kernel load, renderer wait,
-    /// first vCPU start) on stderr (`-verbose`).
-    pub launched: Option<Instant>,
-}
-
-pub struct Outcome {
-    pub reason: StopReason,
-    pub uptime: Duration,
-    /// Per-vCPU exit counters: (name, count).
-    pub exits: Vec<Vec<(&'static str, u64)>>,
-    /// virtio QueueNotify stores the hypervisor completed in the kernel (ioeventfd), which never
-    /// show up as exits: 0 on Hypervisor.framework, which has no such path.
-    pub kernel_notifies: u64,
-}
-
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
     let _ = sim_core::entropy::fill(&mut b);
     b
 }
 
-/// The running machine's vCPUs, so [`request_stop`] reaches its stop loop directly instead of
-/// the loop polling the flag. One machine per process (Hypervisor.framework allows one VM).
-static RUNNING: Mutex<Option<Weak<Cpus>>> = Mutex::new(None);
-
-/// Asks the machine [`run`] is running (or the next one it starts) to stop: sets `stop`, the flag
-/// passed to `run`, and wakes the running machine's stop loop. Callable from any thread,
-/// including a signal-watching one.
-pub fn request_stop(stop: &AtomicBool) {
-    stop.store(true, Ordering::SeqCst);
-    // The lock is held throughout: the upgraded reference must not outlive the machine's own, or
-    // this thread could end up dropping its devices after the VM and RAM. (`Cpus::request_stop`
-    // never takes `RUNNING`.)
-    let running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(cpus) = running.as_ref().and_then(Weak::upgrade) {
-        cpus.request_stop(StopReason::Requested);
-    }
-}
-
-/// The exit counters of the machine running (or the last one that ran), readable while it tears
-/// down: a stop that overruns still reports them ([`exit_counts`]).
-static EXIT_STATS: Mutex<Option<Arc<[crate::vcpu::ExitStats]>>> = Mutex::new(None);
-
-/// Per-vCPU exit counters (name, count) of the running or last machine; `None` before any ran.
-pub fn exit_counts() -> Option<Vec<Vec<(&'static str, u64)>>> {
-    let stats = EXIT_STATS.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-    Some(stats.iter().map(|s| s.snapshot().to_vec()).collect())
-}
-
-/// What the teardown is doing and since when ([`teardown_step`]).
-static TEARDOWN: Mutex<Option<(String, Instant)>> = Mutex::new(None);
-
-/// The last step `boot_and_run` marks: what runs after the machine is released and before
-/// the caller takes over, the drops of what the function still holds (the outcome's inputs, the
-/// renderer's handles). The caller's next [`teardown_step`] ends it, so a stop that stalls here
-/// is named, not reported as "no step".
-pub const RETURNING_STEP: &str = "dropping the machine's remaining state";
-
-/// A teardown step that takes longer than this is printed (`-verbose`).
-pub const SLOW_TEARDOWN_STEP: Duration = Duration::from_millis(250);
-
-/// Marks the start of teardown step `what` (and so the end of the one before; `None` ends the
-/// last). With `verbose`, a step that took over [`SLOW_TEARDOWN_STEP`] is printed.
-pub fn teardown_step(what: Option<&str>, verbose: bool) {
-    let mut t = TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((prev, since)) = t.take()
-        && verbose
-        && since.elapsed() > SLOW_TEARDOWN_STEP
-    {
-        eprintln!("emu: teardown: {prev} took {} ms", since.elapsed().as_millis());
-    }
-    *t = what.map(|w| (w.to_owned(), Instant::now()));
-}
-
-/// The teardown step under way and how long it has run, if one is.
-pub fn teardown_status() -> Option<(String, Duration)> {
-    TEARDOWN.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(w, since)| (w.clone(), since.elapsed()))
-}
-
-/// How often the stop loop wakes on its own to look at the flag: a stop set without
-/// [`request_stop`] costs at most this long, not a hang.
-const STOP_BACKSTOP: Duration = Duration::from_secs(1);
-
-/// Blocks until `cpus` stop: they power off, reset or fault, or a stop is requested.
-/// [`request_stop`] wakes it at once; a bare `stop.store(true)` is seen within
-/// [`STOP_BACKSTOP`]. Returns the reason and how many times the thread woke (for tests).
-fn wait_for_stop(cpus: &Arc<Cpus>, stop: &AtomicBool) -> (StopReason, u32) {
-    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(cpus));
-    // A request made before the machine was published set the flag without reaching it. (The
-    // mutex orders the two: either this sees the flag or `request_stop` saw the machine.)
-    if stop.load(Ordering::SeqCst) {
-        cpus.request_stop(StopReason::Requested);
-    }
-    let mut wakes = 0;
-    let reason = loop {
-        wakes += 1;
-        if let Some(r) = cpus.wait_stop(STOP_BACKSTOP) {
-            break r;
-        }
-        if stop.load(Ordering::SeqCst) {
-            cpus.request_stop(StopReason::Requested);
-        }
-    };
-    *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    (reason, wakes)
-}
-
 /// Boots the machine and blocks until it powers off, resets, faults, or a stop is requested.
-/// Stop it with [`request_stop`]`(&stop)`; setting `stop` alone takes up to `STOP_BACKSTOP`.
+/// Stop it with [`request_stop`](crate::request_stop)`(&stop)`; setting `stop` alone takes up to `STOP_BACKSTOP`.
 /// On an error, an early renderer init ([`start_renderer`]) has finished before this returns.
 pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     settled(boot_and_run(cfg, stop))
@@ -600,7 +367,7 @@ fn settled<T>(result: Result<T>) -> Result<T> {
     result
 }
 
-fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
     if cfg.cpus == 0 || cfg.cpus > 16 {
         bail!("cpus must be in 1..=16 (got {})", cfg.cpus);
@@ -725,7 +492,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         }
         bus.insert(PCI_ECAM_BASE, PCI_ECAM_SIZE, devices::pci::PciHost::placed(functions));
     }
-    let uart = Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), cfg.console));
+    let uart = Arc::new(devices::pl011::Pl011::new(spi(UART_SPI), std::mem::replace(&mut cfg.console, Box::new(std::io::sink()))));
     if let Some(input) = &cfg.console_in {
         input.attach(&uart);
     }
@@ -736,211 +503,43 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
         PERIPH_SIZE,
         Arc::new(devices::goldfish_battery::GoldfishBattery::new(cfg.battery.clone(), spi(GOLDFISH_BATTERY_SPI))),
     );
-    let mut slots: Vec<Option<Box<dyn virtio::VirtioDevice>>> = (0..VIRTIO_MMIO_SLOTS).map(|_| None).collect();
-    for d in &cfg.disks {
-        let disk = match d.mode {
-            DiskMode::Persistent => disk::Disk::persistent(&d.path).and_then(|mut disk| {
-                disk.set_fsync(cfg.disk_fsync);
-                // `-writable-system`'s copy (#3593): the patch reads over it, never written to it.
-                for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
-                    disk.shadow(*offset, data)?;
-                }
-                Ok(disk)
-            }),
-            DiskMode::Ephemeral => disk::Disk::ephemeral(&d.path).and_then(|mut disk| {
-                for (offset, data) in d.patch.iter().flat_map(|p| p.iter()) {
-                    disk.preload(*offset, data)?;
-                }
-                Ok(disk)
-            }),
-        }
-        .with_context(|| format!("opening {}", d.path.display()))?;
-        let slot = slots.get_mut(d.slot as usize).with_context(|| format!("virtio slot {} out of range", d.slot))?;
-        *slot = Some(Box::new(virtio::blk::Blk::new(disk, d.serial.clone())));
-    }
-    crate::launch::mark("disks opened");
-    {
-        // Port 0 is the console port (hvc0); named ports follow (qemu-props publishes them as
-        // vendor.qemu.vport.<name>); the unnamed port 2 becomes hvc1, logcat's (init.ranchu.rc's
-        // goldfish-logcat runs `logcat -f /dev/hvc1` and restarted every ~5 s without it).
-        use virtio::console::{Console, PortBackend, PortSpec, Sink, Writer};
-        let logcat: Box<dyn PortBackend> = match cfg.logcat.clone() {
-            Some(w) => Box::new(Writer(w)),
-            None => Box::new(Sink),
-        };
-        let (vcon, handles) = Console::new(vec![
-            PortSpec { name: String::new(), backend: Box::new(Sink) },
-            PortSpec { name: "modem".into(), backend: cfg.telephony.backend() },
-            PortSpec { name: String::new(), backend: logcat },
-            // A named console port, so the guest's third console (hvc2), where the UWB HAL looks;
-            // a plain named port for images whose HAL opens `/dev/uwb0` (the port's vport).
-            PortSpec { name: "uwb".into(), backend: Box::new(crate::bt::UwbPort::new(cfg.uwb_serial)) },
-            // Stable per AVD: its disks' paths. Bridged to netsimd when the device joined one.
-            PortSpec {
-                name: "bluetooth".into(),
-                backend: crate::bt::bluetooth_backend(
-                    cfg.bt_netsim.as_ref(),
-                    crate::bt::address_for_disks(cfg.disks.iter().map(|d| d.path.as_path())),
-                ),
-            },
-        ]);
-        if let Some(h) = handles.get(1) {
-            cfg.telephony.attach(h.clone());
-        }
-        if let (Some(link), Some(h)) = (&cfg.bt_netsim, handles.get(4)) {
-            link.attach(Arc::new(h.clone()));
-        }
-        slots[slots::VPORTS as usize] = Some(Box::new(vcon));
-    }
-    if cfg.rng {
-        slots[slots::RNG as usize] = Some(Box::new(virtio::rng::Rng::new()));
-    }
-    if let Some(control) = &cfg.balloon {
-        slots[slots::BALLOON as usize] = Some(Box::new(virtio::balloon::Balloon::new(control.clone())));
-    }
-    // eth0, which the radio HAL configures from the modem's data-call reply, behind the
-    // user-mode NAT (10.0.2.2 the host's loopback, 10.0.2.3 its resolver). `EMU_NET=link`: the
-    // link alone, to measure what the NAT costs (scripts/net-bench.sh).
-    let net: Box<dyn virtio::net::Backend> = if std::env::var("EMU_NET").is_ok_and(|v| v == "link") {
-        cfg.redirects.no_nat();
-        Box::new(virtio::net::LinkOnly)
-    } else {
-        nat(
-            &cfg.network,
-            &cfg.nat_flows,
-            crate::net::Config {
-                data_off: Some(cfg.telephony.data_gate()),
-                redirects: Some(cfg.redirects.clone()),
-                sdk_socket: cfg.sdk_socket.clone(),
-                ..Default::default()
-            },
-            cfg.wifi,
-            "net",
-            "the network is link only",
-        )
-    };
-    slots[slots::NET as usize] = Some(Box::new(virtio::net::Net::new(net)));
-    // Wi-Fi: the radio, its access point and the AP's own NAT, which gets the Wi-Fi network's
-    // address (10.0.2.16, from the AP's DHCP) on the same 10.0.2.0/24 as eth0's.
-    if cfg.wifi {
-        slots[slots::WIFI as usize] = Some(Box::new(virtio::wifi::Wifi::new(nat(
-            &cfg.network,
-            &cfg.nat_flows,
-            crate::net::Config { sdk_socket: cfg.sdk_socket.clone(), ..Default::default() },
-            true,
-            "wifi",
-            "wlan0 associates but reaches nothing",
-        ))));
-    }
-    // The segment's NIC, a second virtio-net: no NAT, no gateway, only the other members.
-    if let Some(spec) = &cfg.net_segment {
-        match crate::net::segment::SegmentPort::open(spec) {
-            Ok(port) => {
-                slots[slots::SEGMENT as usize] = Some(Box::new(virtio::net::Net::with_mac(spec.mac(), Box::new(port))));
-                eprintln!("emu: net-segment: member {} of {} at {}", spec.member, spec.dir.display(), spec.ip());
-            }
-            Err(e) => eprintln!("emu: net-segment: not joined ({e}); the guest has no second NIC"),
-        }
-    }
-    if let Some(opts) = cfg.sound {
-        slots[slots::SOUND as usize] =
-            Some(Box::new(virtio::snd::Snd::with_tap(opts, cfg.sound_tap.clone()).with_inject(cfg.sound_inject.clone())));
-    }
+    let mut slots = guest_devices::empty();
+    guest_devices::virtio(&cfg, &mut slots)?;
     let Renderers { dma: dma_renderer, gpu: gpu_renderer, late: late_gpu } =
         attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), &mem, as_area.as_ref(), vm.granule_kib() * 1024, &mut slots)?;
     if gpu_renderer.is_some() {
         crate::launch::mark("renderer attached");
     }
-    if let Some((w, h)) = cfg.input {
-        use virtio::input::{Input, Kind};
-        let th = cfg.touch_screen.then(|| {
-            let (touch, th) = Input::new(Kind::Touch { width: w, height: h, screen: true }, "virtio_input_multi_touch_1");
-            slots[slots::TOUCH as usize] = Some(Box::new(touch));
-            th
-        });
-        let (kbd, kh) = Input::new(Kind::Keyboard, virtio::input::KEYBOARD_NAME);
-        let (rot, rh) = Input::new(Kind::Rotary, "virtio_input_rotary");
-        slots[slots::KEYBOARD as usize] = Some(Box::new(kbd));
-        slots[slots::ROTARY as usize] = Some(Box::new(rot));
-        let mouse = cfg.dual_mode_mouse.then(|| {
-            let (mouse, mh) = Input::new(Kind::DualModeMouse, virtio::input::DUAL_MODE_MOUSE_NAME);
-            slots[slots::MOUSE as usize] = Some(Box::new(mouse));
-            mh
-        });
-        let touchpad = cfg.touchpad.map(|(tw, th)| {
-            let (pad, ph) = Input::new(Kind::Touch { width: tw, height: th, screen: false }, virtio::input::TOUCHPAD_NAME);
-            slots[slots::TOUCHPAD as usize] = Some(Box::new(pad));
-            ph
-        });
-        let stylus = cfg.stylus.then(|| {
-            let (pen, sh) = Input::new(Kind::Stylus { width: w, height: h }, virtio::input::STYLUS_NAME);
-            slots[slots::STYLUS as usize] = Some(Box::new(pen));
-            sh
-        });
-        if let Some(cb) = &cfg.on_input {
-            cb(Inputs { screen: (w, h), touch: th, keyboard: kh, rotary: rh, mouse, touchpad, stylus });
+    guest_devices::input(&cfg, &mut slots);
+    // The process-wide renderer, looked up when a reference goes: it may still be initializing now.
+    let on_last_ref = cfg.gpu.is_some().then(|| -> devices::goldfish_pipe::OnLastRef {
+        Arc::new(|handle| {
+            if let Some(r) = RENDERER.get() {
+                let _ = r.release_color_buffer(handle);
+            }
+        })
+    });
+    // The GLES encoder's pipes on API 29–32 images, each to a render channel of its own.
+    #[cfg(target_os = "macos")]
+    let gl_backend = cfg
+        .gpu
+        .as_ref()
+        .filter(|s| s.pipe_gles)
+        .and(gpu_renderer.clone())
+        .map(|r| Arc::new(GlPipes::new(r)) as Arc<dyn pipe::opengles::GlBackend>);
+    // Render channels are read out of the macOS renderer's image; `init_renderer` refuses a
+    // guest that needs one here.
+    #[cfg(not(target_os = "macos"))]
+    let gl_backend: Option<Arc<dyn pipe::opengles::GlBackend>> = None;
+    if let Some(registry) = guest_devices::pipes(&cfg, &mut slots, as_area.as_ref(), on_last_ref, gl_backend) {
+        // Graphics pipes never use vsock; they need the goldfish pipe device.
+        if cfg.gpu.is_some() {
+            let gp = devices::goldfish_pipe::GoldfishPipe::new(mem.clone(), registry, spi(GOLDFISH_PIPE_SPI));
+            bus.insert(GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_SIZE, gp);
         }
     }
     if let Some(adb) = &cfg.adb {
-        let (events, rx) = virtio::vsock::event_channel();
-        let (svc, port) = (adb.attach(events.clone()), adb.port);
-        let mut registry = pipe::PipeRegistry::default();
-        registry.register("qemud:adb", Box::new(svc));
-        registry.register("qemud:boot-properties", Box::new(pipe::qemud::BootProperties { props: cfg.boot_props.clone() }));
-        // The process-wide renderer, looked up when a reference goes: it may still be initializing now.
-        let on_last_ref = cfg.gpu.is_some().then(|| -> devices::goldfish_pipe::OnLastRef {
-            Arc::new(|handle| {
-                if let Some(r) = RENDERER.get() {
-                    let _ = r.release_color_buffer(handle);
-                }
-            })
-        });
-        registry.register("refcount", Box::new(devices::goldfish_pipe::RefCount { on_last_ref }));
-        registry.register("QemuMiscPipe", Box::new(pipe::misc::MiscService { on_event: cfg.on_guest_event.clone() }));
-        registry.register(
-            "qemud:sensors",
-            Box::new(pipe::sensors::SensorService { sensors: cfg.sensors.clone(), clock: Some(cfg.clock.clone()) }),
-        );
-        registry.register("clipboard", Box::new(pipe::clipboard::ClipboardService { clipboard: cfg.clipboard.clone() }));
-        registry
-            .register("qemud:fingerprintlisten", Box::new(pipe::fingerprint::FingerprintService { fingerprint: cfg.fingerprint.clone() }));
-        registry.register("qemud:gps", Box::new(pipe::gps::GpsService::new(cfg.gps.clone())));
-        if let Some(xr) = &cfg.xr {
-            registry.register("qemud:xr_service", Box::new(pipe::xr::XrService { xr: xr.clone() }));
-        }
-        if let Some(car) = &cfg.car {
-            registry.register("qemud:car", Box::new(pipe::car::CarService { car: car.clone() }));
-        }
-        registry.register("multidisplay", Box::new(pipe::misc::Silent("multidisplay")));
-        registry.register("qemud:camera", Box::new(pipe::camera::CameraService::new(as_area.clone())));
-        // The GLES encoder's pipes on API 29–32 images, each to a render channel of its own.
-        #[cfg(target_os = "macos")]
-        let gl_backend = cfg
-            .gpu
-            .as_ref()
-            .filter(|s| s.pipe_gles)
-            .and(gpu_renderer.clone())
-            .map(|r| Arc::new(GlPipes::new(r)) as Arc<dyn pipe::opengles::GlBackend>);
-        // Render channels are read out of the macOS renderer's image; `init_renderer` refuses a
-        // guest that needs one here.
-        #[cfg(not(target_os = "macos"))]
-        let gl_backend: Option<Arc<dyn pipe::opengles::GlBackend>> = None;
-        if let Some(backend) = &gl_backend {
-            registry.register("opengles", Box::new(pipe::opengles::OpenglesService { backend: backend.clone() }));
-        }
-        registry.register("GLProcessPipe", Box::new(devices::goldfish_pipe::GlProcess::with_backend(gl_backend)));
-        // API 30 and older: the reference RIL's modem and `logcat -Q`'s stream, which newer
-        // images carry on virtio-console ports.
-        registry.register("qemud:gsm", Box::new(pipe::gsm::GsmService { telephony: cfg.telephony.clone() }));
-        registry.register("logcat", Box::new(pipe::logcat::LogcatService { out: cfg.logcat.clone() }));
-        let registry = Arc::new(registry);
-        // Graphics pipes never use vsock; they need the goldfish pipe device.
-        if cfg.gpu.is_some() {
-            let gp = devices::goldfish_pipe::GoldfishPipe::new(mem.clone(), registry.clone(), spi(GOLDFISH_PIPE_SPI));
-            bus.insert(GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_SIZE, gp);
-        }
-        slots[slots::VSOCK as usize] = Some(Box::new(virtio::vsock::Vsock::new(3, registry, events, rx)));
-        pipe::adb::AdbService::announce_port(port);
+        pipe::adb::AdbService::announce_port(adb.port);
     }
     let mut notifies = Vec::new();
     for (i, dev) in slots.into_iter().enumerate() {
@@ -953,7 +552,7 @@ fn boot_and_run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     vm.serve_notifies(notifies)?;
 
     let cpus = Arc::new(Cpus::new(bus, cfg.cpus as usize, vm.clone()));
-    *EXIT_STATS.lock().unwrap_or_else(PoisonError::into_inner) = Some(cpus.stats.clone());
+    publish_exits(&cpus);
     // Bound last, so the guest's counter starts near zero at the vCPUs' start, not at setup.
     vm.use_clock(&cfg.clock)?;
     vm.use_profiler(&cfg.profiler, &mem);
@@ -1303,45 +902,11 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
     display.blank();
 }
 
-/// A NAT for one of the guest's networks, sharing the console's conditions; link only if it
-/// can't start, recording its connections' starts in `flows`. With Wi-Fi there are two, each taking half the flows one would.
-/// `base` carries what differs per network: `data_off`, `redirects` (the console's `redir` table,
-/// which eth0's serves) and `sdk_socket` (where the guest's `10.0.2.2:41000` goes, on either).
-fn nat(
-    network: &Arc<Mutex<sim_core::network::Conditions>>,
-    flows: &Arc<Mutex<sim_core::network::NatFlows>>,
-    base: crate::net::Config,
-    wifi: bool,
-    what: &str,
-    fallback: &str,
-) -> Box<dyn virtio::net::Backend> {
-    let limits = crate::net::Limits::shared(if wifi { 2 } else { 1 });
-    let redirects = base.redirects.clone();
-    match crate::net::Nat::new(crate::net::Config { network: network.clone(), flows: flows.clone(), limits, ..base }) {
-        Ok(n) => Box::new(n),
-        Err(e) => {
-            eprintln!("emu: {what}: no NAT ({e}); {fallback}");
-            if let Some(r) = &redirects {
-                r.no_nat();
-            }
-            Box::new(virtio::net::LinkOnly)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::Ordering;
 
-    #[test]
-    fn the_gap_after_the_machine_is_a_named_step() {
-        teardown_step(Some("releasing guest RAM"), false);
-        teardown_step(Some(RETURNING_STEP), false);
-        let (what, _) = teardown_status().expect("a step is under way");
-        assert_eq!(what, RETURNING_STEP);
-        teardown_step(None, false);
-        assert!(teardown_status().is_none());
-    }
+    use super::*;
 
     fn spec(lib64: PathBuf) -> GpuSpec {
         GpuSpec {
@@ -1358,10 +923,6 @@ mod tests {
             metal_present: false,
             vsync_hz: 60,
         }
-    }
-
-    fn idle_cpus() -> Arc<Cpus> {
-        Arc::new(Cpus::new(Bus::new(), 1, Arc::new(crate::vcpu::NoVcpus)))
     }
 
     /// A display that notes, when it is blanked, whether the ticker was already holding.
@@ -1471,78 +1032,6 @@ mod tests {
         let nowhere = std::env::temp_dir().join(format!("emu-vmm-no-renderer-{}", std::process::id()));
         assert!(!runs_without_gl(true, &nowhere), "no renderer file: it keeps GL");
         assert!(!runs_without_gl(false, &nowhere), "a guest on the GLES encoder keeps GL");
-    }
-
-    /// Serializes the tests that use the process-wide `RUNNING` slot.
-    static RUNNING_SLOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn a_stop_request_wakes_the_idle_stop_loop() {
-        let _slot = RUNNING_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let cpus = idle_cpus();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waiter = std::thread::spawn({
-            let (cpus, stop) = (cpus.clone(), stop.clone());
-            move || {
-                let r = wait_for_stop(&cpus, &stop);
-                tx.send(Instant::now()).expect("send");
-                r
-            }
-        });
-        // Idle for 300 ms: the old loop woke three times here; this one sleeps (its backstop is 1 s).
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(rx.try_recv().is_err(), "still waiting");
-        let asked = Instant::now();
-        request_stop(&stop);
-        let stopped = rx.recv_timeout(Duration::from_secs(5)).expect("stopped");
-        let (reason, wakes) = waiter.join().expect("waiter");
-        assert!(matches!(reason, StopReason::Requested), "{reason:?}");
-        assert!(stopped.duration_since(asked) < Duration::from_millis(100), "took {:?}", stopped.duration_since(asked));
-        assert_eq!(wakes, 1, "slept through the idle period");
-        assert!(RUNNING.lock().expect("running").is_none(), "unpublished after stopping");
-    }
-
-    #[test]
-    fn a_bare_flag_still_stops_within_the_backstop() {
-        let _slot = RUNNING_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let cpus = idle_cpus();
-        let stop = Arc::new(AtomicBool::new(false));
-        let setter = stop.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            setter.store(true, Ordering::SeqCst);
-            Instant::now()
-        });
-        let (reason, wakes) = wait_for_stop(&cpus, &stop);
-        let took = t.join().expect("setter").elapsed();
-        assert!(matches!(reason, StopReason::Requested), "{reason:?}");
-        assert!(took <= STOP_BACKSTOP + Duration::from_millis(200), "took {took:?}");
-        assert_eq!(wakes, 2, "one backstop wake");
-    }
-
-    #[test]
-    fn stops_requested_before_the_loop_or_from_the_guest_still_end_it() {
-        let _slot = RUNNING_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        // Requested before the machine was published (between resets, say): seen at the start.
-        let stop = AtomicBool::new(false);
-        request_stop(&stop);
-        let (reason, _) = wait_for_stop(&idle_cpus(), &stop);
-        assert!(matches!(reason, StopReason::Requested), "{reason:?}");
-        // The guest's own reset or power-off, with no stop requested: that reason, unchanged.
-        let cpus = idle_cpus();
-        let guest = cpus.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            guest.request_stop(StopReason::Reset);
-        });
-        let (reason, _) = wait_for_stop(&cpus, &AtomicBool::new(false));
-        t.join().expect("guest");
-        assert!(matches!(reason, StopReason::Reset), "{reason:?}");
-        // A request with no machine running only sets the flag.
-        let idle = AtomicBool::new(false);
-        request_stop(&idle);
-        assert!(idle.load(Ordering::SeqCst));
     }
 
     /// Serializes the tests that use the process-wide `PENDING` slot.

@@ -584,7 +584,7 @@ fn named(node: &Node, h: &mut impl Hasher) -> bool {
 
 /// A hash of everything on screen, windows and all: two reads of a stopped screen agree, a moving
 /// one doesn't. The frame's own counters (`seq`, the time) are not in it.
-fn fingerprint(frame: &ObserveFrame) -> u64 {
+pub fn fingerprint(frame: &ObserveFrame) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in flatten(frame).iter().filter(|f| f.on_screen) {
         f.window.hash(&mut h);

@@ -9,15 +9,18 @@
 - `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)
 - `bus.rs`
 - `clock.rs` (the guest clock's runtime, #187: the `Gate` vCPUs pass before each entry, holds and offsets, a step's sub-steps, the rate driver, `ClockBackend` for each hypervisor; the PL031 reads its lead)
+- `config.rs` (`MachineConfig` and `GpuSpec`: what a machine boots and gets, whichever board it is)
 - `devices/` (PL011, PL031, goldfish; `intel_hda.rs`: Intel HDA (ICH6) for API 29 to 31, CORB/RIRB, stream DMA, INTx, and `hda_codec.rs` QEMU's duplex codec; `pci.rs`: config space with capabilities, arm64's ECAM host and x86's type 1 `PciBus` with stock's i440FX and PIIX3, whose `config_address_*`/`config_data_*` the port bus calls for `0xcf8`/`0xcfc`)
 - `disk.rs`
 - `display.rs` (`FrameStore`)
 - `gdb/` (the GDB stub's backend-free half, #2569: `gdbstub`'s `Target` over the `Debuggee` trait a hypervisor backend implements, the VM-wide software breakpoint table, ESR decoding of debug exits, hardware breakpoint and watchpoint encodings (DBGBCR/DBGWCR) with the slot table (#3497), and a fake backend for tests; `docs/research/gdb-stub.md`)
+- `guest_devices.rs` (the devices a guest gets from a `MachineConfig`, for either board: virtio devices by slot number, input devices, the pipe services with vsock; each board places them)
 - `guest_ram.rs` (the running guest's main RAM registered for the console's `memory`: how much of it the host holds resident, from `mincore` (#1004))
 - `hv/` (the hypervisor seam: one backend per host, each owning its vCPU run loop; `hvf.rs` has HVF's PSCI, WFI and wakers; `kvm_x86.rs` the x86 machine's backend on x86_64 Linux KVM: the kernel's local APICs, `KVM_SIGNAL_MSI` for the IOAPIC's messages and routes for its EOIs; `whpx.rs` the same machine's on the Windows Hypervisor Platform: one vCPU in long mode, port I/O and MMIO through `vcpu.rs`, the IOAPIC's messages as `WHvRequestInterrupt`, EOIs back to it)
 - `irq.rs` (interrupt lines from devices to the interrupt controller: level and edge wires, and message-signaled interrupts (address and data))
 - `launch.rs` (`-verbose`'s launch timeline: `emu: launch +N ms: <stage>` from the process's start; `scripts/bench/android-boot-timeline.py` reads it) (#2724)
 - `layout.rs`
+- `lifecycle.rs` (a machine's life, whichever board it is: `Outcome`, `request_stop`, the exit counters and the teardown step under way)
 - `machine.rs` (`run`)
 - `modem/`
 - `net/` (the user-mode NAT behind virtio-net on 10.0.2.0/24: `engine.rs` the net thread, `host.rs` host sockets and resolver, `packet.rs` Ethernet/ARP/IPv4/UDP/ICMP framing, `redirect.rs` inbound port forwarding (#3149), `segment.rs` the second NIC between linked emu processes (#539), `shape.rs` rate and delay shaping, `wifi/` the mac80211_hwsim AP and DHCP)
@@ -34,6 +37,7 @@
 - `vmi/` (virtual machine introspection over `PhysMem`; `kva.rs` kernel virtual addresses with no vCPU: TTBR1 from `swapper_pg_dir`, TCR from `va_bits` and the page size, `read_kernel` across pages, the `kimage_voffset` cross-check, #3496)
 - `wake.rs`
 - `x86/` (the backend-neutral x86_64 machine model, tested on every host: `layout.rs` the board's addresses, `acpi.rs` RSDP/XSDT/FADT/FACS/DSDT/MADT/HPET for a CPU count, `boot.rs` the 64-bit Linux boot protocol: bzImage header, e820, zero page, GDT, identity page tables and `LongModeState`, `inject.rs` the `Inject` seam (MSI-style `Interrupt` messages to a local APIC), `ioapic.rs` the IOAPIC (IOREGSEL/IOWIN, redirection table, remote IRR and EOI, `gsi(n)` lines), `hpet.rs` the HPET (counter on the guest clock, one-shot and periodic comparators, legacy replacement); the seam WHPX and Intel Macs' VMX share)
+- `x86/android.rs` (`run`: an Android guest from a `MachineConfig` on the x86 board, `guest_devices` placed by `layout::x86::virtio_slot`; no graphics yet)
 - `x86/machine.rs` (the x86 machine: `load` lays a bzImage, initrd, command line, ACPI tables, zero page, GDT and page tables out in RAM; `Board` wires the legacy devices, the IOAPIC, the HPET and the PCI host bridge onto the port and MMIO buses (`add_virtio_pci` puts a virtio device at a slot: BARs from `layout::pci_slot_bars`, INTx on the `_PRT` GSI, MSI-X to the APICs), ISA IRQ n to the 8259 and GSI n (IRQ 0 to GSI 2); `Timers` polls the PIT, RTC and HPET; `start` runs it on `hv_whpx`; `examples/x86_boot.rs` boots a kernel to a console line)
 - `x86/msi.rs` (PCI MSI-X messages to x86 interrupts: the message address and data decoded, `MsiInject` as the `MsiSink` a PCI function raises into)
 - `x86/pic.rs` (the 8259 pair at `0x20`/`0xa0` and the ELCR at `0x4d0`: ICWs, masks, EOI, the INTA cycle)
