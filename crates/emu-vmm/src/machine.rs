@@ -297,6 +297,7 @@ fn queue_notifies(transport: &Arc<MmioTransport>, base: u64) -> Vec<crate::hv::Q
             crate::hv::QueueNotify {
                 addr: base + crate::virtio::mmio::QUEUE_NOTIFY,
                 value: Some(q),
+                bell: transport.doorbell(q as u16),
                 on: Arc::new(move || {
                     if let Some(t) = t.upgrade() {
                         t.queue_notify(q);

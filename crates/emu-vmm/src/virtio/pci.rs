@@ -364,6 +364,11 @@ impl VirtioPci {
         self.bars.cfg + NOTIFY + u64::from(queue) * u64::from(NOTIFY_MULTIPLIER)
     }
 
+    /// The doorbell `queue`'s worker sleeps on, if a hypervisor may ring it itself.
+    pub fn doorbell(&self, queue: u16) -> Option<Arc<super::Doorbell>> {
+        self.lock().core.dev.as_ref()?.doorbell(queue)
+    }
+
     /// The driver's notification of `queue`, arriving some other way than a store to its
     /// doorbell (an ioeventfd): the same as the store.
     pub fn queue_notify(&self, queue: u32) {
