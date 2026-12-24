@@ -76,7 +76,7 @@ pub(crate) fn wanted(method: &str, p: &Value) -> bool {
 pub(crate) fn check_points(method: &str, p: &Value) -> Result<(), String> {
     let (points, element): (&[&str], _) = match method {
         "tap" => (&["x", "y"], "`selector`, the element to tap"),
-        "swipe" => (&["x1", "y1", "x2", "y2"], "`direction`"),
+        "swipe" => (&["x1", "y1", "x2", "y2"], "`direction` or `edge`"),
         "scroll" => (&["x", "y"], "`direction`"),
         _ => return Ok(()),
     };
@@ -183,6 +183,9 @@ fn ask(method: &str, p: &Value) -> Result<Ask, String> {
             }
             if look_for.is_some() && given(p, "duration_ms").is_some() {
                 return Err("`duration_ms` is a single swipe's: a search (`look_for`) times its own".into());
+            }
+            if look_for.is_some() && given(p, "return").is_some() {
+                return Err("`return` is a single swipe's: a search (`look_for`) only goes on".into());
             }
             let count = |k: &str| -> Result<Option<u32>, String> {
                 match given(p, k) {

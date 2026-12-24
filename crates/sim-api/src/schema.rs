@@ -585,6 +585,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "ttl_ms" if method == "highlight" => Int,
         "append" if method == "highlight" => Bool,
         "highlights" if method == "screenshot" => Bool,
+        // swipe's way back and its place along an edge (#4781).
+        "return" if method == "swipe" => Bool,
+        "return_pause_ms" | "return_speed" | "inset" | "at" if method == "swipe" => Num,
         // device_finish (#1471)
         "finish" | "body" => Str,
         "polarized" => Bool,
