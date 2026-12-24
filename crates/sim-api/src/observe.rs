@@ -1094,6 +1094,7 @@ fn call_with(
         "observe" => {
             let automation = automation_arg(p, platform)?;
             let view = view_args(p, platform, "observe")?;
+            let scope = crate::part_of_screen::ScopeArgs::of(p)?;
             // The resident reader first (#2430). iOS has no stock path: `backend: stock` is
             // answered `unsupported` before anything runs. Android's is `uiautomator dump`
             // (#2432), which `auto` reads when the reader fails.
@@ -1135,6 +1136,9 @@ fn call_with(
             }
             if view.supplement {
                 frame = supplement_frame(reader, device, frame);
+            }
+            if let Some(scope) = scope {
+                scope.apply(&mut frame)?;
             }
             Ok(frame)
         }

@@ -83,6 +83,7 @@ impl Pace {
         match resources::parse(uri) {
             Some(Target::Screen(_) | Target::Screenshot(_)) => self.screen,
             Some(Target::Logs(_) | Target::Network(_) | Target::NetworkPart(..) | Target::NetworkStats(_) | Target::Db(_)) => self.logs,
+            Some(Target::Logs(_) | Target::Network(_) | Target::Db(_) | Target::Tree(_)) => self.logs,
             Some(Target::Devices) => self.state,
             _ => self.slow,
         }

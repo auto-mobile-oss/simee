@@ -57,6 +57,8 @@ const C_UF: u8 = 0x10;
 const D_VRT: u8 = 0x80;
 
 const NS: i128 = 1_000_000_000;
+/// Seconds in a day.
+const DAY: i64 = 86_400;
 /// How long before each second's update register A reports it in progress (the MC146818's
 /// 244 us window), in nanoseconds.
 const UIP_NS: i128 = 244_000;
@@ -292,8 +294,11 @@ impl State {
         let b = self.ram[usize::from(REG_B)];
         if b & B_SET == 0 && wall.div_euclid(NS) > self.seen_ns.div_euclid(NS) {
             c |= C_UF;
-            let secs = i64::try_from(wall.div_euclid(NS)).unwrap_or(0);
-            if self.alarm_matches(&Civil::from_unix(secs)) {
+            // Every second since then, a day's worth at most: the alarm repeats daily.
+            let secs = |ns: i128| i64::try_from(ns.div_euclid(NS)).unwrap_or(0);
+            let (from, to) = (secs(self.seen_ns), secs(wall));
+            let flagged = self.ram[usize::from(REG_C)] & C_AF != 0;
+            if !flagged && (from.max(to - DAY) + 1..=to).any(|s| self.alarm_matches(&Civil::from_unix(s))) {
                 c |= C_AF;
             }
         }
@@ -398,14 +403,15 @@ impl Rtc {
     /// month held within the month so no field rolls another over.
     fn write_reg(&self, s: &mut State, reg: u8, v: u8, now: u64) {
         let wall = s.wall(now);
+        // What passed before this write counts by the rate, alarm and mode it passed under, whether
+        // or not a poll saw it, and interrupts this write enables count from now.
+        s.catch_up(wall);
+        self.update(s);
         match reg {
             // The day of the week follows the date when the clock runs.
             WDAY if !s.set() => {}
             SEC | MIN | HOUR | WDAY | MDAY | MONTH | YEAR | CENTURY if s.set() => s.ram[usize::from(reg)] = v,
             SEC | MIN | HOUR | MDAY | MONTH | YEAR | CENTURY => {
-                // A boundary passed since the last poll still counts: move_to skips it.
-                s.catch_up(wall);
-                self.update(s);
                 let secs = wall.div_euclid(NS);
                 let c = Civil::from_unix(i64::try_from(secs).unwrap_or(0));
                 s.store_time(&c);
@@ -418,8 +424,6 @@ impl Rtc {
                 // SET stops the update cycle, so the update interrupt cannot stay enabled (the
                 // MC146818 datasheet; QEMU clears UIE the same way).
                 let v = if v & B_SET != 0 { v & !B_UIE } else { v };
-                // Interrupts enabled from here on count from now, not from boot.
-                s.catch_up(wall);
                 let was_set = s.set();
                 if v & B_SET != 0 && !was_set {
                     // Stop the clock where it is: its fields become the stored bytes.
@@ -598,6 +602,30 @@ mod tests {
         // CMOS RAM beyond the clock is plain storage.
         cmos_write(&b, 0x40, 0xa5);
         assert_eq!(cmos_read(&b, 0x40), 0xa5);
+    }
+
+    /// What passed before a write is flagged by the rate and alarm it passed under, though no poll
+    /// ran in between: nothing is armed, so none was due. Found by the Tear model `x86-timers`.
+    #[test]
+    fn a_new_rate_or_alarm_does_not_change_what_already_passed() {
+        let b = board();
+        // A period of the power-on rate (976 us) passes; then a slower rate, and its interrupt on.
+        b.time.advance(1_000_000);
+        cmos_write(&b, REG_A, 0x2f);
+        cmos_write(&b, REG_B, B_24H | B_PIE);
+        assert_eq!(cmos_read(&b, REG_C), C_IRQF | C_PF, "the period that passed is flagged");
+        // 23:59:59 begins, and only then the alarm is set to it: it is a day off, not due.
+        let b = board();
+        b.time.advance(600_000_000);
+        for (reg, v) in [(SEC_ALARM, 0x59), (MIN_ALARM, 0xff), (HOUR_ALARM, 0xff)] {
+            cmos_write(&b, reg, v);
+        }
+        cmos_write(&b, REG_B, B_24H | B_AIE);
+        assert_eq!(cmos_read(&b, REG_C) & (C_IRQF | C_AF), 0, "the second began before the alarm was set");
+        // Off again, with the alarm's second three seconds before the next access.
+        cmos_write(&b, REG_B, B_24H);
+        b.time.advance(63_000_000_000);
+        assert_eq!(cmos_read(&b, REG_C) & C_AF, C_AF, "the alarm matched a while ago");
     }
 
     #[test]
