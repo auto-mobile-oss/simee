@@ -1408,7 +1408,7 @@ mod tests {
                     crate::ios::startup_options(p).map(|(settle, timeout)| (kind.name(), runs, settle, timeout))
                 }))
             }
-            (Platform::Android, "startup_time") => text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
+            (_, "startup_time") => text(crate::startup::options(&with_app(p)).and_then(|(_, kind, runs)| {
                 crate::startup::android_setup(p, kind).map(|setup| (kind.name(), runs, format!("{setup:?}")))
             })),
             (_, "startup_time") => text(crate::startup::options(&with_app(p)).map(|(_, kind, runs)| (kind.name(), runs))),
