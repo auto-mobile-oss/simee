@@ -32,6 +32,7 @@ mod ios_windows;
 pub mod ios_wire;
 pub mod keyboard;
 pub mod observe_view;
+pub mod scope;
 pub mod screen;
 pub mod uiautomator;
 pub mod uiautomator_wire;

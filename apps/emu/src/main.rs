@@ -307,7 +307,10 @@ impl Exiting for Forced<'_> {
 }
 
 fn main() -> ExitCode {
-    // First, before any thread is classed: a farm of headless devices runs one class lower (#2721).
+    // Before any thread has a heap of its own.
+    #[cfg(target_os = "linux")]
+    emu_hvf::host::share_heaps();
+    // Before any thread is classed: a farm of headless devices runs one class lower (#2721).
     let farm = match farm_qos(std::env::var(QOS_VAR).ok().as_deref()) {
         Ok(farm) => farm,
         Err(why) => {

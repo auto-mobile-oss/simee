@@ -727,6 +727,12 @@ enum Cmd {
         /// iOS: `outer` or `inner` for an iPhone Duo's screen (`main` is the one in use), `carplay` for an iPhone's CarPlay screen.
         #[arg(long, default_value = "main")]
         display: String,
+        /// Only this part: X,Y,WIDTH,HEIGHT in the units `tap` takes, an element's text, or a selector as JSON.
+        #[arg(long, value_parser = part)]
+        crop: Option<Value>,
+        /// Widen `--crop` by this much on every side (0-1000).
+        #[arg(long, requires = "crop")]
+        padding: Option<u32>,
         /// Shrink each side by this factor (over 0, at most 1).
         #[arg(long, conflicts_with = "max_size", value_parser = sim_core::screenshot::parse_scale)]
         scale: Option<f64>,
@@ -4077,7 +4083,7 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             }
         }
         // To stdout: the image comes back raw (a binary reply from a server), never as base64.
-        Cmd::Screenshot { device, path, display, scale, max_size, format, quality, simulate, severity, backend } => {
+        Cmd::Screenshot { device, path, display, crop, padding, scale, max_size, format, quality, simulate, severity, backend } => {
             let format = format.or_else(|| jpeg_path(&path).then(|| "jpeg".to_owned()));
             let ask = ShotAsk {
                 scale,
@@ -4086,6 +4092,8 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             };
             let mut params = json!({"device": device, "display": display});
             for (key, value) in [
+                ("crop", json!(crop)),
+                ("padding", json!(padding)),
                 ("scale", json!(scale)),
                 ("max_size", json!(max_size)),
                 ("format", json!(format)),
@@ -6141,6 +6149,15 @@ fn form_fields(s: &str) -> Result<Value, String> {
 fn place(s: &str) -> Result<Value, String> {
     match s.split_once(',').map(|(x, y)| (x.trim().parse::<f64>(), y.trim().parse::<f64>())) {
         Some((Ok(x), Ok(y))) => Ok(json!({"x": x, "y": y})),
+        _ => element(s),
+    }
+}
+
+/// A part of the screen on the command line: `X,Y,WIDTH,HEIGHT`, else an element.
+pub(crate) fn part(s: &str) -> Result<Value, String> {
+    let sides: Vec<_> = s.split(',').map(|n| n.trim().parse::<i32>()).collect();
+    match sides.as_slice() {
+        [Ok(x), Ok(y), Ok(width), Ok(height)] => Ok(json!({"x": x, "y": y, "width": width, "height": height})),
         _ => element(s),
     }
 }
