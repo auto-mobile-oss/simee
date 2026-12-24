@@ -1854,10 +1854,11 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Simulated location. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude? + longitude?, clear?; iOS: set?. Toolsets: core, settings.",
+      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one. Sets a value; safe to repeat.\n\nPlatforms: Android, iOS. Parameters: device, latitude | clear, longitude?; iOS: set?. Toolsets: core, settings.",
       "inputSchema": {
         "properties": {
           "clear": {
+            "description": "give one of `latitude`, `clear`",
             "type": "boolean"
           },
           "device": {
@@ -1865,6 +1866,10 @@
             "type": "string"
           },
           "latitude": {
+            "description": "give one of `latitude`, `clear`",
+            "type": "number"
+          },
+          "longitude": {
             "type": "number"
           },
           "platform": {

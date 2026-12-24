@@ -956,9 +956,9 @@ class Methods:
         params.update(extra)
         return self.call("screen_awake", {k: v for k, v in params.items() if v is not None})
 
-    def location(self, *, device: str, clear: Optional[bool] = None, latitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Simulated location. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "clear": clear, "latitude": latitude, "platform": platform, "set": set}
+    def location(self, *, device: str, clear: Optional[bool] = None, latitude: Optional[float] = None, longitude: Optional[float] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
+        """Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "clear": clear, "latitude": latitude, "longitude": longitude, "platform": platform, "set": set}
         params.update(extra)
         return self.call("location", {k: v for k, v in params.items() if v is not None})
 

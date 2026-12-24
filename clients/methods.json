@@ -7829,10 +7829,11 @@
     },
     {
       "deprecated": null,
-      "description": "Simulated location. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one",
+      "description": "Simulated location, by latitude and longitude. clear: true takes it away: iOS as `simctl location clear`; Android's receiver has no fix until the next one (simee's emulator; the stock console can't), and an app can still read the last known one",
       "input_schema": {
         "properties": {
           "clear": {
+            "description": "give one of `latitude`, `clear`",
             "type": "boolean"
           },
           "device": {
@@ -7840,6 +7841,10 @@
             "type": "string"
           },
           "latitude": {
+            "description": "give one of `latitude`, `clear`",
+            "type": "number"
+          },
+          "longitude": {
             "type": "number"
           },
           "platform": {
@@ -7860,7 +7865,7 @@
         "type": "object"
       },
       "name": "location",
-      "parameters": "device, latitude? + longitude?, clear?; iOS: set?",
+      "parameters": "device, latitude | clear, longitude?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
