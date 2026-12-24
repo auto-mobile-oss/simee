@@ -59,7 +59,7 @@ ended() {
 held() {
   sleep 2
   local ram rest threads files
-  cp "/proc/$pid/smaps" "$out/smaps.txt"
+  cat "/proc/$pid/smaps" >"$out/smaps.txt"
   read -r ram rest < <(awk '/^Size:/ {big = $2 >= 524288} /^Rss:/ {if (big) ram += $2; else rest += $2}
     END {print int(ram / 1024), int(rest / 1024)}' "$out/smaps.txt")
   if [ $(($1 % 10)) = 1 ]; then cp "$out/smaps.txt" "$out/smaps-$1.txt"; fi
