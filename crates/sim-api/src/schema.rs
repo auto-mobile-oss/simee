@@ -241,7 +241,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
-        "lease_s" => Int,
+        "lease_s" | "max_duration_s" => Int,
         "lease_token" | "label" => Str,
         // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,

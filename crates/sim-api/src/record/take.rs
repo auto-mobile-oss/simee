@@ -62,6 +62,7 @@ pub(super) struct Setup {
     pub dir: PathBuf,
     pub token: String,
     pub lease: Option<Duration>,
+    pub max_duration: Option<Duration>,
     pub lease_until: Option<Instant>,
     pub keep: bool,
     pub origin_mono_ns: u64,
@@ -86,6 +87,7 @@ pub(super) struct Take {
     pub name: String,
     pub dir: PathBuf,
     pub lease: Option<Duration>,
+    pub max_duration: Option<Duration>,
     pub keep: bool,
     pub origin_mono_ns: u64,
     pub shared_encoder: bool,
@@ -96,6 +98,8 @@ pub(super) struct Take {
     transcode_worker: bool,
     token: String,
     lease_until: Mutex<Option<Instant>>,
+    /// When `max_duration` is up; set once it records.
+    ends_at: Mutex<Option<Instant>>,
     mono: fn() -> u64,
     wall: fn() -> u64,
     store: RecordingStore,
@@ -168,6 +172,7 @@ impl Take {
             name: setup.name,
             dir: setup.dir,
             lease: setup.lease,
+            max_duration: setup.max_duration,
             keep: setup.keep,
             origin_mono_ns: setup.origin_mono_ns,
             shared_encoder: setup.shared_encoder,
@@ -178,6 +183,7 @@ impl Take {
             transcode_worker: setup.transcode_worker,
             token: setup.token,
             lease_until: Mutex::new(setup.lease_until),
+            ends_at: Mutex::default(),
             mono: setup.mono,
             wall: setup.wall,
             store: setup.store,
@@ -229,6 +235,14 @@ impl Take {
 
     pub fn set_lease_until(&self, at: Option<Instant>) {
         *self.lease_until.lock().unwrap_or_else(|p| p.into_inner()) = at;
+    }
+
+    pub fn ends_at(&self) -> Option<Instant> {
+        *self.ends_at.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn set_ends_at(&self, at: Option<Instant>) {
+        *self.ends_at.lock().unwrap_or_else(|p| p.into_inner()) = at;
     }
 
     /// When the take began, on the host's monotonic clock: what orders takes of one device.

@@ -62,6 +62,12 @@ pub struct StartArgs {
     /// Target bitrate in bits per second (default 2500000).
     #[arg(long)]
     bitrate: Option<u32>,
+    /// A preset for the three above, each of which wins over it: low (15 fps, 720, 1 Mbit/s), medium (the defaults) or high (60 fps, full size, 8 Mbit/s).
+    #[arg(long, value_parser = ["low", "medium", "high"])]
+    quality: Option<String>,
+    /// End the recording by itself after this many seconds.
+    #[arg(long)]
+    max_duration: Option<u64>,
     /// Hand the recording to a running `simee serve` and return: it ends at `record stop`,
     /// when its lease (`--lease`, renewed by `record status --lease-token`) lapses, or when
     /// the server exits.
@@ -170,8 +176,8 @@ pub struct AttachArgs {
 #[derive(clap::Args, Debug)]
 pub struct ExportArgs {
     id: String,
-    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) `webm` (the video, a keyframe-aligned copy of the range) or `bundle` (a redacted copy of the recording: manifest, tracks, video, as a tar archive).
-    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm", "bundle"])]
+    /// The format: `har` (the network flows as HAR 1.2) `perfetto` (the timeline, for ui.perfetto.dev) `automobile_plan` (taps, swipes, text and keys as an AutoMobile test plan) `webm` (the video, a keyframe-aligned copy of the range) `mp4` (the same as one H.264 file any player opens) or `bundle` (a redacted copy of the recording: manifest, tracks, video, as a tar archive).
+    #[arg(long, value_parser = ["har", "perfetto", "automobile_plan", "webm", "mp4", "bundle"])]
     format: String,
     /// Where to write the file (replaced if there; readable by you only).
     #[arg(short, long)]
@@ -251,12 +257,18 @@ const FOREGROUND_POLL: Duration = Duration::from_millis(250);
 pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration) -> bool, out: &mut dyn Write) -> Result<()> {
     let print_json = |out: &mut dyn Write, v: &Value| -> Result<()> { Ok(writeln!(out, "{}", serde_json::to_string_pretty(v)?)?) };
     match command {
-        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, detach, lease, no_keep, audio, json }) => {
+        RecordCmd::Start(StartArgs { device, fps, max_size, bitrate, quality, max_duration, detach, lease, no_keep, audio, json }) => {
             let mut params = json!({"device": device});
-            let video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
+            let mut video: serde_json::Map<String, Value> = [("fps", fps), ("max_size", max_size), ("bitrate", bitrate)]
                 .into_iter()
                 .filter_map(|(k, v)| Some((k.to_owned(), json!(v?))))
                 .collect();
+            if let Some(quality) = quality {
+                video.insert("quality".to_owned(), json!(quality));
+            }
+            if let Some(max) = max_duration {
+                params["max_duration_s"] = json!(max);
+            }
             if !video.is_empty() {
                 params["video"] = Value::Object(video);
             }
@@ -297,7 +309,9 @@ pub fn run(command: RecordCmd, api: &mut dyn Api, wait: &mut dyn FnMut(Duration)
                 out.flush()?;
             }
             let (mut waited, token) = (Duration::ZERO, started["lease_token"].clone());
-            while !wait(FOREGROUND_POLL) {
+            // Its own end is the recorder's to keep; this command then only has to notice.
+            let ends = max_duration.map(|s| std::time::Instant::now() + Duration::from_secs(s));
+            while !wait(FOREGROUND_POLL) && ends.is_none_or(|at| std::time::Instant::now() < at) {
                 waited += FOREGROUND_POLL;
                 if waited >= FOREGROUND_RENEW {
                     waited = Duration::ZERO;

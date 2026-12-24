@@ -32,6 +32,9 @@ mod export;
 mod export_bundle;
 #[cfg(test)]
 mod export_bundle_tests;
+mod export_mp4;
+#[cfg(all(test, unix))]
+mod export_mp4_tests;
 #[cfg(test)]
 mod export_plan_tests;
 #[cfg(test)]
@@ -184,6 +187,8 @@ fn rings_json(u: ring::RingUsage) -> Value {
 
 /// How long a take lives without `record_status {id, lease_token}`, when `lease_s` isn't given.
 const DEFAULT_LEASE_S: u64 = 120;
+/// How often the reaper looks at the takes when none ends sooner.
+const REAP_EVERY: Duration = Duration::from_secs(1);
 /// The longest lease: a day.
 const MAX_LEASE_S: u64 = 86_400;
 /// How long `record_start` waits for the encoder's first IDR (as `stream_start` waits for its first frame).
@@ -239,7 +244,7 @@ fn global() -> Result<&'static Arc<Recorders>, String> {
         // Without it a lapsed lease is still seen by the next record call, but nothing else would end the take.
         let _ = std::thread::Builder::new().name("simee-record-leases".into()).spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(reaper.until_next());
                 reaper.reap();
             }
         });
@@ -262,6 +267,11 @@ enum Newest {
     Stock(Arc<stock::StockTake>),
 }
 
+/// What a take ended by its own `max_duration_s` says.
+fn max_duration_note(max: Duration) -> String {
+    format!("max_duration: ended after {} s, as `max_duration_s` asked", max.as_secs())
+}
+
 /// What `record_start` asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Options {
@@ -271,6 +281,8 @@ pub(crate) struct Options {
     max_size: Option<u32>,
     bitrate: u32,
     lease: Option<Duration>,
+    /// How long it records before it ends itself (#4771).
+    max_duration: Option<Duration>,
     keep: Option<bool>,
     preset: Preset,
     /// Whether to read the device's logs into the recording (#1042).
@@ -291,16 +303,28 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     let video = match p.get("video") {
         None | Some(Value::Null) => json!({}),
         Some(v @ Value::Object(o)) => {
-            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate", "transcode"].contains(&k.as_str())) {
-                return Err(format!("`video` takes fps, max_size, bitrate and transcode, not `{unknown}`"));
+            if let Some(unknown) = o.keys().find(|k| !["fps", "max_size", "bitrate", "quality", "transcode"].contains(&k.as_str())) {
+                return Err(format!("`video` takes quality, fps, max_size, bitrate and transcode, not `{unknown}`"));
             }
             v.clone()
         }
-        Some(other) => return Err(format!("`video` is an object {{fps?, max_size?, bitrate?, transcode?}}, not {other}")),
+        Some(other) => return Err(format!("`video` is an object {{quality?, fps?, max_size?, bitrate?, transcode?}}, not {other}")),
     };
     let asked = |key: &str| opt_int(&video, key).and_then(|n| n.map(|n| narrow(key, n)).transpose());
-    let (fps, max_size, bitrate) = (asked("fps")?, asked("max_size")?, asked("bitrate")?);
-    let lease_s = opt_int(p, "lease_s")?.unwrap_or(DEFAULT_LEASE_S);
+    let quality = match video.get("quality") {
+        None | Some(Value::Null) => None,
+        Some(q) => Some(quality(q)?),
+    };
+    // What the caller names wins over the quality's.
+    let fps = asked("fps")?.or(quality.map(|q| q.0));
+    let max_size = asked("max_size")?.or(quality.map(|q| q.1));
+    let bitrate = asked("bitrate")?.or(quality.map(|q| q.2));
+    let max_duration_s = opt_int(p, "max_duration_s")?;
+    if let Some(s) = max_duration_s.filter(|s| !(1..=MAX_LEASE_S).contains(s)) {
+        return Err(format!("`max_duration_s` is 1 to {MAX_LEASE_S} (a day), not {s}"));
+    }
+    // A recording that ends itself needs no lease to end a forgotten one.
+    let lease_s = opt_int(p, "lease_s")?.unwrap_or(if max_duration_s.is_some() { 0 } else { DEFAULT_LEASE_S });
     if lease_s > MAX_LEASE_S {
         return Err(format!("`lease_s` is at most {MAX_LEASE_S} (a day); 0 is no lease"));
     }
@@ -310,6 +334,7 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
         max_size: Some(max_size.unwrap_or(1280)).filter(|&m| m > 0),
         bitrate: bitrate.unwrap_or(2_500_000),
         lease: (lease_s > 0).then(|| Duration::from_secs(lease_s)),
+        max_duration: max_duration_s.map(Duration::from_secs),
         keep: opt_bool(p, "keep")?,
         preset: match video.get("transcode") {
             None | Some(Value::Null) => Preset::Size,
@@ -321,6 +346,17 @@ pub(crate) fn options(p: &Value) -> Result<Options, String> {
     };
     encoder_config(&options).validate().map_err(|e| e.to_string())?;
     Ok(options)
+}
+
+/// `video.quality` as (fps, max_size, bitrate): AutoMobile's preset names, `low` being its default
+/// recording (15 fps, 1 Mbit/s) and `medium` simee's.
+fn quality(q: &Value) -> Result<(u32, u32, u32), String> {
+    match q.as_str() {
+        Some("low") => Ok((15, 720, 1_000_000)),
+        Some("medium") => Ok((30, 1280, 2_500_000)),
+        Some("high") => Ok((60, 0, 8_000_000)),
+        _ => Err(format!("`quality` is low, medium or high, not {q}")),
+    }
 }
 
 /// The encoder a recorder opens when it finds none: a GOP of 1 s, so segments cut every two.
@@ -916,6 +952,7 @@ impl Recorders {
             dir,
             token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
             lease: options.lease,
+            max_duration: options.max_duration,
             // Not lapsing while it starts: the start renews it.
             lease_until: options.lease.map(|l| now + self.start_timeout + l),
             keep,
@@ -961,6 +998,7 @@ impl Recorders {
             return Err(discard(e));
         }
         take.set_lease_until(options.lease.map(|l| self.clock.now() + l));
+        take.set_ends_at(options.max_duration.map(|d| self.clock.now() + d));
         self.watch_rotations(target);
         if let Some(source) = audio {
             take.start_audio(source);
@@ -980,6 +1018,7 @@ impl Recorders {
             "shared_encoder": shared,
             "device": target.udid,
             "lease_s": options.lease.map(|l| l.as_secs()),
+            "max_duration_s": options.max_duration.map(|d| d.as_secs()),
             "fps": config.fps,
             "max_size": config.max_size,
             "dir": take.dir,
@@ -1257,15 +1296,27 @@ impl Recorders {
         }
     }
 
-    /// Ends the takes whose lease lapsed, each marked with why.
+    /// How long the reaper sleeps: a second, or less when a take's `max_duration_s` is up sooner.
+    fn until_next(&self) -> Duration {
+        let now = self.clock.now();
+        let native = self.takes().values().filter_map(|t| t.ends_at()).min();
+        let stock = self.stock().values().filter_map(|t| t.ends_at()).min();
+        let next = native.into_iter().chain(stock).min().map(|at| at.saturating_duration_since(now));
+        next.unwrap_or(REAP_EVERY).clamp(Duration::from_millis(20), REAP_EVERY)
+    }
+
+    /// Ends the takes whose lease lapsed or whose `max_duration_s` is up, each marked with why.
     pub(crate) fn reap(&self) {
         self.tick_stock();
         let now = self.clock.now();
-        let lapsed: Vec<Arc<Take>> = self.takes().values().filter(|t| t.lease_until().is_some_and(|at| at <= now)).cloned().collect();
+        let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+        let ended: Vec<Arc<Take>> = self.takes().values().filter(|t| past(t.ends_at()) || past(t.lease_until())).cloned().collect();
         // Each on a thread of its own: one take's slow stop (its guest pair) holds up no other.
         std::thread::scope(|scope| {
-            for take in &lapsed {
-                if let Some(lease) = take.lease {
+            for take in &ended {
+                if let (Some(max), true) = (take.max_duration, past(take.ends_at())) {
+                    take.warn(max_duration_note(max));
+                } else if let Some(lease) = take.lease {
                     take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
                 }
                 scope.spawn(move || {
