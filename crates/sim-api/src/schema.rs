@@ -61,6 +61,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // A gesture aimed at an element (#4767): selectors, and how long to look and swipe for one.
         "selector" if method == "wait_for" => Obj,
         "for" if method == "wait_for" => Str,
+        // A form (#4776): each field is {selector, value} or {selector, selected}.
+        "fields" if method == "set_ui_state" => Objects,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search" if method == "apps" => Str,
@@ -1422,6 +1424,11 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "set_ui_state") => {
+                let mut p = p.clone();
+                p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
+                text(crate::ui_state::Request::parse(&p))
             }
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();

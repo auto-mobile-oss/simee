@@ -81,6 +81,8 @@ pub fn content_fields(tool: &str) -> &'static [&'static str] {
         "act" => &["args", "expect"],
         // What a field is waited to show, which is often what was typed into it (#4768).
         "wait_for" => &["text"],
+        // The values typed into a form (#4776).
+        "set_ui_state" => &["fields"],
         // The screen lock credential and the one it replaces (#2473). `pin` isn't a secret key:
         // it would match `pinch` and `pinned`.
         "screen_lock" => &["pin", "password", "old"],

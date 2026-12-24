@@ -492,7 +492,13 @@ fn checked_in(frame: &ObserveFrame, target: &Target) -> Option<bool> {
     toggle(frame, &found).ok()?.checked
 }
 
-fn ensure_checked(io: &mut dyn Io, mut call: Map<String, Value>, target: &Target, search_ms: u64, want: bool) -> Result<Value, String> {
+pub(crate) fn ensure_checked(
+    io: &mut dyn Io,
+    mut call: Map<String, Value>,
+    target: &Target,
+    search_ms: u64,
+    want: bool,
+) -> Result<Value, String> {
     let mut seen = look(io, target, search_ms, Goal::Tap)?;
     let found = lookup::resolve(&seen.typed, &target.query, Intent::Tap).map_err(|e| lookup_error(&target.name, &e))?;
     let knob = toggle(&seen.typed, &found).map_err(|e| format!("selector {}: {e}; nothing was sent", target.name))?;
@@ -540,7 +546,7 @@ pub(crate) fn has_focus(frame: &ObserveFrame, key: &str, (x, y): (i64, i64)) -> 
 
 /// What a lookup is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Goal {
+pub(crate) enum Goal {
     Tap,
     /// To type into: the first text field among the matches, since a row or a caption can have the
     /// field's name too; else the best match. An `index` or `unique` picks by itself.
@@ -548,7 +554,7 @@ enum Goal {
     Inspect,
 }
 
-fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result<Resolved<'a>, lookup::Error> {
+pub(crate) fn pick<'a>(frame: &'a ObserveFrame, q: &Query, goal: Goal) -> Result<Resolved<'a>, lookup::Error> {
     if goal == Goal::Field && q.index.is_none() && q.strategy == Strategy::First {
         let is_field = |r: &Resolved<'_>| r.node.role == Role::TextField || r.matched.role == Role::TextField;
         if let Some(r) = lookup::resolve_all(frame, q, Intent::Tap).ok().and_then(|all| all.into_iter().find(is_field)) {
@@ -660,6 +666,20 @@ fn search(
         Ended::Canceled => Err(format!("canceled while looking for {what}{}", moved(report.swipes))),
         Ended::Missed(_) => Err(report.miss_message(&req, &what).unwrap_or_else(|| format!("no {what}"))),
     }
+}
+
+/// Scrolls until `target` shows (`set_ui_state`). iOS's `scroll` keeps its finger off a shown
+/// keyboard, which its `swipe` doesn't.
+pub(crate) fn scroll_to(
+    io: &mut dyn Io,
+    platform: Platform,
+    call: Map<String, Value>,
+    direction: Direction,
+    target: Target,
+    limits: Limits,
+) -> Result<(), String> {
+    let method = if platform == Platform::Ios { "scroll" } else { "swipe" };
+    search(io, method, call, direction, None, target, limits).map(drop)
 }
 
 #[cfg(test)]

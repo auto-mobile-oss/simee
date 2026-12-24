@@ -12344,6 +12344,66 @@
     },
     {
       "deprecated": null,
+      "description": "Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) starts no field after it",
+      "input_schema": {
+        "properties": {
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
+          },
+          "device": {
+            "description": "UDID, name or `booted`",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "platform": {
+            "enum": [
+              "ios",
+              "android"
+            ],
+            "type": "string"
+          },
+          "set": {
+            "description": "iOS only",
+            "type": "string"
+          },
+          "timeout_ms": {
+            "description": "milliseconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device",
+          "fields"
+        ],
+        "type": "object"
+      },
+      "name": "set_ui_state",
+      "parameters": "device, fields, direction?(up|down), timeout_ms?, backend?(auto|native|stock); iOS: set?",
+      "platforms": [
+        "Android",
+        "iOS"
+      ]
+    },
+    {
+      "deprecated": null,
       "description": "What is in front of the device: {bundle_id, pid} of the foreground app (the launcher's or SpringBoard's when no app is), Android's resumed activity (activity, fully qualified), task_id and user, screen_on, locked (the lock screen is in front: the keyguard shows and no app shows over it), keyguard_showing (the keyguard, iOS: SpringBoard's lockstate, shows at all, an app such as Camera may be over it), and on Android secure (unlocking needs a credential) and rotation (degrees, as rotate reports it), on iOS orientation (as rotate takes it) and app_switcher. A field the platform doesn't have, or the read didn't say, is null. backend: Android's paths run one shell of dumpsys activity, window policy, power and window displays, native over simee's own adb client (no adb binary; devices simee's emu runs), stock over `adb shell`; iOS's native path reads the apps on screen through observe's helper (the first call starts it, about 3 s) and SpringBoard's lockstate and hasBlankedScreen notification states through CoreSimulator; iOS's stock path reads the same states with `simctl spawn <udid> notifyutil -g`, the running apps with `simctl spawn <udid> launchctl list`, and the front app from the host's `ps -o pid=,pri=`: the one app above the default band (31), or the highest when it is in the focal band (47, RunningBoard's UserInteractiveFocal role) and no other is, SpringBoard when no app is above 31, null when the apps can't be told apart (the home screen's widget renderer counts as SpringBoard on both paths); it has no orientation or app_switcher (null). The stock front app is a heuristic: pri is the current priority of a process's highest thread, which a busy main thread lowers and a real-time thread raises, so auto stays native, which reads the apps on screen. On iOS a read that fails leaves its fields null; the call fails only when every read did",
       "input_schema": {
         "properties": {

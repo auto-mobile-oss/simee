@@ -121,6 +121,8 @@ the JSON-lines unix socket API:
 - `thumbnail.rs` (`thumbnail` (#1351): a device's last frame kept as a small PNG on disk (beside the AVD for Android, in the state directory for iOS) so a shut-down device still shows it)
 - `transcode/` (the background VP9 and Opus WebM transcode of a saved recording (#1048): `drain` takes the host lock and runs ffmpeg at low priority over each pending recording, keeping the segments on failure or interruption; tests in `transcode/tests.rs`)
 - `usage.rs` (`devices_usage`: the host sampler's per-device usage (`sim_host::usage`) labeled with each device's name, platform and form factor)
+- `ui_state.rs` (`set_ui_state`, #4776: a form's text fields, switches, wheels and menus set to the values asked for, what already has its value left alone and what is changed read back, by `observe`, `act` and `tap`)
+- `ui_state_tests.rs` (`ui_state.rs` on a fake form that answers taps and actions)
 - `wait_for.rs` (`wait_for`: a condition on the screen, judged on repeated `observe` reads, #4768)
 - `wait_for_tests.rs` (`wait_for.rs` on a fake device)
 - `wear.rs` (`wear` on Android, #2523: stock only; ambient by the power keys read back from `dumpsys power`, and the tile, complication and watch face broadcasts with their answers read)

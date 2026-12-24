@@ -296,6 +296,7 @@ pub(crate) const ORDERED: &[&str] = &[
     "drag_path",
     "drag_and_drop",
     "act",
+    "set_ui_state",
     "global_action",
     "clipboard_set",
 ];
