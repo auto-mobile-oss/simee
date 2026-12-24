@@ -186,7 +186,7 @@ await Promise.all([
   formats[1],
   ...jobs,
   // `ondevice-android` (tinkworks/mek#230): the APKs and every module's unit tests, as
-  // scripts/ondevice-build.sh --bazel --test builds them. mek's fetch phase downloads the Bazel it
+  // scripts/ondevice-build.sh --test android builds them. mek's fetch phase downloads the Bazel it
   // pins, fetches with the network (the SDK too: Bazel pins it, bazel/android/sdk.bzl) and keeps the
   // repository cache in its bucket by the module files' hash; the build then runs offline, reading
   // grotz through mek job's proxy. It runs on one of simee's warm slots (its output base outgrows a

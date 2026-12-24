@@ -30,7 +30,7 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
 ## Changes from upstream
 
 - `settings.gradle.kts` includes only the modules above, without the Foojay toolchain resolver
-  (CI and `scripts/ondevice-build.sh` use the JDK 21 on the path); the root `build.gradle.kts` drops
+  (a Gradle build uses the JDK 21 on the path); the root `build.gradle.kts` drops
   the desktop plugins. `gradle-daemon-jvm.properties` is not imported.
 - `junit-runner` leaves out its Koog AI recovery agent and plan generation, and the Koog catalog
   entry (owner decision, #2490). `AutoMobileAgent` keeps the MCP client types the runner uses;

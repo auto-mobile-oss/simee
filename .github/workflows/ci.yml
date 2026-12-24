@@ -856,7 +856,7 @@ jobs:
           # Disk and memory once a minute: the first Linux runs stopped with no log.
           (while sleep 60; do echo "host: $(df -h / | awk 'NR==2{print $4" free"}'), $(free -m | awk '/Mem:/{print $7" MB available"}')"; done) &
           export BAZEL_FLAGS="$GROTZ --config=ci --repository_cache=$HOME/.cache/bazel-repo --show_progress --show_progress_rate_limit=60 --profile=$RUNNER_TEMP/bazel-profile.json.gz --test_output=errors --jobs=64"
-          scripts/ondevice-build.sh --bazel --test --out "$RUNNER_TEMP/ondevice" android
+          scripts/ondevice-build.sh --test --out "$RUNNER_TEMP/ondevice" android
         if: steps.scope.outputs.run == 'true'
       - name: Upload the Bazel profile and test logs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
