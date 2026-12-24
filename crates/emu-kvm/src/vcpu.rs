@@ -16,12 +16,24 @@ pub enum Exit<'a> {
     SystemEvent(SystemEvent),
     /// A signal interrupted the run ([`crate::Kicks`]): look at why, then run again.
     Interrupted,
-    /// An x86 port write (tests drive tiny real-mode guests with these).
+    /// An x86 port read: fill `data` before the next run. `size` (1, 2 or 4) is the width of one
+    /// access; a string instruction (`rep insb`) asks for several at once, so `data` holds one or
+    /// more accesses of `size` bytes, in order, each a read of its own to the device.
     #[cfg(target_arch = "x86_64")]
-    IoOut { port: u16, data: &'a [u8] },
-    /// The guest halted (x86).
+    IoIn { port: u16, size: usize, data: &'a mut [u8] },
+    /// An x86 port write: one or more accesses of `size` bytes, in order, as [`Exit::IoIn`].
+    #[cfg(target_arch = "x86_64")]
+    IoOut { port: u16, size: usize, data: &'a [u8] },
+    /// The guest halted (x86, without an in-kernel local APIC: with one, KVM waits out the halt).
     #[cfg(target_arch = "x86_64")]
     Hlt,
+    /// The guest ended a level-triggered interrupt with this vector (x86, split irqchip): the
+    /// userspace IOAPIC may deliver the line again.
+    #[cfg(target_arch = "x86_64")]
+    IoapicEoi { vector: u8 },
+    /// A triple fault (x86): the vCPU can't go on. [`Vcpu::describe`] says where it was.
+    #[cfg(target_arch = "x86_64")]
+    TripleFault,
     /// Anything else, described: the machine stops with it as the fault.
     Other(String),
 }
@@ -124,16 +136,34 @@ impl Vcpu {
     /// Enters the guest until it does something the kernel leaves to the VMM, or a signal
     /// interrupts it.
     pub fn run(&mut self) -> Result<Exit<'_>> {
+        // kvm-ioctls leaves out the width of a port access and the cause of an internal error.
+        #[cfg(target_arch = "x86_64")]
+        let shared: *const kvm_bindings::kvm_run = self.fd.get_kvm_run();
         match self.fd.run() {
             Ok(VcpuExit::MmioRead(addr, data)) => Ok(Exit::MmioRead { addr, data }),
             Ok(VcpuExit::MmioWrite(addr, data)) => Ok(Exit::MmioWrite { addr, data }),
             Ok(VcpuExit::SystemEvent(kind, _)) => Ok(Exit::SystemEvent(SystemEvent::from_kvm(kind))),
             Ok(VcpuExit::Intr) => Ok(Exit::Interrupted),
             #[cfg(target_arch = "x86_64")]
-            Ok(VcpuExit::IoOut(port, data)) => Ok(Exit::IoOut { port, data }),
+            Ok(VcpuExit::IoIn(port, data)) => Ok(Exit::IoIn { port, size: port_width(shared), data }),
+            #[cfg(target_arch = "x86_64")]
+            Ok(VcpuExit::IoOut(port, data)) => Ok(Exit::IoOut { port, size: port_width(shared), data }),
             #[cfg(target_arch = "x86_64")]
             Ok(VcpuExit::Hlt) => Ok(Exit::Hlt),
+            #[cfg(target_arch = "x86_64")]
+            Ok(VcpuExit::IoapicEoi(vector)) => Ok(Exit::IoapicEoi { vector }),
+            #[cfg(target_arch = "x86_64")]
+            Ok(VcpuExit::Shutdown) => Ok(Exit::TripleFault),
+            #[cfg(target_arch = "x86_64")]
+            Ok(VcpuExit::InternalError) => {
+                // SAFETY: `shared` is the vCPU's kvm_run mapping, which lives as long as `self.fd`;
+                // the exit reason says the kernel filled in `internal`, and it is plain integers.
+                let e = unsafe { (*shared).__bindgen_anon_1.internal };
+                let data = &e.data[..e.data.len().min(e.ndata as usize)];
+                Ok(Exit::Other(internal_error(e.suberror, data)))
+            }
             Ok(VcpuExit::FailEntry(reason, cpu)) => Ok(Exit::Other(format!("entry failed (reason {reason:#x}, cpu {cpu})"))),
+            #[cfg(not(target_arch = "x86_64"))]
             Ok(VcpuExit::InternalError) => Ok(Exit::Other("KVM internal error".into())),
             Ok(other) => Ok(Exit::Other(format!("unexpected exit {other:?}"))),
             Err(e) if e.errno() == libc::EINTR || e.errno() == libc::EAGAIN => Ok(Exit::Interrupted),
@@ -144,6 +174,54 @@ impl Vcpu {
                 _ => kvm_err("KVM_RUN")(e),
             }),
         }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Vcpu {
+    /// Where the guest is, for a fault's message. After [`Exit::TripleFault`] on an AMD host these
+    /// are reset values: the CPU leaves the guest's state undefined and KVM resets the vCPU.
+    pub fn describe(&self) -> String {
+        match (self.fd.get_regs(), self.fd.get_sregs()) {
+            (Ok(r), Ok(s)) => format!(
+                "rip {:#x} rsp {:#x} rflags {:#x} cs {:#x} cr0 {:#x} cr2 {:#x} cr3 {:#x} cr4 {:#x}",
+                r.rip, r.rsp, r.rflags, s.cs.selector, s.cr0, s.cr2, s.cr3, s.cr4
+            ),
+            (Err(e), _) | (_, Err(e)) => format!("registers unreadable: {e}"),
+        }
+    }
+}
+
+/// The width in bytes of one access of the port exit in `shared` (never 0, so `chunks` takes it).
+#[cfg(target_arch = "x86_64")]
+fn port_width(shared: *const kvm_bindings::kvm_run) -> usize {
+    // SAFETY: called only for a KVM_EXIT_IO exit, with the running vCPU's own kvm_run mapping: the
+    // kernel filled in `io`. The access data the exit borrows is in a later page of the mapping.
+    let size = unsafe { (*shared).__bindgen_anon_1.io.size };
+    usize::from(size).max(1)
+}
+
+/// What a `KVM_EXIT_INTERNAL_ERROR` says went wrong.
+#[cfg(target_arch = "x86_64")]
+fn internal_error(suberror: u32, data: &[u64]) -> String {
+    let why = match suberror {
+        kvm_bindings::KVM_INTERNAL_ERROR_EMULATION => "it couldn't emulate an instruction",
+        kvm_bindings::KVM_INTERNAL_ERROR_SIMUL_EX => "exceptions while delivering an exception",
+        kvm_bindings::KVM_INTERNAL_ERROR_DELIVERY_EV => "an exit while delivering an event",
+        kvm_bindings::KVM_INTERNAL_ERROR_UNEXPECTED_EXIT_REASON => "an unexpected hardware exit",
+        _ => "unknown cause",
+    };
+    format!("KVM internal error {suberror}: {why} (data {data:x?})")
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_internal_error_names_its_cause_and_keeps_the_data() {
+        assert_eq!(internal_error(1, &[0x10, 0xff]), "KVM internal error 1: it couldn't emulate an instruction (data [10, ff])");
+        assert_eq!(internal_error(99, &[]), "KVM internal error 99: unknown cause (data [])");
     }
 }
 
