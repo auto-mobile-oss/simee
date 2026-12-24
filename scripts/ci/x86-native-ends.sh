@@ -28,7 +28,7 @@ trap '[ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true' EXIT
 completed() {
   for _ in $(seq 1 900); do
     kill -0 "$pid" 2>/dev/null || fail "emu exited before boot $2 completed"
-    [ "$(grep -c 'boot completed' "$1")" -lt "$2" ] || return 0
+    [ "$(grep -c '^emu: boot completed in' "$1")" -lt "$2" ] || return 0
     sleep 0.2
   done
   fail "boot $2 didn't complete in 180 s"
