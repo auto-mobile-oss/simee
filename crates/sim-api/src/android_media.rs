@@ -77,13 +77,13 @@ fn host_file(path: &Path, platform: Platform, api: Option<u32>) -> Result<HostFi
     Ok(HostFile { path: path.to_owned(), media })
 }
 
-/// iOS `add_media` refuses `album`: `simctl addmedia` adds to the Photos library and can neither
-/// pick an album nor create one, so a named album would silently not exist (#4208).
+/// iOS `add_media` refuses `album`: both its paths add to the Photos library and can neither pick
+/// an album nor create one, so a named album would silently not exist (#4208).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn refuse_ios_album(p: &Value) -> Result<(), String> {
     match str_param(p, "album") {
         Some(name) => Err(format!(
-            "no album `{name}` on iOS: `simctl addmedia` adds to the Photos library and can't pick or create an album (`album` is Android's)"
+            "no album `{name}` on iOS: media goes into the Photos library, and neither CoreSimulator nor `simctl addmedia` can pick or create an album (`album` is Android's)"
         )),
         None => Ok(()),
     }
@@ -122,7 +122,8 @@ impl Target for Adb {
 }
 
 /// Dispatches [`METHODS`].
-pub(crate) fn call(android: &Android, d: &Device, _method: &str, p: &Value) -> Result<Value, String> {
+pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
+    crate::backend::refuse_on_bypass(method, p, "on Android")?;
     let known = d.avd.as_ref().and_then(|a| a.api_level());
     // Checked on the host first, with what the AVD says of the API level, so a bad file is named
     // on a stopped device too.

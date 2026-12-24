@@ -11,6 +11,7 @@
 
 mod automobile;
 mod catalog;
+mod provision;
 mod resolve;
 mod version;
 
@@ -23,6 +24,7 @@ use sha2::Digest as _;
 
 pub use automobile::from_automobile_v1;
 pub use catalog::{AvdProfile, Catalog, DeviceType, Runtime, SystemImage};
+pub use provision::{Provision, provision, release, runtime_satisfies};
 pub use resolve::{Compatibility, HardwareBy, OsBy, Resolved, resolve};
 pub use version::{Precision, Version, compare};
 

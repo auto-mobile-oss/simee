@@ -1,6 +1,6 @@
 //! The x86_64 machine: the board's devices wired to their buses and interrupt lines, the kernel
 //! and initrd laid out in guest memory with the boot structures, the thread that drives the
-//! legacy timers, and (behind a hypervisor backend, `hv_whpx` so far) a run that puts it all on
+//! legacy timers, and (behind a hypervisor backend, WHPX or KVM) a run that puts it all on
 //! vCPU threads.
 //!
 //! Everything but `start` is backend-neutral and builds and tests on every host: [`load`] says
@@ -374,11 +374,11 @@ impl Timers {
     }
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 mod run {
     use std::sync::{Arc, OnceLock, Weak};
     use std::thread::JoinHandle;
@@ -412,7 +412,7 @@ mod run {
         timers: Arc<Timers>,
         threads: Vec<JoinHandle<()>>,
         _hv: Arc<Hypervisor>,
-        _ram: Vec<Arc<GuestRam>>,
+        _ram: Arc<GuestRam>,
         /// COM1, for host input to the guest console.
         pub uart: Arc<crate::x86::uart::Uart>,
     }
@@ -441,19 +441,24 @@ mod run {
         }
     }
 
+    /// `len` bytes of RAM in one block, around the device hole when they don't fit below it.
+    fn guest_ram(len: u64) -> anyhow::Result<GuestRam> {
+        match ram_regions(len)?[..] {
+            [low] => GuestRam::new(low.gpa, low.size),
+            [low, high] => GuestRam::split(low.gpa, low.size, high.gpa, high.size),
+            _ => anyhow::bail!("the board has at most two regions of RAM"),
+        }
+        .with_context(|| format!("allocating {len:#x} bytes of guest RAM"))
+    }
+
     /// Builds the machine `cfg` describes and starts its vCPUs.
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
         let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
-        let mut ram = Vec::new();
-        for r in ram_regions(cfg.ram)? {
-            let mem = Arc::new(GuestRam::new(r.gpa, r.size).with_context(|| format!("allocating {:#x} bytes of guest RAM", r.size))?);
-            hv.map_ram(&mem).with_context(|| format!("mapping guest RAM at {:#x}", r.gpa))?;
-            ram.push(mem);
-        }
+        let ram = Arc::new(guest_ram(cfg.ram)?);
+        hv.map_ram(&ram).context("mapping guest RAM")?;
         let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus)?;
         for c in &loaded.chunks {
-            let mem = ram.iter().find(|m| c.gpa >= m.base() && c.gpa + c.bytes.len() as u64 <= m.end()).context("a chunk outside RAM")?;
-            mem.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
+            ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
 
         let time: Arc<dyn GuestNanos> = Arc::new(ClockNanos::host());
@@ -523,6 +528,75 @@ mod tests {
             *x = i as u8;
         }
         b
+    }
+
+    /// The machine on real KVM with a guest that isn't Linux: it never starts its other CPUs, so
+    /// they wait in the kernel for an INIT and SIPI that don't come.
+    #[cfg(hv_kvm_x86)]
+    mod kvm {
+        use std::sync::mpsc::{Sender, channel};
+        use std::time::{Duration, Instant};
+
+        use super::super::{Running, X86Config, start};
+        use super::bzimage;
+        use crate::vcpu::StopReason;
+
+        struct Console(Sender<u8>);
+
+        impl std::io::Write for Console {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                for &b in b {
+                    let _ = self.0.send(b);
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        /// Boots `cpus` CPUs into `code` at the 64-bit entry point and waits for the byte it prints on
+        /// COM1.
+        fn boot(cpus: u32, code: &[u8]) -> Running {
+            let mut kernel = bzimage(0x1000);
+            let entry = 512 * 32 + 0x200;
+            kernel[entry..entry + code.len()].copy_from_slice(code);
+            let (tx, rx) = channel();
+            let cfg = X86Config { kernel, initrd: None, cmdline: String::new(), ram: 64 << 20, cpus, console: Box::new(Console(tx)) };
+            let running = start(cfg).expect("start");
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
+            running
+        }
+
+        /// Stops `running` and answers why it stopped, checking that every thread is gone at once.
+        fn stop(running: Running) -> StopReason {
+            let asked = Instant::now();
+            let reason = running.stop(StopReason::Requested);
+            assert!(asked.elapsed() < Duration::from_secs(1), "took {:?} to stop", asked.elapsed());
+            reason
+        }
+
+        /// mov dx, 0x3f8; mov al, '\n'; out dx, al (COM1 passes output on at the end of a line)
+        const PRINT: [u8; 7] = [0x66, 0xba, 0xf8, 0x03, 0xb0, b'\n', 0xee];
+
+        #[test]
+        #[ignore = "needs /dev/kvm (x86_64)"]
+        fn it_stops_at_once_with_cpus_the_guest_never_started() {
+            // A CPU halted for good and one that never leaves the guest, each with idle siblings.
+            for (cpus, park) in [(1, [0xf4, 0xeb, 0xfd]), (8, [0xf4, 0xeb, 0xfd]), (8, [0x90, 0xeb, 0xfe])] {
+                assert_eq!(stop(boot(cpus, &[&PRINT[..], &park].concat())), StopReason::Requested, "{cpus} CPUs");
+            }
+        }
+
+        #[test]
+        #[ignore = "needs /dev/kvm (x86_64)"]
+        fn the_guests_reset_stops_every_cpu() {
+            // mov dx, 0xcf9; mov al, 6; out dx, al; hlt; jmp $-1
+            let reset = [0x66, 0xba, 0xf9, 0x0c, 0xb0, 0x06, 0xee, 0xf4, 0xeb, 0xfd];
+            let running = boot(4, &[&PRINT[..], &reset].concat());
+            assert_eq!(running.wait_stop(Duration::from_secs(5)), Some(StopReason::Reset));
+            assert_eq!(stop(running), StopReason::Reset);
+        }
     }
 
     fn u32_at(b: &[u8], at: usize) -> u32 {

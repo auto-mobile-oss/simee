@@ -24,7 +24,7 @@ use emu_hvf::GuestRam;
 pub use emu_whpx::Error;
 use emu_whpx::{ApicMode, Canceler, Exit, LongMode, Partition, Register, Table, Vcpu};
 
-use super::ApicInfo;
+use super::{ApicInfo, Eoi};
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{LongModeState, Segment};
 use crate::x86::inject::{self, Inject};
@@ -35,9 +35,6 @@ const CANCEL_RETRY: Duration = Duration::from_millis(5);
 /// IA32_APIC_BASE: the BSP flag and the global enable, at the architectural base.
 const APIC_BASE_BSP: u64 = 1 << 8;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
-
-/// What the IOAPIC calls with the vector of a level-triggered interrupt the guest has EOI'd.
-pub type Eoi = Arc<dyn Fn(u8) + Send + Sync>;
 
 pub struct Hypervisor {
     partition: Arc<Partition>,

@@ -223,7 +223,7 @@ scroll search does, on Android and on iOS through the same step (`sim_core::sele
   after scrolling for ...ms` with the limit that stopped it; `retries` and `optional` apply.
 - **Cancel.** `plan_cancel` is read between swipes. The run ends `canceled`, and the step says how
   many swipes went out, because the screen has scrolled.
-- A `${param}` works in `lookFor`, `container` and `direction`. `exact: true` brings the old
+- A `${param}` works in a step's selector and `waitFor`, and in `lookFor`, `container` and `direction`. `exact: true` brings the old
   comparison to `lookFor` too; its nodes off screen still have to scroll into the container.
 
 Not done: AutoMobile's web-view scroll into view, overlay and system-inset handling, and
@@ -337,7 +337,7 @@ steps:
     text: Sidebar
 ```
 
-`plan_run` knows a device's platform, form factor, device type and OS release from the device list;
+`plan_run` knows a device's platform, form factor, device type and OS release (its runtime's: an Android image's from its API level) from the device list;
 a requirement or condition that names a fact the list lacks is not met. `criticalSection` steps take
 `when:` themselves (a skipped section is recorded `skipped` and doesn't join its barrier), but a
 group can't hold one.

@@ -5,11 +5,12 @@
 //! accessible.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use emu_hvf::GuestRam;
 
-use crate::{Exit, Kicks, LongMode, Segment, Table, Vcpu, Vm};
+use crate::{Exit, Kicks, LongMode, Msi, Segment, Table, Vcpu, Vm};
 
 const CODE: u64 = 0x1000;
 /// A guest physical address with no memory slot: stores there are MMIO.
@@ -263,7 +264,9 @@ fn a_kick_forces_a_running_vcpu_out() {
 }
 
 const PML4: u64 = 0x2000;
+/// vCPU 0's stack top; each further vCPU's is a page above.
 const STACK: u64 = 0x8000;
+const GDT: u64 = 0x500;
 
 /// A VM with 64 KiB of memory and `cpus` vCPUs in 64-bit mode at [`CODE`], as a kernel is entered:
 /// CPUID, firmware state, then long mode. The first 2 MiB are mapped one-to-one.
@@ -275,6 +278,9 @@ fn long_mode_vm(cpus: u32, code: &[u8], prepare: impl FnOnce(&Vm)) -> (Vm, Vec<V
     ram.write(CODE, code).expect("code");
     for (at, entry) in [(PML4, 0x3000 | 3), (0x3000, 0x4000 | 3), (0x4000, 0x83u64)] {
         ram.write(at, &entry.to_le_bytes()).expect("page table");
+    }
+    for (at, descriptor) in [(GDT + 0x10, 0x00af_9b00_0000_ffffu64), (GDT + 0x18, 0x00cf_9300_0000_ffff)] {
+        ram.write(at, &descriptor.to_le_bytes()).expect("gdt");
     }
     vm.map_ram(&ram).expect("map");
     let flat = |selector, attrs| Segment { selector, base: 0, limit: 0xffff_ffff, attrs };
@@ -289,7 +295,7 @@ fn long_mode_vm(cpus: u32, code: &[u8], prepare: impl FnOnce(&Vm)) -> (Vm, Vec<V
         efer: 1 << 8 | 1 << 10,
         cs: flat(0x10, 0xa09b),
         ds: flat(0x18, 0xc093),
-        gdt: Table { base: 0x500, limit: 31 },
+        gdt: Table { base: GDT, limit: 31 },
     };
     let host = kvm.supported_cpuid().expect("cpuid");
     let vcpus = (0..cpus)
@@ -297,7 +303,9 @@ fn long_mode_vm(cpus: u32, code: &[u8], prepare: impl FnOnce(&Vm)) -> (Vm, Vec<V
             let v = vm.create_vcpu(u64::from(i)).expect("vcpu");
             v.set_cpuid(&host, i, cpus, kvm.tsc_deadline()).expect("set cpuid");
             v.set_firmware_state().expect("firmware state");
-            v.set_long_mode(&state).expect("long mode");
+            v.set_long_mode(&LongMode { rsp: STACK + 0x1000 * u64::from(i), ..state }).expect("long mode");
+            // With the local APIC in the kernel, only vCPU 0 would start without an INIT and SIPI.
+            v.fd.set_mp_state(kvm_bindings::kvm_mp_state { mp_state: kvm_bindings::KVM_MP_STATE_RUNNABLE }).expect("mp state");
             v
         })
         .collect();
@@ -338,4 +346,173 @@ fn each_vcpu_enters_64_bit_code_with_its_own_apic_id() {
         assert_eq!(seen[3], 0x1234_5678);
         assert!(vcpu.describe().contains("cs 0x10 cr0 0x80000011"), "{}", vcpu.describe());
     }
+}
+
+/// Vectors with a handler in [`Interrupts`]'s guest.
+const VECTORS: std::ops::Range<u8> = 0x41..0x45;
+const IDT: u64 = 0x6000;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Event {
+    /// The vCPU takes interrupts now.
+    Ready,
+    /// The guest's handler for a vector ran on this vCPU, by its own APIC ID.
+    Took(u8),
+    Eoi(u8),
+}
+
+/// Two vCPUs on threads of their own with their x2APICs on, halted until an interrupt. Each reports
+/// what it takes.
+struct Interrupts {
+    vm: Vm,
+    events: Receiver<(usize, Event)>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    kicks: Arc<Kicks>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Interrupts {
+    fn start() -> Interrupts {
+        let wrmsr = |msr: u32, value: u32| {
+            // mov ecx, msr; mov eax, value; xor edx, edx; wrmsr
+            [[0xb9].as_slice(), &msr.to_le_bytes(), &[0xb8], &value.to_le_bytes(), &[0x31, 0xd2, 0x0f, 0x30]].concat()
+        };
+        let code = [
+            [0x0f, 0x01, 0x1c, 0x25, 0x00, 0x06, 0x00, 0x00].as_slice(), // lidt [0x600]
+            // mov ecx, 0x1b; rdmsr; or eax, 0xc00; wrmsr: x2APIC mode
+            &[0xb9, 0x1b, 0, 0, 0, 0x0f, 0x32, 0x0d, 0x00, 0x0c, 0, 0, 0x0f, 0x30],
+            &wrmsr(0x80f, 0x1ff),               // the APIC's software enable
+            &[0xfb, 0xba, 0x70, 0, 0, 0, 0xef], // sti; mov edx, 0x70; out dx, eax
+            &[0xf4, 0xeb, 0xfd],                // l: hlt; jmp l
+        ]
+        .concat();
+        let (vm, vcpus, ram) = long_mode_vm(2, &code, |vm| {
+            vm.reserve_real_mode_pages(0xfffb_c000).expect("reserved pages");
+            vm.split_irqchip().expect("split irqchip");
+        });
+        ram.write(0x600, &[&0xfffu16.to_le_bytes()[..], &IDT.to_le_bytes()].concat()).expect("idtr");
+        for v in VECTORS {
+            let handler = 0x5000 + 0x40 * u64::from(v - VECTORS.start);
+            let code = [
+                // mov ecx, 0x802; rdmsr; shl eax, 8; mov al, v; mov edx, 0x71; out dx, eax
+                [0xb9, 0x02, 0x08, 0, 0, 0x0f, 0x32, 0xc1, 0xe0, 0x08, 0xb0, v, 0xba, 0x71, 0, 0, 0, 0xef].as_slice(),
+                &wrmsr(0x80b, 0), // EOI
+                &[0x48, 0xcf],    // iretq
+            ]
+            .concat();
+            ram.write(handler, &code).expect("handler");
+            // A present 64-bit interrupt gate through the code segment, for a handler below 64 KiB.
+            let gate = handler | 0x10 << 16 | 0x8e00 << 32;
+            ram.write(IDT + 16 * u64::from(v), &gate.to_le_bytes()).expect("gate");
+        }
+        let (send, events) = channel();
+        let kicks = Arc::new(Kicks::new(2).expect("kicks"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = vcpus
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut vcpu)| {
+                let (send, kicks, stop, ram) = (send.clone(), kicks.clone(), stop.clone(), ram.clone());
+                std::thread::spawn(move || {
+                    let _ram = ram;
+                    let _running = kicks.register(i);
+                    while !stop.load(Ordering::SeqCst) {
+                        let event = match vcpu.run().expect("run") {
+                            Exit::IoOut { port: 0x70, .. } => Event::Ready,
+                            Exit::IoOut { port: 0x71, data, .. } => {
+                                assert_eq!(usize::from(data[1]), i, "the handler's APIC ID");
+                                Event::Took(data[0])
+                            }
+                            Exit::IoapicEoi { vector } => Event::Eoi(vector),
+                            Exit::Interrupted => continue,
+                            other => panic!("vcpu{i}: unexpected exit {other:?}"),
+                        };
+                        let _ = send.send((i, event));
+                    }
+                })
+            })
+            .collect();
+        let g = Interrupts { vm, events, threads, kicks, stop };
+        let mut ready = [g.next(), g.next()];
+        ready.sort_by_key(|e| e.0);
+        assert_eq!(ready, [(0, Event::Ready), (1, Event::Ready)]);
+        g
+    }
+
+    fn next(&self) -> (usize, Event) {
+        self.events.recv_timeout(Duration::from_secs(5)).expect("an interrupt within 5 s")
+    }
+
+    fn send(&self, msi: Msi) {
+        assert!(self.vm.signal_msi(msi).expect("signal msi"), "a local APIC took {msi:x?}");
+    }
+}
+
+impl Drop for Interrupts {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        while self.threads.iter().any(|t| !t.is_finished()) {
+            self.kicks.kick_running();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A fixed, edge-triggered message for `vector` on vCPU `cpu`.
+fn msi(vector: u8, cpu: u64) -> Msi {
+    Msi { addr: 0xfee0_0000 | cpu << 12, data: u32::from(vector) }
+}
+
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_message_arrives_at_the_vector_and_cpu_it_names() {
+    let g = Interrupts::start();
+    for (vector, cpu) in [(0x41, 0), (0x41, 1), (0x44, 0), (0x42, 1)] {
+        g.send(msi(vector, cpu));
+        assert_eq!(g.next(), (cpu as usize, Event::Took(vector)));
+    }
+    assert!(!g.vm.signal_msi(msi(0x41, 7)).expect("signal"), "no such CPU");
+}
+
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn an_irqfd_sends_the_message_its_route_has() {
+    let g = Interrupts::start();
+    let (a, b) = (g.vm.msi_line().expect("line"), g.vm.msi_line().expect("line"));
+    g.vm.route_msi(&a, Some(msi(0x41, 0))).expect("route");
+    g.vm.route_msi(&b, Some(msi(0x42, 1))).expect("route");
+    b.notifier().signal().expect("signal");
+    assert_eq!(g.next(), (1, Event::Took(0x42)));
+    a.notifier().signal().expect("signal");
+    assert_eq!(g.next(), (0, Event::Took(0x41)));
+    // The guest moves the interrupt to the other CPU and another vector.
+    g.vm.route_msi(&a, Some(msi(0x43, 1))).expect("route");
+    a.notifier().signal().expect("signal");
+    assert_eq!(g.next(), (1, Event::Took(0x43)));
+    // Without a route, and then freed (which waits for the signal's worker): nothing arrives, and
+    // the other line still works.
+    g.vm.route_msi(&a, None).expect("unroute");
+    a.notifier().signal().expect("signal");
+    g.vm.free_msi_line(a).expect("free");
+    b.notifier().signal().expect("signal");
+    assert_eq!(g.next(), (1, Event::Took(0x42)));
+}
+
+/// What the IOAPIC does with a line that stays raised: send again after each EOI.
+#[test]
+#[ignore = "needs /dev/kvm (x86_64)"]
+fn a_routed_level_interrupt_reports_every_eoi_and_an_edge_one_none() {
+    let g = Interrupts::start();
+    let level = Msi { data: 0xc000 | 0x41, ..msi(0x41, 1) };
+    g.vm.route_ioapic(9, Some(level)).expect("route");
+    for _ in 0..3 {
+        g.send(level);
+        assert_eq!(g.next(), (1, Event::Took(0x41)));
+        assert_eq!(g.next(), (1, Event::Eoi(0x41)));
+    }
+    for _ in 0..2 {
+        g.send(msi(0x42, 1));
+        assert_eq!(g.next(), (1, Event::Took(0x42)), "no EOI exit in between");
+    }
+    assert!(g.vm.route_ioapic(24, Some(level)).is_err(), "past the IOAPIC's inputs");
 }

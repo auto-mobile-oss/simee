@@ -602,8 +602,9 @@ fn write_back(
 
 /// Puts back what leases that ended changed, for the device keys `device` picks: one row per
 /// device, in the shape of `awake`'s (`{device, restored: [kinds], unfollowed: false, error?}`).
-pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool) -> Vec<Value> {
-    let lapsed = journal().lapsed(crate::lease::holder);
+/// `holder` says who holds a device's lease.
+pub(crate) fn settle_where(s: &mut Session, device: impl Fn(&str) -> bool, holder: impl Fn(&str) -> Option<String>) -> Vec<Value> {
+    let lapsed = journal().lapsed(holder);
     let mut rows = Vec::new();
     for (key, owner) in lapsed.into_iter().filter(|(d, _)| device(d)) {
         let plan = journal().plan(&key, Some(&owner), None, Some(now_ms()));
@@ -1085,7 +1086,7 @@ mod tests {
         assert_eq!(after_release["entries"][0]["state"], "revert_failed", "{after_release}");
         assert_eq!(after_release["entries"][0]["attempts"], 1, "{after_release}");
         // Inside its backoff a lease-end settle leaves it alone.
-        settle_where(&mut s, |d| d == key);
+        settle_where(&mut s, |d| d == key, crate::lease::holder);
         let waiting = run(&mut s, "journal", json!({})).expect("journal");
         assert_eq!(waiting["entries"][0]["attempts"], 1, "backing off: {waiting}");
         for _ in 1..sim_core::journal::MAX_ATTEMPTS {
@@ -1113,7 +1114,7 @@ mod tests {
             target: json!({"device": "no-such-avd", "platform": "android", "namespace": "global", "key": "k"}),
         });
         let mut s = Session::default();
-        let rows = settle_where(&mut s, |d| d == key);
+        let rows = settle_where(&mut s, |d| d == key, crate::lease::holder);
         assert_eq!(rows[0]["dropped"], 1, "{rows:?}");
         assert!(journal().entries(key).is_empty());
         assert!(!waits_for(key));

@@ -2064,3 +2064,20 @@ fn a_frame_found_for_one_step_is_not_handed_to_the_next() {
     holding(&mut f, "found_next", yaml);
     assert_eq!((f.found[0].is_some(), f.found[1]), (true, None));
 }
+
+/// A device row names its runtime, not a release: the release is the runtime's, as `session_open`
+/// matches it, so one requirement picks a device and then runs on it (#2468).
+#[cfg(unix)]
+#[test]
+fn a_plans_os_requirement_is_checked_against_the_devices_runtime() {
+    let (mut s, _root) = crate::methods::tests::short_android_session("plan-os");
+    let image = "system-images;android-36;google_apis;arm64-v8a";
+    crate::methods::call(&mut s, "create", &json!({"platform": "android", "name": "pixel", "system_image": image})).expect("create");
+    let facts = Live::new(&mut s, json!("pixel")).facts("pixel");
+    assert_eq!(facts.os_version.as_deref(), Some("16"));
+    let runtimes =
+        json!([{"identifier": "ios-27-2", "name": "iOS 27.2", "version": "27.2", "build": "1", "available": true, "platform": "ios"}]);
+    assert_eq!(release_of(&json!({"runtime_id": "ios-27-2"}), &runtimes).as_deref(), Some("27.2"));
+    assert_eq!(release_of(&json!({"runtime_id": "gone"}), &runtimes), None);
+    assert_eq!(release_of(&json!({}), &json!([{"name": "x"}])), None);
+}

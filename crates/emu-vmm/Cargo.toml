@@ -52,7 +52,8 @@ sim-hostclock.workspace = true
 smoltcp.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+# KVM: the arm64 machine's backend (`hv_kvm`) and the x86 machine's (`hv_kvm_x86`).
+[target.'cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
 emu-kvm.workspace = true
 
 # The Windows Hypervisor Platform: the x86 machine's backend on Windows (`hv_whpx`, #247).
