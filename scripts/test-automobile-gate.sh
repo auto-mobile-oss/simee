@@ -173,6 +173,11 @@ out=$(ANDROID_HOME=$work/sdk ADB='' bash "$gate" run -- "$work/simee" -c 'adb sh
 if [ -n "$out" ]; then
   check "simee's own adb and simctl calls run" "$(is [ "$(grep -c '^real ' <<<"$out")" -eq 2 ])"
   check "simee's own calls are not recorded" "$(is [ ! -s "$log" ])"
+  # --simee turns that around, and hands simee the shim it would otherwise pass by (/usr/bin/xcrun).
+  # shellcheck disable=SC2016 # expanded inside the gate
+  out=$(ANDROID_HOME=$work/sdk ADB='' bash "$gate" run --simee -- "$work/simee" -c 'adb shell id; echo "rc=$?"; "$SIMEE_XCRUN" simctl list; echo "rc=$?"' 2>/dev/null)
+  check "--simee refuses simee's own calls" "$(is [ "$(grep -c '^rc=127$' <<<"$out")" -eq 2 ])"
+  check "--simee records simee's own calls" "$(is [ "$(wc -l <"$log")" -eq 2 ])"
 else
   echo "skip simee's own calls: the copied bash does not run here"
 fi

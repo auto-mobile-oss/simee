@@ -7762,7 +7762,7 @@
     },
     {
       "deprecated": null,
-      "description": "Override status bar. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name)",
+      "description": "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the demo status bar has no carrier name)",
       "input_schema": {
         "properties": {
           "battery_level": {
@@ -7794,6 +7794,9 @@
             ],
             "type": "string"
           },
+          "read": {
+            "type": "boolean"
+          },
           "set": {
             "description": "iOS only",
             "type": "string"
@@ -7814,7 +7817,7 @@
         "type": "object"
       },
       "name": "status_bar",
-      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?; iOS: set?",
+      "parameters": "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9303,7 +9306,7 @@
     },
     {
       "deprecated": null,
-      "description": "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` 300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+      "description": "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an error. Android over adb: text_size (a name, 0-11 or reset, as content_size), bold_text (`font_weight_adjustment` 300, API 31+), increase_contrast (as the method of that name), reduce_motion (animation scales 0; partial: an app reads them when it starts), color_filter (off, protanomaly, deuteranomaly, tritanomaly or grayscale: the daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade) and voiceover (its service must run, or have ended, within 10 s; the first time iOS shows a \"VoiceOver Gestures\" sheet until OK is pressed); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
       "input_schema": {
         "properties": {
           "bold_text": {
@@ -9357,6 +9360,10 @@
               "object",
               "array"
             ]
+          },
+          "voiceover": {
+            "description": "iOS only",
+            "type": "boolean"
           }
         },
         "required": [
@@ -9365,7 +9372,7 @@
         "type": "object"
       },
       "name": "accessibility",
-      "parameters": "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, magnification?, extra_dim?; iOS: set?",
+      "parameters": "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, magnification?, extra_dim?; iOS: voiceover?, set?",
       "platforms": [
         "Android",
         "iOS"
@@ -9373,7 +9380,7 @@
     },
     {
       "deprecated": null,
-      "description": "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion off) and check each reads as one; answers as accessibility does",
+      "description": "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: voiceover, invert and reduce_motion off) and check each reads as one; answers as accessibility does",
       "input_schema": {
         "properties": {
           "device": {
@@ -14994,7 +15001,7 @@
     },
     {
       "deprecated": null,
-      "description": "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors})",
+      "description": "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. reset: true puts the sensor back to what it reads when a device boots (light 400, acceleration 0, 9.80665, 0). With no name, lists the sensors the device has ({sensors})",
       "input_schema": {
         "properties": {
           "device": {
@@ -15012,6 +15019,9 @@
             ],
             "type": "string"
           },
+          "reset": {
+            "type": "boolean"
+          },
           "values": {
             "items": {
               "type": "number"
@@ -15025,7 +15035,7 @@
         "type": "object"
       },
       "name": "sensor",
-      "parameters": "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?",
+      "parameters": "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?, reset?",
       "platforms": [
         "Android"
       ]

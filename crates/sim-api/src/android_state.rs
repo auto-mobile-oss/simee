@@ -40,6 +40,10 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             crate::android_screen_lock::forget(d);
             Value::Null
         }),
+        // Demo mode says that it is on, not what it shows (#4751).
+        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
+            d.adb(android)?.demo_mode().map(|on| json!({"overridden": on, "overrides": Value::Null}))
+        }
         "status_bar" => {
             let bar = demo_status_bar(p)?;
             done(d.adb(android)?.demo_status_bar(&bar))
@@ -276,6 +280,22 @@ mod tests {
                 "am send-trim-memory com.example.app RUNNING_CRITICAL".into(),
             ]
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #4751: a read answers whether demo mode is on, sets nothing, and goes with no value.
+    #[test]
+    fn a_status_bar_read_says_whether_demo_mode_is_on() {
+        let (mut s, root, adb, _emulator) = session("barread", true);
+        for on in [true, false] {
+            adb.demo_mode(on);
+            let answer = run(&mut s, "status_bar", json!({"read": true})).expect("read");
+            assert_eq!(answer, json!({"overridden": on, "overrides": null}));
+            assert!(crate::outputs::conforms(&crate::output_schema("status_bar").expect("schema"), &answer));
+        }
+        assert!(shells(&adb).iter().all(|c| c.starts_with("dumpsys ")), "{:?}", shells(&adb));
+        let both = run(&mut s, "status_bar", json!({"read": true, "time": "09:41"})).expect_err("both");
+        assert!(both.contains("leave out `time`"), "{both}");
         std::fs::remove_dir_all(root).ok();
     }
 
