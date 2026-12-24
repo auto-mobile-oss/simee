@@ -5,7 +5,7 @@
 //! also expect the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
-//!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]
+//!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [--cpus N] [-- cmdline...]
 //!
 //! The guest console (COM1) goes to stdout as it arrives. Exits 0 when every expected text (each
 //! `--expect`; by default the probe's line) has appeared, printing the time
@@ -25,7 +25,7 @@ fn main() -> std::process::ExitCode {
         Ok(a) => a,
         Err(e) => {
             eprintln!(
-                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]"
+                "x86_boot: {e}\nusage: x86_boot <bzImage> [--initrd PATH] [--expect TEXT]... [--timeout SECS] [--mem MIB] [--cpus N] [-- cmdline...]"
             );
             return ExitCode::from(2);
         }
@@ -49,15 +49,16 @@ fn main() -> std::process::ExitCode {
         "8250.nr_uarts=1 console=ttyS0 earlycon=uart8250,io,0x3f8,115200 no_timer_check panic=-1 rdinit=/init".into()
     });
     eprintln!(
-        "x86_boot: kernel {} ({} bytes), initrd {} bytes, {} MiB, command line: {cmdline}",
+        "x86_boot: kernel {} ({} bytes), initrd {} bytes, {} MiB, {} CPUs, command line: {cmdline}",
         args.kernel,
         kernel.len(),
         initrd.len(),
-        args.mem_mib
+        args.mem_mib,
+        args.cpus
     );
     let (found_tx, found_rx) = std::sync::mpsc::channel();
     let console = Watch { line: Vec::new(), pending: pending.clone(), launched, first: None, found: Some(found_tx) };
-    let cfg = X86Config { kernel, initrd: Some(initrd), cmdline, ram: args.mem_mib << 20, cpus: 1, console: Box::new(console) };
+    let cfg = X86Config { kernel, initrd: Some(initrd), cmdline, ram: args.mem_mib << 20, cpus: args.cpus, console: Box::new(console) };
     let running = match start(cfg) {
         Ok(r) => r,
         Err(e) => {
@@ -113,12 +114,13 @@ struct Args {
     expect: Vec<String>,
     timeout_secs: u64,
     mem_mib: u64,
+    cpus: u32,
     cmdline: Option<String>,
 }
 
 #[cfg(hv_x86)]
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { kernel: String::new(), initrd: None, expect: Vec::new(), timeout_secs: 120, mem_mib: 1024, cmdline: None };
+    let mut a = Args { kernel: String::new(), initrd: None, expect: Vec::new(), timeout_secs: 120, mem_mib: 1024, cpus: 1, cmdline: None };
     while let Some(arg) = it.next() {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
@@ -126,6 +128,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--expect" => a.expect.push(value()?),
             "--timeout" => a.timeout_secs = value()?.parse().map_err(|e| format!("--timeout: {e}"))?,
             "--mem" => a.mem_mib = value()?.parse().map_err(|e| format!("--mem: {e}"))?,
+            "--cpus" => a.cpus = value()?.parse().map_err(|e| format!("--cpus: {e}"))?,
             "--" => {
                 a.cmdline = Some(it.collect::<Vec<_>>().join(" "));
                 break;

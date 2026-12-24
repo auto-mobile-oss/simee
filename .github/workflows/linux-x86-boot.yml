@@ -6,7 +6,9 @@ name: Linux x86 boot
 # `ttyS0 at I/O 0x3f8` reach the 16550 console. That workflow's header says what the lines prove.
 #
 # The summary has the boot stages the console shows (scripts/x86-boot-stage.sh), the times from
-# launch to the first output and to the last expected line, and the vCPU's exits by kind. Times on a
+# launch to the first output and to the last expected line, and each vCPU's exits by kind. The boots
+# with 2, 4 and 8 CPUs also need the kernel to say it brought them all up; then 50 boots with 4 CPUs
+# in a row look for a hang (#4796). Times on a
 # hosted runner aren't docs/benchmarks.md numbers (docs/research/bench-protocol.md).
 
 on:
@@ -68,6 +70,32 @@ jobs:
           set -o pipefail
           target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 60 --mem 1024 \
             --expect simee-x86-boot-ok --expect 'ttyS0 at I/O 0x3f8' 2>&1 | tee x86-boot.log
+      - name: Boot with 2, 4 and 8 CPUs
+        timeout-minutes: 3
+        run: |
+          set -o pipefail
+          for n in 2 4 8; do
+            echo "::group::$n CPUs"
+            target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --mem 1024 --cpus "$n" \
+              --expect simee-x86-boot-ok --expect "Brought up 1 node, $n CPUs" 2>&1 | tee "x86-boot-$n.log"
+            echo "::endgroup::"
+          done
+      - name: 50 boots in a row with 4 CPUs
+        timeout-minutes: 6
+        run: |
+          for i in $(seq 50); do
+            target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 20 --mem 1024 --cpus 4 \
+              --expect simee-x86-boot-ok --expect "Brought up 1 node, 4 CPUs" > soak.log 2>&1 || {
+              echo "::error::boot $i of 50 failed"
+              cat soak.log
+              exit 1
+            }
+            sed -n 's/^x86_boot: .* on the console \([0-9]*\) ms after launch.*/\1/p' soak.log >> times.txt
+          done
+          sort -n times.txt > soak-ms.txt
+          [ "$(wc -l < soak-ms.txt)" -eq 50 ]
+      - name: Tests on /dev/kvm
+        run: cargo test --locked --release -p simee-emu-vmm --lib x86::machine::tests::kvm -- --ignored
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -77,7 +105,10 @@ jobs:
             if [ -f x86-boot.log ]; then
               echo '```'
               bash scripts/x86-boot-stage.sh x86-boot.log
-              grep '^x86_boot:' x86-boot.log || echo "(no x86_boot lines)"
+              for log in x86-boot.log x86-boot-[248].log; do
+                [ ! -f "$log" ] || grep '^x86_boot:' "$log" || echo "(no x86_boot lines in $log)"
+              done
+              [ ! -s soak-ms.txt ] || awk '{ t[NR] = $1 } END { print NR " boots with 4 CPUs: " t[1] " to " t[NR] " ms, median " t[int((NR + 1) / 2)] " ms" }' soak-ms.txt
               echo '```'
               echo "<details><summary>Serial console</summary>"
               echo
@@ -93,5 +124,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-x86-boot-log
-          path: x86-boot.log
+          path: |
+            x86-boot*.log
+            soak.log
           if-no-files-found: ignore
