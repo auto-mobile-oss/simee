@@ -2997,7 +2997,16 @@ pub(crate) fn link_device(s: &mut Session, query: &str) -> Result<Option<crate::
 
 /// Every simulator in the call's set, as a link sees it: for `links` without a device.
 pub(crate) fn link_devices(s: &mut Session) -> Result<Vec<crate::links::Sim>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     Ok(s.ctx()?.devices().map_err(err)?.iter().map(link_sim).collect())
+}
+
+/// Whether the call's device set is a directory `create` has yet to make (a namespace's, before its
+/// first simulator): nothing in it to link, and nothing wrong (#4755).
+fn unmade_set(s: &Session) -> Result<bool, String> {
+    Ok(s.set()?.is_some_and(|set| !std::path::Path::new(&set).exists()))
 }
 
 fn link_sim(d: &Device) -> crate::links::Sim {
@@ -3014,6 +3023,9 @@ pub(crate) fn link_state_dir(s: &mut Session, udid: &str) -> Result<std::path::P
 
 /// Every watch-phone pair in the call's set.
 pub(crate) fn link_pairs(s: &mut Session) -> Result<Vec<sim_core::link::Pair>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     s.ctx()?.device_pairs().map_err(err)
 }
 
@@ -7795,6 +7807,22 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
+    }
+
+    /// #4755: `devices` in a namespace with no simulator yet said "devices' links skipped" on stderr.
+    #[test]
+    fn a_device_set_not_made_yet_has_no_links_and_no_error() {
+        let scratch = sim_core::scratch::Scratch::short("simee-4755");
+        let set = scratch.join("set");
+        let (open, seen) = fake_service();
+        let mut s = Session::with_opener(open);
+        s.use_set(Ok(Some(set.display().to_string())));
+        assert_eq!(link_devices(&mut s).map(|d| d.len()), Ok(0));
+        assert_eq!(link_pairs(&mut s).map(|p| p.len()), Ok(0));
+        assert!(seen.lock().expect("seen").is_empty(), "the service isn't asked");
+        // A set that is there and can't be opened is still an error.
+        std::fs::create_dir_all(&set).expect("set");
+        assert!(link_devices(&mut s).is_err() && link_pairs(&mut s).is_err());
     }
 
     #[test]
