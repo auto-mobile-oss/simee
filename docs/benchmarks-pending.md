@@ -105,6 +105,7 @@ conflict. Don't put tables, headings or text that depends on order here.
   0.58 s cold, 0.45 s to 0.12 s warm. On a Mac the Xcode walks `storage` used to make and no longer
   makes, and the simctl calls now run beside the Android scan, are not in this run.
 
+- Software mode's guest clock on the time stamp counter against the HPET (#1654): scroll frame time and jank, app start and idle host CPU, both arms interleaved, median of 3 on one quiet x86_64 Linux host without KVM. Three rounds on each of two GitHub-hosted runners (2026-12-24, no quiet gate, so not for the tables) had less scroll jank and a faster app start on both, and idle CPU lower on one and level on the other.
 - Software mode with the patched QEMU (`scripts/qemu-build.sh`, #1654): boot to `sys.boot_completed`, idle host
   CPU and launcher swipes with the PCID soft TLB banks, against the stock build of the same release, on an
   x86_64 Linux host without KVM, under the quiet-host protocol. Only a small Linux guest was run
