@@ -380,7 +380,7 @@ pub fn templates(toolsets: &Toolsets) -> Value {
             .replace("{?sql,limit}", "");
         parse(&sample).is_some_and(|target| toolsets.contains(target.method()))
     };
-    Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().collect())
+    Value::Array(all.as_array().into_iter().flatten().filter(|t| served(t)).cloned().chain([crate::outputs::template()]).collect())
 }
 
 /// `resources/list`: the fixed resources, then each device's. A screen is listed for a booted
@@ -950,10 +950,12 @@ mod tests {
                 "prefs",
                 "prefs-store",
                 "sdk-events",
-                "db-query"
+                "db-query",
+                "output"
             ]
         );
-        for t in templates.as_array().expect("array") {
+        // An output is read by the server that kept it, not from a device.
+        for t in templates.as_array().expect("array").iter().filter(|t| t["name"] != "output") {
             let uri = t["uriTemplate"]
                 .as_str()
                 .expect("template")
@@ -1169,8 +1171,8 @@ mod tests {
             templates(sets).as_array().expect("array").iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
         };
         // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
-        assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps"]);
-        assert_eq!(names(&Toolsets::all()).len(), 12);
+        assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
+        assert_eq!(names(&Toolsets::all()).len(), 13);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
         assert!(read(&fake, &core, db).is_err() && canonical(db, &core).is_none());
