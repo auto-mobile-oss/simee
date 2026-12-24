@@ -581,7 +581,7 @@ had the clippy in `windows-openh264` (#3981). Now `windows-openh264` always runs
 run of main that saves the cache entry, whose check builds come from it, and in dispatched runs.
 
 Measured and not adopted the same day (run 51500346667, two runners each, after one another on each
-runner: the workspace's test build, then its tests):
+runner: the workspace's test build with no dependency cache, then its tests):
 
 | | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
 |---|---|---|---|---|
