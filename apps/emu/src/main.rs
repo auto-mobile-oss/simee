@@ -865,6 +865,7 @@ fn boot(
             redirects: inst.redirects.clone(),
             audio: inst.audio_tap.clone(),
             audio_tee: console::audio_tee(&avd.dir, &inst.audio_tap),
+            mic: std::sync::Arc::new(emu_vmm::audio::mic::Mic::new(inst.audio_inject.clone())),
             fold: fold.clone(),
             balloon: inst.balloon.clone(),
             guest_ram_bytes: inst.plan(opts).ram_bytes,

@@ -64,7 +64,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "icon_drags" => Bool,
         // a11y_audit (#2114): audit the software keyboard's window too.
         "include_keyboard" => Bool,
-        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 1 for full scale.
         "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
         "follow_host" => Bool,
@@ -434,7 +434,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" => Doc,
         "speed" | "rate" => Num,
         "timestamps" | "loop" | "wait" => Bool,
-        "interval_ms" => Int,
+        "interval_ms" | "delay_ms" => Int,
         // motion_trace (#191): the sensors to record, and the trace to replay.
         "sensors" => Strings,
         // app_export (#174): the parts to export (binary, data, prefs, external).

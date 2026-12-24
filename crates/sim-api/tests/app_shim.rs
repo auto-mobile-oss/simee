@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sim_audio::mic::{Source, config};
+use sim_audio::mic::{Play, Source, config};
 
 /// Cargo's scratch directory for these tests. Cargo makes it when it builds them, so one restored
 /// from a cache without it (#4350) has none: made here.
@@ -44,17 +44,20 @@ fn the_shim_reads_every_source_simee_writes() {
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     };
     let cases = [
-        (Source::Silence, None, "mode=1 hz=440 gain=0.5 rate=48000 pcm="),
-        (Source::Tone { hz: 660.0, gain: 0.25 }, None, "mode=2 hz=660 gain=0.25 rate=48000 pcm="),
-        (Source::Tone { hz: 997.5, gain: 1.0 }, None, "mode=2 hz=997.5 gain=1 rate=48000 pcm="),
+        (Source::Silence, None, "mode=1 hz=440 gain=0.5 rate=48000 {PLAY}pcm="),
+        (Source::Tone { hz: 660.0, gain: 0.25 }, None, "mode=2 hz=660 gain=0.25 rate=48000 {PLAY}pcm="),
+        (Source::Tone { hz: 997.5, gain: 1.0 }, None, "mode=2 hz=997.5 gain=1 rate=48000 {PLAY}pcm="),
         (
             Source::File { path: "/in.wav".into(), gain: 0.75 },
             Some(Path::new("/data/simee/mic/device-00ff.f32")),
-            "mode=3 hz=440 gain=0.75 rate=48000 pcm=/data/simee/mic/device-00ff.f32",
+            "mode=3 hz=440 gain=0.75 rate=48000 {PLAY}pcm=/data/simee/mic/device-00ff.f32",
         ),
     ];
+    let once = Play { looped: false, delay_ms: 250, duration_ms: Some(900) };
     for (source, pcm, want) in cases {
-        assert_eq!(parse(&config(&source, pcm)), want, "{source:?}");
+        for (play, how) in [(Play::default(), "once=0 delay=0 duration=0 "), (once, "once=1 delay=250 duration=900 ")] {
+            assert_eq!(parse(&config(&source, play, pcm)), want.replace("{PLAY}", how), "{source:?} {play:?}");
+        }
     }
     // A newer format is refused as a whole: the app keeps its real input.
     assert_eq!(parse("simee-mic 2\nsource tone\n"), "invalid");

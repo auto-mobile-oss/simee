@@ -90,6 +90,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("audio_capture_start", VIRTUAL_DEVICE_ONLY),
     ("audio_capture_stop", VIRTUAL_DEVICE_ONLY),
     ("audio_mute", VIRTUAL_DEVICE_ONLY),
+    ("mic_source", VIRTUAL_DEVICE_ONLY),
     ("audio_wait", VIRTUAL_DEVICE_ONLY),
     ("stream_start", VIRTUAL_DEVICE_ONLY),
     ("stream_status", VIRTUAL_DEVICE_ONLY),
