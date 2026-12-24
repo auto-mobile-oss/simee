@@ -139,6 +139,7 @@ the JSON-lines unix socket API:
   - `worker.rs` who starts the transcode worker (startup scan, the detached child);
   - `read.rs` `recording_events` (pages of a track, `q`, redaction, `reveal`);
   - `export.rs` `recording_export` (a registry of formats; `har` first, #1069);
+  - `export_mp4.rs` (format `mp4`, #4771: the segments copied into one file, ffmpeg only for sound, a WebM or a changed picture size);
   - `attach.rs` `recording_attach` and the automatic attach of a perf record committed during a recording (#1045);
   - `perf_window.rs` `perf/samples.jsonl`: the 1 Hz frame samples of a take, and the perf store's gaps filled at stop;
   - `frame.rs` `recording_frame` (the segments' GOP decode or the WebM through ffmpeg, the 8-frame cache);

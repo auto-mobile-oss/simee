@@ -644,7 +644,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("streams", "[{...@stream}]"),
     (
         "record_start",
-        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
+        "{id: string, lease_token: string, state: string, shared_encoder: boolean, device: string, lease_s: number|null, max_duration_s: number|null, fps: number, max_size: number|null, dir: string, reason?: string, screen_note?: string}",
     ),
     ("record_stop", "object"),
     ("record_status", "{...@take} | {ring: string|object, takes: [{...@take}]}"),
@@ -673,7 +673,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ),
     (
         "recording_export",
-        "{id: string, format: \"har\"|\"perfetto\", path: string, bytes: number, redacted: boolean, warnings: [string], entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
+        "{id: string, format: \"har\"|\"perfetto\"|\"automobile_plan\"|\"webm\"|\"mp4\"|\"bundle\", path: string, bytes: number, redacted: boolean, warnings: [string], start_ns?: number, duration_ns?: number, copied?: boolean, audio?: boolean, entries?: number, clipped?: number, skipped?: number, rows?: {events: number, logs: number, flows: number, samples: number}}",
     ),
     ("recording_delete", "{deleted: string}"),
     (

@@ -350,6 +350,7 @@ pub(super) struct StockTake {
     /// How long it lives without a `record_status` carrying its token (`None`: no lease).
     lease: Option<Duration>,
     lease_until: Mutex<Option<Instant>>,
+    max_duration: Option<Duration>,
     token: String,
     /// What the take says of itself beyond the manifest's: `lease_lapsed`, a log source that failed.
     warnings: Mutex<Vec<String>>,
@@ -390,6 +391,11 @@ impl StockTake {
 
     pub fn lease_until(&self) -> Option<Instant> {
         *self.lease_until.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// When `max_duration_s` is up.
+    pub fn ends_at(&self) -> Option<Instant> {
+        self.max_duration.map(|d| self.epoch + d)
     }
 
     /// Renews the lease from `now`; a take with none is unchanged.
@@ -634,6 +640,7 @@ impl Recorders {
             keep,
             lease: options.lease,
             lease_until: Mutex::new(options.lease.map(|l| epoch + l)),
+            max_duration: options.max_duration,
             token: sim_core::entropy::hex(16).map_err(|e| discard(e.to_string()))?,
             warnings: Mutex::default(),
             lapsing: AtomicBool::new(false),
@@ -675,6 +682,7 @@ impl Recorders {
             "shared_encoder": false,
             "device": target.udid,
             "lease_s": options.lease.map(|l| l.as_secs()),
+            "max_duration_s": options.max_duration.map(|d| d.as_secs()),
             "max_size": size.map(|(w, h)| w.max(h)),
             "segment_s": LIMIT_S,
             "dir": dir,
@@ -700,8 +708,11 @@ impl Recorders {
                 continue;
             }
             take.tick(now);
-            if take.lease_until().is_some_and(|at| at <= now) && !take.lapsing.swap(true, Ordering::SeqCst) {
-                if let Some(lease) = take.lease {
+            let past = |at: Option<Instant>| at.is_some_and(|at| at <= now);
+            if (past(take.ends_at()) || past(take.lease_until())) && !take.lapsing.swap(true, Ordering::SeqCst) {
+                if let (Some(max), true) = (take.max_duration, past(take.ends_at())) {
+                    take.warn(super::max_duration_note(max));
+                } else if let Some(lease) = take.lease {
                     take.warn(format!("lease_lapsed: no record_status with the lease token for {} s", lease.as_secs()));
                 }
                 let me = self.me.clone();

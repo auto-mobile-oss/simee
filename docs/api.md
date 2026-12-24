@@ -2475,6 +2475,11 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   so the parity harness leaves the timing fields out. The pulled files are cut at `record_stop`, so
   `record_status` shows no segments until then, and a process that dies first leaves a `partial` recording
   with no video (the files on the device are left in `/data/local/tmp`).
+- **Its own end and quality (#4771).** `max_duration_s` (1 to 86400) ends the recording by itself that long
+  after it started, on either backend, finished as `record_stop` finishes it: its `warnings` say
+  `max_duration`, and `record_stop` then answers its manifest. With it `lease_s` defaults to none.
+  `video.quality` names AutoMobile's presets: `low` is 15 fps, `max_size` 720 and 1 Mbit/s, `medium` the defaults
+  (30 fps, 1280, 2.5 Mbit/s), `high` 60 fps, full size and 8 Mbit/s; an `fps`, `max_size` or `bitrate` beside it wins.
 - **Leases.** `record_start` answers with a random `lease_token`. Only `record_status {id,
   lease_token}` renews the lease (`lease_s`, default 120, at most 86400; 0 is no lease): a status by
   `device`, or by `id` without the token, only reads, so a poller can't keep an abandoned recording
@@ -2685,6 +2690,16 @@ video/index.jsonl   {seq, t_ns, end_ns, bytes, idr_t_ns: [...], samples} per sea
   transcode pending (video state: ...)`: nothing is muxed on the fly. A copy that runs past a timeout (a minute and a second per 10 MB of video) or into a shutdown is killed with its process group and is an error. A range with no usable ffmpeg
   answers `unsupported` with the install hint; no range needs none. Video is never redacted:
   `reveal` and `redact` do nothing to it, `redacted` is `false` and `warnings` has `video_unredacted`.
+  `mp4` (#4771, `record/export_mp4.rs`) is the same video as one progressive H.264 file, its index in
+  front of the data, that QuickTime, a browser and a pull request comment play. While the recording
+  holds its H.264 segments (before the transcode, or with `video.transcode: off`) their frames are copied
+  as they are, without ffmpeg (`copied: true`), and the last frame is held to the recording's end. Sound is
+  PCM there, which an MP4 can't hold: the host's ffmpeg encodes it as AAC, and without one the file is
+  silent and `warnings` has `audio_dropped`. Once the transcode has replaced the segments with a WebM, or when the
+  picture changed size mid-recording, ffmpeg encodes the video again (`copied: false`; libx264, else
+  VideoToolbox's, else OpenH264's encoder), and without one the call answers `unsupported`. A `range` starts at the
+  keyframe at or before `from_ns` (`start_ns` says where) and is refused only for a recording whose picture changed size. `audio` says whether the
+  file has sound. As with `webm`, the video is never redacted.
   `perfetto` (#1068) is the whole timeline as a Perfetto trace, written by
   `sim_recording::recording::perfetto_export` with no protobuf crate, that ui.perfetto.dev and
   `trace_processor` open. Under one process track named for the device there is a track per lane:
