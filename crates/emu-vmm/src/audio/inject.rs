@@ -108,6 +108,13 @@ impl Claim {
         self.ring.push_all(frames)
     }
 
+    /// Queues `frames` at `rate` Hz now, unpaced, for a producer that watches [`queued`](Self::queued)
+    /// itself; returns the frames the ring took.
+    pub fn queue(&mut self, rate: u32, frames: &[Frame]) -> usize {
+        self.ring.set_rate(rate);
+        self.ring.push_all(frames)
+    }
+
     /// The frames queued and not yet read by the guest.
     pub fn queued(&self) -> usize {
         self.ring.len()

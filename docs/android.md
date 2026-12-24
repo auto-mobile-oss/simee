@@ -1602,6 +1602,26 @@ release emu, `-no-audio`): a 3 s 1 kHz mono S16 tone played with `su 0 tinyplay`
 48 kHz mono S16, `peak_hz` 999.98, -9.03 dBFS (the tone's level), no frames dropped. A tone played
 through AudioFlinger isn't checked yet: these images have no app for an `audio/wav` VIEW intent.
 
+**The microphone (#2520).** `audio mic <off|silence|tone|file> [hz=] [gain=] [path=] [loop=] [delay_ms=]
+[duration_ms=]` feeds the guest's capture a generated source (`crates/emu-vmm/src/audio/mic.rs`; a path's
+whitespace is `%XX`-escaped), and `audio mic status` says whether an app is recording it and how much
+apps have heard. `mic_source` drives it. The guest pulls it: 300 ms stay queued and more goes in only
+as the card reads, so a source starts at its first sample when an app first records, however long after
+the call, and stands still while nothing does. A source that has ended leaves silence until `off`. It
+shares the one injection slot with gRPC `injectAudio`: whichever runs first refuses the other. The host's
+microphone is never opened. There is no stock path: the stock emulator's `injectAudio` opens the host's
+microphone, and AutoMobile documents it crashing with no guest recorder open. Measured on
+2026-12-23 with `docs/research/mic-input/android` (an app that records with `AudioRecord` and
+writes its samples, read back without simee), debug emu, `-no-audio`, API 36 `google_apis`:
+
+| Source | Heard in 2 s |
+| --- | --- |
+| none, and after `off` | digital silence |
+| tone 1000 Hz, gain 0.5, set 2 s before the app started | 1000.0 Hz, -9.1 dBFS, peak 0.500, from 16 ms to the end |
+| 0.5 s 660 Hz WAV (44.1 kHz stereo), `loop` false, `delay_ms` 300 | 660.0 Hz from 316 ms to 816 ms, then silence |
+| the same WAV, looped | sound throughout |
+| tone, `duration_ms` 700 | sound to 716 ms, then silence |
+
 **The audio tee (#1058).** A recording's Android audio comes from a tee beside the capture: while
 any holder holds it, emu writes what the guest plays to `<avd>/simee/audio-<pid>-tee.ring`
 (`crates/emu-vmm/src/audio/tee.rs`, layout in `crates/sim-core/src/audio_tee.rs`):

@@ -213,6 +213,7 @@ pub fn boot(
             redirects: inst.redirects.clone(),
             audio: inst.audio_tap.clone(),
             audio_tee: crate::console::audio_tee(&avd.dir, &inst.audio_tap),
+            mic: std::sync::Arc::new(emu_vmm::audio::mic::Mic::new(inst.audio_inject.clone())),
             // Foldable postures aren't wired in software mode yet.
             fold: None,
             // Always `None` here (software mode has no balloon): `memory` reports the host's side,

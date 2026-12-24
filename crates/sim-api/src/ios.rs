@@ -6741,12 +6741,15 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         }
         "mic_source" => {
             let d = s.device(p)?;
-            let (bundle, source) = crate::app_shim::mic_params(p)?;
+            let (bundle, set) = crate::app_shim::mic_params(p)?;
+            let Some((source, play)) = set else {
+                return crate::app_shim::mic(Path::new(&d.data_path()), bundle);
+            };
             // Built before anything is set, so a device the shim can't be built for says so now.
             if source != sim_audio::mic::Source::Off {
                 app_shim(&d)?;
             }
-            crate::app_shim::set_mic(Path::new(&d.data_path()), bundle, &source)
+            crate::app_shim::set_mic(Path::new(&d.data_path()), bundle, &source, play)
         }
         "network_env" => {
             Ok(shaper_env(&s.device(p)?)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>().into())

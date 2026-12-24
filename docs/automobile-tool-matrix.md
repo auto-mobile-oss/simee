@@ -94,7 +94,7 @@ succeeded, unless it says "not run"; its effect was read back only where a metho
 | `videoRecording --action start` | pass | not run | `trap` | `record_start`, `record_stop` |
 | `videoRecording --action stop` | pass | not run | `stat`, `cat`, `rm`, `kill` and 1 more | `record_start`, `record_stop` |
 | `captureAudio --seconds 1` | pass | not run | none | `audio_capture_start`, `audio_capture_stop` |
-| `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | none on Android ([#2520](https://github.com/auto-mobile-oss/simee/issues/2520)) |
+| `injectAudioInput --tone {"frequencyHz":440,"durationMs":500}` | pass | not run | `am broadcast`, `getprop`, `adb version`, `pm has-feature` and 1 more | `mic_source` (`tone` with `hz` and `duration_ms`, `file`, `off`; simee's emu only) |
 | `deviceSnapshot --action capture --snapshotName simee-harness` | fail | not run | `am broadcast` | none for a running device ([#173](https://github.com/auto-mobile-oss/simee/issues/173), [#2511](https://github.com/auto-mobile-oss/simee/issues/2511)) |
 
 ### iOS 27.2
@@ -462,7 +462,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `content insert`, `cmd role add-role-holder`, contacts, calendar, call log seeding (features/contentSeed/SeedContent.ts:452) | seedContent | `none` | gap | #2512 |
 | `sqlite3` on device for app databases (features/database/DatabaseInspector.ts) | database inspection | `db_query`, `db_exec` | covered | |
 | `cmd jobscheduler run`, `dumpsys jobscheduler`, `dumpsys alarm` (features/backgroundWork/BackgroundWork.ts:95, :113, :157) | backgroundWork | `jobs`, `alarms` | covered | stock path (adb); the native path is open on #2513 |
-| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession, injectAudioInput | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions or audio injection | #2520 |
+| `dumpsys media_session`, `cmd media_session volume`, `input keyevent` media keys (features/media/MediaSessionController.ts) | mediaSession | `audio_volume`, `audio_state` (no media sessions) | partial: no media sessions | #2520 |
 | `dumpsys wear_service`, tiles, watch faces, complications (server/wearSurfaceTool.ts:158) | wearSurface | `none` | gap | #2523 |
 | `cmd car_service inject-vhal-event` (features/deviceCondition/vehicleProperties.ts:8) | vehicle state | `vehicle` | covered | |
 | `am start -a ANDROID_AUTO_SETTINGS`, `svc power stayon`, `install-multiple` Android Auto APKs (features/androidAuto/AndroidAutoPhone.ts:143) | Android Auto phone setup | `car_start`, `car_stop` | partial: no phone-side Android Auto setup | #2523 |

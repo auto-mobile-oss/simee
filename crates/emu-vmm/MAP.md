@@ -3,7 +3,7 @@
 <!-- One bullet per module, one module per line, sorted by file name: add a new module as its own line. scripts/check-map.py checks this file against `src/`. -->
 
 - `acpi.rs` (the SSDT that describes the pipe to x86 guests)
-- `audio/` (host audio for the virtio-snd card: PCM to and from stereo `f32` and rate conversion in `mod.rs`; `host.rs` the one thread owning the host's streams, `inject.rs` gRPC `injectAudio` into capture, `tap.rs` a copy of playback to a file or stream, `tee.rs` the ring-file tee for recorders (#1058))
+- `audio/` (host audio for the virtio-snd card: PCM to and from stereo `f32` and rate conversion in `mod.rs`; `host.rs` the one thread owning the host's streams, `inject.rs` gRPC `injectAudio` into capture, `mic.rs` a tone, WAV file or silence into capture as the guest records it (`audio mic`, #2520), `tap.rs` a copy of playback to a file or stream, `tee.rs` the ring-file tee for recorders (#1058))
 - `board.rs` (DT)
 - `boot.rs`
 - `bt/` (the `bluetooth` port's radios: `controller.rs` the built-in HCI controller, `netsim.rs` the bridge to netsimd, `uwb.rs`; `peripheral.rs` a simulated BLE peripheral as an HCI host on netsimd's packet stream: advertising, one connection, ATT over L2CAP into `sim_core::ble_peripheral`, #3580)

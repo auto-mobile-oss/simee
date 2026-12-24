@@ -151,6 +151,7 @@ mod mem_artifacts;
 mod memtools;
 mod methods;
 pub mod metrics;
+mod mic_source;
 mod perf_query;
 #[cfg(test)]
 mod prefs_tests;

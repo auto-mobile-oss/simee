@@ -198,6 +198,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
     // The sound card's tap (`audio capture`): the file a running capture writes, shared by every session.
     let capture: Arc<Mutex<Option<String>>> = Arc::default();
+    // What `audio mic` last set, shared by every session.
+    let mic: Arc<Mutex<sim_core::mic::Status>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -231,7 +233,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
-            let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
+            let (capture, mic, exiting, trail) = (capture.clone(), mic.clone(), served_exiting.clone(), served_trail.clone());
             let (at, clock) = (served_at.clone(), served_clock.clone());
             let redirs = redirs.clone();
             std::thread::spawn(move || {
@@ -394,6 +396,22 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                     .to_owned()
                             }
                         },
+                        // The guest's microphone: an app has recorded 1.5 s of whatever is set.
+                        ["audio", "mic", words @ ..] => {
+                            let mut mic = mic.lock().expect("mic");
+                            let set = if *words == ["status"] { Ok(None) } else { sim_core::mic::parse_console(words).map(Some) };
+                            match set {
+                                Err(e) => format!("KO: {e}"),
+                                Ok(set) => {
+                                    if let Some((source, play)) = set {
+                                        let on = source != sim_core::mic::Source::Off;
+                                        let (state, heard_ms) = if on { (sim_core::mic::State::Playing, 1500) } else { Default::default() };
+                                        *mic = sim_core::mic::Status { source, play, state, heard_ms };
+                                    }
+                                    format!("{}\r\nOK", mic.lines().expect("lines").join("\r\n"))
+                                }
+                            }
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");

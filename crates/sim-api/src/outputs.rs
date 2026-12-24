@@ -1278,7 +1278,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("audio_mute", "{muted: boolean}"),
     (
         "mic_source",
-        r#"{source: "off"|"silence"|"tone"|"file", hz: number|null, gain: number|null, path: string|null, bundle_id: string|null, note: string}"#,
+        r#"{source: "off"|"silence"|"tone"|"file", hz: number|null, gain: number|null, path: string|null, bundle_id: string|null, note: string,
+            loop: boolean|null, delay_ms: number|null, duration_ms: number|null, state?: "off"|"waiting"|"playing"|"ended", heard_ms?: number}"#,
     ),
     (
         "screenshot_compare",
