@@ -10166,8 +10166,11 @@ pub(crate) mod tests {
         ("hang_watch", "needs a running app (the probe's `a` is no package): android_hang.rs runs it on a fake guest"),
         (
             "network_flows",
-            "network_stats",
             "every parameter is optional, and it lists the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
+        ),
+        (
+            "network_stats",
+            "every parameter is optional, and it sums the inspection proxy's log, which needs network_inspect on: android_net.rs runs it",
         ),
         (
             "network_mock",

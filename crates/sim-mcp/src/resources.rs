@@ -35,7 +35,7 @@ pub const LOG_TAIL_LINES: usize = 200;
 const LOG_WINDOW: &str = "5s";
 
 /// What a resource URI names.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     Devices,
     Runtimes,
