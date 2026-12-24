@@ -18,7 +18,7 @@
 //! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set or
 //! MSI-X is on).
 //!
-//! The table has a vector for config changes and one per queue ([`msix_vectors`]), and a used-ring
+//! The table has a vector for config changes and one per queue (`msix_vectors`), and a used-ring
 //! interrupt sends only the vectors of the queues it is for: Linux then wakes the one handler with
 //! work, on a CPU of its choice. A driver that shares a vector between queues gets it once.
 use std::sync::{Arc, Mutex, MutexGuard};
