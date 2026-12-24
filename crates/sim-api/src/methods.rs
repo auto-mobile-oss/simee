@@ -2047,7 +2047,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "accessibility",
         "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, \
-         magnification?, extra_dim?; iOS: set?",
+         magnification?, extra_dim?; iOS: voiceover?, set?",
         "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one \
          back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: \
          boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an \
@@ -2057,13 +2057,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
          invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
          (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and \
-         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade) and voiceover (its service must run, or have ended, within 10 s; the first \
+         time iOS shows a \"VoiceOver Gestures\" sheet until OK is pressed); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
     ),
     (
         "accessibility_reset",
         "device; iOS: set?",
-        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion \
-         off) and check each reads as one; answers as accessibility does",
+        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: voiceover, invert and \
+         reduce_motion off) and check each reads as one; answers as accessibility does",
     ),
     ("dynamic_island", "device, suppressed, set?", "Hide the Dynamic Island"),
     ("backlight", "device, on, set?", "Display backlight"),

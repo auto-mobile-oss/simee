@@ -410,7 +410,14 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // accessibility (#674): a size name or index, a filter name, and the on/off fields.
         "text_size" => Doc,
         "color_filter" => Str,
-        "bold_text" | "increase_contrast" | "reduce_motion" | "reduce_transparency" | "invert" | "magnification" | "extra_dim" => Bool,
+        "bold_text"
+        | "increase_contrast"
+        | "reduce_motion"
+        | "reduce_transparency"
+        | "invert"
+        | "magnification"
+        | "extra_dim"
+        | "voiceover" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"
         | "url" | "bundle_id" | "change" | "text" | "base64" | "domain" | "key" | "language" | "uid" | "capture_id" | "program"

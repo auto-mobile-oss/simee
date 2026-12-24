@@ -3427,8 +3427,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
-/// `InvertColorsEnabled` and `ReduceMotionEnabled` in the device's `com.apple.Accessibility` domain,
-/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473);
+/// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
+/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
+/// VoiceOver's too, and its service through `launchctl`, #4753);
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
