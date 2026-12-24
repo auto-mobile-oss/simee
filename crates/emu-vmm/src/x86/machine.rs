@@ -559,7 +559,7 @@ mod tests {
             let (tx, rx) = channel();
             let cfg = X86Config { kernel, initrd: None, cmdline: String::new(), ram: 64 << 20, cpus, console: Box::new(Console(tx)) };
             let running = start(cfg).expect("start");
-            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'K'), "the guest's byte on COM1");
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(b'\n'), "the guest's byte on COM1");
             running
         }
 
@@ -571,8 +571,8 @@ mod tests {
             reason
         }
 
-        /// mov dx, 0x3f8; mov al, 'K'; out dx, al
-        const PRINT: [u8; 7] = [0x66, 0xba, 0xf8, 0x03, 0xb0, b'K', 0xee];
+        /// mov dx, 0x3f8; mov al, '\n'; out dx, al (COM1 passes output on at the end of a line)
+        const PRINT: [u8; 7] = [0x66, 0xba, 0xf8, 0x03, 0xb0, b'\n', 0xee];
 
         #[test]
         #[ignore = "needs /dev/kvm (x86_64)"]
