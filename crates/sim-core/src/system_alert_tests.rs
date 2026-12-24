@@ -319,7 +319,7 @@ fn system_alert_an_ios_privacy_prompt_is_read_by_its_button_ids() {
 fn system_alert_the_app_chooser_lists_its_apps_and_enabled_buttons() {
     let mut v: Value = serde_json::from_str(RESOLVER).expect("json");
     let a = detect(&ObserveFrame::from_value(&v).expect("frame")).expect("a chooser");
-    assert_eq!((a.kind, a.title.as_deref(), a.message), (Kind::Chooser, Some("Share"), None));
+    assert_eq!((a.kind, a.title.as_deref(), a.message.as_deref()), (Kind::Chooser, Some("Share"), None));
     let labels: Vec<&str> = a.buttons.iter().filter_map(|b| b.label.as_deref()).collect();
     assert_eq!(labels, ["Save", "Read aloud", "Chrome"], "the rest is under the bar, and Just once waits for an app");
     assert_eq!(chooser_row(&a, &a.buttons[2]), Some((360, 998)));
