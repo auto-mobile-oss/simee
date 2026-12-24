@@ -225,6 +225,9 @@ mod tests {
         let mdhd = find(&head, &[b"moov", b"trak", b"mdia", b"mdhd"]);
         assert_eq!(u64::from_be_bytes(mdhd[24..32].try_into().unwrap()), 360_000);
         assert_eq!(words(find(&head, &[b"moov", b"mvhd"]))[3..5], [1000, 4000]);
+        // As a reader hears it, from the header alone.
+        assert_eq!(crate::fmp4_read::movie_duration_ns(&head), Ok(4_000_000_000));
+        assert!(crate::fmp4_read::movie_duration_ns(&head[..40]).is_err());
     }
 
     #[test]
