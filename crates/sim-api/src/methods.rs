@@ -2646,6 +2646,21 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          Answers {for, matched, waited_ms, polls, target {x, y, window, key, bounds}?, count?}; after timeout_ms from the first read (5000, at most \
          60000) matched is false, with the reason and the texts on_screen. A failed or empty read never counts as disappeared",
     ),
+    // A form in one call (#4776).
+    (
+        "set_ui_state",
+        "device, fields, direction?(up|down), timeout_ms?, backend?(auto|native|stock); iOS: set?",
+        "Sets a form's fields, switches and pickers in one call. fields is a list of {selector, value} for a text field or a \
+         picker, or {selector, selected: true|false} for a switch, checkbox or radio button; selector is an object as tap takes it \
+         (text, elementId, className, container, ...), and may name a field by the caption before it. What already has its value \
+         is left alone, and what is changed is read back. A text field's text is replaced (an empty value clears it); an iOS \
+         wheel is turned a row at a time; any other picker is opened and the choice with exactly that text tapped. The fields on \
+         screen go first, top to bottom, then the rest are scrolled to, direction first (down). The first that can't be set ends the call. \
+         Answers {set: whether all are as asked, fields: [{selector, kind: text|switch|wheel|menu, ok, changed, verified, observed?, \
+         normalized?, error?, not_attempted?}] in the order given, changed: how many, waited_ms}. verified is null for what can't be read \
+         back: a secure field, which is typed each time. normalized: the app reformatted the text (observed). timeout_ms (45000, at most 120000) \
+         starts no field after it",
+    ),
     // What is in front (#2447): AutoMobile reads it around most observes and actions.
     (
         "foreground",
@@ -3891,6 +3906,7 @@ const ALL_PLATFORMS: &[&str] = &[
     "hit_test",
     // A wait on observe's reads (#4768).
     "wait_for",
+    "set_ui_state",
     // Node actions (#2115): Android's UiAutomation server; on iOS the accessibility helper and the
     // text edits (#2429, #2434).
     "act",
@@ -6458,6 +6474,20 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: true,
         };
         return crate::wait_for::run(&mut live, &req);
+    }
+    // A form (#4776): read by this session's `observe`, set by its gestures.
+    if method == "set_ui_state" {
+        let req = crate::ui_state::Request::parse(p)?;
+        let (platform, _) = resolve(s, p)?;
+        let mut live = crate::by_selector::Live {
+            session: s,
+            platform,
+            params: p,
+            route: routed_around,
+            started: std::time::Instant::now(),
+            reads_only: true,
+        };
+        return crate::ui_state::run(&mut live, platform, p, &req);
     }
     // Aimed at an element (#4767): found on the screen, then sent as the same call in pixels.
     if crate::by_selector::wanted(method, p) {
@@ -10004,6 +10034,10 @@ pub(crate) mod tests {
         (
             "wait_for",
             "reads through the device's UI reader, which the shared fake adb can't run: wait_for_tests.rs runs it on a fake screen",
+        ),
+        (
+            "set_ui_state",
+            "reads through the device's UI reader, which the shared fake adb can't run: ui_state_tests.rs runs it on a fake form",
         ),
         (
             "hit_test",

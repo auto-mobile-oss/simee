@@ -191,7 +191,7 @@ const DEFS: &[(&str, &str)] = &[
     ),
     (
         "visual_profile",
-        "{platform: string, width: number, height: number, density: number, font_scale: number|null, theme: string|null}",
+        "{platform: string, width: number, height: number, density: number, text_size: number|null, theme: string|null}",
     ),
     (
         "recording_summary",
@@ -1154,6 +1154,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{for: "appear"|"disappear"|"clickable"|"focused"|"text_equals"|"count_stable"|"stable", matched: boolean, waited_ms: number,
             polls: number, target?: object, count?: number, reason?: string, on_screen?: [string],
             backend_used?: "native"|"stock", fallback_reason?: string}"#,
+    ),
+    (
+        "set_ui_state",
+        r#"{set: boolean, fields: [{selector: object, kind: "text"|"switch"|"wheel"|"menu"|null, ok: boolean, changed: boolean,
+            verified: boolean|null, observed?: string, normalized?: boolean, error?: string, not_attempted?: boolean}],
+            changed: number, waited_ms: number, backend_used?: "native"|"stock", fallback_reason?: string}"#,
     ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (

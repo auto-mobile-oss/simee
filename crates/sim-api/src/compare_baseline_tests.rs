@@ -84,8 +84,9 @@ fn a_target_limits_the_comparison_to_one_element() {
     let r = rig.call(&mut blue, json!({"target": {"x": 44, "y": 44, "width": 16, "height": 16}})).unwrap();
     assert_eq!(r["same"], false, "{r}");
     assert_eq!((&r["regions"][0]["rect"]["x"], &r["regions"][0]["node"]["identifier"]), (&json!(0), &json!(PANEL)), "{r}");
-    // Masked by name, nothing is left to differ.
-    assert_eq!(rig.call(&mut blue, json!({"target": PANEL, "mask_nodes": [PANEL]})).unwrap()["same"], true);
+    // Masked by name, nothing is left to compare.
+    let e = rig.call(&mut blue, json!({"target": PANEL, "mask_nodes": [PANEL]})).unwrap_err();
+    assert!(e.contains("nothing was compared"), "{e}");
     // `pixel_ratio` is the most that may differ.
     assert_eq!(rig.call(&mut blue, json!({"target": PANEL, "pixel_ratio": 1})).unwrap()["same"], true);
 
@@ -137,4 +138,12 @@ fn what_cannot_be_right_is_refused_before_the_device_is_asked() {
     let alone = super::super::run(&mut device(4), "screenshot_compare", &json!({"a": "device", "b": "device", "mode": "record"}));
     assert!(alone.unwrap_err().contains("goes with `baseline`"));
     assert!(records(&json!({"mode": "record"})) && !records(&json!({"mode": "compare"})) && !records(&json!({})));
+}
+
+#[test]
+fn masks_over_all_of_it_are_refused_not_the_same() {
+    let rig = Rig::new();
+    rig.call(&mut device(4), json!({"mode": "record"})).unwrap();
+    let e = rig.call(&mut device(30), json!({"mask": [{"x": 0, "y": 0, "width": 64, "height": 64}]})).unwrap_err();
+    assert!(e.contains("nothing was compared"), "{e}");
 }

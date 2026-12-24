@@ -11,7 +11,7 @@
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sim_a11y::Bounds;
-use sim_a11y::wire::ObserveFrame;
+use sim_a11y::wire::{ObserveFrame, Window};
 use sim_core::diff::pixels::{self, Class, DEFAULT_DELTA_E, DEFAULT_GAP, DEFAULT_THRESHOLD, MAX_GAP, Metric};
 use sim_core::diff::screen;
 use sim_core::frame::{Frame, decode_png, png_size};
@@ -293,10 +293,27 @@ fn sources<'a>(p: &'a Value) -> Result<(Source<'a>, Source<'a>), String> {
     Ok((Source::parse(need_str(p, "a")?), Source::parse(need_str(p, "b")?)))
 }
 
-/// The windows whose pixels never say anything about the app: the status bar, system windows and
-/// the keyboard, as `diff::screen` also sets them aside.
+/// The pixels that never say anything about the app: the status bar, system windows and the
+/// keyboard, as `diff::screen` also sets them aside.
+///
+/// iOS's windows of that kind are each the size of the whole screen, whatever they draw: there it is
+/// the band the status bar and the Dynamic Island are in (the safe area's top), and the keyboard's keys.
 fn system_masks(frame: &ObserveFrame) -> Vec<Bounds> {
-    frame.windows.iter().filter(|w| matches!(w.kind.as_str(), "system" | "status_bar" | "keyboard")).map(|w| w.bounds).collect()
+    let system = |w: &&Window| matches!(w.kind.as_str(), "system" | "status_bar" | "keyboard");
+    let screen =
+        |w: &&Window| frame.displays.iter().find(|d| d.id == w.display).map(|d| Bounds { x: 0, y: 0, width: d.width, height: d.height });
+    let mut masks: Vec<Bounds> =
+        frame.windows.iter().filter(system).filter(|w| frame.platform != "ios" || Some(w.bounds) != screen(w)).map(|w| w.bounds).collect();
+    if frame.platform == "ios"
+        && let Some(d) = frame.displays.first()
+    {
+        // A device type whose safe area isn't measured: its status bar is within a tenth of the screen.
+        let top = d.safe_area.as_ref().map_or(d.height / 10, |a| a.insets.top);
+        let keys = serde_json::to_value(frame).ok().and_then(|f| sim_a11y::keyboard::top(&f)).and_then(|y| i32::try_from(y).ok());
+        masks.extend((top > 0).then_some(Bounds { x: 0, y: 0, width: d.width, height: top }));
+        masks.extend(keys.filter(|y| *y < d.height).map(|y| Bounds { x: 0, y, width: d.width, height: d.height - y }));
+    }
+    masks
 }
 
 fn rect(b: &Bounds) -> Value {

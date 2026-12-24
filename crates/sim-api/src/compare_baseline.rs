@@ -112,9 +112,9 @@ pub(super) fn compare_in(store: &Store, capture: &mut dyn Capture, p: &Value, o:
             display.width, display.height, screen.width, screen.height
         ));
     }
-    let (font_scale, theme) = capture.look(query);
+    let (text_size, theme) = capture.look(query);
     let profile =
-        Profile { platform: frame.platform.clone(), width: shot.width, height: shot.height, density: display.scale, font_scale, theme };
+        Profile { platform: frame.platform.clone(), width: shot.width, height: shot.height, density: display.scale, text_size, theme };
     let region = target.bounds(&frame, screen)?;
     let now = visual::crop(&shot, region)?;
     let texts = visual::texts(&frame, region);
@@ -140,6 +140,9 @@ pub(super) fn compare_in(store: &Store, capture: &mut dyn Capture, p: &Value, o:
     let masks = masks(&frame, o, region);
     let mut diff = pixels::diff(&before, &now, &o.pixels(masks.clone()))
         .map_err(|e| format!("{e}: the element changed size since baseline `{name}` was recorded; record it again with `mode: record`"))?;
+    if diff.compared == 0 {
+        return Err("the masks cover all of it, so nothing was compared: give fewer, or `system_masks: false`".into());
+    }
     name_in(&mut diff, &frame, region);
     let mut out = answer(&diff, o, &masks);
     let picture = changed_picture(&paths.diff, &before, &now, &diff, out["same"] == false)?;
@@ -163,7 +166,7 @@ pub(super) fn compare_in(store: &Store, capture: &mut dyn Capture, p: &Value, o:
 
 /// A profile no device has, for reading the store before there is one.
 fn no_profile() -> Profile {
-    Profile { platform: String::new(), width: 0, height: 0, density: 0.0, font_scale: None, theme: None }
+    Profile { platform: String::new(), width: 0, height: 0, density: 0.0, text_size: None, theme: None }
 }
 
 /// Why there is nothing to compare with.
