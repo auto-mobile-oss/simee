@@ -1080,6 +1080,12 @@ export EMU_QEMU=$(scripts/qemu-build.sh)     # stock flags plus the patches; --n
 - **Guest CPU model `max,-erms,-fsrm,-fzrm,-fsrs,-fsrc`** (x86_64): without the fast-string
   features the guest kernel copies memory with plain moves, which TCG translates, instead of
   `rep movsb`, which it runs as a byte loop. Keep QEMU's 1 GiB translation cache.
+- **Guest clock: the time stamp counter**, on a host whose own is steady (`constant_tsc` and
+  `nonstop_tsc` in `/proc/cpuinfo`): `+invtsc`, and `tsc=reliable clocksource=tsc` for the images'
+  `clocksource=pit`. These kernels have no PIT clock source and settled on the HPET, a device read
+  that cost a guest 1.0 to 1.8 µs, about two system calls; the counter costs 0.06 to 0.16 µs. Over
+  about ten minutes the guest's clock stayed as close to the host's as with the HPET. Measured on GitHub's
+  hosted runners, which are never quiet enough for the benchmark tables.
 - **Devices: emu, out of process.** Upstream QEMU can't run these images to `sys.boot_completed`
   on its own: without a gfxstream GPU, SurfaceFlinger aborts (`no suitable EGLConfig found`) and
   zygote restarts every 5 s, and the sensors HAL has no `qemud:sensors`. emu keeps the devices,
