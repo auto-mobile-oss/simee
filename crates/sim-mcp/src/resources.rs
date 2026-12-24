@@ -955,8 +955,11 @@ mod tests {
         }
         assert!(list.iter().all(|r| r["name"].is_string() && r["uri"].is_string()));
         // An emulator that is off has nobody to list its apps; a booted iPhone has them all.
-        fake.answer("devices", Ok(json!([{"udid": IPHONE, "name": "iPhone 17", "state": "Booted", "platform": "ios"},
-            {"udid": "off", "name": "off", "state": "Shutdown", "platform": "android"}])));
+        fake.answer(
+            "devices",
+            Ok(json!([{"udid": IPHONE, "name": "iPhone 17", "state": "Booted", "platform": "ios"},
+            {"udid": "off", "name": "off", "state": "Shutdown", "platform": "android"}])),
+        );
         let booted = super::list(&fake, &Toolsets::all());
         let uris: Vec<&str> = booted.iter().filter_map(|r| r["uri"].as_str()).collect();
         assert!(uris.contains(&"simee://devices/off") && !uris.contains(&"simee://devices/off/apps"));
@@ -1217,8 +1220,8 @@ mod tests {
         let names = |sets: &Toolsets| -> Vec<String> {
             templates(sets).as_array().expect("array").iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
         };
-        // `links` is `lifecycle`'s, so a core server serves neither link resource (#427).
-        assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "tree", "output"]);
+        // `links` is `lifecycle`'s, so a core server serves neither link resource (#427), nor the tree and app details.
+        assert_eq!(names(&core), ["device", "screen", "screenshot", "logs", "apps", "output"]);
         assert_eq!(names(&Toolsets::all()).len(), 15);
         // A database query reads through `db_query`, the `files` toolset's.
         let db = "simee://devices/phone/db/com.a/data%2Fuser%2F0%2Fcom.a%2Fdatabases%2Fn.db";
