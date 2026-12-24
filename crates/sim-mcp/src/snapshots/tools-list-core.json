@@ -829,9 +829,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
+      "description": "Swipe between pixels over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms at the turn (0-3000, default 100) and at return_speed times the speed (default 1). direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't. Acts on the device. Coordinates: device pixels, as `screen` reports.\n\nPlatforms: Android, iOS. Parameters: device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?. Toolsets: core, input.",
       "inputSchema": {
         "properties": {
+          "at": {
+            "type": "number"
+          },
           "backend": {
             "description": "auto prefers native",
             "enum": [
@@ -849,7 +852,7 @@
             "type": "string"
           },
           "direction": {
-            "description": "give one of `x1`, `direction`",
+            "description": "give one of `x1`, `direction`, `edge`",
             "type": "string"
           },
           "display": {
@@ -867,7 +870,7 @@
             "type": "integer"
           },
           "edge": {
-            "description": "iOS",
+            "description": "give one of `x1`, `direction`, `edge`",
             "enum": [
               "top",
               "bottom",
@@ -878,6 +881,9 @@
           "frame": {
             "description": "observe's epoch:seq; a stale one is refused",
             "type": "string"
+          },
+          "inset": {
+            "type": "number"
           },
           "look_for": {
             "type": "object"
@@ -905,6 +911,16 @@
           "repair": {
             "type": "boolean"
           },
+          "return": {
+            "type": "boolean"
+          },
+          "return_pause_ms": {
+            "description": "milliseconds",
+            "type": "number"
+          },
+          "return_speed": {
+            "type": "number"
+          },
           "set": {
             "type": "string"
           },
@@ -922,7 +938,7 @@
             "type": "string"
           },
           "x1": {
-            "description": "device pixels; give one of `x1`, `direction`",
+            "description": "device pixels; give one of `x1`, `direction`, `edge`",
             "type": "number"
           },
           "x2": {
