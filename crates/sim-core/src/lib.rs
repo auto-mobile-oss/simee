@@ -85,6 +85,7 @@ pub mod content_provider;
 pub mod content_seed;
 pub mod contrast;
 pub mod coresim_leftovers;
+pub mod crop;
 pub mod ctrlproxy;
 pub mod db_stamp;
 pub mod debug;
@@ -300,6 +301,8 @@ pub mod support;
 pub mod swc;
 pub mod system_alert;
 pub use sim_trace::swift_symbols;
+#[cfg(not(target_family = "wasm"))]
+pub mod private_file;
 pub mod speech;
 pub mod tasks;
 pub mod tcc_photos;

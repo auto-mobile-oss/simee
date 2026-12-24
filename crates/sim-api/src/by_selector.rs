@@ -95,7 +95,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn read(key: &str, v: &Value) -> Result<Target, String> {
+    pub(crate) fn read(key: &str, v: &Value) -> Result<Target, String> {
         let map = v.as_object().ok_or_else(|| format!("`{key}` is a selector, an object such as {{\"text\": \"Settings\"}}"))?;
         let query = Query::from_json(map).map_err(|e| format!("`{key}`: {e}"))?;
         Ok(Target { query, name: v.to_string() })
@@ -357,7 +357,7 @@ pub(crate) fn parsed(frame: &Value) -> Result<ObserveFrame, String> {
     ObserveFrame::from_value(frame)
 }
 
-fn lookup_error(name: &str, e: &lookup::Error) -> String {
+pub(crate) fn lookup_error(name: &str, e: &lookup::Error) -> String {
     match e {
         lookup::Error::NotFound => format!("no element matches {name}"),
         other => format!("selector {name}: {other}"),
