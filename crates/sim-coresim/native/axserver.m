@@ -172,6 +172,10 @@ static int (*CopyAttributeValue)(AXUIElementRef, int, CFTypeRef *);
 static NSMutableDictionary<NSString *, id> *gElements;
 static Boolean (*AutomationEnabled)(void);
 static void (*SetAutomationEnabled)(Boolean);
+// The processes behind a remote element that gave no answer within a whole read's wait (an iPad's
+// menu bar service, idle while SpringBoard keeps its view): asked once per read until they answer,
+// or every read would take the whole wait. Under the request lock, as gElements.
+static NSMutableSet<NSNumber *> *gSilent;
 static id gFramework;
 static NSDictionary *gOptions;
 static const char *gSocketPath;
@@ -365,11 +369,15 @@ static void readRemote(NSMutableDictionary *node, AXUIElementRef el, pid_t pid, 
     w->remoteReads++;
     NSError *error = nil;
     id sub = snapshotOf(el, &error);
-    while (!sub && retryable(error) && now_ms() < w->deadline) {
+    if (!gSilent) gSilent = [NSMutableSet set];
+    BOOL silent = [gSilent containsObject:@(pid)];
+    while (!sub && !silent && retryable(error) && now_ms() < w->deadline) {
         usleep(100 * 1000);
         error = nil;
         sub = snapshotOf(el, &error);
     }
+    if (sub) [gSilent removeObject:@(pid)];
+    else if (retryable(error)) [gSilent addObject:@(pid)];
     if (![sub isKindOfClass:NSDictionary.class]) {
         node[@"remote"] = @YES;
         node[@"remote_error"] = describe(error);

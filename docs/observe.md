@@ -648,8 +648,8 @@ Every observe frame is one envelope:
 | `source` | string | The reader: `uiautomation` (Android), `uiautomator` (Android's stock path) or `axserver` (iOS). |
 | `read_ms` | integer | How long the read took on the device. |
 | `automation` | boolean | iOS only: whether the device's automation mode was on at the read ([Automation mode](#automation-mode-ios)). It changes what the trees hold. Absent on Android, and on an iOS runtime whose helper can't say. |
-| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `insets` where the native reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read. |
-| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read. `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
+| `displays` | array | One `{id, width, height, scale, rotation}` per display that has windows (see [Bounds and scale](#bounds-and-scale)); on Android also `insets` where the native reader has them ([Display geometry](#display-geometry-android)), and `rotation` is absent when the display changed during the read; on iOS `safe_area` ([Safe area](#safe-area-ios)). |
+| `errors` | array | iOS only: one `{pid, app, error}` per process whose read failed (an app or SpringBoard whose accessibility server isn't loaded yet; `app` is its bundle id or null, `error` the reader's reason). The other processes' windows are still in the frame. A failed interface orientation read is one more entry, `{pid: null, app: null, error}`, and the frame keeps the last `rotation` read; so is an interface that kept turning while it was read (`rotation` is then null). `[]` when every read worked; absent on Android. A diff carries `errors` (the whole list, `[]` when it recovered) when it changed. |
 | `backend_used` | string | `observe`'s answer only, not a feed's frames: `native` or, on Android, `stock` ([Commands](#commands)). |
 | `focus` | object or null | `{window, node}`: the window id and node key with input focus, or null when no node has it. |
 | `keyboard` | object | The software keyboard's state: `{shown, window, type, return_key, return_label}` (see [Keyboard](#keyboard)). |
@@ -694,8 +694,13 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   (SpringBoard's, through CoreSimulator) at every frame, so a rotation by anyone shows in the next
   one, and the display's `width` and `height` are the portrait screen's swapped when it is
   sideways (an iPhone 17 is 1206x2622 turned 0 or 2 and 2622x1206 turned 1 or 3). An app's window
-  bounds are already in that turned space; SpringBoard's root windows keep their portrait-sized
-  frames (see the gaps).
+  bounds are already in that turned space; SpringBoard gives its windows in the portrait screen's
+  at every turn, and simee turns them (home screen icons, the Dock, the status bar, prompts).
+  The turn is read before and after each read, and a read it changed under is made again, three times
+  in all; one that still turned has `rotation` null and says why in `errors`, and `act` on it is
+  `stale` (#4455). The feed also reads when the screen itself says it turned (cause
+  `{"source": "rotation"}`): an app that turns doesn't always post a notification, and one turned
+  from one landscape to the other changes no box.
   Where the device can't be opened for that read, the frame keeps the last `rotation` read (0
   before any) and says why in `errors` (`pid` and `app` null), rather than turning to portrait.
 - iOS, an unfolded iPhone Duo (#2998): the display is the inner screen, 2853x2007 at `rotation` 1
@@ -704,6 +709,16 @@ quarter turn counterclockwise makes the content turn clockwise, which is `1`.
   windows (home screen, dock, switcher) are read in the stored panel's space and are turned to the
   display's, so every box on that screen is in the pixels `tap --display inner` takes. The outer
   screen's SpringBoard windows (1398x2034, dark while unfolded) are still listed as read.
+
+### Safe area (iOS)
+
+`displays[0].safe_area` is what a full-screen app keeps clear of, in the display's pixels as it is
+turned (#4454): `{source, insets: {top, bottom, left, right}, cutout?: {x, y, width, height}}`, the
+`cutout` being the notch or Dynamic Island. `source` is `measured`: the insets are what an app was
+given on a booted simulator of the same device type in that orientation (`sim_core::ios_display`), not
+read from this device, since only an app's own scene has them. They are the same numbers the `safe_area`
+method answers. An app in a smaller iPad window has insets of its own, which these are not. Left out
+for a device type with no measured row and for an iPhone Duo's inner screen.
 
 ### Display geometry (Android)
 
@@ -1479,6 +1494,26 @@ is remembered per device by the process that keeps the helper (`simee serve`, `s
 `observe` and the feed; an app that leaves the screen is forgotten, so it is newest again when it
 comes back. A one-shot `observe` has no history and keeps the helper's order.
 
+On an iPad SpringBoard says which app is focused (#4451, `sim_a11y::ios_windows`): the menu bar names
+it, or, with the menu bar hidden, only its window has the window controls. That app is in front
+whatever came on screen last, so a tap on a window behind changes the order in the next read, and an
+app live beside it (Split View's other half) comes before the windows behind. The windows behind
+keep the order in which they were last seen focused.
+
+An iPad app in Windowed Apps, Split View or Stage Manager gives its tree from (0, 0) at its window's own
+size. SpringBoard's switcher has a card with each window's box on screen, and every box of the app is
+moved onto it (a window that isn't focused is drawn about 0.5% smaller, so its boxes are scaled too).
+What the focused window covers, by the center of each node, is left out of the windows behind it, as
+AutoMobile leaves it out: `act` there answers `stale`. Limits:
+
+- Two windows of one app with the same size can't be told apart: they are left out and `errors` says so.
+- What one background window covers of another stays in the frame.
+- An app in Stage Manager's strip isn't running: only its card shows, a labeled group in SpringBoard's
+  window.
+
+Checked on an iPad Air 11-inch (M4) simulator, iOS 27.2: floating windows at each of the four
+orientations, Split View and Stage Manager, with a press landing in each kind of window.
+
 Seen on iPhone 17 simulators, iOS 26.5 and 27.2, automation off: a static Settings screen made no read
 in 60 s; a tap through simee was a change; a tap and a home button press over HID
 with nothing poked were caught by 1001 and 1021 (automation off sends no 4002 for touches; with it on,
@@ -1864,9 +1899,7 @@ dialog, `com.android.chrome:id/modal_dialog_view`, seen on API 36) is still `app
    the server started keeps its own code (#2173).
 6. iOS (#2180, #2430): an iPhone's interface stays in the orientation of its last landscape app
    when the device is turned upside down (SpringBoard keeps it), so `rotation` follows the screen's
-   own orientation, not the device's. SpringBoard's root windows (and their trees) keep their
-   portrait-sized frames when an app is in landscape: the helper reports them so, and they are not
-   rotated into the display's space (not verified against a SpringBoard element drawn sideways).
+   own orientation, not the device's.
    `layer` is the window's place
    by kind, not its window level, and a window is never `status_bar` or `overlay`. A read whose
    process failed (an app or SpringBoard whose accessibility server isn't loaded yet) is read again

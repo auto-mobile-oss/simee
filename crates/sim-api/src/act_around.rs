@@ -1,5 +1,5 @@
-//! What an Android `act`, `tap` or `swipe` does around the gesture (#4465, #4471), asked for by
-//! three optional parameters and left out of the call when none is given:
+//! What an `act`, `tap` or `swipe` does around the gesture (#4465, #4471; iOS #4560), asked for by
+//! optional parameters and left out of the call when none is given:
 //!
 //! - `wait_settled` (#4465, `act` and `tap`; AutoMobile settles after taps, not swipes): after the
 //!   gesture, read the device's UI reader (`observe`, or `uiautomator dump` where the reader can't
@@ -38,10 +38,16 @@
 //! failed read is a field of the result, never a failure of a gesture that was sent. The pure
 //! decisions are `sim_core`'s; this module sends the gesture and wires the reads to them.
 //!
-//! iOS: not yet (#4465). Its reader is the accessibility helper, which this host can't run to
-//! check a wait against, its gestures go through `ios::act_node` and HID rather than one routed
-//! call, and its own watch already settles on the app's run loop and animations
-//! (`sim_a11y::watch::SETTLE_EVENTS`); a call that names a parameter there is refused.
+//! iOS runs the same wait and the same policy over its accessibility helper's frames, with a
+//! button pressed as `act click` presses it (`ios::act_node`). What differs is AutoMobile's:
+//!
+//! - A tap is never retried there (`IosTapStrategy.retryTapIfNoChange` is false): the parameter is
+//!   taken and the result's `retry` says it was skipped, so one plan runs on both platforms.
+//! - No stock path: `simctl` reads no tree, so `backend: stock` is the gesture's own refusal.
+//! - `frame` is refused: no iOS reader counts the changes since a frame was read (#4470).
+//!
+//! The lead pause stays, as AutoMobile's wait has no other cue on iOS: the helper's settle events
+//! (`sim_a11y::watch::SETTLE_EVENTS`) reach only a device with a `watch` running.
 
 use std::time::{Duration, Instant};
 
@@ -70,7 +76,7 @@ fn names_frame(p: &Value) -> bool {
     p.get("frame").is_some_and(|v| !v.is_null())
 }
 
-/// Whether the call on an Android device needs this module's care: it names a parameter, or some
+/// Whether the call needs this module's care: it names a parameter, or some
 /// device has a policy (which the call's device may be). A `frame` is checked on any display: the
 /// reader's count of changes is the device's, not a display's.
 pub(crate) fn wanted(method: &str, p: &Value) -> bool {
@@ -84,18 +90,33 @@ fn on_main_display(p: &Value) -> bool {
     matches!(str_param(p, "display"), None | Some("main" | "active"))
 }
 
-/// The refusal for a device that isn't an Android one: iOS runs none of this yet.
-pub(crate) fn refuse_off_android(p: &Value, platform: Platform) -> Result<(), String> {
-    match PARAMS.iter().find(|k| p.get(**k).is_some_and(|v| !v.is_null())) {
-        Some(&"frame") => Err(format!(
+/// The refusal for a parameter `platform` has nothing to run for.
+fn refuse_for(p: &Value, platform: Platform) -> Result<(), String> {
+    if platform != Platform::Android && names_frame(p) {
+        return Err(format!(
             "`frame` is Android's: on {} no reader counts the changes a frame has seen since it was read, so a gesture can't be refused for a stale one (#4470)",
             platform.label()
-        )),
-        Some(k) => Err(format!(
-            "`{k}` is Android's: on {} the call isn't followed by a settled-tree wait, a retry or an alert policy yet (#4465, #4471)",
-            platform.label()
-        )),
-        None => Ok(()),
+        ));
+    }
+    Ok(())
+}
+
+/// The `retry` of a tap on iOS, where AutoMobile never repeats one.
+fn retry_skipped() -> Value {
+    json!({"judged": "skipped", "retried": false, "reason": "a tap isn't repeated on iOS, as in AutoMobile: observe, then tap again"})
+}
+
+/// The device a call is for.
+#[derive(Clone, Copy)]
+pub(crate) struct Target<'a> {
+    pub platform: Platform,
+    pub udid: &'a str,
+}
+
+impl Target<'_> {
+    /// The device's reader, on the call's device set.
+    fn reader<'s>(&self, s: &'s mut Session) -> &'s mut dyn Reader {
+        s.observe.reader(self.platform)
     }
 }
 
@@ -164,6 +185,7 @@ fn check_frame(s: &mut Session, udid: &str, method: &str, stamp: &Stamp, backend
 
 /// Which path reads the tree, and which it read by last.
 struct Reads {
+    platform: Platform,
     requested: Requested,
     /// `auto` found the reader unable to start: every later read is stock's.
     stock: bool,
@@ -171,11 +193,15 @@ struct Reads {
 }
 
 impl Reads {
-    fn new(backend: Option<&str>) -> Result<Reads, String> {
-        Ok(Reads { requested: Requested::parse(backend)?, stock: false, via: "reader" })
+    fn new(platform: Platform, backend: Option<&str>) -> Result<Reads, String> {
+        Ok(Reads { platform, requested: Requested::parse(backend)?, stock: false, via: "reader" })
     }
 
     fn read(&mut self, reader: &mut dyn Reader, udid: &str) -> Result<Value, String> {
+        if self.platform == Platform::Ios {
+            // iOS answers no windows without its automation mode, and has one path.
+            return reader.observe(udid, Automation::Default);
+        }
         if self.requested == Requested::Stock || self.stock {
             self.via = "uiautomator";
             return reader.observe_stock(udid);
@@ -195,13 +221,13 @@ impl Reads {
     }
 }
 
-fn settle_now(s: &mut Session, udid: &str, reads: &mut Reads, options: Options, clock: &mut dyn Clock) -> act_settle::Outcome {
-    let reader = s.observe.reader(Platform::Android);
+fn settle_now(s: &mut Session, target: Target, reads: &mut Reads, options: Options, clock: &mut dyn Clock) -> act_settle::Outcome {
+    let reader = target.reader(s);
     let started = clock.now_ms();
     let clock = std::cell::RefCell::new(clock);
     act_settle::wait(
         options,
-        || reads.read(&mut *reader, udid),
+        || reads.read(&mut *reader, target.udid),
         || clock.borrow_mut().now_ms().saturating_sub(started),
         |ms| clock.borrow_mut().sleep_ms(ms),
     )
@@ -342,7 +368,27 @@ impl TapIo for OneTap<'_> {
     }
 }
 
-/// The gate's reads and presses over the session's reader.
+/// The gate's reads and presses on an iOS device: the helper's frames, and `act click`.
+struct IosGateIo<'a> {
+    s: &'a mut Session,
+    udid: &'a str,
+}
+
+impl alert_policy::Io for IosGateIo<'_> {
+    fn read(&mut self) -> Result<Option<sim_core::system_alert::Alert>, String> {
+        crate::system_alert_ios::read(&mut *self.s.observe.ios, self.udid)
+    }
+
+    fn press(&mut self, button: &sim_core::system_alert::Button) -> Result<(), String> {
+        crate::system_alert_ios::press(&mut self.s.ios, &mut *self.s.observe.ios, self.udid, button).map(drop)
+    }
+
+    fn sleep_ms(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// The gate's reads and presses over an Android device's reader.
 struct GateIo<'a> {
     reader: &'a mut dyn Reader,
     udid: &'a str,
@@ -367,7 +413,11 @@ impl alert_policy::Io for GateIo<'_> {
     }
 }
 
-fn gate(s: &mut Session, udid: &str, backend: Option<&str>, policy: &Policy, phase: Phase) -> alert_policy::Report {
+fn gate(s: &mut Session, target: Target, backend: Option<&str>, policy: &Policy, phase: Phase) -> alert_policy::Report {
+    let udid = target.udid;
+    if target.platform == Platform::Ios {
+        return alert_policy::run(phase, policy, &mut IosGateIo { s, udid });
+    }
     let mut io = GateIo { reader: s.observe.reader(Platform::Android), udid, backend, used: "native".into() };
     alert_policy::run(phase, policy, &mut io)
 }
@@ -384,36 +434,46 @@ fn canceled() -> bool {
     sim_android::ui::start_bound().is_some_and(|b| (b.canceled)())
 }
 
-/// Runs `method` on the Android device `udid` with what `p` asks around it. `send` is the method's
+/// Runs `method` on the device `target` with what `p` asks around it. `send` is the method's
 /// own dispatch (`p` without these parameters).
 pub(crate) fn run(
     s: &mut Session,
-    udid: &str,
+    target: Target,
     method: &str,
     p: &Value,
     send: &dyn Fn(&mut Session, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    run_on(&mut Wall(Instant::now()), s, udid, method, p, send)
+    run_on(&mut Wall(Instant::now()), s, target, method, p, send)
 }
 
 /// [`run`] on the clock `clock`, which a test moves.
 pub(crate) fn run_on(
     clock: &mut dyn Clock,
     s: &mut Session,
-    udid: &str,
+    target: Target,
     method: &str,
     p: &Value,
     send: &dyn Fn(&mut Session, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
+    let udid = target.udid;
     // Everything is checked before anything is sent.
-    let want = wants(method, udid, p)?;
+    refuse_for(p, target.platform)?;
+    let mut want = wants(method, udid, p)?;
     let backend = str_param(p, "backend");
-    let mut reads = Reads::new(backend)?;
+    let mut reads = Reads::new(target.platform, backend)?;
     let mut inner = p.clone();
     if let Some(o) = inner.as_object_mut() {
         PARAMS.iter().for_each(|k| {
             o.remove(*k);
         });
+    }
+    let mut skipped = None;
+    if target.platform == Platform::Ios {
+        // No stock path there: the gesture refuses the name itself, before any alert is pressed for it.
+        if reads.requested == Requested::Stock {
+            return send(s, &inner);
+        }
+        skipped = std::mem::take(&mut want.retry).then(retry_skipped);
     }
     if want.settle.is_none() && !want.retry && want.alerts.is_none() {
         let checked = want.frame.as_ref().map(|stamp| check_frame(s, udid, method, stamp, backend)).transpose()?;
@@ -421,10 +481,13 @@ pub(crate) fn run_on(
         if let Some(checked) = checked {
             put(&mut result, "frame", checked);
         }
+        if let Some(skipped) = skipped {
+            put(&mut result, "retry", skipped);
+        }
         return Ok(result);
     }
 
-    let before = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::Before));
+    let before = want.alerts.as_ref().map(|policy| gate(s, target, backend, policy, Phase::Before));
     // The frame the target was found in, when the caller has one the judging read can be compared with
     // (`plan_run`, #4649): else the read before the tap. An alert the gate just answered is a change
     // the tap didn't make, so the screen is then read again.
@@ -473,16 +536,16 @@ pub(crate) fn run_on(
         retry = Some(done.to_json());
     } else if let Some(options) = want.settle {
         let options = held_ms.map_or(options, |ms| options.after_held(ms));
-        let mut o = settle_now(s, udid, &mut reads, options, clock);
+        let mut o = settle_now(s, target, &mut reads, options, clock);
         o.waited_ms += held_ms.unwrap_or(0);
         waited += Duration::from_millis(o.waited_ms);
         settled = Some(o);
     }
 
-    let after = want.alerts.as_ref().map(|policy| gate(s, udid, backend, policy, Phase::After));
+    let after = want.alerts.as_ref().map(|policy| gate(s, target, backend, policy, Phase::After));
     // An answered alert changed the screen again: the settled frame is the one after it.
     if let (Some(options), true) = (want.settle, after.as_ref().is_some_and(alert_policy::Report::pressed)) {
-        let o = settle_now(s, udid, &mut reads, options, clock);
+        let o = settle_now(s, target, &mut reads, options, clock);
         waited += Duration::from_millis(o.waited_ms);
         settled = Some(o);
     }
@@ -498,7 +561,7 @@ pub(crate) fn run_on(
         }
         put(&mut result, "settle", j);
     }
-    if let Some(r) = retry {
+    if let Some(r) = retry.or(skipped) {
         put(&mut result, "retry", r);
     }
     if let Some(checked) = checked {

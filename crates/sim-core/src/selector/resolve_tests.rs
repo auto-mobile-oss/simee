@@ -964,7 +964,17 @@ fn twice_listed_settings() -> ObserveFrame {
     use sim_a11y::ios_wire::{Read, observe_frame};
     let screen = Screen { scale: 3.0, width_px: 1206, height_px: 2622 };
     let Reply::Observation(o) = parse(ACCESSIBILITY_27_2.as_bytes(), screen).expect("parses") else { panic!("not an observation") };
-    let read = Read { device: "UDID-1", epoch: "e", seq: 1, captured_ns: 0, device_uptime_ms: 0, rotation: 0, rotation_error: None };
+    let read = Read {
+        device: "UDID-1",
+        epoch: "e",
+        seq: 1,
+        captured_ns: 0,
+        device_uptime_ms: 0,
+        rotation: 0,
+        rotation_error: None,
+        turning: false,
+        safe_area: None,
+    };
     ObserveFrame::from_value(&observe_frame(&o, screen, &read)).expect("typed")
 }
 

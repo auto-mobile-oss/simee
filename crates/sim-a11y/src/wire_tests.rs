@@ -272,7 +272,7 @@ fn the_spec_example_reads_as_the_typed_envelope() {
         (o.epoch.as_str(), o.seq, o.captured_ns, o.device_uptime_ms, o.read_ms),
         ("9c41e07a5b2d3f18", 42, 918273645501234, 183402, 18)
     );
-    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None }]);
+    assert_eq!(o.displays, [Display { id: 0, width: 1080, height: 2400, scale: 2.625, rotation: Some(0), insets: None, safe_area: None }]);
     assert_eq!(o.focus, Some(Focus { window: 12, node: "ffffffff0000002a".into() }));
     let w = &o.windows[0];
     assert_eq!(
@@ -704,7 +704,7 @@ fn step_8_focus_and_displays_must_name_what_is_held() {
     d.focus = Some(Some(Focus { window: 12, node: "b".into() }));
     refused(&d, "focus names node b of window 12");
     let mut d = good();
-    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None }]);
+    d.displays = Some(vec![Display { id: 1, width: 1, height: 1, scale: 1.0, rotation: Some(0), insets: None, safe_area: None }]);
     refused(&d, "isn't one of the displays");
 }
 
@@ -1042,6 +1042,7 @@ fn synthetic_observation(n: usize) -> crate::ios_ax::Observation {
         enabled_app_accessibility: false,
         automation: None,
         helper_ms: 1.0,
+        turn: None,
     }
 }
 
@@ -1059,6 +1060,8 @@ fn observe_frame_bench() {
         device_uptime_ms: 1,
         rotation: 0,
         rotation_error: None,
+        turning: false,
+        safe_area: None,
     };
     let ms = median_ms(200, || {
         std::hint::black_box(crate::ios_wire::observe_frame(&o, screen, &read));

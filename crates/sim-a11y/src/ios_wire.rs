@@ -14,7 +14,7 @@
 //!   every read while the window lives, in every process: FNV-1a of the key, in 31 bits, the next
 //!   free id on a clash within the frame.
 //! - Windows are topmost first by kind: alerts, the keyboard, apps' windows, then SpringBoard's,
-//!   each kind in the helper's order; `layer` is that position (higher on top), not the window
+//!   each kind front to back (`ios_ax::AppOrder`); `layer` is that position (higher on top), not the window
 //!   level, which the helper doesn't read.
 //! - `keyboard` is the keyboard's state (`keyboard::of_frame`): shown, its layout and its return key.
 //! - `screen_identity` is AutoMobile's iOS identity (`ios_identity`), read off the windows just built; `null` with no signal.
@@ -41,7 +41,7 @@ pub const SOURCE: &str = "axserver";
 
 /// What an observe frame says beyond the observation: the device, the reader instance and its read
 /// counter, and the two clocks.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Read<'a> {
     pub device: &'a str,
     pub epoch: &'a str,
@@ -55,6 +55,11 @@ pub struct Read<'a> {
     /// Why the interface orientation couldn't be read for this frame, when it couldn't: `rotation`
     /// is then the last one read ([`kept_rotation`]), and the frame's `errors` say so.
     pub rotation_error: Option<&'a str>,
+    /// Whether the interface was still turning when the last read allowed ended (#4455): the frame
+    /// then gives no `rotation`, and its `errors` say why.
+    pub turning: bool,
+    /// What the display keeps clear, for a device type whose insets are measured (#4454).
+    pub safe_area: Option<wire::DisplaySafeArea>,
 }
 
 /// The rotation a frame sends from this frame's orientation read and the last one that worked
@@ -81,6 +86,11 @@ pub fn errors(o: &Observation) -> Vec<Value> {
 /// A failed interface orientation read as an entry of the frame's `errors`: no process's.
 pub fn rotation_error(error: &str) -> Value {
     json!({"pid": null, "app": null, "error": format!("the interface orientation couldn't be read: {error}")})
+}
+
+/// The entry of the frame's `errors` for boxes read while the interface turned: no process's.
+fn turning_error() -> Value {
+    json!({"pid": null, "app": null, "error": "the interface turned while it was read, so the boxes may be in either orientation's space: observe again"})
 }
 
 /// `kind` on the wire.
@@ -227,9 +237,15 @@ pub fn observe_frame(o: &Observation, screen: Screen, read: &Read) -> Value {
         "read_ms": read_ms(o.helper_ms),
         "displays": [{"id": 0, "width": display_w, "height": display_h, "scale": screen.scale, "rotation": rotation}],
         "focus": focus,
-        "errors": errors(o).into_iter().chain(read.rotation_error.map(rotation_error)).collect::<Vec<_>>(),
+        "errors": errors(o).into_iter().chain(read.rotation_error.map(rotation_error)).chain(read.turning.then(turning_error)).collect::<Vec<_>>(),
         "windows": windows,
     });
+    if read.turning {
+        frame["displays"][0]["rotation"] = Value::Null;
+    }
+    if let Some(area) = &read.safe_area {
+        frame["displays"][0]["safe_area"] = json!(area);
+    }
     if let Some(on) = o.automation {
         frame["automation"] = json!(on);
     }

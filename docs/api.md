@@ -442,7 +442,7 @@ other text (accents, other scripts, emoji).
   is sent), `paste` pastes all of it (ASCII too, in one paste), `auto` (the default) presses text the US layout types
   whole, and pastes text with any other character whole, pressing only its control keys (Return, Tab, Escape,
   Backspace): Gboard commits a typed key asynchronously, so a key just before a paste could land after it (#1410).
-  iOS is always `auto`, by word; it refuses `mode` other than `auto` and `clear`.
+  iOS is always `auto`, by word; it refuses a `mode` other than `auto`.
 - `text` is at most 5,000 characters per call (`sim_core::paste::MAX_TYPE_CHARS`, `maxLength` in the schema); a longer
   one is an error naming the cap, before anything is sent. Android's keys cost a console round trip and 5 ms each, so
   a call can run for tens of seconds, and over MCP `type` is a task (#1420). Send longer text in several calls.
@@ -474,6 +474,11 @@ other text (accents, other scripts, emoji).
 - On iOS `clipboard_settle_ms` (default 500) is also the wait after every Cmd+V, the last included, before the next
   key, the next paste or the return, so a `key` or `type` that follows can't overtake the paste. Raising it slows every
   paste; lowering it risks the paste landing after later keys.
+- iOS ignores Cmd+V and Cmd+A while the hardware keyboard is disconnected (`hardware_keyboard {on: false}`), so a
+  `type` that pastes or has `clear` reads whether it is connected (the Darwin state `GSEventHardwareKeyboardAttached`),
+  connects it when it isn't, disconnects it after the last key and answers `hardware_keyboard` saying so (#4737). That
+  adds about 0.6 s, and the software keyboard goes away and comes back. A keyboard that doesn't connect fails the call
+  before a key is sent; one that doesn't disconnect is a `warning`. `select` and `act`'s text edits do the same.
 - The clipboard then holds the pasted text, unless `restore_clipboard` is true. That puts the previous contents back
   `clipboard_settle_ms` after the last paste and answers `{clipboard_restored: true, ...}`.
 - Nothing says when the app read the clip, so a slow app can still paste the old text: raise the wait. Nor does
@@ -3214,17 +3219,20 @@ and no APK (`sim_android::ui`); iOS's is simee's accessibility helper in the sim
 
 ## System alerts (`system_alert`)
 
-`system_alert {device, press?, backend?}` (Android; iOS answers `unsupported` until #2449) reads the alert on top of the screen: an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
+`system_alert {device, press?, backend?}` reads the alert on top of the screen: on Android an ANR or crash dialog, a runtime permission prompt, or any `AlertDialog`; on iOS (#4560) a permission or paste prompt, or an app's own alert. It answers `{alert, backend_used}`, where `alert` is `null` when none is showing, else its `kind`, `title`, `message`, `buttons` (each with the `window` and `key` that `act` takes), `process` and `system_process`. With `press` (`accept`, `deny` or a button's label) it also presses the button that `sim_core::system_alert::pick` chooses and adds `pressed` and `via`. Native reads the UI reader's frame and presses with `act click` on the button's node. Stock reads `uiautomator dump` and taps the node's bounds with `input tap`. iOS reads the accessibility helper's frame and presses as `act click` does (`via` is `ax`, or `hid` for the tap after a refused press); it has no stock path, since `simctl` neither reads nor presses an alert. A permission prompt there is an alert with a refusal button (`Don’t Allow`, `Ask App Not to Track`, and the system's own wording in other languages), AutoMobile's rule; beside one, `OK` or `Continue` is the button `accept` presses when no button says allow. A press with no alert showing, or naming no button, is refused before anything is sent. An ANR of a system process (or of one the frame doesn't name) is answered with Wait only: `accept`, `deny` and `Wait` press it, and a label naming `Close app` or `App info` is refused, so the method never closes a process the device needs. No design doc covers it beyond #2449's body: this paragraph and the method's `help` are the reference.
 
 ## Around an action (`wait_settled`, `retry_if_no_change`, `system_alerts`, `system_alert_policy`, `frame`)
 
-Android's `act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
+`act`, `tap` and `swipe` take optional parameters (#4465, #4471), ported from AutoMobile's
 server (`SettleObserve.ts`, `androidGhostTapRetry.ts`, `SystemAlertGate.ts`), and `tap` and `swipe` one more, `frame` (#4470, below). A call that names none of
 them, on a host where no device has a policy, sends the gesture and reads nothing, as before. Each
 answers in its own field and never fails a gesture that was sent: a read that fails is `error` in the
-field. iOS refuses them naming the parameter; its reader is the accessibility helper (which settles on the
-app's run loop and animations for `watch`), and its gestures run through HID or the helper rather than one
-routed call, so the wait isn't ported yet (#4465).
+field.
+
+iOS takes them too (#4560), over the accessibility helper's frames, and does what AutoMobile does there:
+the wait and the alert policy are the same as Android's, `retry_if_no_change` is taken but a tap is never
+repeated (AutoMobile's `IosTapStrategy`), and the answer says so in `retry {judged: skipped, retried: false,
+reason}`. `backend: stock` is refused, as the gesture refuses it: `simctl` reads no tree. `frame` is Android's.
 
 - `wait_settled` (`act` and `tap`; AutoMobile settles after taps, not after swipes): `true`, `false` or
   `{timeout_ms?, poll_ms?, stable_reads?, lead_ms?, tick_extension_ms?}`. After a tap it pauses `lead_ms`

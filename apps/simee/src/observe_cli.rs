@@ -133,10 +133,10 @@ pub struct ActArgs {
     /// iOS: which path acts (`auto`, `native`, `stock`); only native exists.
     #[arg(long)]
     pub backend: Option<String>,
-    /// Android: after the action, wait until the tree holds still for two reads (`settle` in the answer).
+    /// After the action, wait until the tree holds still for two reads (`settle` in the answer).
     #[arg(long)]
     pub wait_settled: bool,
-    /// Android: answer system alerts before and after the action: `off`, `report`, `allow`, `deny` or
+    /// Answer system alerts before and after the action: `off`, `report`, `allow`, `deny` or
     /// `allow_once` (the device's `system-alert-policy` without it).
     #[arg(long)]
     pub system_alerts: Option<String>,
@@ -190,7 +190,7 @@ pub struct SystemAlertArgs {
     /// Press a button of the alert: `accept`, `deny` or a button's label. Without it, only reads.
     #[arg(long)]
     pub press: Option<String>,
-    /// auto (default), native (the UI reader and `act click`) or stock (`uiautomator dump` and `input tap`).
+    /// auto (default), native (the UI reader and `act click`) or stock (Android's `uiautomator dump` and `input tap`).
     #[arg(long)]
     pub backend: Option<String>,
 }

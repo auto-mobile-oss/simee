@@ -16,7 +16,10 @@
 //! and the body table places an iPhone's Dynamic Island with them, so the 3D view's island is the
 //! one the system keeps out.
 
-use crate::overlay::{Insets, Rect};
+use sim_a11y::Bounds;
+use sim_a11y::wire::{DisplaySafeArea, EdgeInsets};
+
+use crate::overlay::{Insets, Rect, turn_rect};
 use crate::rotation::Rotation;
 use crate::screen_spec::CutoutKind;
 
@@ -285,9 +288,44 @@ impl IosDisplay {
     }
 }
 
+/// The safe area an observe frame's display carries (#4454): `device_type`'s measured insets and
+/// housing on its `panel` (the portrait screen's pixels) turned `turn` clockwise quarter turns.
+/// `None` for a type with no row, or a panel the row isn't of (an iPhone Duo's inner screen).
+pub fn wire_safe_area(device_type: &str, panel: (u32, u32), turn: u8) -> Option<DisplaySafeArea> {
+    let row = get(device_type)?;
+    let of_row = |px: u32, pt: f32| (px as f32 - pt * row.scale).abs() <= row.scale;
+    if !of_row(panel.0, row.points.0) || !of_row(panel.1, row.points.1) {
+        return None;
+    }
+    // The content turned one way is shown upright by turning the panel back the other.
+    let turn = Rotation::from_quarters(4 - u32::from(turn % 4));
+    let insets = row.safe_area_px(panel, turn);
+    let px = |v: f32| v.round() as i32;
+    let cutout = row.cutout_px(panel).map(|(_, r)| {
+        let [x, y, w, h] = turn_rect(r, (panel.0 as f32, panel.1 as f32), turn);
+        Bounds { x: px(x), y: px(y), width: px(w), height: px(h) }
+    });
+    let insets = EdgeInsets { top: px(insets.top), bottom: px(insets.bottom), left: px(insets.left), right: px(insets.right) };
+    Some(DisplaySafeArea { source: "measured".into(), insets, cutout })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frames_safe_area_turns_with_the_interface() {
+        let at = |turn| wire_safe_area("com.apple.CoreSimulator.SimDeviceType.iPhone-17", (1206, 2622), turn).expect("a row");
+        let edges = |a: &DisplaySafeArea| (a.insets.top, a.insets.bottom, a.insets.left, a.insets.right);
+        assert_eq!(edges(&at(0)), (186, 102, 0, 0));
+        assert_eq!(at(0).cutout, Some(Bounds { x: 415, y: 42, width: 375, height: 110 }));
+        // Landscape right (the device turned counterclockwise): the housing is on the left.
+        assert_eq!((edges(&at(1)), at(1).cutout.map(|c| (c.x, c.width, c.height))), ((0, 60, 186, 186), Some((42, 110, 375))));
+        assert_eq!((edges(&at(3)), at(3).cutout.map(|c| (c.x, c.width, c.height))), ((0, 60, 186, 186), Some((2622 - 42 - 110, 110, 375))));
+        // Another panel than the row's, and a type with none.
+        assert_eq!(wire_safe_area("com.apple.CoreSimulator.SimDeviceType.iPhone-17", (2007, 2853), 1), None);
+        assert_eq!(wire_safe_area("com.example.Unknown", (1206, 2622), 0), None);
+    }
 
     #[test]
     fn each_row_names_the_runtimes_it_was_measured_on() {

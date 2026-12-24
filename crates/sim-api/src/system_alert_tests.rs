@@ -187,10 +187,10 @@ fn press_must_be_a_non_empty_string() {
 }
 
 #[test]
-fn the_method_table_names_android_and_both_backends() {
+fn the_method_table_names_the_platforms_and_their_backends() {
     let row = crate::METHODS.iter().find(|(n, ..)| *n == "system_alert").expect("system_alert is a method");
     assert!(row.1.contains("press?"), "{}", row.1);
-    assert_eq!(crate::platforms("system_alert"), [Platform::Android]);
+    assert_eq!(crate::platforms("system_alert"), [Platform::Android, Platform::Ios]);
     let d = crate::backend::declared("system_alert", Platform::Android).expect("declared");
     assert!(d.mutating, "a call with press changes the device");
 }

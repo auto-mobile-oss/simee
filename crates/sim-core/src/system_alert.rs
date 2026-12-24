@@ -261,15 +261,26 @@ fn button_kind_by_id(package: &str, name: &str) -> Option<ButtonKind> {
 fn detect_ios(w: &Window) -> Option<Alert> {
     let root = w.root.as_ref()?;
     let nodes = root.walk();
-    let buttons = buttons_of(w, &nodes);
+    // iOS 27's staged prompts nest each button in another of the same name and place: one button.
+    let mut buttons = buttons_of(w, &nodes);
+    let mut seen = Vec::new();
+    buttons.retain(|b| {
+        let place = (b.label.clone(), b.bounds);
+        let twice = b.bounds.is_some() && seen.contains(&place);
+        seen.push(place);
+        !twice
+    });
     let paste = buttons.iter().any(|b| b.label.as_deref().is_some_and(is_allow_paste_label));
     if w.kind != "alert" && !paste {
         return None;
     }
-    let granting = buttons.iter().any(|b| b.kind != ButtonKind::Other);
     if buttons.is_empty() {
         return None;
     }
+    // Every permission prompt offers a refusal, so that is what marks an alert as one (AutoMobile's
+    // rule, `SystemAlertDetection.ts`): an app's own alert with an "Allow" and no refusal isn't.
+    let granting = buttons.iter().any(|b| b.kind == ButtonKind::Deny);
+    let buttons = if granting { with_consent(buttons) } else { buttons };
     let title = first_text(&nodes, 0);
     let message = first_text(&nodes, 1);
     let location = buttons.iter().any(|b| {
@@ -297,6 +308,18 @@ fn detect_ios(w: &Window) -> Option<Alert> {
         buttons
     };
     Some(Alert { kind, title, message, buttons, window: Some(w.id), process: w.app.clone(), system_process: false })
+}
+
+/// A permission prompt's "OK" or "Continue" grants when no other button does; on any other alert it
+/// says nothing about what it does.
+fn with_consent(mut buttons: Vec<Button>) -> Vec<Button> {
+    if !buttons.iter().any(|b| b.kind == ButtonKind::Allow) {
+        let consents = |b: &&mut Button| b.label.as_deref().is_some_and(|l| CONSENT.contains(&normalize(l).as_str()));
+        if let Some(b) = buttons.iter_mut().find(consents) {
+            b.kind = ButtonKind::Allow;
+        }
+    }
+    buttons
 }
 
 // ---- Labels --------------------------------------------------------------------------------------
@@ -363,8 +386,10 @@ const ALLOW_ONCE: &[&str] = &[
     "한 번 허용",
     "允许一次",
 ];
+const CONSENT: &[&str] = &["ok", "continue"];
 const DENY: &[&str] = &[
     "don't allow",
+    "ask app not to track",
     "deny",
     "don't allow all photos",
     "nicht erlauben",
@@ -392,6 +417,11 @@ pub fn button_kind_by_label(label: &str) -> ButtonKind {
     } else {
         ButtonKind::Other
     }
+}
+
+/// [`pick`] on what a read found: refused when no alert is showing.
+pub fn choose(alert: Option<&Alert>, press: &Press) -> Result<ButtonRef, String> {
+    pick(alert.ok_or("no system alert is showing, so there is nothing to press")?, press)
 }
 
 // ---- Picking ---------------------------------------------------------------------------------------

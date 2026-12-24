@@ -266,7 +266,7 @@ pub(crate) struct Request {
     /// `exact`: every selector is looked up as before AutoMobile's resolver became the default
     /// (#4459): the first node whose own text or id equals the selector's, no ranking, no promotion.
     exact: bool,
-    /// What each Android step that acts is asked to do around its gesture (`act_around.rs`), by
+    /// What each step that acts is asked to do around its gesture (`act_around.rs`), by
     /// [`around_of`]. Added to a step's call only when the step names none of its own.
     around: Map<String, Value>,
 }
@@ -720,7 +720,8 @@ impl Port<'_> {
         // Taken by any call that sends, so a screen found for one call is never another's.
         let found = if is_read(method) { None } else { self.target.take() };
         let mut judged_against = None;
-        if crate::act_around::METHODS.contains(&method) && self.dispatch.platform() == Some(PlanPlatform::Android) {
+        let gated = matches!(self.dispatch.platform(), Some(PlanPlatform::Android | PlanPlatform::Ios));
+        if crate::act_around::METHODS.contains(&method) && gated {
             // A double tap is two calls that must land inside Android's 300 ms double-tap window and,
             // for the detector, more than 40 ms apart (`pair_gap` paces them): no wait, retry or alert
             // read goes between them. The wait comes once, after the second (or after the pair's retry,
@@ -881,7 +882,7 @@ impl StepPort for Port<'_> {
             Resolve::Element { selector, stable, retry } => {
                 let query = self.query(selector)?;
                 // AutoMobile runs `preTapStability` and `retryIfNoChange` (together, as `ensureTap`) on Android
-                // only: elsewhere the tap goes as it would without them, and iOS refuses the retry parameter.
+                // only: elsewhere the tap goes as it would without them.
                 let android = self.dispatch.platform() == Some(PlanPlatform::Android);
                 let stable = *stable && android;
                 if *retry && android {

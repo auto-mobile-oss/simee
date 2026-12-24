@@ -31,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 use super::ios_ax::{Observation, Screen, WindowKind};
 use super::ios_wire::{self, window_ids};
-use super::{A11yNode, Bounds, Role, clips};
+use super::{A11yNode, Bounds, Role, clips, ios_windows};
 
 /// UIKit's accessibility action numbers this module sends.
 pub mod ax {
@@ -500,7 +500,7 @@ pub fn press_point(o: &Observation, window: i64, target: &A11yNode, screen: Scre
         order[..place]
             .iter()
             .chain(&springboard)
-            .find_map(|&(i, id)| above(&o.windows[i], id, screen_box, whole, x, y))
+            .find_map(|&(i, id)| above(o, (i, id), own, (screen_box, whole), (x, y)))
             .or_else(|| within(own, window, screen_box, whole, &lineage, x, y))
     };
     // A touch isn't a pixel, and an accessibility box isn't exactly where a view takes touches: the
@@ -669,21 +669,37 @@ fn cover(w: &super::ios_ax::Window, id: i64, n: &A11yNode, at: (i32, i32)) -> Co
     Cover { window: id, kind: w.kind, role: n.role, label: n.label.clone(), key, at }
 }
 
-/// What the window `w` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
+/// What the window `i` of `o` (`id`), above the node's (whose box is `node`), draws at (`x`, `y`). An
 /// alert window draws everywhere it spans once it shows anything (what's under it takes no
 /// touches), named by its first labeled element; the keyboard is opaque wherever an element
-/// smaller than its window is.
-fn above(w: &super::ios_ax::Window, id: i64, screen: Bounds, node: Bounds, x: i32, y: i32) -> Option<Cover> {
+/// smaller than its window is. Another app's window that isn't the whole screen (iPadOS, #4451) is
+/// opaque, but under the window menu SpringBoard's switcher draws; the frame that window has around
+/// an app's window covers nothing itself. `own` is the node's window.
+fn above(
+    o: &Observation,
+    (i, id): (usize, i64),
+    own: &super::ios_ax::Window,
+    (screen, node): (Bounds, Bounds),
+    (x, y): (i32, i32),
+) -> Option<Cover> {
+    let w = &o.windows[i];
     let whole = w.bounds.unwrap_or(screen);
     if !whole.contains(x, y) {
         return None;
     }
     let mut path = Vec::new();
-    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) };
+    let is_switcher = |w: &super::ios_ax::Window| w.class.as_deref() == Some(ios_windows::SWITCHER_CLASS);
+    let windowed = w.kind == WindowKind::Application && whole != screen;
+    if windowed && is_switcher(own) {
+        return None;
+    }
+    let switcher = is_switcher(w);
+    let framed = |n: &A11yNode| switcher && ios_windows::frames(n, o);
+    let passes = |n: &A11yNode| if w.kind == WindowKind::Application { host(n, whole, node) } else { spans(n, whole) || framed(n) };
     if top(&w.root, x, y, &passes, &mut path) {
         return path.last().map(|n| cover(w, id, n, (x, y)));
     }
-    if w.kind == WindowKind::Alert && draws(&w.root, whole) {
+    if windowed && w.pid != own.pid || w.kind == WindowKind::Alert && draws(&w.root, whole) {
         return Some(cover(w, id, first_labeled(&w.root).unwrap_or(&w.root), (x, y)));
     }
     None

@@ -5,8 +5,7 @@
 //! optional `match` entries that name a button for an alert whose text contains something. It is
 //! kept in the memory of the process that serves the API (as a `watch` feed is), per device, and
 //! ends with that process: a CLI call that runs in-process (no `simee serve` to forward to) sets
-//! nothing that outlasts it, so a front end that keeps no server passes `system_alerts` on the call. Android only: iOS answers
-//! `unsupported` until its alerts land (#2449).
+//! nothing that outlasts it, so a front end that keeps no server passes `system_alerts` on the call. Both platforms (iOS #4560).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -53,7 +52,7 @@ fn describe(policy: Option<&Policy>) -> Value {
     }
 }
 
-/// Runs `system_alert_policy` on the Android device `udid`: without `mode` or `match`, reads the
+/// Runs `system_alert_policy` on the device `udid`: without `mode` or `match`, reads the
 /// policy; with `mode`, sets it (`off` clears it) together with `match`.
 pub(crate) fn call(udid: &str, p: &Value) -> Result<Value, String> {
     let mode = match p.get("mode") {

@@ -50,6 +50,7 @@ mod app_state;
 mod clone_isolation;
 mod ctrlproxy;
 mod golden;
+mod hardware_kb;
 mod park;
 mod paste;
 mod privacy;
@@ -1396,6 +1397,26 @@ impl Screens {
     }
 }
 
+/// The device `udid`'s hardware keyboard, through the input worker's connection.
+struct Chords<'a> {
+    input: &'a mut Input,
+    udid: &'a str,
+}
+
+impl hardware_kb::Keyboard for Chords<'_> {
+    fn attached(&mut self) -> Result<bool, String> {
+        self.input.on_device(self.udid, |d| d.notification_state(hardware_kb::ATTACHED)).map(|state| state != 0)
+    }
+
+    fn connect(&mut self, on: bool) -> Result<(), String> {
+        self.input.on_device(self.udid, |d| d.set_hardware_keyboard(on))
+    }
+
+    fn pause(&mut self, d: Duration) {
+        sleep(d);
+    }
+}
+
 impl Input {
     /// Connects through `open` on `set` from now on: the calling session's. A worker that held a
     /// device of another set (the same UDID asked for in the wrong set, say) lets go of everything.
@@ -1413,6 +1434,24 @@ impl Input {
     fn run<R>(&mut self, udid: &str, screen: bool, send: impl FnOnce(&Hid, Option<Touched>) -> Result<R, String>) -> Result<R, String> {
         let main = screen.then_some(duo::Display::Builtin(duo::Screen::Outer));
         self.run_on(udid, main, false, send)
+    }
+
+    /// Runs `send`, which sends key chords, with the hardware keyboard connected, left as it was
+    /// found ([`hardware_kb`], #4737).
+    fn with_chords<R>(&mut self, udid: &str, send: impl FnOnce(&mut Input) -> Result<R, String>) -> Result<(R, hardware_kb::Left), String> {
+        hardware_kb::with_connected(&mut Chords { input: self, udid }, |kb| send(kb.input))
+    }
+
+    /// Runs `with` on the device, reused as [`Input::run`]'s is.
+    fn on_device<R>(&mut self, udid: &str, with: impl FnOnce(&Device) -> sim_coresim::Result<R>) -> Result<R, String> {
+        let Self { set, open, ctx, device, changes, watch, .. } = self;
+        let result = connect(ctx, || connect_on(open.as_ref(), set.as_deref()), device, changes, watch, udid)
+            .and_then(|(device, _)| with(device).map_err(err));
+        if result.is_err() {
+            self.device = None;
+            self.watch = None;
+        }
+        result
     }
 
     /// [`Input::run`] on the built-in screen `screen` names: `send` gets its size, digitizer and
@@ -3019,16 +3058,25 @@ fn input(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
 }
 
 /// Presses `keys` on the device's input worker, [`KEY_GAP`] apart: `act`'s text edits' chords
-/// (#2434), which no public input method sends.
+/// (#2434), which no public input method sends, with the hardware keyboard they need (#4737).
 fn press_keys(s: &mut Session, udid: &str, keys: Vec<KeyEvent>) -> Result<(), String> {
     let (set, open) = (s.set()?, s.opener());
     let udid = udid.to_owned();
-    let extra = KEY_GAP.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX));
-    INPUT.run_within(&udid.clone(), extra, move |input| {
-        input.on_set(set, open);
-        input.repair = false;
-        sim_coresim::autoreleasepool(|| input.run(&udid, false, |hid, _| send_keys(hid, &keys)))
-    })?
+    let extra = KEY_GAP.saturating_mul(u32::try_from(keys.len()).unwrap_or(u32::MAX)).saturating_add(hardware_kb::LONGEST);
+    INPUT
+        .run_within(&udid.clone(), extra, move |input| {
+            input.on_set(set, open);
+            input.repair = false;
+            sim_coresim::autoreleasepool(|| input.with_chords(&udid, |input| input.run(&udid, false, |hid, _| send_keys(hid, &keys))))
+        })?
+        .map(|((), left)| {
+            if let hardware_kb::Left::Connected(why) = left {
+                sim_core::serve_log::warn(
+                    "sim_api",
+                    &format!("simee: the hardware keyboard, connected for key chords, was left connected: {why}"),
+                );
+            }
+        })
 }
 
 /// How long an input call may legitimately take beyond the worker's reply timeout: every `*_ms`
@@ -3060,8 +3108,10 @@ fn input_allowance(method: &str, p: &Value) -> Duration {
         // A select's key reports, KEY_GAP apart (#2435): two per step and its modifiers.
         "select" => {
             let steps = opt_u64(p, "count").unwrap_or(1).clamp(1, u64::from(sim_core::textedit::MAX_SELECT_COUNT));
-            (steps * 2 + 4) * KEY_GAP.as_millis() as u64
+            (steps * 2 + 4) * KEY_GAP.as_millis() as u64 + hardware_kb::LONGEST.as_millis() as u64
         }
+        // Connecting the hardware keyboard for a paste or `clear` and disconnecting it (#4737).
+        "type" => hardware_kb::LONGEST.as_millis() as u64,
         _ => 0,
     });
     let repairs = p.get("repair").and_then(Value::as_bool).unwrap_or(false) || method == "repair_input";
@@ -3144,16 +3194,26 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                     |input, ()| {
                         let set = input.set.clone();
                         let board = paste::Simctl { set: set.as_deref(), udid };
-                        let restored = input.run(udid, false, |hid, _| {
-                            if clear {
-                                send_keys(hid, &sim_core::textedit::ios_clear_events())?;
-                            }
-                            paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| send_keys(hid, keys))
-                        })?;
-                        Ok(match restored {
+                        let type_it = |input: &mut Input| {
+                            input.run(udid, false, |hid, _| {
+                                if clear {
+                                    send_keys(hid, &sim_core::textedit::ios_clear_events())?;
+                                }
+                                paste::type_text(text, restore, &mut || std::thread::sleep(settle), &board, &mut |keys| {
+                                    send_keys(hid, keys)
+                                })
+                            })
+                        };
+                        // Cmd+A and Cmd+V need the hardware keyboard connected; plain keys don't (#4737).
+                        let (restored, left) = if clear || sim_core::paste::pasted_runs(text) > 0 {
+                            input.with_chords(udid, type_it)?
+                        } else {
+                            (type_it(input)?, hardware_kb::Left::AsFound)
+                        };
+                        Ok(left.report(match restored {
                             None => Value::Null,
                             Some(r) => restore_report(&r, settle),
-                        })
+                        }))
                     },
                 ),
                 (|_| Err(no_stock_keys("type")), |_, ()| Err(no_stock_keys("type"))),
@@ -3169,7 +3229,13 @@ fn input_method(input: &mut Input, udid: &str, method: &str, p: &Value) -> Resul
                 p,
                 input,
                 |_| None,
-                (|_| Ok(()), |input, ()| null(input.run(udid, false, |hid, _| send_keys(hid, &keys)))),
+                (
+                    |_| Ok(()),
+                    |input, ()| {
+                        let ((), left) = input.with_chords(udid, |input| input.run(udid, false, |hid, _| send_keys(hid, &keys)))?;
+                        Ok(left.report(Value::Null))
+                    },
+                ),
                 (|_| Err(no_stock_keys("select")), |_, ()| Err(no_stock_keys("select"))),
             )
         }
@@ -7113,6 +7179,7 @@ mod tests {
             enabled_app_accessibility: false,
             automation: None,
             helper_ms: 0.0,
+            turn: None,
         };
         let failed = || Err::<Observation, String>("the helper didn't start".into());
         let f = super::foreground_native_answer(Ok(0), Some(0), "portrait", Some(FormFactor::Phone), Ok(o())).expect("both read");

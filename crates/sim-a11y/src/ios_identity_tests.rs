@@ -16,6 +16,8 @@ fn captured(json: &str) -> Value {
         device_uptime_ms: 1,
         rotation: 0,
         rotation_error: None,
+        turning: false,
+        safe_area: None,
     };
     observe_frame(&o, IPHONE_17, &read)
 }
