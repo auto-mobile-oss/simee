@@ -1,0 +1,89 @@
+name: software renderer trial
+
+# One-off for #4701, not for merging: Android on hosted runners with /dev/kvm removed, on simee's renderer
+# before and after #4160, and on the SDK emulator.
+on:
+  push:
+    branches: [bench/soft-renderer-compare]
+    paths: [.github/workflows/software-renderer-trial.yml]
+
+concurrency:
+  group: software-renderer-trial
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    name: ${{ matrix.kind }} ${{ matrix.replica }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [renderers, stock]
+        replica: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - name: Paths
+        run: |
+          {
+            echo "ANDROID_HOME=$RUNNER_TEMP/sdk"
+            echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/sdk"
+            echo "ANDROID_AVD_HOME=$RUNNER_TEMP/avd"
+            echo "SIMEE_ACCEPT_ANDROID_SDK_LICENSE=1"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/sdk" "$RUNNER_TEMP/avd"
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ninja-build libglib2.0-dev libpixman-1-dev libslirp-dev \
+            libfdt-dev flex bison python3-venv python3-tomli libx11-6 libxext6 libxcb1 libpulse0 libasound2t64 libgl1 \
+            libnss3 libxkbfile1 libx11-xcb1 gdb linux-tools-common "linux-tools-$(uname -r)"
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          echo "PERF_BIN=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1)" >> "$GITHUB_ENV"
+      - run: cargo build --locked --release -p simee-emu -p simee
+      - name: Provision
+        run: |
+          target/release/emu -provision 36 -tag default -abi x86_64
+          target/release/emu -provision-renderer
+          target/release/emu -accel-check || true
+      - name: Lavapipe's symbols, for the profile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rel=$(sed -n 's/^release=//p' crates/emu-sdk/lavapipe-pin.txt)
+          mkdir "$RUNNER_TEMP/sym" && cd "$RUNNER_TEMP/sym"
+          gh release download "$rel" --repo auto-mobile-oss/gfxstream --pattern "$rel-linux-x86_64-symbols.tar.gz" --pattern SHA256SUMS
+          grep " $rel-linux-x86_64-symbols.tar.gz\$" SHA256SUMS | sha256sum -c
+          tar -xzf "$rel-linux-x86_64-symbols.tar.gz"
+          find . -name '*lvp*' -type f -print -exec sudo "$PERF_BIN" buildid-cache -a {} \; || true
+      - name: The stock emulator
+        if: matrix.kind == 'stock'
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/emulator.zip" https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip
+          echo "a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26  $RUNNER_TEMP/emulator.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/emulator.zip" -d "$ANDROID_HOME"
+      - name: No KVM
+        run: |
+          sudo rm -f /dev/kvm
+          target/release/emu -accel-check || true
+      - name: Trial
+        env:
+          ARM_OFFSET: ${{ matrix.replica }}
+          KIND: ${{ matrix.kind }}
+        run: |
+          # One stock boot can take 40 minutes, so its job makes one round, paired with simee's default.
+          if [ "$KIND" = stock ]; then arms="lavapipe stock" rounds=1; else arms="google forkswift lavapipe" rounds=3; fi
+          scripts/bench/software-renderer-trial.sh --arms "$arms" --rounds "$rounds" --no-quiet-gate --out bench/results
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soft-${{ matrix.kind }}-${{ matrix.replica }}
+          path: bench/results/
+          if-no-files-found: ignore
+# run 1
