@@ -11,9 +11,8 @@
 //!   its thread straight from the kernel. The other devices' exit.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use anyhow::Context;
 use emu_hvf::GuestRam;
@@ -28,17 +27,13 @@ use crate::x86::inject::{Inject, Interrupt};
 use crate::x86::layout::{KVM_RESERVED_BASE, LAPIC_BASE};
 use crate::x86::msi;
 
-/// How often a stop kicks vCPU threads again: a kick that lands just before a thread enters
-/// `KVM_RUN` is lost, the next one isn't.
-const KICK_RETRY: Duration = Duration::from_millis(1);
 /// Failed injections logged before the log goes quiet.
 const LOGGED_FAILURES: u64 = 8;
 
 pub struct Hypervisor {
     kvm: Kvm,
     vm: Arc<Vm>,
-    kicks: Arc<Kicks>,
-    kicking: AtomicBool,
+    kicks: Kicks,
     doorbells: Doorbells,
 }
 
@@ -53,9 +48,9 @@ impl Hypervisor {
         let vm = Arc::new(kvm.create_vm(0).context("creating the KVM VM")?);
         vm.reserve_real_mode_pages(KVM_RESERVED_BASE)?;
         vm.split_irqchip()?;
-        let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
+        let kicks = Kicks::new(cpus as usize).context("installing the vCPU kick signal")?;
         super::kvm_raw::set_current(&vm);
-        Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false), doorbells: Doorbells::default() })
+        Ok(Hypervisor { kvm, vm, kicks, doorbells: Doorbells::default() })
     }
 
     /// Maps `ram` at its base. The caller keeps it alive as long as the machine.
@@ -115,8 +110,8 @@ impl Hypervisor {
     }
 
     /// vCPU `idx`'s loop: runs the guest, serves each exit, until the machine stops.
-    fn run(&self, cpus: &Cpus, idx: usize, mut vcpu: Vcpu, eoi: &Eoi) -> Result<(), Error> {
-        let _running = self.kicks.register(idx);
+    fn run(&self, cpus: &Cpus, idx: usize, vcpu: Vcpu, eoi: &Eoi) -> Result<(), Error> {
+        let mut vcpu = self.kicks.register(idx, vcpu);
         let stats = &cpus.stats[idx];
         while !cpus.is_stopping() {
             let t = cpus.entering_guest();
@@ -167,18 +162,10 @@ impl Drop for Hypervisor {
 }
 
 impl ForceExit for Hypervisor {
-    /// Kicks every running vCPU, and keeps kicking from a helper thread until none is left: the
-    /// caller may be a vCPU thread (a guest power-off), which mustn't wait for itself.
+    /// Kicks every running vCPU once, which none can miss, and waits for none: the caller may be a
+    /// vCPU thread (a guest power-off).
     fn force_exit_all(&self) {
-        if self.kicks.kick_running() == 0 || self.kicking.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let kicks = self.kicks.clone();
-        let _ = std::thread::Builder::new().name("vcpu-kick".into()).spawn(move || {
-            while kicks.kick_running() > 0 {
-                std::thread::sleep(KICK_RETRY);
-            }
-        });
+        self.kicks.kick_running();
     }
 }
 
