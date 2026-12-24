@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Build simee's patched QEMU for software mode (x86_64 Linux, no KVM): the pinned upstream release,
 # checked against its SHA-256, plus the patches in scripts/qemu/patches/, as qemu-system-x86_64
-# with the same configure flags as docs/research/software-mode-profile.md.
+# with -O3 and LTO (docs/research/tcg-performance.md has what each is worth).
 #
 #   export EMU_QEMU=$(scripts/qemu-build.sh)              # cached under ~/.cache/simee/qemu
 #   export EMU_QEMU=$(scripts/qemu-build.sh --dest "$dir") # a directory of your choice
 #   scripts/qemu-build.sh --no-patches                     # the stock release, same flags (the baseline)
 #   scripts/qemu-build.sh --only 0001                      # only the patches whose names start with 0001
 #   scripts/qemu-build.sh --also 0002                      # the default patches and an optional one
-#                                                          # (scripts/qemu/optional/: measured, no gain yet);
-#                                                          # repeat --also for more
-#   scripts/qemu-build.sh --configure --enable-lto         # one more configure flag (repeatable)
+#                                                          # (scripts/qemu/optional/: measured, no gain);
+#                                                          # after --only, a default one too; repeatable
+#   scripts/qemu-build.sh --configure --disable-lto        # one more configure flag (repeatable)
 #
 # Prints the path of the built `qemu-system-x86_64` on stdout (everything else goes to stderr). The
 # only download is the pinned tarball, from QEMU's own release server; it is verified against the
@@ -32,7 +32,7 @@ SHA256=5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
 TARGET=x86_64-softmmu
 CONFIGURE_FLAGS=(
   "--target-list=$TARGET" --enable-slirp --disable-docs --disable-gtk --disable-sdl --disable-opengl
-  --disable-tools --disable-guest-agent --disable-werror
+  --disable-tools --disable-guest-agent --disable-werror --extra-cflags=-O3 --enable-lto
 )
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -104,11 +104,13 @@ if [ "$use_patches" = 1 ]; then
   [ -z "$only" ] || [ ${#patches[@]} -gt 0 ] || die "--only $only matches no patch in $patch_dir"
   for want in ${also[@]+"${also[@]}"}; do
     n=${#patches[@]}
-    for p in "$optional_dir"/*.patch; do
+    for p in "$optional_dir"/*.patch "$patch_dir"/*.patch; do
       [ -e "$p" ] || continue
+      # Without --only the default patches are in already.
+      [ -n "$only" ] || [ "${p%/*}" = "$optional_dir" ] || continue
       case $(basename "$p") in "$want"*) patches+=("$p") ;; *) ;; esac
     done
-    [ ${#patches[@]} -gt "$n" ] || die "--also $want matches no patch in $optional_dir"
+    [ ${#patches[@]} -gt "$n" ] || die "--also $want matches no patch in $optional_dir${only:+ or $patch_dir}"
   done
 fi
 

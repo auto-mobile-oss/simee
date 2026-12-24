@@ -13,6 +13,7 @@
 //   cow     fork: a child's writes to code and data stay its own
 //   huge    a 2 MiB page dropped and filled again: every 4 KiB page of it runs its new code
 //   switch  processes with other code and data at the same address, taking turns
+//   tsc     the time stamp counter never runs back, from one thread to another
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <sched.h>
@@ -264,11 +265,44 @@ static uint64_t t_switch(uint64_t *rounds) {
     return shared[0] + died;
 }
 
+// Each thread publishes its last reading, so whoever reads the counter after seeing it must read no less.
+static _Atomic uint64_t tsc_last, tsc_bad, tsc_rounds;
+static double tsc_end;
+static uint64_t tsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("mfence; lfence; rdtsc; lfence" : "=a"(lo), "=d"(hi)::"memory");
+    return (uint64_t)hi << 32 | lo;
+}
+static void *tsc_main(void *arg) {
+    (void)arg;
+    uint64_t n = 0, bad = 0;
+    while (now() < tsc_end)
+        for (int i = 0; i < 256; i++, n++) {
+            uint64_t seen = atomic_load(&tsc_last), t = tsc();
+            bad += t < seen;
+            while (seen < t && !atomic_compare_exchange_weak(&tsc_last, &seen, t)) {
+            }
+        }
+    atomic_fetch_add(&tsc_bad, bad);
+    atomic_fetch_add(&tsc_rounds, n);
+    return NULL;
+}
+static uint64_t t_tsc(uint64_t *rounds) {
+    enum { T = 4 };
+    pthread_t t[T];
+    tsc_end = now() + seconds;
+    for (int i = 0; i < T; i++)
+        if (pthread_create(&t[i], NULL, tsc_main, NULL)) exit(2);
+    for (int i = 0; i < T; i++) pthread_join(t[i], NULL);
+    *rounds = tsc_rounds;
+    return tsc_bad;
+}
+
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
         uint64_t (*run)(uint64_t *);
-    } tests[] = {{"remap", t_remap}, {"smc", t_smc}, {"alias", t_alias}, {"protect", t_protect}, {"cow", t_cow}, {"huge", t_huge}, {"switch", t_switch}};
+    } tests[] = {{"remap", t_remap}, {"smc", t_smc}, {"alias", t_alias}, {"protect", t_protect}, {"cow", t_cow}, {"huge", t_huge}, {"switch", t_switch}, {"tsc", t_tsc}};
     if (argc > 1) seconds = atof(argv[1]);
     pthread_t t;
     if (pthread_create(&t, NULL, peer_main, NULL)) return 2;

@@ -267,7 +267,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `screenshot` | the console's `screenshot` | `adb exec-out screencap -p` | the framebuffer | `xcrun simctl io screenshot` |
 | `key` (`android_keycode`) | emu's console keyboard (API 34+) | `adb shell input keyevent` / `keycombination` | n/a | n/a |
 | `tap` | emu's display socket (touch down and up) | `adb shell input touchscreen tap x y`; with `hold_ms`, a zero-length `swipe` of that duration | n/a | n/a |
-| `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` | n/a | n/a |
+| `swipe` | emu's display socket (a sampled drag; `settle` holds the end) | `adb shell input touchscreen swipe x1 y1 x2 y2 ms`; refuses `settle` and `return` | n/a | n/a |
 | `button` | the console's `event send EV_KEY` | `adb shell input keyevent <KEYCODE>` (`--duration` with `hold_ms`) | n/a | n/a |
 | `tasks` | simee's guest agent (API 30+): the activity service's own dump of `activities`, with no shell | `adb shell dumpsys activity activities` | n/a | n/a |
 | `window_mode` | missing | `adb shell am start --windowingMode`, `am task resize`, the WM Shell's split commands, `input keyevent KEYCODE_HOME`, each read back from `dumpsys activity activities` | n/a | n/a |
@@ -304,11 +304,20 @@ On iPhone and iPad, `button siri` is refused on the legacy input path (Unsupport
 
 Android `install` options (#2441): `downgrade` (`-d`), `grant_all` (`-g`), `test` (`-t`, a testOnly build), `user` (an id,
 `current` or `all`), `paths` (more APKs of one app: a base and its splits, `install-multiple`), and `existing` (a package name
-instead of `path`: `pm install-existing`, the package another user has, for `user`). An `.aab` goes through bundletool alone,
-without options. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
+instead of `path`: `pm install-existing`, the package another user has, for `user`). A `path` that is a directory is
+every .apk in it, the base first. An `.aab` or a bundletool `.apks` set installs alone, for every user, through `bundletool` on
+the PATH, which is the stock path; `downgrade`, `grant_all` and `test` are its flags there, and `bundle: {keystore?: {path, alias,
+store_password, key_password?}, modules?, local_testing?}` signs an `.aab`'s APKs with a key of yours (bundletool reads the
+passwords from files only you can read, never its command line) and names the feature modules to install. The answer is `{installed: [paths]}` or `{existing, user}` with `backend_used`. A refused downgrade, a testOnly
 build and the other usual `pm` failures say what to pass; a stalled install says it timed out after 300 s. The native path needs
-simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why. Not run on a
-device yet: the native session against a real guest's `pm` (the unit tests drive it against a fake device).
+simee's own adb client (simee's emu); `auto` falls back to the adb binary otherwise and `fallback_reason` says why.
+
+Two guards, on `install` and `uninstall` (#4780). `signing_sha256` is the complete set of certificates the installed app must be
+signed with, as `app_info` lists them; any other set, or one that can't be read, is refused and the app is left as it is
+(`install` of an app that isn't there goes ahead; `uninstall` of one is refused). `install {allow_destructive_recovery: true}`
+gets past a refused downgrade or another signing key: it uninstalls the app, with its data, for every user, installs once more and
+answers `recovered: {from, bundle_id, data_kept: false}`. Without it such a refusal changes nothing. `uninstall {keep_data: true}`
+is `pm uninstall -k`: the app goes, its data and cache wait for its next install, and the answer is `{data_kept: true}`.
 
 Coverage (counted from the method table below on 2026-12-12; recount with
 `git grep -l 'backend?' docs/api/methods | wc -l`): 63 of the 301 methods take
@@ -1003,6 +1012,10 @@ says what an agent needs to choose and call it. The rest is here.
   settled device's lines, 1% of a just-booted one's), and its timestamps are often 1 ms later than `log show`'s.
 - `swipe`: on iOS the samples are sent on schedule, so a busy host doesn't stretch `duration_ms`. `edge` is a drag from
   Simulator.app's bezel: home and the app switcher from the bottom, Notification Center and Control Center from the top; Android's edge gestures need only the start point.
+  `edge` without points swipes inward across 70% of the screen, from `inset` pixels inside the edge and `at` along it (#4781). Android's
+  start point is measured from the physical edge, so it is the system's back gesture where AutoMobile's default stays inside the gesture
+  inset: raise `inset`, or give points, to swipe the app instead. `return: true` comes back in the same touch, so an app sees one
+  gesture; AutoMobile's `boomerang` sends two.
 - `scroll` (#1243): planned in `sim_core::scroll`. A stroke moves 2 pixels per millisecond (60 to 400 ms), rests 150 ms where it
   lifts so the velocity at the lift is zero, and the next one touches down 40 ms later; at most 32 strokes a call (a longer scroll is
   refused, not cut short). A stroke stays 8% in from each side of the screen and within a quarter of the side of (x, y);
@@ -1074,6 +1087,12 @@ says what an agent needs to choose and call it. The rest is here.
     screenshot. `tap` and `swipe` take the units of `screen`: the same as `width` and `height` except on a folded Android
     foldable, where the screenshot is the scanout (949x1840) and `screen` the guest's layout (1080x2092), so convert
     through the two sizes.
+  - `crop` (#4778) gives part of the screen: `{x, y, width, height}` in the units `tap` takes and `observe`'s bounds are
+    in, or an element's selector (`{"text": "Save"}`, the main display's), with `padding` (0-1000) on every side. The part
+    is clipped to the screen and rounded outwards to whole pixels; one wholly outside it is an error. `width` and `height`
+    are then the part's, and `crop` in the answer says `requested`, `shown`, `clipped`, `pixels` (its box in the whole
+    screenshot), `screen`, `scale` and the `element` found. The element is looked up just before the picture is taken, so
+    on a moving screen wait for it to settle first.
   - Without these parameters nothing changes: the full-size PNG, from the iOS screenshot cache or the emulator's own file.
     With them, iOS captures the frame and shapes it per call (the cache holds full-size PNGs), and Android decodes the
     emulator's PNG, shrinks and re-encodes it. Sizes and timings on devices: `docs/benchmarks.md` once measured.
