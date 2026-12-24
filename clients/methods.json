@@ -7704,7 +7704,7 @@
     },
     {
       "deprecated": null,
-      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither mode nor follow_host it reads the mode in force and changes nothing: {mode, backend_used}",
+      "description": "Light or dark UI, or the host's with follow_host (macOS), followed while leased. A lease's end puts back the mode it replaced. With neither it only reads the mode in force: {mode, backend_used}",
       "input_schema": {
         "properties": {
           "device": {

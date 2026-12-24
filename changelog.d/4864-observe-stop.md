@@ -1,4 +1,4 @@
 ---
 kind: fixed
 ---
-Android `observe_stop` no longer waits 15 s when the reader exits without an answer, as every second one did on API 30 (#4864).
+Android `observe_stop`, and whatever stops the reader first, no longer takes 15 s on Android 11: that version's `tr` spins for good on the process file of a reader that is just exiting, so `cat` reads it now (#4864).

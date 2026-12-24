@@ -7911,6 +7911,8 @@ mod tests {
                 "signposts" => p["category"] = json!("a"),
                 "a11y_audit" => p["level"] = json!("aa"),
                 "act" => p["args"] = json!({}),
+                // `observe`'s scope is an element (#4919); the shared one is `audio_route`'s direction.
+                "observe" => drop(p.as_object_mut().map(|o| o.remove("scope"))),
                 "audio_route" => p["uid"] = json!("default"),
                 "clear_container" => drop(p.as_object_mut().map(|o| o.remove("bundle_id"))),
                 // An app's lifecycle (#2442): a state's name and a crash signal's.
