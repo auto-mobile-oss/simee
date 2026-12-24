@@ -407,6 +407,7 @@ esac
             mobile: Some(Radio::Up(3)),
             datatype: Some("lte"),
             battery: Some((80, true)),
+            hide_notifications: None,
         };
         assert_eq!(
             all.commands(),
