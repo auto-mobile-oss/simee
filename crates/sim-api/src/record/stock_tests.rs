@@ -423,6 +423,20 @@ fn record_stock_take_ends_when_its_lease_lapses() {
 }
 
 #[test]
+fn record_stock_take_ends_at_its_max_duration() {
+    let rig = Rig::new();
+    let (started, from) = rig.start(json!({"backend": "stock", "max_duration_s": 40}));
+    let id = started["id"].as_str().unwrap().to_owned();
+    assert_eq!((&started["max_duration_s"], &started["lease_s"]), (&json!(40), &Value::Null));
+    rig.at(39, from);
+    assert!(rig.rec.is_stock_take(&id), "not yet");
+    rig.at(41, from);
+    wait_stopped(&rig, &id);
+    let (_, m) = rig.rec.read(&id).unwrap();
+    assert!(m.warnings.iter().any(|w| w.starts_with("max_duration: ended after 40 s")), "{:?}", m.warnings);
+}
+
+#[test]
 fn record_stock_status_with_its_token_renews_the_lease_and_without_it_does_not() {
     let rig = Rig::new();
     let (started, from) = rig.start(json!({"backend": "stock", "lease_s": 30}));

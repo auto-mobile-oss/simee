@@ -60,6 +60,10 @@ use sim_netshape::proxy::Proxy;
 /// Shaping proxies, one per device (an iOS UDID, or `android:<avd>`), owned by this process.
 static PROXIES: Mutex<Option<HashMap<String, Proxy>>> = Mutex::new(None);
 
+/// Why `fail` is refused while inspecting: apps then reach only the proxy.
+pub(crate) const FAIL_INSPECTED: &str = "`network_shape` can't fail connections while network_inspect is on: apps connect to its proxy, not \
+     to their servers. Turn it off, or use a `network_mock` rule's `fail` (timeout, tls)";
+
 /// The proxies `network_inspect` started rather than `network_shape`: turning inspection off
 /// stops them and points the device away.
 static OWNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -446,7 +450,8 @@ pub(crate) fn mocks(key: &str, missing: &str) -> Result<Value, String> {
     with_proxies(|m| {
         let px = m.get(key).ok_or_else(|| missing.to_owned())?;
         let (rules, file, error) = px.mocks();
-        Ok(json!({"rules": rules.rules, "file": file, "error": error, "inspecting": px.inspecting()}))
+        let hits: Vec<Value> = rules.hits().into_iter().map(|(id, hits, ended)| json!({"id": id, "hits": hits, "ended": ended})).collect();
+        Ok(json!({"rules": rules.rules, "hits": hits, "file": file, "error": error, "inspecting": px.inspecting()}))
     })
 }
 
@@ -882,7 +887,7 @@ mod on {
     pub(crate) fn start(key: &str, ca: Arc<Ca>, limit: usize) -> Result<(), String> {
         super::with_proxies(|m| {
             let px = m.get(key).ok_or("no shaping proxy for this device")?;
-            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit))));
+            px.set_inspector(Some(Arc::new(Inspector::new(ca, limit).failing_untrusted(key.starts_with("android:")))));
             Ok(())
         })
     }

@@ -13,10 +13,11 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
+use sim_core::net_fail::{Fail, Report as FailReport};
 use sim_core::network::{Conditions, NatFlow, NatFlows};
 
-use crate::Device;
 use crate::apps::{Adb, failure};
+use crate::{Android, Device};
 
 /// One internet socket inside the device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +125,27 @@ impl Device {
         Ok(commands)
     }
 
+    /// What the NAT fails (#4769), by simee's `network fail`: `None` for nothing. The guest's DNS
+    /// cache goes with it where the image has root, or a name it holds would still resolve;
+    /// returns the commands sent and whether the cache was emptied.
+    pub fn set_network_fail(&self, android: &Android, fail: Option<&Fail>) -> Result<(Vec<String>, bool), String> {
+        self.running_simee("failing connections or lookups (the stock emulator's console has no `network fail`)")?;
+        let command = format!("network fail {}", fail.map_or("none".to_owned(), Fail::words));
+        self.console(std::slice::from_ref(&command))?;
+        // The failure is in force either way: without the flush, only names not yet cached meet it.
+        let flushed = fail.is_some() && self.adb(android).and_then(|adb| adb.flush_dns()).unwrap_or(false);
+        Ok((vec![command], flushed))
+    }
+
+    /// How what the NAT fails stands; `None` with nothing set, under the stock emulator, or an emu
+    /// from before it.
+    pub fn network_fail(&self) -> Option<FailReport> {
+        if !self.running().ok()?.simee {
+            return None;
+        }
+        self.console(&["network fail".to_owned()]).ok()?.iter().find_map(|l| FailReport::parse(l))
+    }
+
     /// When each TCP connection the guest opened through emu's NAT started: simee's console
     /// `network flows`. None under the stock emulator, whose console has no such command, or an
     /// emu from before it (which answers with its help, no flow lines).
@@ -154,6 +176,15 @@ impl Device {
 }
 
 impl Adb {
+    /// Empties the DNS cache of every network the resolver has (its `flushNetworkCache` call, from
+    /// Android 11); false where the shell can't be root, which that call needs.
+    pub fn flush_dns(&self) -> Result<bool, String> {
+        const SCRIPT: &str = "u=; [ $(id -u) = 0 ] || u='su 0'; \
+            for n in $($u dumpsys dnsresolver 2>/dev/null | sed -n 's/^ *NetId: \\([0-9][0-9]*\\).*/\\1/p' | sort -u); do \
+            $u service call dnsresolver 11 i32 $n; done";
+        Ok(self.shell(SCRIPT, self.deadlines.query)?.contains("Parcel("))
+    }
+
     /// Whether airplane mode is on (`settings get global airplane_mode_on`).
     pub fn airplane_mode(&self) -> Result<bool, String> {
         let out = self.shell("settings get global airplane_mode_on", self.deadlines.query)?;

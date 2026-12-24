@@ -261,6 +261,8 @@ pub struct NatFlows {
     /// names `connections` gives the addresses its sockets reach.
     /// Behind its own lock: the NAT logs to it and the console copies it without taking this one.
     pub dns: crate::dns::SharedDnsLog,
+    /// What the NAT fails (#4769): simee's `network fail`.
+    pub fail: Option<crate::net_fail::Failing>,
 }
 
 /// One line of [`NatFlows::report`]: a TCP connection the guest opened, its ends as the guest

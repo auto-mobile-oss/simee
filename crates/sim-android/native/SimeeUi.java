@@ -24,7 +24,9 @@
 //
 // Watch timing follows AutoMobile's HierarchyDebouncer: a 5 ms quick debounce after an event, a
 // 100 ms animation window after a read whose structural hash (bounds left out) didn't change, and
-// at most one unsolicited read every 250 ms. A diff is pushed only when something changed.
+// at most one unsolicited read every 250 ms. A diff is pushed only when something changed. A screen
+// with a Compose view is also read every 500 ms while watched (`Watch.recheck`): Compose raises no
+// content events for this reader (#4844).
 // Accessibility events coalesce: at most one is waiting on the watch thread.
 //
 // Every watcher holds the frame the server diffs from (`Watch.base`): a watcher that joins gets
@@ -147,6 +149,8 @@ public final class SimeeUi {
     static final long QUICK_MS = 5;
     static final long ANIMATION_MS = 100;
     static final long INTERVAL_MS = 250;
+    /** How long after a watch's read of a Compose screen it looks again with no event. */
+    static final long RECHECK_MS = 500;
     /** The largest request accepted (`sim_core::a11y::act::MAX_REQUEST`): room for a long `set_text`. */
     static final int MAX_REQUEST = 1 << 20;
     /**
@@ -1261,7 +1265,17 @@ public final class SimeeUi {
         /** `{"package":..,"class":..}` as the last window-state event said, or null before one. */
         String windowState;
         long structural;
+        /** A Compose view is on screen, whose changes may raise no event (`Watch.recheck`). */
+        boolean compose;
         final List<Win> windows = new ArrayList<>();
+    }
+
+    /** A read since `extract` began saw a Compose view. */
+    static volatile boolean composeSeen;
+
+    /** Whether a node of this class hosts Compose content (`ComposeView`, `AndroidComposeView`). */
+    static boolean hostsCompose(String cls) {
+        return cls != null && cls.startsWith("androidx.compose.ui.platform.");
     }
 
     /** Run as each read begins (replaced by a test: the framework's cache isn't on a JVM). */
@@ -1302,6 +1316,7 @@ public final class SimeeUi {
     static Obs extract() {
         synchronized (EXTRACT) {
             forgetNodes.run();
+            composeSeen = false;
             long start = SystemClock.uptimeMillis();
             long changesAtStart = CHANGES.get();
             // The read's rotation is vouched for only if no display changed from here to its end (#4473).
@@ -1471,6 +1486,7 @@ public final class SimeeUi {
                 obs.windowState = ws.append('}').toString();
             }
             obs.structural = structural.h;
+            obs.compose = composeSeen;
             obs.up = SystemClock.uptimeMillis();
             obs.ms = obs.up - start;
             obs.changesAtStart = changesAtStart;
@@ -1682,6 +1698,9 @@ public final class SimeeUi {
     /** docs/observe.md "Nodes": `A11yNode`'s fields, with Android's own under `native`. */
     static TreeMap<String, Object> fields(AccessibilityNodeInfo n, boolean hasChildren, String windowPkg) {
         String cls = nz(n.getClassName());
+        if (hostsCompose(cls)) {
+            composeSeen = true;
+        }
         int f = flags(n);
         boolean password = (f & PASSWORD) != 0;
         // Masked at the source (CtrlProxy does): no frame holds a password field's text.
@@ -2788,6 +2807,8 @@ public final class SimeeUi {
         static boolean animating;
         static long animationEnd;
         static long lastStart = -1;
+        /** A `recheck` is posted and hasn't run. */
+        static boolean rechecking;
 
         static void onEvent() {
             EVENT_POSTED.set(false);
@@ -2822,22 +2843,61 @@ public final class SimeeUi {
         /** Runs `fire` on the watch thread after a delay (replaced by a test: there is no handler on a JVM). */
         static java.util.function.BiConsumer<Runnable, Long> poster = (r, delay) -> work.postDelayed(r, delay);
 
-        static void fire() {
-            scheduled = false;
-            pending = false;
+        /**
+         * Compose raises accessibility events only while an accessibility service is enabled, and a
+         * UiAutomation connection isn't one (#4844): text typed in a Compose field, or a counter that
+         * moves, tells this reader nothing. So while someone watches and the last read had a Compose
+         * view, the screen is read again RECHECK_MS after it, event or not.
+         */
+        static void recheckLater(Obs s) {
+            if (s.compose && !rechecking && !watchers.isEmpty()) {
+                rechecking = true;
+                poster.accept(Watch::recheck, RECHECK_MS);
+            }
+        }
+
+        static void recheck() {
+            rechecking = false;
             if (watchers.isEmpty()) {
                 return;
             }
-            lastStart = uptime.getAsLong();
+            if (scheduled) {
+                // An event's read is due, and posts the next of these.
+                return;
+            }
+            read(false);
+        }
+
+        static void fire() {
+            scheduled = false;
+            pending = false;
+            read(true);
+        }
+
+        /** Reads the screen for the watchers: `asked` by an event, or a `recheck` with none. */
+        static void read(boolean asked) {
+            if (watchers.isEmpty()) {
+                return;
+            }
+            // A recheck leaves an event's timing alone: neither its interval nor its animation window starts here.
+            if (asked) {
+                lastStart = uptime.getAsLong();
+            }
             Obs s;
             try {
                 s = reader.get();
             } catch (RuntimeException e) {
                 broadcast(readError(e));
+                if (base != null) {
+                    recheckLater(base);
+                }
                 schedule();
                 return;
             }
-            if (s.structural == lastStructural) {
+            recheckLater(s);
+            if (!asked && s.structural == lastStructural) {
+                // The same shape with no event says nothing of an animation.
+            } else if (s.structural == lastStructural) {
                 animating = true;
                 animationEnd = uptime.getAsLong() + ANIMATION_MS;
             } else {
@@ -2846,6 +2906,9 @@ public final class SimeeUi {
             }
             String d = base == null ? null : diff(base, s);
             if (d != null) {
+                // Stale even when no event said so (a recheck's find).
+                raise(STALE_UPTO, base.seq);
+                revalidated = null;
                 base = s;
                 broadcast(d);
             } else if (base != null) {
@@ -2897,6 +2960,7 @@ public final class SimeeUi {
             lastStructural = s.structural;
             if (c.send(full(whole))) {
                 watchers.addIfAbsent(c);
+                recheckLater(s);
                 // An event that came while this read ran, with no one watching to schedule a read for it
                 // (the listener skips them then), would leave the frame just sent stale for good.
                 if (CHANGES.get() != s.changesAtStart) {

@@ -1245,6 +1245,30 @@ impl Device {
         Ok(ids)
     }
 
+    /// The installed apps as the service records them: each one's ids, names, versions, `ApplicationType` and `Path`.
+    pub fn installed_app_records(&self) -> Result<Vec<std::collections::BTreeMap<String, String>>> {
+        rt::require(&self.obj, sel!(installedAppsWithError:))?;
+        // SAFETY: the method exists (checked) and takes NSError**, returning an NSDictionary keyed by bundle id.
+        let apps: std::result::Result<Obj, Retained<NSError>> = unsafe { msg_send![&*self.obj, installedAppsWithError: _] };
+        let apps = apps.map_err(|e| rt::service_error("list apps", &e))?;
+        // SAFETY: NSDictionary responds to `allValues`, returning an NSArray.
+        let values: Obj = unsafe { msg_send![&*apps, allValues] };
+        let texts = [
+            "CFBundleIdentifier",
+            "CFBundleDisplayName",
+            "CFBundleName",
+            "CFBundleShortVersionString",
+            "CFBundleVersion",
+            "ApplicationType",
+            "Path",
+        ];
+        Ok(rt::array_items(&values)
+            .iter()
+            .filter(|app| rt::responds(app, sel!(objectForKey:)))
+            .map(|app| texts.iter().filter_map(|k| rt::dict_string(app, k).map(|v| ((*k).to_owned(), v))).collect())
+            .collect())
+    }
+
     /// Switches between light and dark UI.
     pub fn set_appearance(&self, appearance: Appearance) -> Result<()> {
         let style: isize = match appearance {

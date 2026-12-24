@@ -532,11 +532,11 @@ def record_start(d):
     until(lambda: recording_segments(d.recording), "a video segment on disk", timeout=8)
 
 
-@rows("videoRecording --action stop", "record_stop")
+@rows("videoRecording --action stop", "record_stop, recording_export")
 def record_stop(d):
     require(d.recording, "no recording was started")
     d.simee("record_stop", id=d.recording_id)
-    recording_plays(d.recording, d.tmp)
+    recording_plays(d)
     stopped = len(recording_segments(d.recording))
     d.sh("input swipe 360 1000 360 400 300")
     require(len(recording_segments(d.recording)) == stopped, "read back: it still records")

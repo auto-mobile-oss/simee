@@ -119,7 +119,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);
     if let (StopReason::Reset, Some(spec)) = (&reason, &cfg.gpu) {
-        graphics::blank_until_next_post(&*spec.display, spec.verbose);
+        graphics::between_boots(&*spec.display, spec.verbose);
     }
     Ok(Outcome { reason, uptime: started.elapsed(), exits, kernel_notifies })
 }

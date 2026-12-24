@@ -61,8 +61,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // A gesture aimed at an element (#4767): selectors, and how long to look and swipe for one.
         "selector" if method == "wait_for" => Obj,
         "for" if method == "wait_for" => Str,
+        // A form (#4776): each field is {selector, value} or {selector, selected}.
+        "fields" if method == "set_ui_state" => Objects,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
+        "search" if method == "apps" => Str,
         "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
         "ensure_checked" if method == "tap" => Bool,
         // drag_and_drop's press and target are {x, y}, or a selector.
@@ -146,6 +149,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "system_alerts" => Str,
         "retry_if_no_change" => Bool,
         "match" if method == "system_alert_policy" => Objects,
+        // network_shape (#4769): what fails, for whom and how long.
+        "fail" => Obj,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.
@@ -238,7 +243,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "max_bytes" => Int,
         // record_* and recordings (#1040): `video` is {fps?, max_size?, bitrate?}, `lease_s` seconds.
         "video" => Obj,
-        "lease_s" => Int,
+        "lease_s" | "max_duration_s" => Int,
         "lease_token" | "label" => Str,
         // record_ring and record_save (#1049): the window in seconds, the ring's byte budget.
         "seconds" if matches!(method, "record_ring" | "record_save") => Int,
@@ -249,6 +254,10 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // screenshot_compare and screen_compare (#3044): two sources, an observe frame, masks and the thresholds.
         "a" | "b" | "frame" if matches!(method, "screenshot_compare" | "screen_compare") => Str,
         "mask" if method == "screenshot_compare" => Objects,
+        // A named baseline (#4772): `target` is an identifier or a rectangle.
+        "mode" if method == "screenshot_compare" => Str,
+        "target" if method == "screenshot_compare" => Doc,
+        "pixel_ratio" => Num,
         "mask_nodes" if method == "screenshot_compare" => Strings,
         "system_masks" | "keep_text" => Bool,
         "threshold" | "delta_e" if matches!(method, "screenshot_compare" | "screen_compare") => Num,
@@ -265,7 +274,11 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "params" if method == "gym_check" => Obj,
         "which" | "answer" if method == "gym_check" => Str,
         // plan_run (#3339): a plan's file or YAML, values for its placeholders, whether a failure captures; the run's id.
-        "plan" if method == "plan_run" => Str,
+        "plan" if matches!(method, "plan_run" | "plan_runs") => Str,
+        // plan_runs (#4777): which runs to list.
+        "status" | "order" if method == "plan_runs" => Str,
+        "days" if method == "plan_runs" => Int,
+        "latest" if method == "plan_runs" => Bool,
         "params" if method == "plan_run" => Obj,
         "screenshots" if method == "plan_run" => Str,
         // plan_run and plan_suite (#4459): the element lookup from before AutoMobile's rules became the default.
@@ -1354,6 +1367,7 @@ mod tests {
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),
             (_, m) if crate::scene_view::METHODS.contains(&m) => text(crate::scene_view::options(p)),
+            (_, "plan_runs") => text(crate::plan_runs::parse(p)),
             (_, "perf_baseline") => text(crate::perf::baseline_options(p)),
             (_, "tooling_inventory") => text(crate::tooling::options(p)),
             (_, "tooling_check") => text(crate::tooling::check::options(p)),
@@ -1419,6 +1433,11 @@ mod tests {
                 p.as_object_mut().and_then(|o| o.remove("text"));
                 p["for"] = json!("stable");
                 text(crate::wait_for::Request::parse(&p))
+            }
+            (_, "set_ui_state") => {
+                let mut p = p.clone();
+                p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
+                text(crate::ui_state::Request::parse(&p))
             }
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();

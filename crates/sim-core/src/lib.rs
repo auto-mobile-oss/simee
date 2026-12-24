@@ -37,6 +37,7 @@ pub mod app_usage;
 // Not on wasm (as when its install time came from the HAR writer, now `clock::iso8601`).
 #[cfg(not(target_family = "wasm"))]
 pub mod app_info;
+pub mod app_list;
 pub mod app_ops;
 pub mod app_state;
 pub mod apple_runtime;
@@ -225,6 +226,7 @@ pub mod namespace;
 pub mod native_bridge;
 pub mod nav_graph;
 pub mod net;
+pub mod net_fail;
 pub mod netsim;
 pub mod network;
 pub mod node_text;
@@ -314,6 +316,8 @@ pub mod uikit_updates;
 pub mod vad;
 pub mod vendor_fix;
 pub mod vision;
+#[cfg(not(target_family = "wasm"))]
+pub mod visual_baseline;
 pub mod wake_unlock;
 pub mod watch_look;
 pub mod wav;

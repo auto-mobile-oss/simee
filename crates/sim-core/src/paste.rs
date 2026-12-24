@@ -79,18 +79,33 @@ pub fn split_runs_by_word(text: &str) -> Vec<Run> {
 /// key is sent, so keys after it are safe.
 pub fn split_runs_whole(text: &str) -> Vec<Run> {
     let clusters: Vec<&str> = text.graphemes(true).collect();
-    let typeable = |g: &str| g.chars().all(|c| keystroke(c).is_some());
     if clusters.iter().all(|g| typeable(g)) {
         return join(&clusters, &vec![false; clusters.len()]);
     }
+    split_runs_pasted(text)
+}
+
+/// `text` pasted whole except its control keys, whatever the US key map has keys for: iOS under a
+/// keyboard whose keys would type other characters (#4851, [`crate::keyboard_layout::types_as_given`]).
+pub fn split_runs_pasted(text: &str) -> Vec<Run> {
+    let clusters: Vec<&str> = text.graphemes(true).collect();
     let pasted: Vec<bool> = clusters.iter().map(|g| !(typeable(g) && g.chars().any(char::is_control))).collect();
     join(&clusters, &pasted)
 }
 
-/// How many runs of `text` are pasted (split by word, as `type` does): each is one Cmd+V and
-/// one settle wait.
-pub fn pasted_runs(text: &str) -> usize {
-    split_runs_by_word(text).iter().filter(|r| matches!(r, Run::Pasted(_))).count()
+fn typeable(cluster: &str) -> bool {
+    cluster.chars().all(|c| keystroke(c).is_some())
+}
+
+/// How many of `runs` are pasted.
+pub fn pasted_in(runs: &[Run]) -> usize {
+    runs.iter().filter(|r| matches!(r, Run::Pasted(_))).count()
+}
+
+/// The most pastes iOS's `type` enters `text` with, split by word or pasted whole: each is one
+/// Cmd+V and one settle wait.
+pub fn most_pastes(text: &str) -> usize {
+    pasted_in(&split_runs_by_word(text)).max(pasted_in(&split_runs_pasted(text)))
 }
 
 /// `text`'s grapheme clusters and whether each is pasted.
@@ -163,10 +178,11 @@ mod tests {
 
     #[test]
     fn each_pasted_run_counts_once() {
-        assert_eq!(pasted_runs("abc"), 0);
-        assert_eq!(pasted_runs("é"), 1);
-        assert_eq!(pasted_runs("é a é"), 2);
-        assert_eq!(pasted_runs("é😀"), 1, "a whole word is one paste");
+        assert_eq!(most_pastes("abc"), 1, "pasted under another keyboard");
+        assert_eq!(most_pastes("é a é"), 2);
+        assert_eq!(most_pastes("a\nb\tc"), 3, "controls are keys between the pastes");
+        assert_eq!(most_pastes("\n"), 0);
+        assert_eq!(pasted_in(&split_runs_by_word("é😀")), 1, "a whole word is one paste");
     }
 
     #[test]
