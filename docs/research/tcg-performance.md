@@ -134,12 +134,12 @@ What an idea can save at most is the share of the vCPUs' time it touches, in use
 | The guest's clock on the TSC (section 5), read without a lock (0009) | Every clock read | Kept |
 | Compiler: `-O3` and LTO | All of QEMU's C, 63% | Kept |
 | Compiler: `x86-64-v3` | The same | No consistent gain in one round |
-| Compiler: profile-guided optimisation | The same | Not tried. Others report 5.5 to 6.7% on other guests |
+| Compiler: profile-guided optimization | The same | Not tried. Others report 5.5 to 6.7% on other guests |
 | Jump caches kept when a block is invalidated (0004) | Part of the 37% | Nothing consistent alone; 0011 replaces it |
 | Jump caches flushed lazily (0002) | Part of the 37% | Slower (section 2) |
 | CPUID vendor `GenuineIntel` | System calls | Rejected: system calls cost nearly twice as much |
 | Translations kept across boots | Translating, 6 to 8% of a boot in published work | Not tried |
-| Hot traces or a second, optimising tier | The translated 63% after the patches | Not tried. Published gains are 1.16 to 1.4 times, on other guests |
+| Hot traces or a second, optimizing tier | The translated 63% after the patches | Not tried. Published gains are 1.16 to 1.4 times, on other guests |
 | Fewer wakeups when idle | 0.027 cores in QEMU's other threads | Not tried: the vCPUs' 0.113 cores are the guest's own work |
 
 ## 7. Results of the patch set
@@ -209,5 +209,5 @@ disagree between CPUs. emu gives a guest that counter as its clock only on hosts
 - **Better translated code** is the rest. Another emulator, uemulator, reached zygote 1.76 times
   as fast as `simee-2026.12.24`, without a GPU ([uemulator.md](uemulator.md)). That release is this note's `shipped`, not `full`.
 - **Published work**, none of it on an x86_64 Android guest: probing the jump cache in generated code took 26% off a user mode Alpha
-  test ([Turner and Henderson's series](https://patchew.org/QEMU/20261030185551.193092-1-richard.henderson@linaro.org/)); optimised hot
+  test ([Turner and Henderson's series](https://patchew.org/QEMU/20261030185551.193092-1-richard.henderson@linaro.org/)); optimized hot
   traces were worth 1.16 to about 1.4 times (Academia Sinica, TR-IIS-15-002); profile-guided builds 5.5 to 6.7% (Canonical, RISC-V guests).
