@@ -54,6 +54,9 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             let port = crate::inspect::with_proxies(|m| m.get(&key).map(|px| px.port));
             let mut out =
                 json!({"profile": profile, "proxy_port": port, "injected": false, "boot_injected": false, "network_status": lines});
+            if let Some(fail) = d.network_fail() {
+                out["fail"] = json!(fail);
+            }
             if let (Some(o), Value::Object(i)) = (out.as_object_mut(), inspect_state(android, d)) {
                 o.extend(i);
             }
@@ -101,6 +104,9 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             failures.extend(d.set_network(Some("full"), Some("none"), None).err());
             if lossy {
                 failures.extend(d.set_network(None, None, Some("none")).err());
+            }
+            if d.network_fail().is_some() {
+                failures.extend(d.set_network_fail(android, None).err());
             }
             // Only when it is on: API 29 has no `cmd connectivity airplane-mode`, and an online
             // device has nothing to undo.
@@ -160,6 +166,10 @@ fn shape(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
             format!("`network_shape` takes `loss_pct` (and so the lossy and very-bad presets) on simee's emu only: {why}")
         })?;
     }
+    let fail = crate::params::network_fail(p)?;
+    if fail.as_ref().is_some_and(Option::is_some) && crate::inspect::state(&key(d)).0 {
+        return Err(crate::inspect::FAIL_INSPECTED.into());
+    }
     let (base, _, base_lossy) = current(android, d)?;
     let want = shape_profile(p, base.clone())?;
     let speed = ((want.up_kbps, want.down_kbps) != (base.up_kbps, base.down_kbps)).then(|| match (want.up_kbps, want.down_kbps) {
@@ -179,7 +189,17 @@ fn shape(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
     if want.offline != base.offline {
         commands.extend(d.adb(android)?.set_airplane_mode(want.offline)?);
     }
-    Ok(json!({"profile": want, "proxy_port": null, "injected": false, "inject_mode": "none", "commands": commands}))
+    let mut out = json!({"profile": want, "proxy_port": null, "injected": false, "inject_mode": "none"});
+    if let Some(fail) = &fail {
+        let (sent, flushed) = d.set_network_fail(android, fail.as_ref())?;
+        commands.extend(sent);
+        if let Some(report) = d.network_fail() {
+            out["fail"] = json!(report);
+            out["dns_flushed"] = json!(flushed);
+        }
+    }
+    out["commands"] = json!(commands);
+    Ok(out)
 }
 
 /// One `port_reverse` mapping: the device's `device_port` reaches the host's `host_port`.
@@ -1102,7 +1122,14 @@ mod tests {
     }
 
     fn shaping(emulator: &FakeEmulator) -> Vec<String> {
-        emulator.console.lock().expect("console").iter().filter(|c| c.starts_with("network ") && *c != "network status").cloned().collect()
+        emulator
+            .console
+            .lock()
+            .expect("console")
+            .iter()
+            .filter(|c| c.starts_with("network ") && !matches!(c.as_str(), "network status" | "network fail"))
+            .cloned()
+            .collect()
     }
 
     fn profile(name: &str) -> Value {
@@ -1264,6 +1291,39 @@ mod tests {
         assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
         assert_eq!(shaping(&emulator).last().map(String::as_str), Some("network loss none"));
         assert_eq!(run(&mut s, "network_state", json!({})).expect("state")["profile"], profile("none"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `fail` (#4769) goes to emu's `network fail` and the guest's DNS cache is emptied; how it
+    /// stands is in `network_state`, and `none` or `network_clear` ends it.
+    #[test]
+    fn fail_goes_to_the_nat_and_reads_back() {
+        let (mut s, root, adb, emulator) = session("netfail");
+        let out = run(&mut s, "network_shape", json!({"fail": {"kind": "dns", "host": "a.test", "limit": 2}})).expect("fail");
+        assert_eq!(out["commands"], json!(["network fail dns a.test 2 0"]));
+        let want = json!({"kind": "dns", "host": "a.test", "limit": 2, "hits": 0, "ended": false});
+        assert_eq!(out["fail"], want);
+        assert!(adb.calls().iter().any(|c| c.contains("dnsresolver")), "{:?}", adb.calls());
+        assert_eq!(run(&mut s, "network_state", json!({})).expect("state")["fail"], want);
+        let out = run(&mut s, "network_shape", json!({"fail": {"kind": "none"}})).expect("none");
+        assert_eq!((&out["commands"], &out["fail"]), (&json!(["network fail none"]), &Value::Null));
+        run(&mut s, "network_shape", json!({"fail": {"kind": "refused"}})).expect("all");
+        assert_eq!(run(&mut s, "network_clear", json!({})), Ok(Value::Null));
+        assert!(run(&mut s, "network_state", json!({})).expect("state").get("fail").is_none());
+        for (p, why) in [
+            (json!({"kind": "reset"}), "bad `fail`"),
+            (json!({"kind": "dns", "path": "/x"}), "path"),
+            (json!({"kind": "dns", "limit": 0}), "fail.limit"),
+        ] {
+            let err = run(&mut s, "network_shape", json!({"fail": p})).expect_err("refused");
+            assert!(err.contains(why), "{err}");
+        }
+        drop(emulator);
+        std::fs::remove_dir_all(root).ok();
+        let (mut s, root, _adb, emulator) = session_as("stockfail", Emu::Stock);
+        let err = run(&mut s, "network_shape", json!({"fail": {"kind": "refused"}})).expect_err("stock");
+        assert!(err.contains("stock emulator") && err.contains("network fail"), "{err}");
+        drop(emulator);
         std::fs::remove_dir_all(root).ok();
     }
 

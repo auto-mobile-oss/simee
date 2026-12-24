@@ -174,6 +174,7 @@ const DEFS: &[(&str, &str)] = &[
             port_count: number, rules: [{pattern: string, offline: boolean|null, latency_ms: number|null, down_kbps: number|null,
             up_kbps: number|null, loss_pct: number|null}]}",
     ),
+    ("net_fail", r#"{kind: "refused"|"dns", host?: string, limit?: number, duration_s?: number, hits: number, ended: boolean}"#),
     (
         "stream",
         r#"stream_id: string, device: string, name: string, platform: string, whip_url: string, whip_resource: string|null,
@@ -760,7 +761,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         r#"{ambient: {requested: "on"|"off"|null, wakefulness: string|null, reached: boolean|null},
             surface?: {command: string, result: number, index?: number, shown?: boolean}, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
-    ("apps", "[string]"),
+    ("apps", "[string]|{apps: [object], installed: number, backend_used: string}"),
     (
         "users",
         r#"{count: number, current: number|null, users: [{id: number, name: string, kind: "full"|"guest"|"profile"|"restricted"|"demo"|"system",
@@ -1193,11 +1194,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "network_shape",
         r#"{profile: @shape, proxy_port: number|null, injected: boolean, inject_mode: "none"|"launchd"|"boot", boot_injected?: boolean,
             reboot_required?: boolean, profile_path?: string,
-            commands?: [string]}"#,
+            commands?: [string], fail?: @net_fail, dns_flushed?: boolean}"#,
     ),
     (
         "network_state",
-        "{profile: @shape, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
+        "{profile: @shape, fail?: @net_fail, proxy_port: number|null, injected: boolean, boot_injected: boolean, network_status?: [string],
             inspecting?: boolean, pinned?: [string], trust_note?: string, inspected_by?: number, stale?: {pid?: number, since_ms?: number,
             ca_sha256?: [string], proxy_port?: number|null, guest_proxy?: string|null, trusted?: boolean, note: string}}",
     ),
@@ -1211,7 +1212,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             headers_dropped: number, bodies_truncated: number, bodies: boolean, reveal: boolean, note?: string}",
     ),
     ("network_mock", "{rules: number, file: string|null, inspecting: boolean, note?: string}"),
-    ("network_mocks", "{rules: [object], file: string|null, error: string|null, inspecting: boolean}"),
+    ("network_mocks", "{rules: [object], hits: [{id: string, hits: number, ended: boolean}], file: string|null, error: string|null, inspecting: boolean}"),
     ("network_breakpoints", "{rules: number, inspecting: boolean, note?: string}"),
     (
         "network_paused",

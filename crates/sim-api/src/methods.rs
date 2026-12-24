@@ -1540,7 +1540,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, text, selector?, search_ms?, mode?(keys|paste|auto), clear?, restore_clipboard?, clipboard_settle_ms?; iOS: set?, repair?, backend?(auto|native|stock)",
         "Type into the focused field, or the one `selector` names (as tap's), focused first. Press US ASCII and control keys, paste other text (replacing the clipboard unless restore_clipboard). clear first \
          empties the focused field (Android below API 34 reads it back, ~2 s a read, with a `warning` if text \
-         stays; iOS: Cmd+A, Backspace, no read-back). iOS: native only, mode auto only; a paste or clear connects a disconnected \
+         stays; iOS: selects all and types over it, no read-back). iOS: native only, mode auto only, text a non-US keyboard would change is pasted; a paste or clear connects a disconnected \
          hardware keyboard for the call, and `hardware_keyboard` says so",
     ),
     (
@@ -1642,7 +1642,12 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          fails). Launches, terminates and presses Home on the device; the method is in \
          [benchmarks.md](benchmarks.md#methods-app-start-timing)",
     ),
-    ("apps", "device; iOS: set?; all?", "Installed bundle ids (third-party apps; all adds the system's)"),
+    (
+        "apps",
+        "device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?",
+        "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: \
+         [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels",
+    ),
     (
         "app_info",
         "device, bundle_id, backend?(auto|native|stock); iOS: set?",
@@ -2127,9 +2132,8 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          layouts known. \
          An unknown name or a Mac layout with no exact row is refused with the list (not on Android: a physical keyboard's \
          layout is chosen per input device in Settings, and no host command sets it). It changes what the keys the desktop \
-         and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`: `type`'s keys are still a US \
-         keyboard's, so after a non-US layout `type {text: \"yz\"}` types `zy` on German; use `type {mode: \"paste\"}` for \
-         exact text. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a \
+         and `key` send type (German checked on iOS 27.2 and 26.5, #1830), never `type`, which \
+         pastes what a non-US keyboard would change. A set and a restore also answer `note`, which say so. A read also answers `restore_to`, the keys a \
          set changes as the device has them now; a `restore` given it as `restore_to` writes exactly that back and \
          leaves what a plain `restore` puts back alone, and a set with `save: false` keeps nothing for a plain `restore` \
          (the desktop follows the host's layout this way, #1244)",
@@ -2837,8 +2841,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("info", "device; iOS: set?", "Paths and identity, with the device's links"),
     (
         "network_shape",
-        "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?; iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
-        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
+        "device, preset?(offline|3g|edge|lte|lossy|very-bad|none), offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?, fail?({kind(refused|dns|none), host?, limit?, duration_s?}); iOS: port_base?, port_count?, rules?([{pattern, offline?, latency_ms?, down_kbps?, up_kbps?, loss_pct?}]), proxy?(default true), inject?(false|true|\"launchd\"|\"boot\"), set?",
+        "Shape the device's network without root. Values are refused, never clamped: loss_pct takes 0 to 100, the others whole numbers of 0 or more, and every rule needs a pattern. iOS answers injected, boot_injected and reboot_required as the device has them after the call (inject: false leaves a launchd or boot injection in place; reboot_required: a boot injection stays until the device reboots), and keeps the profile under the state directory as netshape/<udid>.conf, removed by `delete`. fail: calls that fail below any proxy, as a dead server or a missing name would: \"refused\" refuses new connections, \"dns\" answers that the name doesn't exist, \"none\" ends it; \
+         host is a name (its subdomains too) or an address (default: every host), and it ends after limit calls (a call is one hit whatever addresses it tries) or duration_s; network_state has its hits and ended. Connections already open go on, an app may remember a failed lookup for some seconds, \
+         and without host the system's own calls use up the limit too. \
+         On iOS it needs inject and no proxy (so proxy defaults to false with it); both platforms refuse it while network_inspect is on. For timeouts and TLS failures use network_mock. proxy: a shaping HTTP/SOCKS proxy set in the device's configd_sim. inject: an in-process socket shaper; \"boot\" reboots the device with it in launchd's environment so every process, WebKit included, is shaped live by the profile. \
          Android: the emulator's NAT through its console (`network speed <up>:<down>` kbit/s, `network delay <ms>`, and simee's `network loss <pct>`; what isn't given keeps the device's value, and only what changes is sent) and offline as airplane mode (`cmd connectivity airplane-mode`), returning the commands sent; \
          loss_pct means different things per platform: on iOS the percent of new connections that time out, on Android the percent of the guest's TCP, UDP and ICMP packets dropped in each direction. On Android it (so lossy and very-bad) is refused on the stock emulator, whose console has no loss command, and rules, port ranges, proxy and inject are refused on Android",
     ),
@@ -2869,14 +2876,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "network_mock",
-        "device, rules([{id, match?{method?, host?, path?, query?, headers?}, respond?{status?, headers?, body?, body_file?}, delay_ms?, rewrite_request?{path?, set_headers?, remove_headers?}, rewrite_response?{status?, set_headers?, remove_headers?, body?, body_file?}}]), expect?([rule]) | file; iOS: set?",
+        "device, rules([{id, match?{method?, host?, path?, query?, headers?}, respond?{status?, headers?, body?, body_file?}, delay_ms?, rewrite_request?{path?, set_headers?, remove_headers?}, rewrite_response?{status?, set_headers?, remove_headers?, body?, body_file?}, fail?(timeout|tls), limit?, duration_s?}]), expect?([rule]) | file; iOS: set?",
         "Mock rules in the device's inspecting proxy (rules act on what network_inspect decrypts or watches; HTTP/1.1 and \
          HTTP/2). The first rule whose match fits a request decides it: match by method, host and path (`*` matches any run), \
          query and headers ([name, pattern] pairs that must be there). respond: answer instead of the origin (status, \
          headers, a body (a string as it is, other JSON as JSON) or a body_file read each time); delay_ms: wait first (up to \
          120000; on HTTP/2 a forwarded request's delay holds the connection's later requests too); rewrite_request: change \
          the path or headers before the origin gets it; rewrite_response: change the origin's status or headers, or replace \
-         its body. rules are written to simee's file for the device ([] clears them); expect (with rules) makes the set a compare-and-set: the rules the new list was built from, as network_mocks listed them. If the proxy follows other rules by now, nothing is written and the error says to list them again, so a client with a stale or partial view can't delete rules it never saw; file instead names an absolute path \
+         its body; fail: timeout (no answer, for up to 120 s: the app's own timeout ends the call) or tls (the handshake \
+         fails; decided as the app connects, so match takes host only; after one, Android's HttpURLConnection, unlike OkHttp, \
+         sends its next calls around the proxy), instead of the others. Any rule ends after limit \
+         requests (tls: handshakes) or duration_s seconds from when \
+         the rules were set, and what it matched goes on to the next rule or the origin. rules are written to simee's file for the device ([] clears them); expect (with rules) makes the set a compare-and-set: the rules the new list was built from, as network_mocks listed them. If the proxy follows other rules by now, nothing is written and the error says to list them again, so a client with a stale or partial view can't delete rules it never saw; file instead names an absolute path \
          to a JSON array of rules simee re-reads whenever it changes (relative body_files are found beside it). Connections \
          open when rules are set close, so the app's next requests meet them. Each flow a rule decided carries mocked: its \
          id. network_inspect {on: false} and network_clear drop the rules. Mocked hosts must still be \
@@ -2885,7 +2896,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "network_mocks",
         "device; iOS: set?",
-        "The mock rules the device's proxy follows (network_mock), the file they come from, and error: why the file's latest \
+        "The mock rules the device's proxy follows (network_mock), how many requests each decided and whether its limit or duration_s ended it (hits), the file they come from, and error: why the file's latest \
          edit couldn't be read (the rules before it stay)",
     ),
     (

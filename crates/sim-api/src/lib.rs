@@ -63,6 +63,7 @@ mod android_vm_profile;
 mod android_wake_unlock;
 mod app_bundle;
 mod app_info;
+mod app_list;
 // The in-app shim (#2948): only the iOS backend launches with it; its environment is tested everywhere.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod app_shim;

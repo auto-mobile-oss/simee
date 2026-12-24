@@ -282,6 +282,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `app_state`, `wait_for_app_state` | one `adb shell` of `pidof`, the process's `cgroup.freeze` and `dumpsys activity activities`, over simee's own adb client | the same over `adb` | the process by its launchd label (libproc), its threads' run state, `foreground`'s native read | `simctl spawn` `launchctl list`, the host's `ps -o stat=`, `foreground`'s stock read |
 | `background_app` | `input keyevent 3` and `am kill` over simee's own adb client, reads as `app_state` | the same over `adb` | the HID's Home, SIGKILL with kill(2) | missing (simctl has no Home) |
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
+| `apps` (`type`, `search`) | simee's guest agent (API 30+): the package service's packages and launcher activities, and each name from its APK's resources in the device's language | one `adb shell` of `pm list packages`, `cmd package query-activities` and `dumpsys package packages`; no shell command prints a name, so `label` is null | CoreSimulator's app records and each bundle's `Info.plist` | `xcrun simctl listapps` and the same `Info.plist` |
 | `app_info` | the same reads over simee's own adb client (no `adb` binary; devices simee's emu runs) | `adb shell dumpsys package`, `pm path` and the base APK's signing block via `exec-out` | the bundle container found on the host, or a system app's bundle in the runtime root | `xcrun simctl get_app_container` (a booted device) |
 | `jobs`, `alarms` | missing (the app_process server's JobScheduler and AlarmManager reads) | `adb shell dumpsys jobscheduler`, `dumpsys alarm`, `cmd jobscheduler run` | n/a | n/a |
 | `settings` | simee's settings agent in the guest, a provider call over its socket (API 30+) | `adb shell settings` | n/a | n/a |
@@ -502,7 +503,11 @@ simee wait-for booted --for stable
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
-other text (accents, other scripts, emoji).
+other text (accents, other scripts, emoji). On iOS, text that one of the device's keyboards would change
+(`yz` with a German one, `a` with a French one) is pasted too, all but its control keys, and `clear` selects
+with Cmd+Down, Cmd+Shift+Up where the A key isn't A: Cmd+A is Cmd+Q on a French keyboard (#4851). After
+selecting, `clear` waits 250 ms for the app to apply it. A Dvorak
+keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does nothing.
 
 - Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the
   guest, and presses Paste (KEYCODE_PASTE, injected with `adb shell input keyevent 279`, which returns once the app
@@ -1434,6 +1439,18 @@ same proxy. A pinned host passes through undecrypted, so its requests can't be m
   request's delay holds the device's frames to the origin on that connection (a later stream
   can't be opened first). On HTTP/1.1 answers keep request order: a pipelined mock waits for the
   origin's answers before it.
+- **Failing.** `fail` breaks the call instead of answering it (#4769). `"timeout"` never answers
+  (for up to 120 s), so the app's own timeout ends the call. `"tls"` fails the TLS handshake; it is
+  decided as the app connects, before there is a request, so its `match` takes only `host`.
+  Apps report `NSURLErrorTimedOut` and `NSURLErrorSecureConnectionFailed` on iOS,
+  `SocketTimeoutException` and `SSLHandshakeException` on Android. After a failed handshake,
+  Android's `HttpURLConnection` sends its next calls around the proxy, where no rule reaches them;
+  OkHttp doesn't.
+- **Ending.** `limit` ends a rule after that many requests (for `tls`, handshakes: the one retry
+  `URLSession` makes by itself isn't counted) and `duration_s` (up to 86400) that long after the
+  rules were set. What an ended rule matched goes to the next rule that fits, or the origin, so a
+  test can fail a call twice and watch the app recover. `network_mocks` lists each rule's `hits`
+  and whether it has `ended`.
 - **Rewriting.** `rewrite_request` changes the `path` (and query) or the headers
   (`set_headers`, replacing fields of the same name, and `remove_headers`) before the origin gets
   the request. `rewrite_response` changes the origin's `status` or headers, or replaces its body
@@ -1453,7 +1470,7 @@ same proxy. A pinned host passes through undecrypted, so its requests can't be m
   log shows what the app got (the canned or rewritten answer). Setting rules closes the proxy's
   open inspected connections, so the app's next requests, on new connections, meet them.
 - **Limits.** The proxy still connects (and, for HTTPS, does TLS) to the origin before it reads a
-  request, so a mocked host must be reachable. `network_inspect {on: false}` and `network_clear`
+  request, so a mocked host must be reachable (a `tls` rule's needn't be). `network_inspect {on: false}` and `network_clear`
   drop the rules (the file simee wrote stays until the next `network_mock`).
   A mock's answer is paced by the shaping profile's rate; its latency is the rule's `delay_ms`.
   On HTTP/2, simee re-encodes every header block on a connection opened while there are rules

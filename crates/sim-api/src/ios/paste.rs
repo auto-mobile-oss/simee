@@ -11,13 +11,24 @@ use std::time::Duration;
 
 use sim_core::clipboard::check_readback;
 use sim_core::hid::{Direction, KEY_LEFT_GUI, KeyEvent, key_events};
-use sim_core::paste::{Run, split_runs_by_word};
+use sim_core::paste::{Run, split_runs_by_word, split_runs_pasted};
 pub(super) use sim_core::pasteboard::Restore;
 
 /// The wait after a Cmd+V before the next key or pasteboard change (the next paste, or putting
 /// the old contents back): the app reads the pasteboard and inserts the text a moment after the
 /// key report reaches it, so keys sent sooner land before the paste (seen on iOS 27.2 in Safari).
 pub(super) const PASTE_SETTLE: Duration = Duration::from_millis(500);
+
+/// The wait between selecting the field's text and the keys that take its place (iOS 27.2, #4851):
+/// sent at once, a Cmd+V was dropped in 10 of 24 tries in Settings' search field (none of 16 after
+/// 100 or 200 ms), and in a page's text area in Safari a Backspace or paste landed before the
+/// selection did, so the old text stayed.
+pub(super) const SELECT_SETTLE: Duration = Duration::from_millis(250);
+
+/// How often a text is set on the pasteboard before a pasteboard that doesn't hold it is an error:
+/// one just written read back empty about once in 30 on iOS 27.2.
+const SET_TRIES: usize = 3;
+const SET_RETRY: Duration = Duration::from_millis(100);
 
 /// HID usage of the V key.
 const KEY_V: u32 = 0x19;
@@ -113,7 +124,13 @@ impl Pasteboard for Simctl<'_> {
     }
 }
 
-/// Types `text`: what the US key map types goes as key reports through `keys`, the rest is set on
+/// How `text` is entered on a device with `keyboards` (#4851): as keys and pastes by word where the
+/// US key map's keys type what they do on a US keyboard, else pasted whole but its control keys.
+pub(super) fn runs(keyboards: &[String], text: &str) -> Vec<Run> {
+    if sim_core::keyboard_layout::types_as_given(keyboards, text) { split_runs_by_word(text) } else { split_runs_pasted(text) }
+}
+
+/// Types `runs`: what the US key map types goes as key reports through `keys`, the rest is set on
 /// `board`, read back, and pasted with Cmd+V, and `settle` waits after each Cmd+V. With `restore`,
 /// the pasteboard's text from before is saved first and put back after the last paste's settle.
 /// Returns `None` when it didn't try to restore, else what it did: only text is restored, so the
@@ -122,16 +139,14 @@ impl Pasteboard for Simctl<'_> {
 /// before the first key, with the error: pasting would lose the user's clipboard. Only `pbinfo`
 /// failing (which types would be lost) doesn't stop the typing: the answer carries the reason.
 pub(super) fn type_text(
-    text: &str,
+    runs: &[Run],
     restore: bool,
     settle: &mut dyn FnMut(),
     board: &dyn Pasteboard,
     keys: &mut dyn FnMut(&[KeyEvent]) -> Result<(), String>,
 ) -> Result<Option<Restore>, String> {
-    let runs = split_runs_by_word(text);
     if !runs.iter().any(|r| matches!(r, Run::Pasted(_))) {
-        let events = key_events(text).map_err(|i| format!("{}; nothing was typed", sim_core::hid::no_key_message(i)))?;
-        keys(&events)?;
+        paste_runs(runs, settle, board, keys).map_err(|e| format!("{e}; nothing was typed"))?;
         return Ok(None);
     }
     // The old text must be readable before the first key: with no copy to put back, the paste would
@@ -142,7 +157,7 @@ pub(super) fn type_text(
         }
         false => None,
     };
-    let typed = paste_runs(&runs, settle, board, keys);
+    let typed = paste_runs(runs, settle, board, keys);
     let Some((saved, lost)) = saved else { return typed.map(|()| None) };
     let mut outcome = Restore::default();
     match lost {
@@ -156,6 +171,22 @@ pub(super) fn type_text(
         (Err(e), None) | (Ok(()), Some(e)) => Err(e),
         (Err(typing), Some(restore)) => Err(format!("{typing}; also, {restore}")),
     }
+}
+
+/// Sets `text` on `board` and reads it back.
+fn put(board: &dyn Pasteboard, text: &str) -> Result<(), String> {
+    let mut held = Ok(());
+    for attempt in 0..SET_TRIES {
+        if attempt > 0 {
+            std::thread::sleep(SET_RETRY);
+        }
+        board.set(text)?;
+        held = check_readback(text, &board.get()?);
+        if held.is_ok() {
+            break;
+        }
+    }
+    held.map_err(|e| format!("{e}; the text wasn't pasted"))
 }
 
 fn paste_runs(
@@ -183,8 +214,7 @@ fn paste_runs(
             }
             Run::Pasted(s) => {
                 before += s.chars().count();
-                board.set(s)?;
-                check_readback(s, &board.get()?).map_err(|e| format!("{e}; the text wasn't pasted"))?;
+                put(board, s)?;
                 // Count the paste as sent before the keys go: a failed report may still have landed.
                 pending = true;
                 keys(&PASTE_KEYS)
@@ -205,6 +235,8 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    const US: &[String] = &[];
 
     /// A pasteboard that logs what is done to it, in the order of the key reports.
     struct Fake<'a> {
@@ -249,7 +281,7 @@ mod tests {
             log.borrow_mut().push(s);
             Ok(())
         };
-        let r = type_text(text, restore, &mut || log.borrow_mut().push("settle".into()), &board, &mut keys);
+        let r = type_text(&runs(US, text), restore, &mut || log.borrow_mut().push("settle".into()), &board, &mut keys);
         let left = board.text.borrow().clone();
         (r, log.into_inner(), left)
     }
@@ -263,11 +295,55 @@ mod tests {
     }
 
     #[test]
+    fn text_another_keyboard_would_change_is_pasted_whole_but_its_control_keys() {
+        let german = ["en_US@sw=QWERTY;hw=Automatic", "emoji@sw=Emoji", "de_DE@sw=QWERTZ-German;hw=Automatic"].map(String::from);
+        let typed = |s: &str| Run::Typed(s.into());
+        let pasted = |s: &str| Run::Pasted(s.into());
+        assert_eq!(runs(&german, "hello 42\n"), [typed("hello 42\n")], "the same keys on both");
+        assert_eq!(runs(&german, "az q yz 1;m\n"), [pasted("az q yz 1;m"), typed("\n")], "one paste, not one a word");
+        assert_eq!(runs(US, "az q yz 1;m\n"), [typed("az q yz 1;m\n")]);
+    }
+
+    #[test]
     fn other_text_is_pasted_and_stays_on_the_pasteboard() {
         let (r, log, left) = run("café \u{1f600}", false, None);
         assert_eq!(r, Ok(None));
         assert_eq!(log, ["set café \u{1f600}", "get", "cmd-v", "settle"], "the whole word is pasted, then settles");
         assert_eq!(left, "café \u{1f600}", "the default leaves the pasted text");
+    }
+
+    /// A pasteboard that drops the first `drops` texts set on it.
+    struct Forgetful {
+        text: RefCell<String>,
+        drops: std::cell::Cell<usize>,
+    }
+
+    impl Pasteboard for Forgetful {
+        fn get(&self) -> Result<String, String> {
+            Ok(self.text.borrow().clone())
+        }
+        fn lost(&self) -> Result<Vec<String>, String> {
+            Ok(vec![])
+        }
+        fn set(&self, text: &str) -> Result<(), String> {
+            let left = self.drops.get();
+            *self.text.borrow_mut() = if left > 0 { String::new() } else { text.into() };
+            self.drops.set(left.saturating_sub(1));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_text_the_pasteboard_dropped_is_set_again_before_it_is_pasted() {
+        for (drops, pasted) in [(1, true), (SET_TRIES, false)] {
+            let board = Forgetful { text: RefCell::default(), drops: drops.into() };
+            let mut sent = 0;
+            let r = type_text(&runs(US, "é"), false, &mut || (), &board, &mut |_| {
+                sent += 1;
+                Ok(())
+            });
+            assert_eq!((r.is_ok(), sent), (pasted, usize::from(pasted)), "{drops} dropped: {r:?}");
+        }
     }
 
     #[test]
@@ -316,7 +392,7 @@ mod tests {
         let log = RefCell::new(Vec::new());
         let board = Fake { text: RefCell::new("old".into()), log: &log, refuse: None, lost: Ok(vec![]), unreadable: None };
         let mut keys = |k: &[KeyEvent]| if k == PASTE_KEYS { Err("hid gone".to_string()) } else { Ok(()) };
-        let r = type_text("\u{e9}", true, &mut || log.borrow_mut().push("settle".into()), &board, &mut keys);
+        let r = type_text(&runs(US, "\u{e9}"), true, &mut || log.borrow_mut().push("settle".into()), &board, &mut keys);
         assert_eq!(r, Err("hid gone".into()));
         assert_eq!(log.into_inner(), ["get", "set \u{e9}", "get", "settle", "set old"]);
     }
@@ -331,7 +407,7 @@ mod tests {
             }
             Ok(())
         };
-        let r = type_text("\u{e9}", true, &mut || {}, &board, &mut keys);
+        let r = type_text(&runs(US, "\u{e9}"), true, &mut || {}, &board, &mut keys);
         let left = board.text.borrow().clone();
         (r, log.into_inner(), left)
     }
@@ -377,7 +453,7 @@ mod tests {
                 Ok(vec![])
             }
         }
-        let r = type_text("\u{e9}", true, &mut || {}, &Stubborn(RefCell::new(0)), &mut |_| Ok(()));
+        let r = type_text(&runs(US, "\u{e9}"), true, &mut || {}, &Stubborn(RefCell::new(0)), &mut |_| Ok(()));
         assert_eq!(r, Err("the pasteboard wasn't restored: gone".into()));
     }
 
@@ -403,7 +479,7 @@ mod tests {
             }
         }
         let mut sent = 0;
-        let r = type_text("p\u{e4}ss", false, &mut || {}, &Stuck, &mut |_| {
+        let r = type_text(&runs(US, "p\u{e4}ss"), false, &mut || {}, &Stuck, &mut |_| {
             sent += 1;
             Ok(())
         });
