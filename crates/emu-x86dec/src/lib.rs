@@ -102,7 +102,7 @@ fn goes_on(mode: Mode, bytes: &[u8], options: u32) -> bool {
     (0..=u8::MAX).any(|next| {
         longer[bytes.len()] = next;
         let mut decoder = Decoder::new(mode.bits(), &longer[..=bytes.len()], options);
-        decoder.decode();
+        let _ = decoder.decode();
         decoder.last_error() != DecoderError::InvalidInstruction
     })
 }
