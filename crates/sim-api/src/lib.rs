@@ -178,6 +178,7 @@ mod app_series;
 mod device_sampler;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod park;
+mod part_of_screen;
 mod perf;
 pub mod physical;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
