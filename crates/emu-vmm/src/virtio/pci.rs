@@ -1144,6 +1144,23 @@ mod tests {
         }
     }
 
+    /// Graphics' boot: the function is built, BAR and all, before a renderer still initializing hands
+    /// over the GPU, which it does only once the guest runs.
+    #[test]
+    fn a_device_that_comes_later_does_not_hold_up_its_function() {
+        use crate::virtio::deferred::{Deferred, Hooks};
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        let gpu = Deferred::new(16, 0, 1, 256, rx, Hooks::default()).with_shm(1, (0x8_0000_0000, 1 << 28));
+        let (done, built) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
+            let bars = VirtioPciBars { msix: 0xc000_0000, cfg: 0xc008_0000 };
+            let f = VirtioPci::new(Box::new(gpu), mem, Arc::new(TestLine::default()), Arc::new(TestMsi::default()), bars);
+            let _ = done.send(f.shm_bar());
+        });
+        assert_eq!(built.recv_timeout(std::time::Duration::from_secs(10)), Ok(Some((0x8_0000_0000, 1 << 28))));
+    }
+
     fn shm_board(regions: Vec<(u8, u64, u64)>) -> Board {
         let mem = Arc::new(GuestRam::new(RAM_BASE, 0x10_0000).expect("ram"));
         let (intx, msi) = (Arc::new(TestLine::default()), Arc::new(TestMsi::default()));

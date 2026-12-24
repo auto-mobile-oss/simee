@@ -1,8 +1,8 @@
 //! An Android guest on the x86 board: [`run`] takes the same [`MachineConfig`] as the arm64
-//! machine's and puts the same devices ([`guest_devices`]) behind virtio-pci functions, at the
+//! machine's and puts the same devices (`guest_devices`) behind virtio-pci functions, at the
 //! slots software mode's QEMU has them at ([`layout::x86`](crate::layout::x86)).
 //!
-//! With graphics ([`crate::graphics`], in this process) the board also has the goldfish address
+//! With graphics (`crate::graphics`, in this process) the board also has the goldfish address
 //! space, a PCI function, and the goldfish pipe, a platform device in an ACPI table. The GPU's
 //! memory and the address space's area are in the PCI window above RAM ([`HighWindow`]).
 use std::sync::Arc;
