@@ -18,6 +18,7 @@ the service boundary: `Context` (service + device set), `Device` (lifecycle, app
 - `launchctl.rs` (the in-device `launchctl` helper's transport, #2740: runs `native/launchctl.c`, which makes launchd's routine calls for the environment, the job list and the system domain's jobs in well under a millisecond, over its stdin and stdout; the framing is `sim_core::launchctl_helper`'s, and a broken helper is killed)
 - `nstat.rs` (NetworkStatistics, what `nettop` reads: when each TCP flow was opened). `rt.rs` holds the Objective-C runtime helpers.
 - `pair.rs` (watch-phone device pairs (#423): `SimDevicePair`s listed, checked, made, activated and removed in process)
+- `pasteboard.rs` (a device's pasteboard through CoreSimulator's `SimPasteboardInterface` and a host pasteboard of its own, #2535: read and write in a few ms, no `simctl`, the host's clipboard untouched)
 - `procs.rs` (host processes through libproc: the process table, a process's arguments and its CPU time split by QoS, instead of spawning `ps`)
 - `service.rs` (the service context: the developer directory, SimulatorKit loading, device sets and devices)
 - `surface_port.rs` (IOSurfaces between processes over Mach: how an emulator hands simee a frame without copying (`emu -gpu metal`, #356))

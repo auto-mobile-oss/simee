@@ -786,18 +786,22 @@ fn check_expectation(v: &Value, port: &mut dyn StepPort) -> Result<(), Expectati
 fn send(c: &Call, opts: &RunOptions, port: &mut dyn StepPort) -> Result<Value, PortError> {
     let Value::Object(mut args) = substitute(&Value::Object(c.args.clone()), &opts.params) else { unreachable!("an object stays one") };
     if let Some(r) = &c.resolve {
-        port.resolve(r, &mut args)?;
+        port.resolve(&filled(r, &opts.params), &mut args)?;
     }
     Ok(Value::Object(args))
 }
 
-/// A gesture's `direction`, `container` and `lookFor` with their `${name}` placeholders filled.
+/// What the port resolves (an element's selector, a gesture's `direction`, `container` and `lookFor`)
+/// with its `${name}` placeholders filled.
 fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
     let map = |m: &Map<String, Value>| match substitute(&Value::Object(m.clone()), params) {
         Value::Object(o) => o,
         _ => unreachable!("an object stays one"),
     };
     match r {
+        Resolve::Element { selector, stable, retry } => Resolve::Element { selector: map(selector), stable: *stable, retry: *retry },
+        Resolve::Wait { selector, timeout_ms } => Resolve::Wait { selector: map(selector), timeout_ms: *timeout_ms },
+        Resolve::ShapeBounds { selector } => Resolve::ShapeBounds { selector: map(selector) },
         Resolve::Gesture { direction, container, look_for, max_swipes, max_time_ms, max_unchanged } => Resolve::Gesture {
             direction: fill(direction, params),
             container: container.as_ref().map(map),
@@ -806,7 +810,6 @@ fn filled(r: &Resolve, params: &BTreeMap<String, String>) -> Resolve {
             max_time_ms: *max_time_ms,
             max_unchanged: *max_unchanged,
         },
-        other => other.clone(),
     }
 }
 

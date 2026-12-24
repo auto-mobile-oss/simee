@@ -20,13 +20,19 @@ package dev.jasonpearson.automobile.junit
 class AutoMobilePlan
 internal constructor(
   private val planPath: String,
-  private val collaborators: PlanExecutorCollaborators,
-  private val parameters: ParameterBuilder.() -> Unit = {},
+  private val backend: () -> PlanBackend,
+  parameters: ParameterBuilder.() -> Unit = {},
 ) {
   constructor(
     planPath: String,
     parameters: ParameterBuilder.() -> Unit = {},
-  ) : this(planPath, PlanExecutorCollaborators(), parameters)
+  ) : this(planPath, RunnerBackend::planBackend, parameters)
+
+  internal constructor(
+    planPath: String,
+    collaborators: PlanExecutorCollaborators,
+    parameters: ParameterBuilder.() -> Unit = {},
+  ) : this(planPath, { DaemonPlanBackend(collaborators) }, parameters)
 
   private val parameterMap = mutableMapOf<String, Any>()
 
@@ -39,7 +45,9 @@ internal constructor(
   /**
    * Execute the AutoMobile plan with the configured parameters.
    *
-   * Automatically checks device availability before execution.
+   * simee runs it (`plan_run` over `simee serve`), on the device the options or `ANDROID_SERIAL`
+   * name, else on one a session opens and closes; [RunnerBackend] says how to use AutoMobile's
+   * daemon instead.
    *
    * @param options Additional execution options
    * @return ExecutionResult containing the outcome of the plan execution
@@ -47,21 +55,9 @@ internal constructor(
   fun execute(
     options: AutoMobilePlanExecutionOptions = AutoMobilePlanExecutionOptions(),
   ): AutoMobilePlanExecutionResult {
-    // Validate plan file exists first, throw exception if not found
-    val classLoader = Thread.currentThread().contextClassLoader
-    val resource = classLoader.getResource(planPath)
-
-    if (resource == null) {
-      val file = java.io.File(planPath)
-      if (!file.exists()) {
-        throw AssertionError("YAML plan not found: $planPath")
-      }
-    }
-
-    // Ensure device availability is checked
-    collaborators.deviceChecker.checkDeviceAvailability()
-
-    return PlanExecutors.default(collaborators).execute(planPath, parameterMap, options)
+    // A plan that isn't there is the test's mistake, whatever devices there are.
+    val plan = PlanSource.find(planPath) ?: throw AssertionError("YAML plan not found: $planPath")
+    return backend().execute(plan, parameterMap, options)
   }
 
   /** Builder class for constructing parameter maps using a DSL-like syntax. */

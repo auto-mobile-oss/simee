@@ -882,6 +882,13 @@ pub fn stop_streams() {
     }
 }
 
+/// Puts back what this process holds devices at (`screen_awake`, and what the leases ending with it
+/// changed), before a long-lived process that isn't [`serve`] exits on a signal.
+pub fn restore_devices() {
+    #[cfg(unix)]
+    awake::restore_on_exit(methods::Session::default);
+}
+
 /// How long a shutdown gives the calls in flight to finish, or to stop at a safe point, before it
 /// stops the streams and exits anyway. On every host (callers outside this crate size their own
 /// drain by it), though only unix has the signals that start one.
@@ -951,8 +958,9 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     // The shutdown runs on a thread of its own while this one goes on accepting, and says it is
     // done on a socket of the server's own: nothing depends on the socket file still being there.
     let (done, says_done) = Stream::pair()?;
+    let at_exit = Arc::clone(&make);
     shutdown::watch(move |_| {
-        shut_down(drain);
+        shut_down(drain, at_exit);
         let _ = (&says_done).write_all(&[1]);
     })?;
     // The saved Wear OS pairs whose devices still run after a restart get their bridges back.
@@ -961,20 +969,22 @@ fn serve_until_signal(path: &Path, make: MakeSession, drain: Duration, ready: im
     ready();
     let served = accept_until_done(&listener, &done, &threads);
     if served.is_err() {
-        shut_down(drain);
+        shut_down(drain, Arc::clone(&threads.make));
     }
     drop(listener);
     served.map(|()| shutdown::signal().map_or(0, shutdown::exit_code))
 }
 
 /// [`serve`]'s shutdown: the calls in flight get `drain`, then the streams (WHIP streams,
-/// recordings and iOS log streams) stop and the sockets are removed.
+/// recordings and iOS log streams) stop, the devices get back what this server held them at
+/// ([`awake::restore_on_exit`], through a session `make` makes) and the sockets are removed.
 #[cfg(unix)]
-fn shut_down(drain: Duration) {
+fn shut_down(drain: Duration, make: MakeSession) {
     if !shutdown::drain(drain) {
         sim_api_core::say!("simee: calls still running after {} s: stopping anyway", drain.as_secs());
     }
     stop_streams();
+    awake::restore_on_exit(move || make());
     shutdown::remove_sockets();
 }
 

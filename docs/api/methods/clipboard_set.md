@@ -5,6 +5,6 @@
 - **Platforms:** Android, iOS
 - **Physical devices:** no: it runs through simee's emulator (emu): its clipboard pipe or its display frames, which a physical device doesn't have
 - **MCP toolsets:** `input`
-- **Parameters:** `device, text; iOS: set?`
+- **Parameters:** `device, text; iOS: backend?(auto|native|stock), set?`
 
-Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm it: iOS reads it back (`simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's `clipboard set-hex` and `clipboard status`; not under the stock emulator)
+Put plain text on the device clipboard, exact (unicode, newlines; empty clears it; at most 16 MiB of UTF-8), and confirm it: iOS reads it back (native in process, through CoreSimulator; stock `simctl pbcopy` then `pbpaste`); Android waits up to 2 s for the guest to take it (emu's `clipboard set-hex` and `clipboard status`; not under the stock emulator)
