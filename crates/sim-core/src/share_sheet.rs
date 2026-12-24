@@ -241,7 +241,8 @@ fn android_sheet(window: &Window) -> Option<Sheet> {
     let (header, list) = header.zip(list).filter(|_| !button_bar)?;
     list.bounds?;
     let mut targets = Vec::new();
-    let scope = Scope { window: window.id, host, list, in_list: false, depth_in_list: 0, action_row: false, suggested: false, position: None };
+    let scope =
+        Scope { window: window.id, host, list, in_list: false, depth_in_list: 0, action_row: false, suggested: false, position: None };
     collect_android(root, &scope, &mut targets);
     Some(Sheet {
         kind: if host == INTENT_RESOLVER { SheetKind::AndroidIntentresolver } else { SheetKind::AndroidLegacy },

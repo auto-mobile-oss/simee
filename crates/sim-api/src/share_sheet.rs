@@ -100,7 +100,11 @@ impl Device<'_> {
         let (x, y) = (i64::from(list.x) + i64::from(list.width) / 2, i64::from(list.y));
         let height = i64::from(list.height);
         let (upper, lower) = (y + height / 4, y + height * 3 / 4);
-        if down { self.drag(x, lower, upper)? } else { self.drag(x, upper, lower)? }
+        if down {
+            self.drag(x, lower, upper)?
+        } else {
+            self.drag(x, upper, lower)?
+        }
         let next = self.sheet()?;
         let moved = next.targets != sheet.targets;
         *sheet = next;
@@ -236,7 +240,9 @@ pub(crate) fn run(io: &mut dyn Io, platform: Platform, p: &Value, req: &Request)
             let s = d.sheet()?;
             match (d.platform, s.outside) {
                 (Platform::Ios, Some(at)) => d.tap(at)?,
-                (Platform::Ios, None) => return Err("the share sheet leaves nothing outside it to tap: close it with its own button".into()),
+                (Platform::Ios, None) => {
+                    return Err("the share sheet leaves nothing outside it to tap: close it with its own button".into());
+                }
                 (Platform::Android, _) => d.send("global_action", json!({"action": "back"})).map(drop)?,
             }
             if !d.closes()? {

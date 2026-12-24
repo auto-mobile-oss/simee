@@ -7822,7 +7822,11 @@ mod tests {
                     p["for"] = json!("stable");
                     p.as_object_mut().map(|o| (o.remove("text"), o.remove("selector")));
                 }
-                "share_sheet" => p["action"] = json!("list"),
+                // It names a target or lists them all: this sweep lists.
+                "share_sheet" => {
+                    p["action"] = json!("list");
+                    p.as_object_mut().map(|o| (o.remove("label"), o.remove("bundle_id")));
+                }
                 "set_ui_state" => {
                     p["fields"] = json!([{"selector": {"text": "Name"}, "value": "Ada"}]);
                     p["direction"] = json!("down");

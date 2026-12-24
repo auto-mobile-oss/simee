@@ -114,7 +114,6 @@ pub mod frames;
 mod gym_check;
 mod highlight;
 mod host_test;
-mod share_sheet;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod icon_drag_shim;
 mod idle;
@@ -132,6 +131,7 @@ mod plan_suite;
 mod pool_runner;
 mod sdk_request;
 mod session_broker;
+mod share_sheet;
 // Which iOS methods connect to the simulator service: test lists every host checks (#1612).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod ios_logs;

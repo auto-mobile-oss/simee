@@ -312,14 +312,8 @@ fn a_target_is_named_by_its_label_or_app_and_a_repeat_is_the_same_one() {
         node: (1, "k".into()),
         off_screen: false,
     };
-    let sheet = |targets| Sheet {
-        kind: SheetKind::AndroidIntentresolver,
-        targets,
-        collapsed: false,
-        handle: None,
-        list: None,
-        outside: None,
-    };
+    let sheet =
+        |targets| Sheet { kind: SheetKind::AndroidIntentresolver, targets, collapsed: false, handle: None, list: None, outside: None };
     let s = sheet(vec![row("Send", true, Some((0, 0))), row("Send", false, Some((4, 1))), row("Print", true, Some((0, 1)))]);
     assert_eq!(s.matching(&By::Label("Send".into())).len(), 1, "the strip repeats the list");
     assert_eq!(s.matching(&By::Label("App".into())).len(), 2, "the title names it too");

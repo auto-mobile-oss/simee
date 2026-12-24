@@ -24,7 +24,13 @@ impl Chooser {
     fn sheet(&self) -> Value {
         let flags = |all: &[&str]| json!({"flags": all, "package": "com.android.intentresolver"});
         let plain = |key: &str, id: &str, bounds, more: Value| {
-            let mut n = node(key, "group", "", bounds, json!({"label": null, "identifier": id, "actions": [], "native": flags(&["visible_to_user"])}));
+            let mut n = node(
+                key,
+                "group",
+                "",
+                bounds,
+                json!({"label": null, "identifier": id, "actions": [], "native": flags(&["visible_to_user"])}),
+            );
             n.as_object_mut().expect("node").extend(more.as_object().expect("object").clone());
             n
         };
@@ -98,7 +104,11 @@ fn the_targets_are_listed_and_nothing_is_sent() {
     let v = call(&mut d, json!({"device": "p", "action": "list"})).expect("lists");
     let labels: Vec<&str> = v["targets"].as_array().expect("targets").iter().filter_map(|t| t["label"].as_str()).collect();
     assert_eq!(labels, ["Chrome", "Drive", "Gmail", "Messages"], "{v}");
-    assert_eq!((v["kind"].as_str(), v["targets"][0]["app_id"].as_str(), v["backend_used"].as_str()), (Some("android_intentresolver"), Some("com.android.chrome"), Some("native")), "{v}");
+    assert_eq!(
+        (v["kind"].as_str(), v["targets"][0]["app_id"].as_str(), v["backend_used"].as_str()),
+        (Some("android_intentresolver"), Some("com.android.chrome"), Some("native")),
+        "{v}"
+    );
     assert!(d.sent.is_empty());
 }
 
@@ -115,7 +125,11 @@ fn a_target_down_the_list_of_a_collapsed_sheet_is_found_and_tapped_where_it_is()
             assert_eq!((v["selected"]["label"].as_str(), v["closed"].as_bool()), (Some(APPS[wanted].0), Some(true)), "{v}");
             let (method, tap) = d.sent.last().expect("a tap");
             let y = 1000 + 100 * i64::try_from(wanted - d.top).expect("shown") + 45;
-            assert_eq!((method.as_str(), tap["x"].as_i64(), tap["y"].as_i64(), tap["device"].as_str()), ("tap", Some(450), Some(y), Some("p")), "{p}");
+            assert_eq!(
+                (method.as_str(), tap["x"].as_i64(), tap["y"].as_i64(), tap["device"].as_str()),
+                ("tap", Some(450), Some(y), Some("p")),
+                "{p}"
+            );
             assert_eq!(d.sent.iter().filter(|(m, _)| m == "tap").count(), 1);
         }
     }
@@ -130,7 +144,8 @@ fn a_label_two_targets_have_is_refused_on_one_page_or_two() {
         let e = call(&mut d, json!({"device": "p", "action": "select", "label": "Chrome"})).expect_err("ambiguous");
         assert!(e.contains("names 2 targets") && e.contains("org.other"), "{e}");
         assert!(d.sent.iter().all(|(m, _)| m == "swipe"), "nothing is tapped");
-        let v = call(&mut Chooser::new(&apps), json!({"device": "p", "action": "select", "bundle_id": "org.other"})).expect("its package is its own");
+        let v = call(&mut Chooser::new(&apps), json!({"device": "p", "action": "select", "bundle_id": "org.other"}))
+            .expect("its package is its own");
         assert_eq!(v["selected"]["app_id"], "org.other");
     }
 }
@@ -166,18 +181,33 @@ struct Activity {
 impl Io for Activity {
     fn observe(&mut self) -> Result<Value, String> {
         let cell = |key: &str, label: &str, y: i32| {
-            node(key, "button", label, [0, y, 300, 50], json!({"identifier": "actionGroupCell", "actions": ["click"], "native": {"class": "UITableViewCell"}}))
+            node(
+                key,
+                "button",
+                label,
+                [0, y, 300, 50],
+                json!({"identifier": "actionGroupCell", "actions": ["click"], "native": {"class": "UITableViewCell"}}),
+            )
         };
         let last = if self.shown { 700 } else { 5000 };
-        let sheet = node("s", "group", "", [0, 400, 1080, 2000],
-            json!({"identifier": "ShareSheet.RemoteContainerView", "actions": [], "children": [cell("a", "Copy", 500), cell("b", "Print", last)]}));
+        let sheet = node(
+            "s",
+            "group",
+            "",
+            [0, 400, 1080, 2000],
+            json!({"identifier": "ShareSheet.RemoteContainerView", "actions": [], "children": [cell("a", "Copy", 500), cell("b", "Print", last)]}),
+        );
         let region = node("d", "button", "dismiss popup", [0, 0, 1080, 2400], json!({"identifier": "PopoverDismissRegion"}));
         let mut frame = screen(if self.open { vec![region, sheet] } else { vec![] });
         frame["platform"] = json!("ios");
         Ok(frame)
     }
     fn send(&mut self, method: &str, call: Value) -> Result<Value, String> {
-        if method == "act" { self.shown = true } else { self.open = false }
+        if method == "act" {
+            self.shown = true
+        } else {
+            self.open = false
+        }
         self.sent.push((method.into(), call));
         Ok(json!({}))
     }
