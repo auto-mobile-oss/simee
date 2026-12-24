@@ -318,7 +318,7 @@ fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, Strin
 }
 
 /// How long one probe's shell may take: the probe itself ends within about a second.
-const PROBE_LIMIT: Duration = Duration::from_secs(10);
+const PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Adds `reachable` (and `unreachable_reason` when it isn't true) to each of `rows` the device
 /// holds, by one connection from the guest a row. An immediate close is asked again, as
