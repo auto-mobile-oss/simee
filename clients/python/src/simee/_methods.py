@@ -926,9 +926,9 @@ class Methods:
         params.update(extra)
         return self.call("startup_time", {k: v for k, v in params.items() if v is not None})
 
-    def apps(self, *, device: str, all: Optional[bool] = None, platform: Optional[Literal["ios", "android"]] = None, set: Optional[str] = None, **extra: Any) -> Any:
-        """Installed bundle ids (third-party apps; all adds the system's) Platforms: Android, iOS."""
-        params: Dict[str, Any] = {"device": device, "all": all, "platform": platform, "set": set}
+    def apps(self, *, device: str, all: Optional[bool] = None, backend: Optional[Literal["auto", "native", "stock"]] = None, platform: Optional[Literal["ios", "android"]] = None, search: Optional[str] = None, set: Optional[str] = None, type: Optional[Literal["launchable", "user", "system", "all"]] = None, **extra: Any) -> Any:
+        """Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"device": device, "all": all, "backend": backend, "platform": platform, "search": search, "set": set, "type": type}
         params.update(extra)
         return self.call("apps", {k: v for k, v in params.items() if v is not None})
 

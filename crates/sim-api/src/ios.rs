@@ -2298,6 +2298,25 @@ fn simctl_resolution(code: Option<i32>, stdout: &str) -> Result<String, String> 
 
 /// `app_info`'s stock path (#2443): `xcrun simctl get_app_container <udid> <id> app` (in the
 /// device's own set), then the bundle it names read as the native path reads it.
+/// `simctl listapps`' records: an old-style property list, read through `plutil`.
+fn stock_app_records(d: &Device) -> Result<Vec<Value>, String> {
+    let mut cmd = simctl_for(d);
+    cmd.args(["listapps", &d.info().udid]);
+    let out = crate::memtools::run_command(cmd, "xcrun simctl listapps", Duration::from_secs(30))?;
+    if out.code != Some(0) {
+        return Err(format!("simctl listapps: {}", out.stderr.trim()));
+    }
+    let dir = sim_core::scratch::Scratch::new("simee-listapps");
+    let path = dir.join("apps.plist");
+    std::fs::write(&path, &out.stdout).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut cmd = std::process::Command::new("/usr/bin/plutil");
+    cmd.args(["-convert", "json", "-o", "-"]).arg(&path);
+    let out = crate::memtools::run_command(cmd, "plutil", Duration::from_secs(30))?;
+    let apps: serde_json::Map<String, Value> =
+        serde_json::from_str(&out.stdout).map_err(|e| format!("simctl listapps' property list: {e} {}", out.stderr.trim()))?;
+    Ok(apps.into_iter().map(|(_, v)| v).collect())
+}
+
 fn app_info_stock(d: &Device, p: &Value) -> Result<Value, String> {
     let id = need_str(p, "bundle_id")?;
     let mut cmd = simctl_for(d);
@@ -6332,6 +6351,30 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
         // An app that isn't running is already stopped (#4205).
         "terminate" => sim_core::already::settle(ok(s.device(p)?.terminate(bundle_id(p)?)), terminate_found_nothing),
         // The user's apps; `all` adds the runtime's system apps (#4207).
+        "apps" if crate::app_list::wanted(p) => crate::backend::run(
+            "apps",
+            sim_core::platform::Platform::Ios,
+            p,
+            s,
+            |_| None,
+            (
+                |s: &mut Session| {
+                    let d = s.device(p)?;
+                    Ok((crate::app_list::query(p)?, d))
+                },
+                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| {
+                    let records: Vec<Value> = d.installed_app_records().map_err(err)?.into_iter().map(|r| json!(r)).collect();
+                    Ok(crate::app_list::ios(&records, &q))
+                },
+            ),
+            (
+                |s: &mut Session| {
+                    let d = booted_with_simctl(s, p)?;
+                    Ok((crate::app_list::query(p)?, d))
+                },
+                |_: &mut Session, (q, d): (sim_core::app_list::Query, Device)| Ok(crate::app_list::ios(&stock_app_records(&d)?, &q)),
+            ),
+        ),
         "apps" => {
             let d = s.device(p)?;
             let mut apps = d.installed_apps().map_err(err)?;

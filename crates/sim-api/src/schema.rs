@@ -63,6 +63,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "for" if method == "wait_for" => Str,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
+        "search" if method == "apps" => Str,
         "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
         "ensure_checked" if method == "tap" => Bool,
         // drag_and_drop's press and target are {x, y}, or a selector.

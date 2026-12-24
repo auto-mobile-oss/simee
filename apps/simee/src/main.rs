@@ -1140,8 +1140,24 @@ enum Cmd {
     /// List installed bundle identifiers (Android: the third-party packages, `--all` with the system's).
     Apps {
         device: String,
+        /// The system's too.
         #[arg(long)]
         all: bool,
+        /// Each app's name, type (user or system), whether it can be launched, and its version.
+        #[arg(long, short = 'l')]
+        details: bool,
+        /// With details: launchable (the default), user, system or all.
+        #[arg(long = "type", conflicts_with = "all")]
+        kind: Option<String>,
+        /// With details: part of an id or a name, in any case.
+        #[arg(long)]
+        search: Option<String>,
+        /// With details: auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+        /// Print the details as JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// One installed app as JSON: version and build, install time, debuggable, signing (Android:
     /// each certificate's SHA-256; iOS: team, cdhash, entitlements), launcher activities and intent
@@ -4463,7 +4479,24 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
             )?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
         }
-        Cmd::Apps { device, all } => {
+        Cmd::Apps { device, all, details, kind, search, backend, json } => {
+            if details || json || kind.is_some() || search.is_some() || backend.is_some() {
+                let kind = kind.unwrap_or_else(|| if all { "all" } else { "launchable" }.to_owned());
+                let mut params = json!({"device": device});
+                put(&mut params, [("type", json!(kind)), ("search", json!(search)), ("backend", json!(backend))]);
+                let r = call("apps", params)?;
+                if json {
+                    writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+                    return Ok(());
+                }
+                for a in items(&r["apps"]) {
+                    let icon = if a["launchable"] == json!(true) { "" } else { "  (no icon)" };
+                    let label = a["label"].as_str().unwrap_or("-");
+                    let version = a["version"].as_str().unwrap_or("-");
+                    writeln!(out, "{}  {label}  {version}  {}{icon}", text(&a["bundle_id"]), text(&a["type"]))?;
+                }
+                return Ok(());
+            }
             let params = if all { json!({"device": device, "all": true}) } else { json!({"device": device}) };
             let apps = call("apps", params)?;
             if items(&apps).is_empty() {
