@@ -56,6 +56,11 @@ impl MmioTransport {
         self.lock().core.queues.len()
     }
 
+    /// The doorbell `queue`'s worker sleeps on, if a hypervisor may ring it itself.
+    pub fn doorbell(&self, queue: u16) -> Option<Arc<super::Doorbell>> {
+        self.lock().core.dev.as_ref()?.doorbell(queue)
+    }
+
     /// The driver's QueueNotify of `queue`, arriving some other way than an MMIO store (an
     /// ioeventfd the hypervisor completed in the kernel): the same as the store.
     pub fn queue_notify(&self, queue: u32) {
