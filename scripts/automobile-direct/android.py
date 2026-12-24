@@ -2,6 +2,8 @@
 call made to simee and its effect read with the real adb (dumpsys, settings, content, the picture),
 which simee itself can't reach under the gate."""
 
+import array
+import contextlib
 import json
 import os
 import re
@@ -556,11 +558,38 @@ def audio(d):
     require(seconds > 0.5 and peak > 0.01, f"read back: the WAV has {seconds:.1f} s with a peak of {peak:.3f} while the phone rang")
 
 
-@rows('injectAudioInput --tone {"frequencyHz":440,"durationMs":500}', "none")
+@rows('injectAudioInput --tone {"frequencyHz":440,"durationMs":500}', "mic_source")
 def inject(d):
-    raise NoMethod("the Android microphone (#2520)")
+    d.simee("mic_source", source="tone", hz=440, duration_ms=500)
+    try:
+        # The sound card's capture, read by the guest's own tinyalsa.
+        d.sh("su 0 tinycap /data/local/tmp/mic.wav -D 0 -d 0 -c 1 -r 48000 -b 16 -T 2; su 0 chmod 644 /data/local/tmp/mic.wav")
+        wav = os.path.join(d.tmp, f"mic-{time.time_ns()}.wav")
+        run_tool([d.adb, "-s", d.serial, "pull", "/data/local/tmp/mic.wav", wav])
+    finally:
+        d.simee("mic_source", source="off")
+        d.sh("rm -f /data/local/tmp/mic.wav", check=False)
+    with open(wav, "rb") as f:
+        pcm = array.array("h", f.read()[44:])
+    crossings = sum(1 for a, b in zip(pcm, pcm[1:]) if a < 0 <= b)
+    loud = sum(1 for v in pcm if abs(v) > 300) / 48000
+    require(210 <= crossings <= 230 and 0.4 < loud < 0.55, f"read back: {crossings} cycles in {loud:.2f} s of sound, not 220 in 0.5 s")
 
 
-@rows("deviceSnapshot --action capture --snapshotName simee-harness", "none")
+@rows("deviceSnapshot --action capture --snapshotName simee-harness", "device_snapshot")
 def snapshot(d):
-    raise NoMethod("a snapshot of a running device (#173, #2511)")
+    note = f"/data/data/{SETTINGS}/files/simee-direct"
+    owned = f"mkdir -p {os.path.dirname(note)}; echo %s > {note}; chown -R $(stat -c %%u:%%g /data/data/{SETTINGS}) {os.path.dirname(note)}"
+    night = lambda: d.sh("cmd uimode night").strip()  # noqa: E731
+    try:
+        d.sh(f"cmd uimode night no; su 0 sh -c '{owned % 'before'}'")
+        with contextlib.suppress(Fail):  # one an interrupted run left
+            d.simee("device_snapshot", action="delete", name="simee-harness")
+        d.simee("device_snapshot", action="capture", name="simee-harness", apps=[SETTINGS])
+        d.sh(f"cmd uimode night yes; su 0 sh -c '{owned % 'after'}'")
+        d.simee("device_snapshot", action="restore", name="simee-harness")
+        d.simee("device_snapshot", action="delete", name="simee-harness")
+        kept = d.sh(f"su 0 cat {note}").strip()
+        require((kept, night()) == ("before", "Night mode: no"), f"read back: the app's file says {kept}, {night()}")
+    finally:
+        d.sh(f"cmd uimode night no; su 0 rm -f {note}", check=False)

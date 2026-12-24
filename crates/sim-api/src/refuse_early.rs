@@ -51,6 +51,7 @@ pub(crate) fn covered(platform: Platform, method: &str) -> bool {
 /// The iOS methods that refuse a call for its parameters before they reach the device.
 const IOS: &[(&str, Early)] = &[
     ("focus_navigate", |p| crate::focus_navigate::early(Platform::Ios, p)),
+    ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("tap", |p| {
         crate::backend::refuse_on_bypass("tap", p, "on iOS")?;
         tap_samples(p, Duration::ZERO)?;

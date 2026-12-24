@@ -45,6 +45,8 @@ pub struct ConsoleInfo {
     /// The tee of that tap into `<avd>/simee/audio-<pid>-tee.ring` (`audio tee`, #1058); `None`
     /// when the state directory can't be made.
     pub audio_tee: Option<Arc<emu_vmm::audio::tee::Tee>>,
+    /// What the guest's microphone hears (`audio mic`, #2520).
+    pub mic: Arc<emu_vmm::audio::mic::Mic>,
     /// A foldable's hinge (`fold`, `unfold`, `posture`).
     pub fold: Option<Arc<crate::fold::Foldable>>,
     /// The virtio-balloon's handle (`-balloon`), for `memory`.
@@ -695,10 +697,15 @@ fn xr(info: &ConsoleInfo, words: &[&str]) -> String {
 /// `audio tee start <holder>`, `audio tee stop <holder>`, `audio tee status` (simee, #1058): while
 /// any holder holds it, what the guest plays goes to a ring file in `<avd>/simee/` with the host
 /// time each buffer plays (`sim_core::audio_tee`), for a recorder to read. The reply says where.
+///
+/// `audio mic <off|silence|tone|file> [key=value...]`, `audio mic status` (simee, #2520): what the
+/// guest's microphone hears (`sim_core::mic`), in place of the card's own input. The reply says the
+/// source, whether an app is recording it and how much of it apps have heard.
 fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
     use emu_vmm::audio::tap::{Container, Sink, Status};
     const USAGE: &str = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status \
-                         | audio tee start <holder> | audio tee stop <holder> | audio tee status";
+                         | audio tee start <holder> | audio tee stop <holder> | audio tee status \
+                         | audio mic off|silence|tone|file [hz=] [gain=] [path=] [loop=] [delay_ms=] [duration_ms=] | audio mic status";
     fn report(s: &Status) -> String {
         let format = s.format.map_or_else(|| "unknown (the guest hasn't played yet)".to_string(), |f| f.to_string());
         let mut out = format!(
@@ -763,6 +770,17 @@ fn audio(info: &ConsoleInfo, words: &[&str]) -> String {
                 _ => USAGE.into(),
             }
         }
+        ["mic", words @ ..] if !words.is_empty() => {
+            if *words != ["status"] {
+                if !tap.status().card {
+                    return "KO: this device has no sound card to feed".into();
+                }
+                if let Err(e) = sim_core::mic::parse_console(words).and_then(|(source, play)| info.mic.set(source, play)) {
+                    return format!("KO: {e}");
+                }
+            }
+            info.mic.status().lines().map_or_else(|e| format!("KO: {e}"), |l| format!("{}\r\nOK", l.join("\r\n")))
+        }
         _ => USAGE.into(),
     }
 }
@@ -825,7 +843,10 @@ const HELP: &[(&str, &str)] = &[
     ("gsm", "GSM related commands"),
     ("network", "manage network settings"),
     ("redir", "manage port redirections"),
-    ("audio", "capture what the guest plays: capture start|stop|status, tee start|stop|status (simee)"),
+    (
+        "audio",
+        "capture what the guest plays: capture start|stop|status, tee start|stop|status; feed its microphone: mic off|silence|tone|file|status (simee)",
+    ),
     ("ping", "check if the emulator is alive"),
     ("sensor", "manage emulator sensors"),
     ("screenshot", "take a screenshot of the display"),
@@ -1687,6 +1708,7 @@ mod tests {
             redirects: Arc::default(),
             audio: Arc::default(),
             audio_tee: None,
+            mic: Arc::new(emu_vmm::audio::mic::Mic::new(Arc::default())),
             fold,
             balloon: None,
             guest_ram_bytes: 2 << 30,
@@ -2086,12 +2108,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audio_mic_sets_and_reports_a_source() {
+        let info = console(FormFactor::Phone);
+        assert_eq!(run(&info, "audio mic status"), "mic: off\r\nheard_ms: 0\r\nsource: off\r\nOK");
+        assert_eq!(run(&info, "audio mic silence"), "KO: this device has no sound card to feed");
+        info.audio.set_card(true);
+        let tone = "mic: waiting\r\nheard_ms: 0\r\nsource: tone hz=660 gain=0.5 loop=1 delay_ms=0\r\nOK";
+        assert_eq!(run(&info, "audio mic tone hz=660"), tone);
+        assert_eq!(run(&info, "audio mic noise"), "KO: source must be off, silence, tone or file, not `noise`");
+        assert_eq!(run(&info, "audio mic status"), tone, "a refused source changes nothing");
+        assert!(run(&info, "audio mic off").starts_with("mic: off\r\n"));
+        assert!(run(&info, "audio mic").starts_with("KO: usage"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn audio_capture_starts_stops_and_reports_the_format() {
         let info = console(FormFactor::Phone);
         let usage = "KO: usage: audio capture start <path|unix:socket> [wav|raw] | audio capture stop | audio capture status \
-                     | audio tee start <holder> | audio tee stop <holder> | audio tee status";
+                     | audio tee start <holder> | audio tee stop <holder> | audio tee status \
+                     | audio mic off|silence|tone|file [hz=] [gain=] [path=] [loop=] [delay_ms=] [duration_ms=] | audio mic status";
         let path = std::env::temp_dir().join(format!("emu-audio-capture-{}.wav", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let start = format!("audio capture start {}", path.display());

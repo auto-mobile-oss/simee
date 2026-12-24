@@ -312,13 +312,45 @@ version), and after checkout:
   `src/bin/`, `tests/`, `examples/`, `benches/`), whose stale binary `cargo llvm-cov report` would
   still read as an object. `desktop/`, `website/` and `tear/` changes don't count.
 
-Limits: rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
+Limits (until 2026-12-23, see the next section): rust-cache saves only when its key (toolchain, `CARGO_*` variables, the members'
 manifests, `Cargo.lock`) changes, about 38 of main's 630 commits in the week to 2026-12-08, so the
 recorded commit is a few hours behind main and a pull request also rebuilds what changed on main
 since. A root `Cargo.toml` change that leaves the key alone (one that week) keeps every run on the
 fallback until the key next changes. `cargo doc` still documents every crate: cargo checks that its
 HTML exists. rust-cache deleted it when it saved; `ci-setup` saves all of `target`, so the doc
 directory comes back on every restore, which costs minutes (next section, #3309).
+
+## A fresh entry on every push to main (2026-12-23)
+
+A pull request that changed no Rust still compiled the whole workspace in `linux`, and 31 to 80 workspace
+crates in `linux-tls-off`, `linux-lint` and `mac-cross-lint` (PR #4765, run 51500778375, whose entries were
+one commit old). Two causes:
+
+- **Main built something else.** Main's `linux` built six packages, and a `-p` selection resolves its own
+  features, so the pull request's `--workspace` build found nearly nothing it could use. Main now builds the pull
+  request's command and runs the same six packages' tests from it (`-E 'package(=…)'`).
+  `linux-tls-off` restored that entry too, although it builds with `tls` off; it now has its own.
+- **An entry was saved only when a manifest or the lockfile changed**, so it fell behind main, and one change to
+  `sim-core` rebuilds about half the workspace. `ci-setup-save` now takes `commit`, and saves on every push to
+  main that runs the job, under a key that ends in that commit. ci-setup asks for the exact key, finds none, and takes
+  the newest entry with the same `Cargo.lock` (`partial`). `cache-prune.sh` keeps the newest of each family.
+
+`linux`'s test build on a hosted runner, after an entry built by main's old command and by the pull request's
+(run 51501057879, one runner each, one comment line appended to the named file):
+
+| change | old entry | new entry |
+|---|---|---|
+| none | 167 s, 53 crates | 1 s, 0 crates |
+| `apps/simee/src/main.rs` | 171 s, 53 | 19 s, 1 |
+| `crates/sim-api/src/lib.rs` | 163 s, 53 | 71 s, 4 |
+| `crates/sim-android/src/lib.rs` | 186 s, 54 | 96 s, 11 |
+| `crates/sim-core/src/lib.rs` | 197 s, 55 | 186 s, 28 |
+
+The entry grows from 697 to 887 MB (zstd). The price is on main: these jobs build every workspace crate and
+save on each push, beside the longer `windows` and `linux-coverage`. Main runs one at a time and each prunes
+what it replaced, so the total stays under the 10 GB cap: 6.3 GB on 2026-12-24, plus about 2.5 GB while a run saves.
+`mac-cross-lint` saves only when both the workspace and the desktop are in scope, so an entry without the
+desktop's crates never replaces one that has them.
 
 ## The on-device repository cache (2026-12-23)
 
@@ -421,17 +453,17 @@ Linux jobs keep their steps (ci-setup runs on hosted Linux and Apple silicon, wi
 - **Saving.** ci-setup only restores. The `ci-setup-save` action is each job's last step, on main,
   and saves the toolchain (`linux` and `mac-cross-lint`, which own an entry) and the dependencies
   under the keys ci-setup reported, unless they were an exact hit. Main only, and only after the job
-  finished, as with rust-cache.
+  finished, as with rust-cache. Since 2026-12-23 every push to main saves the entries that hold workspace
+  crates ("A fresh entry on every push to main").
 - **Key.** `deps-<OS>-<arch>-<name>-<hash of every Cargo.toml, Cargo.lock, .cargo/config.toml and
-  rust-toolchain.toml>`: `<name>` is `linux` for `linux` and `linux-tls-off`, which share an entry
-  (the same `deps-path`, stamp directory included), `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
+  rust-toolchain.toml>`: `<name>` is `linux`, `linux-tls-off` (which shared `linux`'s until 2026-12-23), `lint`, `kvm-arm64-smoke`, `mac-cross`. rust-cache's key
   also hashed `CARGO_*` variables and `RUSTFLAGS`; ci-setup's does not, so a change to the job's
   linker or flags goes in the `name`. A restore from another key is `partial`: main then saves a
   new entry, which `cache-prune.sh` (families in `cache-prefix.jq`) later reduces to the newest.
 - **Dispatched runs** (`ci-dispatch.yml`, a `ref` that may be a branch or tag) pass the commit that the job's scope step
   checked out as ci-setup's `sha`, which takes only a full commit id, and save nothing.
 - **Workspace crates** work as before: `cache-mtimes.sh` runs right after the setup step, and its
-  save mode is main with `deps != 'hit'`.
+  save mode is every push to main (until 2026-12-23, only with `deps != 'hit'`).
 - **Trim.** Before the save, `ci-setup prune` deletes what the job's cargo commands, run again as
   JSON (everything is fresh, nothing builds), no longer use: an entry saved after a partial restore
   would keep the crates of the lockfile and features before.
@@ -556,6 +588,50 @@ Measured with `gh run view <run> --json jobs,createdAt` (docs/build.md "Comparin
 
 So every Linux job now starts about 20 s earlier on every pull request. The wall time to `ci-ok` is
 set by the slowest chain: the Mac queue (`lint-test`), and `windows` behind `linux`.
+
+## Windows beside the Linux jobs (2026-12-23)
+
+`windows` and `windows-openh264` waited for `checks`, `linux-lint` and `linux` to pass (#2789), so that a
+failed core never started a Windows runner. They now start when `runner-scope` has the change's scope.
+
+`windows` is the longest job of a push to main (median 787 s), so the wait was all critical path. Measured
+from `runner-scope`'s end to `windows` being created, over `ci.yml` runs of 2026-12-20 to 2026-12-24 (UTC):
+
+| | runs | wait, median (range) |
+|---|---|---|
+| push to main | 38 | 222 s (163 to 356) |
+| pull request that starts Windows | 3 | 207 s (198 to 410) |
+
+What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40 finished runs on main, so
+it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
+public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
+
+## Windows in two halves (2026-12-24)
+
+`windows` was the longest job of a push to main: the workspace's clippy (89 to 130 s), then the workspace's test build and
+tests. `windows-openh264` ran that clippy on pull requests (#3981). The job is now a matrix of two, beside each other:
+
+- `big` tests `simee-core`, `simee-prototype` and `simee-body`, whose test builds take the longest (145, 82 and 82 s in
+  cargo's timings, run 51503450167), then runs the workspace's clippy.
+- `rest` does everything else `cargo xtask check` did, and alone saves the cache entry. It runs the clippy too in the
+  run of main that saves, because the entry's check builds come from it.
+
+Both read the job's `BIG`: `big` as `-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in
+exactly one, and a name that is no package fails `big`. The same tests run: 4,625 in `big` and 6,682 in `rest`, against
+11,307 in one whole job of the same tree (runs 51506562182 and 51506552964).
+
+Measured and not adopted (run 51500346667, two runners each, one after another on each runner: the workspace's test
+build with no dependency cache, then its tests):
+
+| | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
+|---|---|---|---|---|
+| as it is | 357 s, 585 s | 131 s, 152 s | 152 s, 169 s | 92 s, 132 s |
+| rust-lld | 423 s, 554 s | 157 s, 165 s | 152 s, 173 s | 119 s, 137 s |
+| Defender exclusions | 414 s, 550 s | 151 s, 182 s | 155 s, 176 s | 122 s, 132 s |
+| both | 414 s, 547 s | 157 s, 193 s | 153 s, 175 s | 119 s, 136 s |
+
+The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
+eight threads saves about 30 s, part of it from running last on a warm disk.
 
 ## Folding the small jobs into `plan` (#2790)
 

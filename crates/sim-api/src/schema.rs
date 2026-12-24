@@ -64,7 +64,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "icon_drags" => Bool,
         // a11y_audit (#2114): audit the software keyboard's window too.
         "include_keyboard" => Bool,
-        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 0 to 1 of full scale.
+        // mic_source (#2948): a tone's frequency in Hz and a source's gain, 1 for full scale.
         "hz" | "gain" => Num,
         // appearance (#2463): the host's light or dark instead of a mode.
         "follow_host" => Bool,
@@ -309,6 +309,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "reverse" => Bool,
         // `reset`'s apps left alone (#2464); elsewhere a flag.
         "keep" if method == "reset" => Strings,
+        // device_snapshot (#2511): the apps to save, and which halves.
+        "apps" if method == "device_snapshot" => Strings,
+        "app_data" | "settings" | "strict" if method == "device_snapshot" => Bool,
         // `reset` leaves the AutoMobile driver alone unless false (#3097).
         "keep_driver" => Bool,
         "keep" => Bool,
@@ -434,7 +437,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "points" => Doc,
         "speed" | "rate" => Num,
         "timestamps" | "loop" | "wait" => Bool,
-        "interval_ms" => Int,
+        "interval_ms" | "delay_ms" => Int,
         // motion_trace (#191): the sensors to record, and the trace to replay.
         "sensors" => Strings,
         // app_export (#174): the parts to export (binary, data, prefs, external).
@@ -1338,6 +1341,7 @@ mod tests {
             (_, "gym_check") => text(crate::gym_check::options(p)),
             (_, "thumbnail") => text(crate::thumbnail::options(p)),
             (_, "reset") => text(crate::device_reset::keep_param(p)),
+            (_, "device_snapshot") => text(crate::device_snapshot::params(p)),
             (_, "stream_start") => text(crate::stream::settings(p)),
             (_, "record_start") => text(crate::record::options(p)),
             (_, "frames") => text(crate::frames::window(p)),

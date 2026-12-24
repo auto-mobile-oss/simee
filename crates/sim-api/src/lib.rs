@@ -100,6 +100,7 @@ pub use device_queue::tear as tear_device_queue;
 mod demo_list;
 mod demo_render;
 mod device_reset;
+mod device_snapshot;
 mod failure;
 mod farm;
 mod finish;
@@ -151,6 +152,7 @@ mod mem_artifacts;
 mod memtools;
 mod methods;
 pub mod metrics;
+mod mic_source;
 mod perf_query;
 #[cfg(test)]
 mod prefs_tests;

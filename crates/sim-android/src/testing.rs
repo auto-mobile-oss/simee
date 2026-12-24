@@ -198,6 +198,8 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
     let (served_status, served_fails_after) = (clipboard_status.clone(), clipboard_fails_after.clone());
     // The sound card's tap (`audio capture`): the file a running capture writes, shared by every session.
     let capture: Arc<Mutex<Option<String>>> = Arc::default();
+    // What `audio mic` last set, shared by every session.
+    let mic: Arc<Mutex<sim_core::mic::Status>> = Arc::default();
     // The advertised adb port is the console's plus one, so the console must not be on 65535 (an
     // ephemeral port the OS hands out now and then): bind again, keeping the unusable one held so
     // the next bind gets another.
@@ -231,7 +233,7 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
             let (loss_broken, hardware, driver) = (loss_broken.clone(), hardware.clone(), driver.clone());
             let (clipboard, clipboard_status) = (clipboard.clone(), served_status.clone());
             let (fails_after, sets) = (served_fails_after.clone(), clipboard_sets.clone());
-            let (capture, exiting, trail) = (capture.clone(), served_exiting.clone(), served_trail.clone());
+            let (capture, mic, exiting, trail) = (capture.clone(), mic.clone(), served_exiting.clone(), served_trail.clone());
             let (at, clock) = (served_at.clone(), served_clock.clone());
             let redirs = redirs.clone();
             std::thread::spawn(move || {
@@ -345,6 +347,11 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                             true => "OK".to_owned(),
                             false => "KO: invalid <delay> argument, see 'help network delay' for valid values".to_owned(),
                         },
+                        // Stock's: simee's emu answers save and load with a KO.
+                        ["avd", "snapshot", "save" | "load", _] if !stock => {
+                            "KO: Unable to save snapshot: This feature is not currently supported".to_owned()
+                        }
+                        ["avd", "snapshot", ..] => "OK".to_owned(),
                         // simee's own: stock's console has no such sub-command.
                         ["network", "loss" | "flows" | "dns", ..] if stock || no_loss => "KO:  bad sub-command".to_owned(),
                         ["network", "flows"] => match flows.lock().expect("flows").report() {
@@ -394,6 +401,22 @@ fn fake_with(android: &Android, avd: &str, stock: bool, no_loss: bool, exits: bo
                                     .to_owned()
                             }
                         },
+                        // The guest's microphone: an app has recorded 1.5 s of whatever is set.
+                        ["audio", "mic", words @ ..] => {
+                            let mut mic = mic.lock().expect("mic");
+                            let set = if *words == ["status"] { Ok(None) } else { sim_core::mic::parse_console(words).map(Some) };
+                            match set {
+                                Err(e) => format!("KO: {e}"),
+                                Ok(set) => {
+                                    if let Some((source, play)) = set {
+                                        let on = source != sim_core::mic::Source::Off;
+                                        let (state, heard_ms) = if on { (sim_core::mic::State::Playing, 1500) } else { Default::default() };
+                                        *mic = sim_core::mic::Status { source, play, state, heard_ms };
+                                    }
+                                    format!("{}\r\nOK", mic.lines().expect("lines").join("\r\n"))
+                                }
+                            }
+                        }
                         ["screenshot", path] => {
                             let frame = Frame { width: 2, height: 1, rgba: vec![9, 9, 9, 255, 8, 8, 8, 255] };
                             std::fs::write(path, sim_core::frame::encode_png(&frame).expect("png")).expect("write png");
@@ -3390,7 +3413,8 @@ esac
 /// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
 /// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
 /// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
-/// never binds the service), `drops` (the next write of the services is lost) and `broken` (`install` refuses). `forward` is accepted and logged.
+/// never binds the service), `drops` (the next write of the services is lost), `broken` (`install` refuses) and
+/// `other-key` (the installed one has another signer, so `install` refuses until it is uninstalled). `forward` is accepted and logged.
 pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
 echo "$*" >> "$d/adb.log"
 [ "$1" = "-s" ] && shift 2
@@ -3399,6 +3423,9 @@ S=$P/$P.CtrlProxy
 case "$1" in
   install)
     if [ -e "$d/broken" ]; then echo "Failure [INSTALL_FAILED_OLDER_SDK]"; exit 1; fi
+    if [ -e "$d/other-key" ] && [ -e "$d/installed" ]; then
+      echo "adb: failed to install $3: Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: Existing package $P signatures do not match newer version; ignoring!]"; exit 1
+    fi
     echo 0.0.1 > "$d/installed"; echo "Performing Streamed Install"; echo "Success"; exit 0;;
   forward) exit 0;;
   shell) ;;

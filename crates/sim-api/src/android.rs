@@ -1470,6 +1470,7 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("getprop", |p| crate::android_users::keys(p).map(drop)),
     ("button", button_early),
     ("focus_navigate", |p| crate::focus_navigate::early(sim_core::platform::Platform::Android, p)),
+    ("device_snapshot", |p| crate::device_snapshot::params(p).map(drop)),
     ("clone", |p| crate::refuse_early::clone_name(p).map(drop)),
     ("fold", |p| fold_request(p).map(drop)),
     // With a head unit the DHU's console reads `property` and `value` only; the area is read after.
@@ -1705,6 +1706,35 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
                 |_: &mut (), (req, adb)| crate::android_settings_provider::run(&crate::android_settings_provider::Stock(&adb), &req),
             ),
         ),
+        // A device's state under a name (#2511); listing and deleting simee's own files needs no running device.
+        "device_snapshot" => {
+            use crate::device_snapshot as snap;
+            let (dir, req) = (snap::default_dir("android")?, snap::params(p)?);
+            match &req {
+                snap::Request::List => return snap::list(udid, &dir),
+                snap::Request::Delete { name, .. } if !snap::delete_needs_device(&dir, udid, name) => {
+                    return snap::delete(udid, &dir, name);
+                }
+                _ => {}
+            }
+            let adb = d.adb(&android)?;
+            let allow =
+                sim_android::files::Allow { adb_root: opt_bool(p, "root")?.unwrap_or(false), pm_clear: false, offer_adb_root: true };
+            let agent_ok = d.api_level(&android).is_some_and(|l| l >= 30) && sim_android::settings_agent::available(&android).is_ok();
+            let mut out = if agent_ok {
+                let settings = crate::android_settings_provider::Agent { adb: &adb, android: &android };
+                let target = crate::device_reset::AndroidTarget { adb: &adb, settings };
+                snap::run(&snap::AndroidSource { target, device: &d, allow }, "android", udid, &dir, &req)?
+            } else {
+                let target = crate::device_reset::AndroidTarget { adb: &adb, settings: crate::android_settings_provider::Stock(&adb) };
+                snap::run(&snap::AndroidSource { target, device: &d, allow }, "android", udid, &dir, &req)?
+            };
+            // A saved machine holds its settings itself.
+            if out["kind"] == "data" {
+                out["settings_path"] = json!(if agent_ok { "agent" } else { "adb" });
+            }
+            Ok(out)
+        }
         // A device back at its baseline (#2464): settings through the agent where it runs, else adb's.
         "reset" => {
             let adb = d.adb(&android)?;
@@ -2091,6 +2121,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         m if crate::app_state::METHODS.contains(&m) => crate::android_app_state::call(&android, &d, m, p),
         "audio_state" | "audio_volume" | "audio_mute" => audio(&android, &d, method, p),
         "audio_capture_start" => audio_capture_start(&d, p),
+        "mic_source" => crate::mic_source::android(&d, p),
         m if crate::android_car::METHODS.contains(&m) => crate::android_car::call(&android, &d, m, p),
         "car_prepare" => crate::android_car_prepare::call(&android, &d, p),
         m if crate::android_notify::METHODS.contains(&m) => crate::android_notify::call(&android, &d, m, p),
@@ -5230,6 +5261,39 @@ mod tests {
         let err = call(&mut s, "audio_capture_stop", &json!({"capture_id": "android-nope"})).expect_err("no such AVD");
         assert!(err.starts_with("capture `android-nope`: "), "{err}");
         assert!(adb.calls().is_empty(), "the tap needs no adb: {:?}", adb.calls());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// #2520: the guest's microphone goes through emu's console, with no adb.
+    #[test]
+    fn mic_source_feeds_the_guests_microphone_through_emus_console() {
+        assert_eq!(help_row("mic_source")["platforms"], json!(["android", "ios"]));
+        let (mut s, root, adb, emulator) = session("micsource");
+        let none = run(&mut s, "mic_source", json!({})).expect("read");
+        assert_eq!((&none["source"], &none["state"], &none["loop"]), (&json!("off"), &json!("off"), &Value::Null));
+        // A path with a space reaches emu whole.
+        let wav = root.join("a tone.wav");
+        std::fs::write(&wav, sim_core::wav::encode_s16(48_000, 1, &sim_core::wav::tone_s16(440.0, 48_000, 1, 0.1, 0.5))).expect("wav");
+        let set =
+            run(&mut s, "mic_source", json!({"source": "file", "path": wav, "gain": 2, "loop": false, "delay_ms": 100})).expect("set");
+        assert_eq!(set["path"], json!(wav.display().to_string()));
+        assert_eq!(
+            (&set["gain"], &set["loop"], &set["delay_ms"], &set["heard_ms"]),
+            (&json!(2.0), &json!(false), &json!(100), &json!(1500))
+        );
+        assert_eq!(run(&mut s, "mic_source", json!({})).expect("read"), set, "a read says the same");
+        let before = emulator.console.lock().expect("console").len();
+        for (p, why) in [
+            (json!({"source": "file", "path": root.join("none.wav")}), "none.wav"),
+            (json!({"source": "tone", "bundle_id": "com.example"}), "`bundle_id` isn't available on Android"),
+            (json!({"gain": 1}), "`gain` needs `source`"),
+        ] {
+            let e = run(&mut s, "mic_source", p).expect_err("refused");
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(emulator.console.lock().expect("console").len(), before, "nothing sent");
+        assert_eq!(run(&mut s, "mic_source", json!({"source": "off"})).expect("off")["source"], "off");
+        assert!(adb.calls().is_empty(), "{:?}", adb.calls());
         std::fs::remove_dir_all(root).ok();
     }
 

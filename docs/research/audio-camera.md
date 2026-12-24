@@ -217,7 +217,8 @@ kTCCServiceMicrophone" but still recorded. Apps use `simee privacy grant microph
 
 ### Driverless microphone input, per app
 
-`mic_source {device, source: off|silence|tone|file, bundle_id?, hz?, gain?, path?}` sets what an
+`mic_source {device, source: off|silence|tone|file, bundle_id?, hz?, gain?, path?, loop?, delay_ms?,
+duration_ms?}` sets what an
 app's microphone hears; `launch` inserts simee's in-app shim (`crates/sim-api/native/app_shim.c`)
 into an app that has a source, its own or the device's. No driver, no root, no host change.
 
@@ -250,7 +251,11 @@ into an app that has a source, its own or the device's. No driver, no root, no h
   | file: 660 Hz WAV, 44.1 kHz stereo (app) | voiceChat, voice processing IO | 660 Hz, -9.4 dBFS |
   | tone 1000 Hz, gain 0.25 (device) | PlayAndRecord | 1000 Hz, -15.2 dBFS |
   | silence (app) | PlayAndRecord | RMS 0 (digital silence) |
+  | tone 1000 Hz, `duration_ms` 1000 (app), 4 s recorded | PlayAndRecord | 989 cycles: the tone for 1 s, then silence |
+  | file: 0.5 s 660 Hz WAV, `loop` false, `delay_ms` 300 (app), 4 s recorded | PlayAndRecord | 330 cycles: the file once |
   | off | PlayAndRecord | room noise again |
+
+  The two rows with timings are from 2026-12-23, on an iPhone 17 whose input was pinned to a loopback device.
 
   A switch from tone to silence 2 s into a 4 s recording left 39% of the recording's energy, the
   tone's first 1.6 s: the running app followed the change live.

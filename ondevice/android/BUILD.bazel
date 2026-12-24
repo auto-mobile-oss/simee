@@ -3,6 +3,7 @@
 
 exports_files([
     "LICENSE",
+    "maven.MODULE.bazel",
     "maven_install.json",
     "settings.gradle.kts",
 ])

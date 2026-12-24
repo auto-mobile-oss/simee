@@ -59,6 +59,8 @@ pub const LONG_RUNNING: &[&str] = &[
     "plan_suite",
     // Waits for the app's answer, up to its `timeout_ms` (30 s at most) (#3338).
     "sdk_request",
+    // Reads or writes every user app's binary and data (#2511).
+    "device_snapshot",
     "boot",
     "boot_many",
     // `memory_pressure` waits up to 120 s for the holder to fill its memory (#2514).
