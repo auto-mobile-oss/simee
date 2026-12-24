@@ -7495,11 +7495,20 @@
     },
     {
       "deprecated": null,
-      "description": "Installed bundle ids (third-party apps; all adds the system's)",
+      "description": "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels",
       "input_schema": {
         "properties": {
           "all": {
             "type": "boolean"
+          },
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -7512,8 +7521,20 @@
             ],
             "type": "string"
           },
+          "search": {
+            "type": "string"
+          },
           "set": {
             "description": "iOS only",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "launchable",
+              "user",
+              "system",
+              "all"
+            ],
             "type": "string"
           }
         },
@@ -7523,7 +7544,7 @@
         "type": "object"
       },
       "name": "apps",
-      "parameters": "device; iOS: set?; all?",
+      "parameters": "device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?",
       "platforms": [
         "Android",
         "iOS"

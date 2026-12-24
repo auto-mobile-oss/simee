@@ -1652,11 +1652,20 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Installed bundle ids (third-party apps; all adds the system's). Read-only.\n\nPlatforms: Android, iOS. Parameters: device; iOS: set?; all?. Toolsets: core, apps.",
+      "description": "Installed bundle ids (third-party apps; all adds the system's). With type, search (part of an id or label) or backend: {apps: [{bundle_id, label, type, launchable, version, build}], installed}; type is launchable by default, and Android's stock path has no labels. Read-only.\n\nPlatforms: Android, iOS. Parameters: device, all?, type?(launchable|user|system|all), search?, backend?(auto|native|stock); iOS: set?. Toolsets: core, apps.",
       "inputSchema": {
         "properties": {
           "all": {
             "type": "boolean"
+          },
+          "backend": {
+            "description": "auto prefers native",
+            "enum": [
+              "auto",
+              "native",
+              "stock"
+            ],
+            "type": "string"
           },
           "device": {
             "description": "UDID, name or `booted`",
@@ -1669,7 +1678,19 @@
             ],
             "type": "string"
           },
+          "search": {
+            "type": "string"
+          },
           "set": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "launchable",
+              "user",
+              "system",
+              "all"
+            ],
             "type": "string"
           }
         },
@@ -1680,10 +1701,36 @@
       },
       "name": "apps",
       "outputSchema": {
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "properties": {
+              "apps": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "backend_used": {
+                "type": "string"
+              },
+              "installed": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "apps",
+              "installed",
+              "backend_used"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "title": "apps"
     },
