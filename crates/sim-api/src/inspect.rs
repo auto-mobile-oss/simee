@@ -60,6 +60,10 @@ use sim_netshape::proxy::Proxy;
 /// Shaping proxies, one per device (an iOS UDID, or `android:<avd>`), owned by this process.
 static PROXIES: Mutex<Option<HashMap<String, Proxy>>> = Mutex::new(None);
 
+/// Why `fail` is refused while inspecting: apps then reach only the proxy.
+pub(crate) const FAIL_INSPECTED: &str = "`network_shape` can't fail connections while network_inspect is on: apps connect to its proxy, not \
+     to their servers. Turn it off, or use a `network_mock` rule's `fail` (timeout, tls)";
+
 /// The proxies `network_inspect` started rather than `network_shape`: turning inspection off
 /// stops them and points the device away.
 static OWNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);

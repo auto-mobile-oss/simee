@@ -142,6 +142,48 @@ static void test_reload_and_effective(void) {
     set_conf("");
 }
 
+static void test_fail(void) {
+    char hits[320];
+    snprintf(hits, sizeof hits, "%s.hits", conf_path);
+    unlink(hits);
+    struct sockaddr_in a = {.sin_family = AF_INET}, b = a, other = a;
+    inet_pton(AF_INET, "192.0.2.1", &a.sin_addr);
+    inet_pton(AF_INET, "192.0.2.2", &b.sin_addr);
+    inet_pton(AF_INET, "192.0.2.9", &other.sin_addr);
+    const struct sockaddr *sa = (struct sockaddr *)&a, *sb = (struct sockaddr *)&b, *so = (struct sockaddr *)&other;
+    learn("api.fail.test", sa);
+    learn("api.fail.test", sb);
+    set_conf("fail refused fail.test 2 0 1\n");
+    CHECK(!refused(so, 0) && !failing(FAIL_DNS, "api.fail.test", NULL, "1"));
+    CHECK(refused(sa, 0) && refused(sb, 0)); // one call, both its addresses
+    CHECK(!refused(sa, 1));                  // UDP, but not HTTP/3's port
+    a.sin_port = htons(443);
+    CHECK(refused(sa, 1)); // still that call
+    CHECK(refused(sa, 0) && refused(sb, 0)); // the second
+    CHECK(!refused(sa, 0));               // past the limit
+    struct stat st;
+    CHECK(stat(hits, &st) == 0 && st.st_size == 3);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    unlink(hits);
+    set_conf("fail refused 192.0.2.1 0 0 2\n");
+    errno = 0;
+    CHECK(admit(fd, sa) == -1 && errno == ECONNREFUSED);
+    close(fd);
+
+    unlink(hits);
+    set_conf("fail dns fail.test 1 0 3\n");
+    struct addrinfo *res = NULL;
+    CHECK(my_getaddrinfo("api.fail.test", NULL, NULL, &res) == EAI_NONAME);
+    CHECK(!failing(FAIL_DNS, "api.fail.test.", NULL, "all")); // the same lookup again is the next call
+    CHECK(!refused(sa, 0));
+    set_conf("fail dns * 0 1000 4\n"); // ended in 1970
+    CHECK(!failing(FAIL_DNS, "a.test", NULL, "all"));
+    set_conf("fail dns * 0\nfail reset * 0 0 5\n"); // malformed, and an unknown kind
+    CHECK(!failing(FAIL_DNS, "a.test", NULL, "all") && !refused(sa, 0));
+    unlink(hits);
+    set_conf("");
+}
+
 static void test_match(void) {
     set_conf("rule 10.0.0.0/8 latency_ms=1\n"
              "rule 2001:db8::/32 latency_ms=2\n"
@@ -649,6 +691,7 @@ int main(int argc, char **argv) {
     } else {
         test_parse();
         test_reload_and_effective();
+        test_fail();
         test_match();
         test_fd_state();
         test_datagram_gate_and_cache();

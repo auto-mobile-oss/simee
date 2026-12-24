@@ -147,6 +147,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "system_alerts" => Str,
         "retry_if_no_change" => Bool,
         "match" if method == "system_alert_policy" => Objects,
+        // network_shape (#4769): what fails, for whom and how long.
+        "fail" => Obj,
         // siri (#2486): the words said to Siri.
         "phrase" => Str,
         // select (#1120): what to extend the selection over, and by how many steps.

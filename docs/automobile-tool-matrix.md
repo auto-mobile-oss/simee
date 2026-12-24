@@ -700,7 +700,7 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `subscribe_storage / unsubscribe_storage` (Android WebSocketRequest.kt:719) | Push on storage changes | `prefs_watch` | covered | - |
 | `delete_keychain_item` (iOS RequestType.swift:77) | Delete one keychain item | `reset_keychain` (every item only) | partial: no single-item delete | #2518 |
 | `set_network_mock_rules` (Android WebSocketRequest.kt:829; iOS RequestType.swift:80) | Mock responses by rule | `network_mock` | covered | - |
-| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_mock`, `network_shape` | partial: HTTP errors, timeouts and TLS failures, by rule, for a count or a time; refused connections and DNS failures to come | #4769 |
+| `set_network_error_simulation` (Android WebSocketRequest.kt:850; iOS RequestType.swift:82) | Simulate network errors | `network_mock`, `network_shape` | covered: HTTP errors, timeouts and TLS failures by mock rule, refused connections and DNS failures by `network_shape`'s `fail`, for a count or a time | - |
 | `set_network_fault_rules` (iOS RequestType.swift:81) | Per-rule network faults | `network_mock` | partial: responses, delays, timeouts and TLS failures by rule, with `limit` and `duration_s`; no per-rule bandwidth, dropped bytes or closed connection | #4769 |
 | `query_core_data` (iOS RequestType.swift:86) | Query Core Data entities | none | gap | #2518 |
 | `execute_sql` (iOS RequestType.swift:87) | Run SQL on an app database | `db_query` (read), `db_exec` (write) | covered | - |

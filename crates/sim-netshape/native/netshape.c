@@ -89,6 +89,15 @@ typedef struct {
     unsigned char net[16];
 } rule_t;
 
+// `fail <refused|dns> <host|*> <limit> <until> <since>`: calls that fail (#4769). A limit of 0 is
+// none; the times are wall-clock milliseconds, and an `until` of 0 is no end.
+enum { FAIL_NONE, FAIL_REFUSED, FAIL_DNS };
+typedef struct {
+    int kind;
+    rule_t host;
+    long long limit, until_ms, since_ms;
+} fail_t;
+
 static int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -109,6 +118,7 @@ typedef struct {
     profile_t base;
     rule_t rules[MAX_RULES];
     int nrules;
+    fail_t fail;
     char line[512]; // lines are cut at 511 bytes, as fgets with this buffer did
     size_t len;
 } parser_t;
@@ -148,6 +158,14 @@ static void parse_line(parser_t *ps, char *line) {
         }
         compile_rule(r);
         ps->nrules++;
+        return;
+    }
+    if (!strncmp(line, "fail ", 5)) {
+        fail_t f = {0};
+        if (sscanf(line + 5, "%63s %127s %lld %lld %lld", key, f.host.pattern, &f.limit, &f.until_ms, &f.since_ms) != 5) return;
+        f.kind = !strcmp(key, "refused") ? FAIL_REFUSED : !strcmp(key, "dns") ? FAIL_DNS : FAIL_NONE;
+        compile_rule(&f.host);
+        ps->fail = f;
         return;
     }
     profile_t *p = &ps->base;
@@ -215,6 +233,10 @@ static _Atomic int g_nrules_hint; // g_nrules, readable without the lock (0: not
 // Bumped whenever a match could come out differently (new rules, a newly learned name).
 static _Atomic unsigned g_match_gen;
 
+// What fails now, under g_lock, and its kind, readable without it (almost always none).
+static fail_t g_fail;
+static _Atomic int g_fail_kind;
+
 static pthread_mutex_t g_reload_lock = PTHREAD_MUTEX_INITIALIZER; // one thread reads the file
 #define CHECK_NS 250000000LL
 static _Atomic int64_t g_next_check;
@@ -250,6 +272,8 @@ static void install(const parser_t *ps) {
     pthread_mutex_lock(&g_lock);
     memcpy(g_rules, ps->rules, sizeof(rule_t) * (size_t)ps->nrules);
     g_nrules = ps->nrules;
+    g_fail = ps->fail;
+    atomic_store_explicit(&g_fail_kind, ps->fail.kind, memory_order_relaxed);
     atomic_store_explicit(&g_nrules_hint, ps->nrules, memory_order_relaxed);
     pthread_mutex_unlock(&g_lock);
     g_base = ps->base;
@@ -591,6 +615,86 @@ static void bind_port(int fd, const struct sockaddr *dst, const profile_t *p) {
     }
 }
 
+// ---- Calls that fail (#4769) ----
+
+/// Counts a call in the device's hits file, one byte each, so every process's calls share one
+/// limit: which call this is, from 1. Where the file can't be written, this process's own count.
+static long long count_hit(long long since_ms) {
+    static long long own, of;
+    if (of != since_ms) own = 0;
+    of = since_ms;
+    own++;
+    const char *conf = getenv("SIMEE_NETSHAPE");
+    char path[1024];
+    if (!conf || (size_t)snprintf(path, sizeof path, "%s.hits", conf) >= sizeof path) return own;
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return own;
+    // An appending write leaves the offset after its own byte, whoever else is appending.
+    off_t at = write(fd, ".", 1) == 1 ? lseek(fd, 0, SEEK_CUR) : -1;
+    close(fd);
+    return at > 0 ? (long long)at : own;
+}
+
+/// Whether an attempt fails: `kind`, at the name `host`, or at the address `sa` (`host` as
+/// text, unless a lookup gave it a name). `part` tells one address or record type of a call from another: one the last
+/// failed call hasn't tried belongs to that call, and one it has starts the next, so a limit
+/// counts calls whatever a client tries within one.
+static int failing(int kind, const char *host, const struct sockaddr *sa, const char *part) {
+    reload();
+    if (atomic_load_explicit(&g_fail_kind, memory_order_relaxed) != kind) return 0;
+    static struct {
+        long long since_ms;
+        char host[128], parts[16][64];
+        int nparts;
+        long long spent; // the `since` of the one whose limit is reached: no more to count
+    } call;
+    char name[128];
+    snprintf(name, sizeof name, "%s", host);
+    if (sa) name_of(sa, name, sizeof name);
+    size_t len = strlen(name);
+    if (len > 1 && name[len - 1] == '.') name[len - 1] = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    long long now_ms = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    int hit = 0;
+    pthread_mutex_lock(&g_lock);
+    const fail_t *f = &g_fail;
+    if (f->kind != kind || (f->until_ms && now_ms >= f->until_ms) || call.spent == f->since_ms) goto out;
+    if (!f->host.any && !(sa && net_match(sa, &f->host)) && !suffix_match(name, f->host.pattern)) goto out;
+    if (call.since_ms == f->since_ms && call.nparts && !strcasecmp(call.host, name) && call.nparts < 16) {
+        int tried = 0;
+        for (int i = 0; i < call.nparts; i++) tried |= !strcmp(call.parts[i], part);
+        if (!tried) {
+            snprintf(call.parts[call.nparts++], sizeof call.parts[0], "%s", part);
+            hit = 1;
+            goto out;
+        }
+    }
+    hit = count_hit(f->since_ms) <= f->limit || !f->limit;
+    if (!hit) {
+        call.spent = f->since_ms;
+        goto out;
+    }
+    call.since_ms = f->since_ms;
+    snprintf(call.host, sizeof call.host, "%s", name);
+    snprintf(call.parts[0], sizeof call.parts[0], "%s", part);
+    call.nparts = 1;
+out:
+    pthread_mutex_unlock(&g_lock);
+    return hit;
+}
+
+/// Whether a connection to `sa` is refused: TCP, or HTTP/3's UDP, which a client races with it.
+static int refused(const struct sockaddr *sa, int dgram) {
+    if (atomic_load_explicit(&g_fail_kind, memory_order_relaxed) != FAIL_REFUSED) return 0;
+    in_port_t port = sa->sa_family == AF_INET ? ((const struct sockaddr_in *)sa)->sin_port : ((const struct sockaddr_in6 *)sa)->sin6_port;
+    if (dgram && ntohs(port) != 443) return 0;
+    char part[INET6_ADDRSTRLEN + 4] = "udp ", *addr = part + 4;
+    if (sa->sa_family == AF_INET) inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, addr, INET6_ADDRSTRLEN);
+    else inet_ntop(AF_INET6, &((const struct sockaddr_in6 *)sa)->sin6_addr, addr, INET6_ADDRSTRLEN);
+    return failing(FAIL_REFUSED, addr, sa, dgram ? part : addr);
+}
+
 /// Gate for a new connection to `sa`: returns 0 to proceed, or -1 with errno set.
 static int admit(int fd, const struct sockaddr *sa) {
     if (!is_remote(sa)) {
@@ -603,6 +707,10 @@ static int admit(int fd, const struct sockaddr *sa) {
     profile_t p = effective(rule);
     if (p.offline) {
         errno = ENETUNREACH;
+        return -1;
+    }
+    if (refused(sa, (type & FD_DGRAM) != 0)) {
+        errno = ECONNREFUSED;
         return -1;
     }
     if (type & FD_DGRAM) return 0; // UDP "connect" only sets the peer; datagrams are shaped one by one
@@ -987,7 +1095,7 @@ static int is_literal(const char *node) {
 static int my_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res) {
     if (node && !is_literal(node)) {
         profile_t p = effective(match_rule_name(node));
-        if (p.offline) return EAI_NONAME;
+        if (p.offline || failing(FAIL_DNS, node, NULL, "all")) return EAI_NONAME;
         sleep_s(p.latency_ms / 1000.0);
     }
     int r = getaddrinfo(node, service, hints, res);
@@ -1102,15 +1210,17 @@ static void dns_reply(DNSServiceRef ref, uint32_t flags, uint32_t ifi, int32_t e
     c->reply(ref, flags, ifi, err, host, addr, ttl, c->context);
 }
 #define kDNSServiceErr_NoSuchName (-65538)
-/// Offline (for this name): the query fails up front, as with no network.
-static int dns_blocked(const char *host, double *delay) {
+/// Offline or failing (for this name): the query fails up front, as with no network.
+static int dns_blocked(const char *host, uint32_t proto, double *delay) {
     profile_t p = effective(match_rule_name(host));
     *delay = p.latency_ms / 1000.0;
-    return p.offline;
+    char part[16];
+    snprintf(part, sizeof part, "%u", proto);
+    return p.offline || failing(FAIL_DNS, host, NULL, part);
 }
 static int32_t my_DNSServiceGetAddrInfo(DNSServiceRef *ref, uint32_t flags, uint32_t ifi, uint32_t proto, const char *host, DNSServiceGetAddrInfoReply reply, void *ctx) {
     double delay = 0;
-    if (host && dns_blocked(host, &delay)) return kDNSServiceErr_NoSuchName;
+    if (host && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
     dns_ctx_t *c = malloc(sizeof *c); // lives as long as the query; small and rare
     if (!c || !reply) return DNSServiceGetAddrInfo(ref, flags, ifi, proto, host, reply, ctx);
     c->reply = reply;
@@ -1124,7 +1234,7 @@ DYLD_INTERPOSE(my_DNSServiceGetAddrInfo, DNSServiceGetAddrInfo)
 extern int32_t DNSServiceGetAddrInfoEx(DNSServiceRef *, uint32_t, uint32_t, uint32_t, const char *, const void *, DNSServiceGetAddrInfoReply, void *);
 static int32_t my_DNSServiceGetAddrInfoEx(DNSServiceRef *ref, uint32_t flags, uint32_t ifi, uint32_t proto, const char *host, const void *attr, DNSServiceGetAddrInfoReply reply, void *ctx) {
     double delay = 0;
-    if (host && dns_blocked(host, &delay)) return kDNSServiceErr_NoSuchName;
+    if (host && dns_blocked(host, proto, &delay)) return kDNSServiceErr_NoSuchName;
     dns_ctx_t *c = malloc(sizeof *c);
     if (!c || !reply) return DNSServiceGetAddrInfoEx(ref, flags, ifi, proto, host, attr, reply, ctx);
     c->reply = reply;

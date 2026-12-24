@@ -41,8 +41,13 @@ simee boot <device> --shaped            # or: simee call network_shape '{"device
 simee call network_shape '{"device":"…","preset":"3g"}'
 simee call network_shape '{"device":"…","latency_ms":300,"down_kbps":1500,"loss_pct":5,
   "rules":[{"pattern":"api.example.com","offline":true},{"pattern":"10.0.0.0/8","latency_ms":20}]}'
+simee call network_shape '{"device":"…","inject":true,"fail":{"kind":"refused","host":"api.example.com","limit":2}}'
 simee call network_clear '{"device":"…"}'
 ```
+
+`fail` makes calls fail as a dead server (`refused`) or a missing name (`dns`) would, on iOS and on
+Android under simee's `emu` (which needs no `inject`), for a number of calls or seconds (#4769).
+Timeouts and TLS failures are [mock rules](api.md#mock-rules-network_mock).
 
 - **Socket shaper (recommended):** a small dylib injected into every device process through the
   device's boot environment. It interposes socket and DNS calls and applies offline, latency,
