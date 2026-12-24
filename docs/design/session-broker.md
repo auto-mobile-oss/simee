@@ -442,6 +442,14 @@ Both journal their priors, so a lease's end restores them. `follow_host` registe
 the maintainer's host appearance watcher as a `host:appearance_follow:<device key>` entry and
 ends with the lease.
 
+As built: both backends of `screen_awake` leave the same two settings, `stay_on_while_plugged_in`
+and `screen_off_timeout`; native writes them through the guest agent, stock runs `svc power stayon`
+and `settings put`. Their priors are in the server's memory, not the journal, so a server stopped by a
+signal (and `simee mcp`'s) puts them back before it exits, for at most 10 s: every `screen_awake` it
+turned on, under a `persist` lease too, and whatever the leases that end with it changed. An
+`appearance` under a `persist` lease, or set with no lease, stays. A server killed with `SIGKILL`
+puts back nothing.
+
 ### Reset (#2464)
 
 | Method | Effect | Parameters | Result |
@@ -488,9 +496,28 @@ As built (#3434): the first cut of `session_open`, `session_close` and `sessions
 directly (there is no catalog or defaults source yet), takes the lease through `device_lease`,
 boots a shut-down match when `farm_status` admits it, and stores sessions and receipts as JSON
 lines in `<state dir>/broker/sessions.jsonl`. Every call runs `recovery::decide` over the open
-sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, `apps`
-installation, a device created for a requirement nothing matches, the session and device caps,
-and a lease token (the lease's owner is `session:<id>`).
+sessions first. Not yet: `request_id`, `pool`, `owner`, `bind`, `admission: wait`, the session and
+device caps, and a lease token (the lease's owner is `session:<id>`).
+
+As built (#2465): `session_open` returns a device that is ready, or refuses. One deadline
+(`timeout_s`, default 600) covers creating the device, its boot, its answering an `apps` read (on an
+iPhone or iPad also SpringBoard's screen reading) and the installs; each step is given what is left,
+and a step that ends past it makes the open `not_ready`, never a late success. A step with no
+timeout of its own (`create`, `install`) isn't cut short, so the refusal can come late. The device
+goes back as it was found: apps the open installed uninstalled, a device it booted shut down, one it
+created deleted. The lease is taken for the deadline and set to `ttl_s` when the device is ready.
+
+- **Created**: only when no device matches at all (every match held stays `device_cap`), under the
+  host's verdict. `sim_core::broker::requirement::provision` picks the device type and runtime from
+  what is installed. Without a defaults source an omitted `os` is the newest installed release that
+  fits, not "never the newest" as above. The device is tagged `created_by: broker` and its `reset`
+  baseline is captured before anything is installed. It isn't deleted at close: the next open of the
+  requirement reuses it, and `reclaim {created_by: "broker"}` removes the ones left.
+- **`apps`**: an entry with a path separator is a file to install (absolute, `if_changed`), any other
+  an id that must be there. They stay out of the profile key. What the open added is in the session's
+  record, so a close, a lapse or a restart removes it even where the device has no baseline.
+- **Close**: `clean` is the receipt's `outcome == clean`. A `reset` that ran and answered `clean:
+  false` is `pending`, with what it left in `reset_left`.
 
 As built (#4122): `session_open {provider}` leases a hosted Android device instead of matching a
 local one. Providers are off unless `<state dir>/broker/providers.json` names them, because a hosted
@@ -976,7 +1003,7 @@ it to bring it in line with this design (the issues still need these edits).
 | 1 | #2428 backend selection | prerequisite (outside `area:broker`) | Accept a `host` declaration for bookkeeping methods |
 | 2 | #2461 leases and per-device order | `crates/sim-broker` with the store, schema v1 (`min_reader`, `min_writer`), the bundled SQLite (`bundled-sqlite` in the default features) and the checks at open (the `sqlite_version()` assert, atomic creation by temporary file and hard link, `min_sqlite`, network filesystem), `fullfsync` on macOS, holder slots recording their SQLite version, the maintainer with its heartbeat and `simee broker maintain`; `sim_core::broker` device key, lease state machine and `sl1` token parsing; token generation, the gate and the lease cache in `sim-broker`; `boot_id()` and uptime expiry in `sim-hostclock`, with `QueryUnbiasedInterruptTime` and `GetTickCount64` on Windows and AGENTS.md's `unsafe` list updated to name both; `token_gen` with the previous generation's digest; the `lapsed` state (blocks other writers, never revived); `bind: "pool"` leases with `force` refused; the `lease` parameter (several in `SIMEE_LEASE`); `device_lease*` methods; strict mode (off); the gate in `methods::call`, the desktop's HID and console paths (with the implicit lease), `route.rs`, `stream.rs` and `tag_made`; a minimal refusal message for desktop input the gate refuses (the holder and when its lease ends; #2494's badge replaces it); the device lock in the order above with `Held` and deadlines, several devices in key-digest order; `Session` renamed `Conn` | Store lands here (the `b-store` placeholder in #2465 is this issue); devices are typed keys, never serials; the gate checks every device a call names; no observer registration (reads are open); MCP policy allowlist gains `lease`; `@leased` |
 | 3 | #2462 journal | `journal`, `journal_revert`, the kind enum in `sim-core` with `kind_v`, `COVERAGE` and its test, prior and applied values with the divergence check, entry states, `pending` kept beside the last confirmed `applied`, `applied` as a read-back, Android incarnation nonces (written by create, clone and `golden_ensure`), boot-volatile kinds, `deferred` entries for a device that isn't booted (run at the first device lock on a booted incarnation, per device boot id, by every boot path), the `host` key space with its holder stacks and host-key locks, redaction | Journal belongs to a lease (`device_lease {journal}`), no separate start; side-effecting reverts are `Dirty`; a missing target counts as reverted; `farm_ceiling` and the Xcode pin are `Exempt` |
-| 4 | #2463 keep-awake, appearance | `screen_awake`, `appearance {follow_host}` on the journal; the host appearance watcher in the maintainer | "Restored on server exit" becomes: on lease end; a `ttl` lease survives a server restart, so its keep-awake does too |
+| 4 | #2463 keep-awake, appearance | `screen_awake`, `appearance {follow_host}` on the journal; the host appearance watcher in the maintainer | Restored on lease end, and on a server's exit (above): the priors are the server's own, so a keep-awake doesn't outlive it even where the lease does |
 | 5 | #2464 reset | `reset` and the disposition ladder; quarantine; a broker-created device that isn't booted starts at `baseline`, except under a forced release, which defers | The ladder is also the release disposition; it stops at `journal` for devices the broker didn't create and for forced takeovers |
 | 6 | #2467 plan format | `sim_plan::plan` (pure; can start any time after this design) | Stays in `sim-core`; choose a pure-Rust YAML parser that reports line and column, tested against AutoMobile's plan corpus |
 | 7 | #2466 pools | `sim_core::broker::pool`, `pool_*` methods, warm-up and shedding by verdict | Warm-up uses `admission: refuse` and yields to waiting sessions; `backoff` sheds idle members |

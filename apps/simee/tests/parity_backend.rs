@@ -427,6 +427,38 @@ fn settings_native_and_stock_agree_on_android() {
     assert_eq!(auto["backend_used"], "native", "auto prefers native from API 30");
 }
 
+/// `screen_awake` both ways (#2463): on, read and off leave the same two settings, `svc power
+/// stayon` run by one path only, and each puts back what it replaced.
+#[test]
+#[ignore = "needs a booted AVD (API 30+) in SIMEE_E2E_AVD"]
+fn screen_awake_native_and_stock_agree_on_android() {
+    let _device = device_lock();
+    let Some(avd) = std::env::var("SIMEE_E2E_AVD").ok().filter(|s| !s.is_empty()) else {
+        return skipped("SIMEE_E2E_AVD", "a booted AVD");
+    };
+    let mut session = sim_api::Session::default();
+    let mut awake = |on: Option<bool>, backend: &str| {
+        let r = sim_api::call_method(&mut session, "screen_awake", &json!({"device": avd, "on": on, "backend": backend}))
+            .unwrap_or_else(|e| panic!("screen_awake on {on:?} with {backend}: {e}"));
+        assert_eq!(r["backend_used"], backend, "{r}");
+        r
+    };
+    let state = |r: &Value| (r["on"].clone(), r["stay_on_while_plugged_in"].clone(), r["screen_timeout_ms"].clone());
+    let before = state(&awake(None, "stock"));
+    assert_eq!(state(&awake(None, "native")), before, "both read the same state");
+    let mut held = Vec::new();
+    for (set, other) in [("native", "stock"), ("stock", "native")] {
+        let on = awake(Some(true), set);
+        assert_eq!(on["prior"]["screen_timeout_ms"], before.2, "{on}");
+        assert_eq!(state(&awake(None, other)), state(&on), "{other} reads what {set} set");
+        held.push(state(&on));
+        awake(Some(false), set);
+        let after = state(&awake(None, other));
+        assert_eq!((&after.1, &after.2), (&before.1, &before.2), "{set} put back what it replaced");
+    }
+    assert_eq!(held[0], held[1], "the same stay-on plugs and timeout");
+}
+
 /// `users` and `getprop` both ways (#2474): the same users (a second one created first, so the
 /// list has more than user 0, and removed after) and the same properties, all and by name.
 #[test]

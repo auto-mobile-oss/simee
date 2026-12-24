@@ -36,9 +36,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `simctl privacy` (its own service list); both read back from TCC.db and locationd.
     ("privacy", Platform::Android, Support::Missing, Support::All),
     ("privacy", Platform::Ios, Support::All, Support::All),
-    // `screen_awake` (#2463). Native: the guest channel's settings call (not built yet). Stock:
+    // `screen_awake` (#2463). Native: simee's guest agent writes the settings, from API 30. Stock:
     // adb's `svc power stayon` and `settings`. iOS has one path (nothing changes) and refuses `backend`.
-    ("screen_awake", Platform::Android, Support::Missing, Support::All),
+    ("screen_awake", Platform::Android, Support::Since(30), Support::All),
     // `content` (#2476, #2775). Native: simee's guest agent (the settings agent, an app_process
     // server) calling the provider's IContentProvider as shell, from API 30, the agent's floor.
     // Stock: `adb shell content query|insert|update|delete|call`.

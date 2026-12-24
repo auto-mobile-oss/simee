@@ -160,6 +160,18 @@ pub(crate) fn holder(device: &str) -> Option<String> {
     with_table(|t| t.status(device, now_ms()).holder.map(|h| h.owner)).ok().flatten()
 }
 
+/// The owner whose lease on `device` goes on once this process has exited: [`holder`], but for a lease
+/// one of its own connections holds.
+#[cfg(unix)]
+pub(crate) fn holder_after_exit(device: &str) -> Option<String> {
+    if vacant() {
+        return None;
+    }
+    let mine = device_lease::conn_process(sim_core::device_lease_store::connection(0));
+    let holder = with_table(|t| t.status(device, now_ms()).holder).ok().flatten()?;
+    holder.conn.is_none_or(|c| device_lease::conn_process(c) != mine).then_some(holder.owner)
+}
+
 /// `device_lease {device, action?(status), owner?, ttl_s?(60), persist?(false)}`. A lease that
 /// ends here (`release`, or `force` replacing another owner) gets back what its owner changed
 /// with `screen_awake` and `appearance` (#2463) before this answers: `restored` lists it. An

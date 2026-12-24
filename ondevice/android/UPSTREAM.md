@@ -37,6 +37,10 @@ sources carry no per-file headers; the license covers `ondevice/android`, `ondev
   `attemptAiRecovery` fails at once and recovery is always disabled. The tests that drove the Koog
   agent are not imported. Its jar and daemon package versions come from `VERSION_NAME`, not
   `package.json`.
+- `junit-runner` runs plans through simee (#2490): `AutoMobilePlan.execute` calls `plan_run` over the
+  socket of `simee serve` (`SimeeClient`, `SimeePlanBackend`), on a named device or on one a
+  `session_open` gives. `-Dautomobile.runner.backend=daemon` keeps AutoMobile's daemon client. Plans
+  are read as streams, so one inside a jar works on both (auto-mobile#19141).
 - ProtoViewer comes with its release build logic (`automobile.protoviewer-play-release`, its tests and
   `ondevice/test/fixtures/protoviewer-version-codes.txt`) but without its agent (owner decision, #2527:
   the Koog-based ProtoViewer agent is not ported). `OpenSourceLicensesTest` reads `../LICENSE`
