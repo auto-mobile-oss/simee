@@ -32,6 +32,27 @@ pub fn trim_heap() -> u64 {
     0
 }
 
+/// Heaps glibc may spread this process's threads over. Its default is 8 for each CPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const HEAPS: libc::c_int = 8;
+
+/// Has glibc share [`HEAPS`] heaps between this process's threads, before it starts any. emu and its
+/// renderer run over a hundred threads, new ones each boot, and what one frees stays resident in
+/// its heap between what others still use: with the default 32 heaps of a 4 CPU host, emu grew 2 to
+/// 4 MiB at each reboot with nothing leaked, and not at all with 8. `MALLOC_ARENA_MAX` and a
+/// `GLIBC_TUNABLES` that names it still decide. Does nothing with any other allocator.
+pub fn share_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        let chosen = std::env::var_os("MALLOC_ARENA_MAX").is_some()
+            || std::env::var("GLIBC_TUNABLES").is_ok_and(|t| t.contains("glibc.malloc.arena_max"));
+        if !chosen {
+            // SAFETY: takes no pointer; it sets a limit the allocator reads when a thread needs a heap.
+            unsafe { libc::mallopt(libc::M_ARENA_MAX, HEAPS) };
+        }
+    }
+}
+
 /// A macOS quality-of-service class for a thread. The scheduler places and clocks threads by it:
 /// a process launched from a background-clamped parent (a CI agent, a daemon) otherwise runs
 /// every thread at that parent's QoS, which keeps it on efficiency cores.
