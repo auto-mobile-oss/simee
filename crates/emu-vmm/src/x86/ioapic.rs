@@ -11,8 +11,11 @@
 //! (`irr`) whether or not its entry is masked, so unmasking an entry whose line is asserted (or
 //! whose edge arrived while masked) delivers it then. Polarity is stored but not applied: a
 //! device's [`IrqLine::set(true)`](IrqLine::set) means asserted, whatever the pin's electrical
-//! sense, as in QEMU.
+//! sense, as in QEMU. What a register write, a line or an EOI does to an input, and when it sends, is
+//! `emu-ioapic`'s, proved in Lean (docs/verification.md).
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use emu_ioapic::{Pin, Register, Step};
 
 use super::inject::{Delivery, Inject, Interrupt};
 use super::layout::{IOAPIC_GSIS, IOAPIC_ID};
@@ -25,33 +28,19 @@ const IOREGSEL: u64 = 0x00;
 const IOWIN: u64 = 0x10;
 const EOI: u64 = 0x40;
 
-const REG_ID: u8 = 0x00;
-const REG_VER: u8 = 0x01;
-const REG_ARB: u8 = 0x02;
-const REG_REDTBL: u8 = 0x10;
 /// The version register's version field: 0x20 has the EOI register.
 const VERSION: u32 = 0x20;
 
 const PINS: usize = IOAPIC_GSIS as usize;
 
-// Redirection entry bits.
+// Redirection entry bits the entry's message is made of.
 const VECTOR: u64 = 0xff;
 const DEST_LOGICAL: u64 = 1 << 11;
-const DELIVERY_STATUS: u64 = 1 << 12;
-const REMOTE_IRR: u64 = 1 << 14;
-const TRIGGER_LEVEL: u64 = 1 << 15;
-const MASKED: u64 = 1 << 16;
-/// Bits the guest cannot write: delivery status and remote IRR.
-const READ_ONLY: u64 = DELIVERY_STATUS | REMOTE_IRR;
 
 struct State {
     id: u8,
     regsel: u8,
-    /// Each input line's level, as its device last set it.
-    lines: u32,
-    /// Pending inputs: a level line's level, or an edge not yet delivered.
-    irr: u32,
-    redtbl: [u64; PINS],
+    pins: [Pin; PINS],
 }
 
 /// The IOAPIC. Shared by the MMIO bus and every [`gsi`](Ioapic::gsi) line into it.
@@ -71,93 +60,41 @@ fn message(e: u64) -> Interrupt {
         dest: (e >> 56) as u8,
         logical: e & DEST_LOGICAL != 0,
         delivery: Delivery::from_bits((e >> 8) as u8),
-        level: e & TRIGGER_LEVEL != 0,
+        level: emu_ioapic::is_level(e),
     }
 }
 
 impl State {
-    /// Delivers what is pending and deliverable: an unmasked input with its line raised, and
-    /// for a level entry no remote IRR outstanding. Edge inputs are consumed; level entries
-    /// set remote IRR until the EOI.
-    fn service(&mut self, out: &mut Vec<Interrupt>) {
-        for pin in 0..PINS {
-            let bit = 1u32 << pin;
-            if self.irr & bit == 0 {
-                continue;
-            }
-            let e = self.redtbl[pin];
-            if e & MASKED != 0 {
-                continue;
-            }
-            let level = e & TRIGGER_LEVEL != 0;
-            if level {
-                if e & REMOTE_IRR != 0 {
-                    continue;
-                }
-                self.redtbl[pin] |= REMOTE_IRR;
-            } else {
-                self.irr &= !bit;
-            }
-            out.push(message(e));
-        }
+    /// The register `IOREGSEL` selects.
+    fn selected(&self) -> Register {
+        emu_ioapic::register(self.regsel, PINS as u8)
     }
 
     fn read_reg(&self) -> u32 {
-        match self.regsel {
-            REG_ID | REG_ARB => u32::from(self.id & 0xf) << 24,
-            REG_VER => VERSION | ((PINS as u32 - 1) << 16),
-            r if r >= REG_REDTBL && usize::from(r - REG_REDTBL) < 2 * PINS => {
-                let e = self.redtbl[usize::from(r - REG_REDTBL) / 2];
-                if (r - REG_REDTBL).is_multiple_of(2) { e as u32 } else { (e >> 32) as u32 }
-            }
-            _ => 0,
+        match self.selected() {
+            Register::Id | Register::Arbitration => u32::from(self.id & 0xf) << 24,
+            Register::Version => VERSION | ((PINS as u32 - 1) << 16),
+            Register::Entry { pin, high } => emu_ioapic::half(self.pins[usize::from(pin)].entry, high),
+            Register::Reserved => 0,
         }
     }
 
-    /// Writes the selected register; the input whose redirection entry that was, if one.
-    fn write_reg(&mut self, v: u32) -> Option<usize> {
-        match self.regsel {
-            REG_ID => {
-                self.id = ((v >> 24) & 0xf) as u8;
-                None
-            }
-            r if r >= REG_REDTBL && usize::from(r - REG_REDTBL) < 2 * PINS => {
-                let pin = usize::from(r - REG_REDTBL) / 2;
-                let old = self.redtbl[pin];
-                let new = if (r - REG_REDTBL).is_multiple_of(2) {
-                    (old & !0xffff_ffff) | u64::from(v)
-                } else {
-                    (old & 0xffff_ffff) | (u64::from(v) << 32)
-                };
-                let mut e = (new & !READ_ONLY) | (old & READ_ONLY);
-                let bit = 1u32 << pin;
-                if e & TRIGGER_LEVEL == 0 {
-                    // An entry switched to edge has no EOI to wait for.
-                    e &= !REMOTE_IRR;
-                } else {
-                    // A level entry is pending exactly while its line is raised.
-                    self.irr = (self.irr & !bit) | (self.lines & bit);
-                }
-                self.redtbl[pin] = e;
-                Some(pin)
-            }
-            _ => None,
-        }
+    /// Keeps input `pin` as `step` left it; the interrupt it sends, if it does.
+    fn take(&mut self, pin: usize, step: Step) -> Option<Interrupt> {
+        self.pins[pin] = step.pin;
+        step.sends.then(|| message(step.pin.entry))
     }
 
-    fn eoi(&mut self, vector: u8) {
-        for e in &mut self.redtbl {
-            if *e & VECTOR == u64::from(vector) && *e & REMOTE_IRR != 0 {
-                *e &= !REMOTE_IRR;
-            }
-        }
+    /// The EOI of `vector`, on every input; what they send again.
+    fn eoi(&mut self, vector: u8) -> Vec<Interrupt> {
+        (0..PINS).filter_map(|pin| self.take(pin, emu_ioapic::eoi(self.pins[pin], vector))).collect()
     }
 }
 
 impl Ioapic {
     /// An IOAPIC with every entry masked (its reset state), delivering through `out`.
     pub fn new(out: Arc<dyn Inject>) -> Ioapic {
-        Ioapic { state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, lines: 0, irr: 0, redtbl: [MASKED; PINS] }), out }
+        Ioapic { state: Mutex::new(State { id: IOAPIC_ID, regsel: 0, pins: [emu_ioapic::reset(); PINS] }), out }
     }
 
     /// A device's line into input `n`: the x86 counterpart of the GIC's `spi(intid)`.
@@ -171,22 +108,11 @@ impl Ioapic {
     /// Sets input `pin`'s level: a raised edge input delivers once, a raised level input
     /// delivers and then again after each EOI while it stays raised.
     pub fn set_irq(&self, pin: usize, level: bool) {
-        let mut out = Vec::new();
-        {
+        let out = {
             let mut s = locked(&self.state);
-            let bit = 1u32 << pin;
-            let was = s.lines & bit != 0;
-            s.lines = if level { s.lines | bit } else { s.lines & !bit };
-            if s.redtbl[pin] & TRIGGER_LEVEL != 0 {
-                s.irr = if level { s.irr | bit } else { s.irr & !bit };
-            } else if level && !was {
-                // A rising edge; an edge input's pending bit stays until delivered.
-                s.irr |= bit;
-            } else {
-                return;
-            }
-            s.service(&mut out);
-        }
+            let step = emu_ioapic::set_line(s.pins[pin], level);
+            s.take(pin, step)
+        };
         self.deliver(out);
     }
 
@@ -194,22 +120,17 @@ impl Ioapic {
     /// IRR on the level entries that delivered it, and delivers again any whose line is still
     /// raised.
     pub fn eoi(&self, vector: u8) {
-        let mut out = Vec::new();
-        {
-            let mut s = locked(&self.state);
-            s.eoi(vector);
-            s.service(&mut out);
-        }
+        let out = locked(&self.state).eoi(vector);
         self.deliver(out);
     }
 
     /// Redirection entry `pin`, as the guest reads it (for tests and inspection).
     pub fn entry(&self, pin: usize) -> u64 {
-        locked(&self.state).redtbl[pin]
+        locked(&self.state).pins[pin].entry
     }
 
     /// Injects outside the lock, so an injector may call back into the IOAPIC.
-    fn deliver(&self, out: Vec<Interrupt>) {
+    fn deliver(&self, out: impl IntoIterator<Item = Interrupt>) {
         for irq in out {
             self.out.inject(irq);
         }
@@ -229,26 +150,32 @@ impl MmioDevice for Ioapic {
 
     fn write(&self, offset: u64, data: &[u8]) {
         let v = le_value(data) as u32;
-        let mut out = Vec::new();
-        {
-            let mut s = locked(&self.state);
-            match offset {
-                IOREGSEL => s.regsel = v as u8,
-                IOWIN => {
-                    if let Some(pin) = s.write_reg(v)
-                        && s.redtbl[pin] & MASKED == 0
-                    {
-                        let irq = message(s.redtbl[pin]);
-                        self.out.route(pin as u32, irq.level.then_some(irq));
+        let mut s = locked(&self.state);
+        match offset {
+            IOREGSEL => s.regsel = v as u8,
+            IOWIN => match s.selected() {
+                Register::Id => s.id = ((v >> 24) & 0xf) as u8,
+                Register::Entry { pin, high } => {
+                    let i = usize::from(pin);
+                    let written = emu_ioapic::write_half(s.pins[i], high, v);
+                    if !emu_ioapic::is_masked(written.entry) {
+                        let irq = message(written.entry);
+                        self.out.route(u32::from(pin), irq.level.then_some(irq));
                     }
+                    // Unmasking can send what is pending.
+                    let out = s.take(i, emu_ioapic::service(written));
+                    drop(s);
+                    self.deliver(out);
                 }
-                EOI => s.eoi(v as u8),
-                _ => return,
+                Register::Version | Register::Arbitration | Register::Reserved => {}
+            },
+            EOI => {
+                let out = s.eoi(v as u8);
+                drop(s);
+                self.deliver(out);
             }
-            // Unmasking, or an EOI, can deliver what is pending.
-            s.service(&mut out);
+            _ => {}
         }
-        self.deliver(out);
     }
 }
 
@@ -266,8 +193,16 @@ impl IrqLine for Gsi {
 
 #[cfg(test)]
 mod tests {
+    use emu_ioapic::{DELIVERY_STATUS, MASKED, REMOTE_IRR, TRIGGER_LEVEL};
+
     use super::super::inject::Recorder;
     use super::*;
+
+    const REG_ID: u8 = 0x00;
+    const REG_VER: u8 = 0x01;
+    const REG_ARB: u8 = 0x02;
+    const REG_REDTBL: u8 = 0x10;
+    const READ_ONLY: u64 = DELIVERY_STATUS | REMOTE_IRR;
 
     fn ioapic() -> (Arc<Ioapic>, Arc<Recorder>) {
         let rec = Arc::new(Recorder::default());
