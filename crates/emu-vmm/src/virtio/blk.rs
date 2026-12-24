@@ -45,19 +45,21 @@ pub struct Blk {
     disk: Arc<Mutex<Disk>>,
     capacity_sectors: u64,
     serial: String,
-    worker: Option<(Arc<Doorbell>, JoinHandle<()>)>,
+    bell: Arc<Doorbell>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Blk {
     pub fn new(disk: Disk, serial: impl Into<String>) -> Blk {
         let capacity_sectors = disk.size() / SECTOR;
-        Blk { disk: Arc::new(Mutex::new(disk)), capacity_sectors, serial: serial.into(), worker: None }
+        Blk { disk: Arc::new(Mutex::new(disk)), capacity_sectors, serial: serial.into(), bell: Arc::default(), worker: None }
     }
 
     fn stop_worker(&mut self) {
-        if let Some((bell, handle)) = self.worker.take() {
-            bell.stop();
+        if let Some(handle) = self.worker.take() {
+            self.bell.stop();
             let _ = handle.join();
+            self.bell.restart();
         }
     }
 }
@@ -113,10 +115,9 @@ impl VirtioDevice for Blk {
     fn activate(&mut self, act: Activation) -> Result<(), String> {
         let cfg = act.queues.first().copied().flatten().ok_or("block request queue not enabled")?;
         self.stop_worker();
-        let bell = Arc::new(Doorbell::default());
         let queue = Queue::new(cfg, act.features & F_RING_EVENT_IDX != 0);
         let mut w = Worker::new(act.mem, act.irq, queue, self.disk.clone(), self.capacity_sectors, self.serial.clone());
-        let b = bell.clone();
+        let b = self.bell.clone();
         let handle = std::thread::Builder::new()
             .name(format!("blk-{}", self.serial))
             .spawn(move || {
@@ -126,14 +127,18 @@ impl VirtioDevice for Blk {
                 }
             })
             .map_err(|e| e.to_string())?;
-        self.worker = Some((bell, handle));
+        self.worker = Some(handle);
         Ok(())
     }
 
     fn notify(&mut self, _queue: u16) {
-        if let Some((bell, _)) = &self.worker {
-            bell.ring();
+        if self.worker.is_some() {
+            self.bell.ring();
         }
+    }
+
+    fn doorbell(&self, _queue: u16) -> Option<Arc<Doorbell>> {
+        Some(self.bell.clone())
     }
 
     fn reset(&mut self) {

@@ -18,7 +18,7 @@
 //! driver reads the ISR, and dropped while the command register's interrupt-disable bit is set or
 //! MSI-X is on).
 //!
-//! The table has a vector for config changes and one per queue ([`msix_vectors`]), and a used-ring
+//! The table has a vector for config changes and one per queue (`msix_vectors`), and a used-ring
 //! interrupt sends only the vectors of the queues it is for: Linux then wakes the one handler with
 //! work, on a CPU of its choice. A driver that shares a vector between queues gets it once.
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -387,6 +387,11 @@ impl VirtioPci {
     /// Queue `queue`'s doorbell (guest-physical), for an ioeventfd.
     pub fn notify_address(&self, queue: u16) -> u64 {
         self.bars.cfg + NOTIFY + u64::from(queue) * u64::from(NOTIFY_MULTIPLIER)
+    }
+
+    /// The doorbell `queue`'s worker sleeps on, if a hypervisor may ring it itself.
+    pub fn doorbell(&self, queue: u16) -> Option<Arc<super::Doorbell>> {
+        self.lock().core.dev.as_ref()?.doorbell(queue)
     }
 
     /// The driver's notification of `queue`, arriving some other way than a store to its
