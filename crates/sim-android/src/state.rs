@@ -101,6 +101,12 @@ fn foreground_package(out: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `isInDemoMode=true` in SystemUI's `DemoModeController` dump.
+fn parse_demo_mode(out: &str) -> Option<bool> {
+    let value = out.lines().find_map(|l| l.trim().strip_prefix("isInDemoMode="))?;
+    value.trim().parse().ok()
+}
+
 impl Adb {
     /// Shows `bar` through SystemUI's demo mode, in one shell.
     pub fn demo_status_bar(&self, bar: &DemoStatusBar) -> Result<(), String> {
@@ -112,6 +118,12 @@ impl Adb {
     pub fn clear_demo_status_bar(&self) -> Result<(), String> {
         let out = self.shell(&format!("{DEMO} exit"), self.deadlines.query)?;
         said_failed("clear status bar", &out)
+    }
+
+    /// Whether SystemUI is in demo mode (a [`Adb::demo_status_bar`] is showing), as its own dump says.
+    pub fn demo_mode(&self) -> Result<bool, String> {
+        let out = self.shell("dumpsys activity service com.android.systemui/.SystemUIService DemoModeController", self.deadlines.query)?;
+        parse_demo_mode(&out).ok_or_else(|| "SystemUI's dump doesn't say whether it is in demo mode".into())
     }
 
     /// High-contrast text on or off, and on a guest of API `api` 34 or later the system color

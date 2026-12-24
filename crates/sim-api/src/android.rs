@@ -1395,6 +1395,12 @@ fn input_stock(run: &InputRun) -> Result<Value, String> {
     run.adb.input(&run.command, run.lasting).map(|()| json!({}))
 }
 
+/// Whether the device `p` names shows a `status_bar` override, for the mutation journal (#2462).
+pub(crate) fn demo_mode(s: &mut crate::methods::Session, p: &Value) -> Result<bool, String> {
+    let android = s.android.backend();
+    android.device(crate::params::need_str(p, "device")?)?.adb(android)?.demo_mode()
+}
+
 /// Dispatches one device method for the AVD named `udid`.
 pub fn call(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Value, String> {
     let p = crate::params::package_alias(p)?;

@@ -3329,6 +3329,16 @@ fn appearance_of(set: Option<&str>, d: &Device) -> Result<&'static str, String> 
     Ok(ios_style(&out))
 }
 
+/// One of the simulator's settings rows (`ios/rows.rs`) as it is now, for the mutation journal (#2462).
+pub(crate) fn row_now(s: &mut Session, p: &Value, namespace: &str, key: &str) -> Result<Option<String>, String> {
+    rows::get(s.set()?.as_deref(), &s.device(p)?, namespace, key)
+}
+
+/// Puts one of the simulator's settings rows back; `None` unsets it.
+pub(crate) fn put_row(s: &mut Session, p: &Value, namespace: &str, key: &str, value: Option<&str>) -> Result<(), String> {
+    rows::put(s.set()?.as_deref(), &s.device(p)?, namespace, key, value)
+}
+
 fn run_defaults(set: Option<&str>, d: &Device, args: &[String], within: Option<Duration>) -> Result<(String, String), String> {
     use crate::observe_ios::DefaultsFailure;
     use sim_core::a11y::ios_ax::{self, Defaults, Fallback};
