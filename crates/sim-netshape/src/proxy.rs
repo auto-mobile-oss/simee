@@ -2289,11 +2289,12 @@ mod tests {
         c.read_to_end(&mut body).expect("body");
         assert_eq!(body.len(), 20_000);
         drop(c); // a flow is logged once both directions close
-        // Wait for the log to hold what this test made, however long a loaded host takes to log it.
+        // Wait for the log to hold what this test made, however long a loaded host takes to log it. Flows are
+        // logged as they close, so on a loaded host a CONNECT can come after the SOCKS one: no order is assumed.
         let logged = |flows: &[Flow]| {
             flows.iter().filter(|f| f.outcome == "ok").count() == 3
                 && flows.iter().any(|f| f.outcome == "refused")
-                && flows.last().is_some_and(|f| f.method == "SOCKS")
+                && flows.iter().any(|f| f.method == "SOCKS")
         };
         let t = Instant::now();
         while !logged(&proxy.flows()) && t.elapsed() < Duration::from_secs(20) {
@@ -2302,8 +2303,8 @@ mod tests {
         let flows = proxy.flows();
         assert_eq!(flows.iter().filter(|f| f.outcome == "ok").count(), 3);
         assert!(flows.iter().any(|f| f.outcome == "refused"));
-        assert_eq!(flows.last().map(|f| f.method.as_str()), Some("SOCKS"));
-        assert!(flows[0].bytes_down >= 20_000);
+        assert_eq!(flows.iter().filter(|f| f.outcome == "ok" && f.method == "SOCKS").count(), 1);
+        assert!(flows.iter().filter(|f| f.outcome == "ok").all(|f| f.bytes_down >= 20_000));
         assert!(flows.iter().all(|f| f.inspect.is_none() && f.status.is_none()), "nothing is read with inspection off");
         std::fs::remove_dir_all(dir).ok();
     }

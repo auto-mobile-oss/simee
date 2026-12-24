@@ -2428,7 +2428,7 @@ const IDLE_POLL: Duration = Duration::from_millis(16);
 /// `wait_idle` (#114): waits on this thread, not the device's worker, so input keeps flowing; the
 /// screenshot after it goes through the worker's cache like any other.
 fn wait_idle(s: &mut Session, p: &Value) -> Result<Value, String> {
-    let (quiet, timeout, with_shot) = crate::idle::options(p)?;
+    let (quiet, timeout, with_shot) = crate::idle::options(crate::idle::QUIET, p)?;
     // One path on iOS (the display's frame callback): a caller who named one is told.
     crate::backend::refuse_on_bypass("wait_idle", p, "on iOS")?;
     if crate::idle::Criterion::parse(p)? == crate::idle::Criterion::Jank {

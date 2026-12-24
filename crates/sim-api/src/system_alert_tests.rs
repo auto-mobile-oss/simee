@@ -66,11 +66,11 @@ impl Reader for Fake {
     }
     fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.sent.push(format!("act {} {} {}", act.window, act.key, act.action));
-        Ok(Acted { accepted: true, offered: Some(true) })
+        Ok(Acted { accepted: true, offered: Some(true), held: None })
     }
     fn act_stock(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.sent.push(format!("tap {} {} {}", act.window, act.key, act.action));
-        Ok(Acted { accepted: true, offered: Some(false) })
+        Ok(Acted { accepted: true, offered: Some(false), held: None })
     }
 }
 

@@ -21,7 +21,7 @@ pub const HIDE_COMMAND: &str = "input keyevent KEYCODE_BACK";
 
 /// The stock `ime_action`: Enter, which a single-line `TextView` turns into its editor action.
 /// An `OnEditorActionListener` sees it as `IME_NULL` with the key event rather than the action's
-/// id, which the native path (`ACTION_IME_ENTER`) passes.
+/// id, which the native path (a press of the keyboard's own key) passes.
 pub const ENTER_COMMAND: &str = "input keyevent KEYCODE_ENTER";
 
 /// How long `keyboard {hide: true}` waits for the keyboard to go once its key is sent: the IME's

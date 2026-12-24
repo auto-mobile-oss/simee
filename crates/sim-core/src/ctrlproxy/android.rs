@@ -212,14 +212,14 @@ pub fn parse_package(dump: &str) -> (bool, Option<String>, Option<u64>) {
 }
 
 /// Whether `dumpsys accessibility` lists CtrlProxy's service among the services the system has
-/// bound: its `Bound services:` block, or on API 27, which prints no such block, its label in the
-/// user state's `services:{Service[label=...]}`.
+/// bound: its `Bound services:` block, by component or (API 36) by label, or on API 27, which
+/// prints no such block, its label in the user state's `services:{Service[label=...]}`.
 pub fn parse_bound(dump: &str) -> bool {
     let mut in_block = false;
     for line in dump.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("services:{") {
-            if rest.contains(LEGACY_LABEL) {
+            if rest.contains(LABEL) {
                 return true;
             }
             continue;
@@ -244,12 +244,12 @@ pub fn parse_bound(dump: &str) -> bool {
     false
 }
 
-/// CtrlProxy's `accessibility_service_name`, as API 27 lists a bound service (by label, with the
+/// CtrlProxy's `accessibility_service_name`, as API 27 and 36 list a bound service (by label, with the
 /// comma that ends it, so `AutoMobile CtrlProxy Keyboard` or `Not AutoMobile CtrlProxy` don't match).
-const LEGACY_LABEL: &str = "Service[label=AutoMobile CtrlProxy,";
+const LABEL: &str = "Service[label=AutoMobile CtrlProxy,";
 
 fn mentions_service(text: &str) -> bool {
-    text.contains(SERVICE) || text.contains(&format!("{PACKAGE}/.CtrlProxy"))
+    text.contains(SERVICE) || text.contains(&format!("{PACKAGE}/.CtrlProxy")) || text.contains(LABEL)
 }
 
 #[cfg(test)]

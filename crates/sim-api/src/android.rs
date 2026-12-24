@@ -2197,7 +2197,7 @@ fn dispatch(s: &mut Session, method: &str, p: &Value, udid: &str) -> Result<Valu
         // stock the app's `dumpsys gfxinfo` count. The pick proves the counter reads; the wait
         // runs after it, so a timeout never falls back and waits again. `screenshot` as on iOS.
         "wait_idle" => {
-            let (_, _, with_shot) = crate::idle::options(p)?;
+            let (_, _, with_shot) = crate::idle::android_options(p)?;
             // `criterion: jank` (#4477) reads the app's gfxinfo: stock only, no picking.
             let mut result = if crate::idle::Criterion::parse(p)? == crate::idle::Criterion::Jank {
                 crate::idle::jank_wait(&android, &d, p)?

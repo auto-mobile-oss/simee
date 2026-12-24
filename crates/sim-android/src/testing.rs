@@ -3369,7 +3369,7 @@ esac
 /// `pm uninstall` of its package, `pm list packages -3`, `pm clear`, `settings get|put|delete|list` on the two accessibility rows, and
 /// the package and accessibility dumps, in the layout the Android 16 images print. State is files beside
 /// the script: `installed` (the version name), `services`, `a11y`, and the flags `unbound` (the system
-/// never binds the service) and `broken` (`install` refuses). `forward` is accepted and logged.
+/// never binds the service), `drops` (the next write of the services is lost) and `broken` (`install` refuses). `forward` is accepted and logged.
 pub const FAKE_CTRLPROXY_ADB: &str = r#"d="$(dirname "$0")"
 echo "$*" >> "$d/adb.log"
 [ "$1" = "-s" ] && shift 2
@@ -3395,7 +3395,7 @@ case "$1 $2 $3 $4" in
   "settings list global ") echo "airplane_mode_on=0";;
   "pm list packages -3") if [ -e "$d/installed" ]; then echo "package:$P"; fi;;
   "pm clear $P ") echo Success;;
-  "settings put secure enabled_accessibility_services") echo "$5" > "$d/services";;
+  "settings put secure enabled_accessibility_services") if [ -e "$d/drops" ]; then rm "$d/drops"; else echo "$5" > "$d/services"; fi;;
   "settings put secure accessibility_enabled") echo "$5" > "$d/a11y";;
   "settings delete secure enabled_accessibility_services") rm -f "$d/services"; echo "Deleted 1 rows";;
   "dumpsys package $P ")

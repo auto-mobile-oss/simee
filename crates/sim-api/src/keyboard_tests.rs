@@ -58,7 +58,7 @@ impl Reader for FakeReader {
     }
     fn act(&mut self, _: &str, act: &Act) -> Result<Acted, String> {
         self.sent.push(format!("act {} {} {}", act.window, act.key, act.action));
-        Ok(Acted { accepted: self.accept, offered: Some(true) })
+        Ok(Acted { accepted: self.accept, offered: Some(true), held: None })
     }
     fn global(&mut self, _: &str, global: &Global) -> Result<Acted, String> {
         self.sent.push(format!("global {}", global.action));
@@ -66,7 +66,7 @@ impl Reader for FakeReader {
             self.frames = after;
             self.reads = 0;
         }
-        Ok(Acted { accepted: self.accept, offered: None })
+        Ok(Acted { accepted: self.accept, offered: None, held: None })
     }
 }
 
@@ -186,11 +186,7 @@ fn a_keyboard_that_stays_is_an_error_after_the_wait() {
 }
 
 #[test]
-fn native_ime_action_acts_on_the_focused_node_when_the_return_key_matches() {
-    let mut r = FakeReader::new(vec![frame(true, Some("search"))]);
-    let out = native(&mut r, None, Platform::Android, "phone", Request::Action(ImeAction::Search)).expect("acted");
-    assert_eq!(out, json!({"action": "search", "return_key": "search", "via": "act ime_enter"}));
-    assert_eq!(r.sent, ["act 0 f1 ime_enter"]);
+fn native_ime_action_is_refused_by_the_look() {
     // Another action than the field's is refused before anything is sent.
     let mut r = FakeReader::new(vec![frame(true, Some("search"))]);
     let e = native(&mut r, None, Platform::Android, "phone", Request::Action(ImeAction::Done)).expect_err("mismatch");
@@ -210,11 +206,27 @@ fn native_ime_action_acts_on_the_focused_node_when_the_return_key_matches() {
     no_focus["focus"] = Value::Null;
     let mut r = FakeReader::new(vec![no_focus]);
     assert!(native_look(&mut r, Platform::Android, "phone", Request::Action(ImeAction::Go)).expect_err("no focus").contains("input focus"));
-    // A field that doesn't take the action says so.
-    let mut r = FakeReader::new(vec![frame(true, Some("go"))]);
-    r.accept = false;
-    let e = native(&mut r, None, Platform::Android, "phone", Request::Action(ImeAction::Go)).expect_err("refused");
-    assert!(e.contains("didn't accept ime_enter"), "{e}");
+}
+
+/// #4739: ACTION_IME_ENTER gives a View text field's listener action id 0, so the keyboard's action
+/// key is pressed, as a person does, or Enter when it shows none (Gboard after a hardware key).
+#[test]
+fn native_ime_action_presses_the_keyboards_own_key_or_enter() {
+    let mut keys = frame(true, Some("search"));
+    keys["windows"] = json!([{"id": 7, "kind": "keyboard", "root": {"key": "r", "children": [
+        {"key": "q", "identifier": "com.google.android.inputmethod.latin:id/key_pos_0_0"},
+        {"key": "k9", "identifier": "com.google.android.inputmethod.latin:id/key_pos_ime_action"}]}}]);
+    for (frame, accept, sent, enter, via) in [
+        (keys.clone(), true, vec!["act 7 k9 click"], vec![], "act return key"),
+        (keys, false, vec!["act 7 k9 click"], vec![soft::HID_RETURN], "key enter"),
+        (frame(true, Some("search")), true, vec![], vec![soft::HID_RETURN], "key enter"),
+    ] {
+        let (mut r, mut pressed) = (FakeReader::new(vec![frame]), FakeKeys::default());
+        r.accept = accept;
+        let out = native(&mut r, Some(&mut pressed), Platform::Android, "phone", Request::Action(ImeAction::Search)).expect("acted");
+        assert_eq!(out, json!({"action": "search", "return_key": "search", "via": via}));
+        assert_eq!((r.sent, pressed.0), (sent.into_iter().map(str::to_owned).collect::<Vec<_>>(), enter), "{via}");
+    }
 }
 
 #[test]
@@ -392,7 +404,7 @@ fn native_and_stock_agree_on_one_screen() {
     let diffs = sim_core::backend::parity_diff(&n.expect("native"), &s.expect("stock"), ignore);
     assert!(diffs.is_empty(), "{diffs:?}");
     let ignore = crate::backend::parity_ignored("ime_action");
-    let n = native(&mut r, None, Platform::Android, "p", Request::Action(ImeAction::Next)).expect("native");
+    let n = native(&mut r, Some(&mut FakeKeys::default()), Platform::Android, "p", Request::Action(ImeAction::Next)).expect("native");
     let s = stock(&g, Request::Action(ImeAction::Next)).expect("stock");
     assert!(sim_core::backend::parity_diff(&n, &s, ignore).is_empty(), "{n} {s}");
 }
@@ -517,10 +529,11 @@ fn native_android_return_key_is_the_focused_editors_action() {
     // An ime_action the keyboard couldn't name is checked against the editor, and performed.
     let mut r = FakeReader::new(vec![frame(true, None)]);
     let mut with = WithEditor { reader: &mut r, editor: Box::new(|| soft::parse_input_method(&dump(true, 1, 2))), ask: true };
-    let out = native(&mut with, None, Platform::Android, "phone", Request::Action(ImeAction::Go)).expect("acted");
+    let mut keys = FakeKeys::default();
+    let out = native(&mut with, Some(&mut keys), Platform::Android, "phone", Request::Action(ImeAction::Go)).expect("acted");
     drop(with);
-    assert_eq!(out, json!({"action": "go", "return_key": "go", "via": "act ime_enter"}));
-    assert_eq!(r.sent, ["act 0 f1 ime_enter"]);
+    assert_eq!((&out["return_key"], &out["via"]), (&json!("go"), &json!("key enter")), "{out}");
+    assert_eq!((r.sent.len(), keys.0.as_slice()), (0, [soft::HID_RETURN].as_slice()));
 }
 
 /// The editor is asked only while a keyboard is shown, and once per call when it can't be read:

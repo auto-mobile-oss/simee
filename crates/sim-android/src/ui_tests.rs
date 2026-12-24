@@ -142,7 +142,7 @@ fn an_action_answers_whether_the_framework_accepted_it() {
     });
     let mut client = UiClient::new(stream).expect("client");
     let click = Act::new(3, "ffffffff0000002a", "click", &Value::Null).expect("click");
-    assert_eq!(client.act(&click), Ok(Acted { accepted: true, offered: Some(true) }), "a stray frame is skipped");
+    assert_eq!(client.act(&click), Ok(Acted { accepted: true, offered: Some(true), held: None }), "a stray frame is skipped");
     let stream = fake_server(|op| match op {
         "ping" => vec![PONG.into()],
         "global" => vec![r#"{"t":"acted","accepted":false}"#.into()],
@@ -150,7 +150,7 @@ fn an_action_answers_whether_the_framework_accepted_it() {
     });
     let mut client = UiClient::new(stream).expect("client");
     let back = Global::new("back").expect("back");
-    assert_eq!(client.global(&back), Ok(Acted { accepted: false, offered: None }));
+    assert_eq!(client.global(&back), Ok(Acted { accepted: false, offered: None, held: None }));
 }
 
 #[test]
@@ -2569,6 +2569,7 @@ public final class SimeeUiFrameHarness {
     }
 
     public static void main(String[] a) throws Exception {
+        SimeeUi.Watch.uptime = () -> 1000L;
         StringBuilder types = new StringBuilder();
         for (int t : new int[] {AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED,
@@ -2604,6 +2605,30 @@ public final class SimeeUiFrameHarness {
         SimeeUi.typeOf = e -> AccessibilityEvent.TYPE_VIEW_CLICKED;
         SimeeUi.LISTENER.onAccessibilityEvent(event);
         System.out.println("listener " + (SimeeUi.CHANGES.get() - counted) + " " + yn(SimeeUi.current(epoch, next)));
+
+        // The answer to an action held until the screen is quiet (#4559), on a clock its sleeps move:
+        // events at the given times after the action, up to 200 ms for the first, 50 ms quiet, 500 ms in all.
+        for (long[] events : new long[][] {{}, {0}, {30}, {190, 220}, {260}, {40, 80, 120, 160, 200, 240, 280, 320, 360, 400, 440, 480, 520}}) {
+            long[] now = {5000};
+            java.util.ArrayDeque<Long> due = new java.util.ArrayDeque<>();
+            for (long e : events) {
+                due.add(5000 + e);
+            }
+            SimeeUi.Watch.uptime = () -> now[0];
+            long before = SimeeUi.CHANGES.get();
+            Runnable land = () -> {
+                while (!due.isEmpty() && due.peek() <= now[0]) {
+                    due.poll();
+                    SimeeUi.noteChange();
+                }
+            };
+            land.run();
+            SimeeUi.Act.sleeper = ms -> {
+                now[0] += ms;
+                land.run();
+            };
+            System.out.println("held " + SimeeUi.Act.acted(true, true, SimeeUi.Act.hold(200, 50, 500, before)));
+        }
 
         // A watch whose re-read is identical: an event marked the frame its watchers hold stale, and the
         // identical read makes it current again; an event during the read, or after it, does not.
@@ -2922,6 +2947,15 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "next 8 current stale",
             "epoch true",
             "listener 1 stale",
+            // Nothing in 200 ms: the action changed nothing.
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":200,"changed":false,"quiet":true}}"#,
+            // An event while the action ran, then one 30 ms after: quiet 50 ms after the last.
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":50,"changed":true,"quiet":true}}"#,
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":80,"changed":true,"quiet":true}}"#,
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":270,"changed":true,"quiet":true}}"#,
+            // Too late for the first event, and one that never stops: the cap.
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":200,"changed":false,"quiet":true}}"#,
+            r#"held {"t":"acted","accepted":true,"offered":true,"held":{"ms":500,"changed":true,"quiet":false}}"#,
             "held current",
             "event stale",
             "identical current base true",
