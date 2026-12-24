@@ -51,6 +51,7 @@ pub mod backend;
 pub mod background_work;
 pub mod backoff;
 pub mod bazel_test;
+pub mod ble_console;
 pub mod ble_peripheral;
 pub mod blob;
 pub mod boot_ready;

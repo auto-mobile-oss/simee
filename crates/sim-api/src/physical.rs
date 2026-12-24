@@ -65,6 +65,7 @@ pub(crate) const UNSUPPORTED: &[(&str, &str)] = &[
     ("runtimes", EMULATOR_ONLY),
     ("admission_check", EMULATOR_ONLY),
     ("console", CONSOLE_ONLY),
+    ("ble_peripheral", CONSOLE_ONLY),
     ("sensor", CONSOLE_ONLY),
     ("battery", CONSOLE_ONLY),
     ("cellular", CONSOLE_ONLY),

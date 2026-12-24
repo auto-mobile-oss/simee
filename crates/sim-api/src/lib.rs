@@ -70,6 +70,7 @@ mod app_shim;
 mod app_state;
 mod audio_wait;
 mod awake;
+mod ble_peripheral;
 pub mod backend;
 mod by_selector;
 mod ui_state;

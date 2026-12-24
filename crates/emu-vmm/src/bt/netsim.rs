@@ -29,6 +29,10 @@ const WRITE: Duration = Duration::from_secs(2);
 /// Something that hands the reader netsimd's bytes for the guest: the port's handle, or a test's.
 pub trait Sink: Send + Sync {
     fn send(&self, data: Vec<u8>);
+
+    /// The link joined netsimd again after losing it: a new device to netsimd, with nothing set.
+    /// The guest needs no telling (its stack times out and restarts its controller).
+    fn rejoined(&self) {}
 }
 
 impl Sink for PortHandle {
@@ -95,12 +99,21 @@ impl Link {
         self.stream.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    /// Ends the reader and closes the connection (netsimd deletes the device).
+    /// Ends the reader, closes the connection (netsimd deletes the device) and lets go of the sink.
     pub fn close(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        self.hang_up();
+        *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn hang_up(&self) {
         if let Some(s) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
+    }
+
+    fn sink(&self) -> Option<Arc<dyn Sink>> {
+        self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn send(&self, packet: &[u8]) {
@@ -130,6 +143,9 @@ impl Link {
                     *self.stream.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
                     self.reconnects.fetch_add(1, Ordering::Relaxed);
                     eprintln!("emu: bluetooth: rejoined netsimd at {}", self.addr);
+                    if let Some(sink) = self.sink() {
+                        sink.rejoined();
+                    }
                 }
                 continue;
             };
@@ -146,8 +162,7 @@ impl Link {
                         break;
                     }
                 };
-                let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if let Some(sink) = sink {
+                if let Some(sink) = self.sink() {
                     for f in frames {
                         sink.send(f);
                     }
@@ -157,10 +172,10 @@ impl Link {
                 break;
             }
             eprintln!("emu: bluetooth: lost netsimd at {}; retrying every {} ms", self.addr, RETRY.as_millis());
-            if let Some(s) = self.stream.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-            }
+            self.hang_up();
         }
+        // `close` may have come while this was joining again.
+        self.hang_up();
     }
 }
 

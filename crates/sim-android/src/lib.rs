@@ -13,6 +13,7 @@ pub mod a11y;
 pub mod adb;
 pub mod apps;
 pub mod audio;
+mod ble;
 pub mod certs;
 mod clock;
 /// The clock hook, for tests of crates above this one (`clock::jump_when`).

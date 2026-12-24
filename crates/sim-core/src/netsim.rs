@@ -81,6 +81,18 @@ pub fn format_address(a: [u8; 6]) -> String {
     a.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+/// The address `s` writes as [`format_address`] does (any case).
+pub fn parse_address(s: &str) -> Result<[u8; 6], String> {
+    let bad = || "a Bluetooth address is six hex bytes, like F0:F1:F2:F3:F4:F5".to_owned();
+    let mut a = [0; 6];
+    let mut parts = s.split(':');
+    for b in &mut a {
+        let p = parts.next().filter(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit())).ok_or_else(bad)?;
+        *b = u8::from_str_radix(p, 16).map_err(|_| bad())?;
+    }
+    if parts.next().is_some() { Err(bad()) } else { Ok(a) }
+}
+
 /// `a` as the init frame names it: netsimd takes the address's bytes in HCI's order (least
 /// significant first), so a guest whose address is `BB:BB:BB:1C:93:F7` is named `F7:93:1C:BB:BB:BB`
 /// (found on a device: named the other way, the guest reported itself reversed).
@@ -261,6 +273,16 @@ pub fn group_from_links(records: &[crate::link::Record]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_parse_as_they_print() {
+        let a = [0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0x05];
+        assert_eq!(parse_address(&format_address(a)), Ok(a));
+        assert_eq!(parse_address("f0:f1:f2:f3:f4:05"), Ok(a));
+        for bad in ["", "F0", "F0:F1:F2:F3:F4", "F0:F1:F2:F3:F4:F5:F6", "F0:F1:F2:F3:F4:+5", "F0:F1:F2:F3:F4:F", "F0-F1-F2-F3-F4-F5"] {
+            assert!(parse_address(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn frames_round_trip_across_split_reads() {

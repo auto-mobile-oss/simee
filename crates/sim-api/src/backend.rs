@@ -131,6 +131,9 @@ pub const DECLARED: &[(&str, Platform, Support, Support)] = &[
     // `haptics` (#2954). Both run the guest's `date` and `dumpsys vibrator_manager` (API 30:
     // `dumpsys vibrator`): native over simee's own adb client, stock over the `adb` binary.
     ("haptics", Platform::Android, Support::All, Support::All),
+    // `ble_peripheral` (#2524). Native: emu's console `ble`, a peripheral on the netsimd the guest's Bluetooth joined. Stock:
+    // none; neither adb nor the stock emulator's console can start one, so `backend: stock` answers `unsupported`.
+    ("ble_peripheral", Platform::Android, Support::All, Support::Missing),
     // `prototype` (#3330). Native: CtrlProxy's WebSocket (`show_prototype`, `patch_prototype`,
     // `dismiss_prototype`, `inspect_prototypes`) over an `adb forward`. Stock: none; adb has no
     // command that shows or patches a prototype, so `backend: stock` answers `unsupported`.

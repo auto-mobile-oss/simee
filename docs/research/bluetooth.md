@@ -182,8 +182,8 @@ peripheral the guest can scan and connect to.
   The link layer is `emu-vmm`'s `bt/peripheral.rs` (#3580): the device is the HCI host of its own
   virtual controller on netsimd's stream: it sends the advertising commands, takes LE Connection
   Complete, reassembles ACL into L2CAP, serves ATT and notifications, and advertises again after a
-  disconnect. What remains: the `ble_peripheral` API
-  method, wiring it to this link, and its `backend` selection (`stock` answers `unsupported`: no stock tool can do this),
-  and an AVD check with a fixture app that scans, connects and reads a characteristic.
+  disconnect. `bt/ble.rs` keeps the device's one peripheral and answers emu's console command `ble`
+  (`sim_core::ble_console`), which the `ble_peripheral` API method sends; `backend: stock` answers `unsupported`
+  (no stock tool can do this). What remains: an AVD check with a fixture app that scans, connects and reads a characteristic.
 - **Not yet verified on a device.** The ATT subset follows the Bluetooth Core spec's PDU formats
   and is covered by unit tests only.

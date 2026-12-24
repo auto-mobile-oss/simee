@@ -314,6 +314,8 @@ pub fn effect(method: &str) -> Option<Effect> {
         "screen_lock" => Set,
         // Starts or ends a recording of the vibrations apps ask for (#2954): only the mark on the host changes; read only reads.
         "haptics" => Set,
+        // Starts, changes or stops a simulated BLE peripheral (#2524); `call_effect` lowers its status.
+        "ble_peripheral" => Act,
         // Shows, patches or dismisses a prototype on the device (#3330); `call_effect` lowers its reads.
         "prototype" => Act,
         // Wakes and unlocks the device (#2450): a device already awake and unlocked is left alone.
@@ -431,6 +433,10 @@ pub fn call_effect(method: &str, params: &serde_json::Value) -> Option<Effect> {
     }
     // `haptics {action: read}` only reads the vibrations recorded so far.
     if method == "haptics" && params.get("action").and_then(serde_json::Value::as_str) == Some("read") {
+        return Some(Effect::Read);
+    }
+    // `ble_peripheral {action: status}` only reads.
+    if method == "ble_peripheral" && params.get("action").and_then(serde_json::Value::as_str) == Some("status") {
         return Some(Effect::Read);
     }
     // `prototype`'s status, inspect and await_event only read.
@@ -775,6 +781,7 @@ pub fn group(method: &str) -> Option<Group> {
         "screen_awake" => Settings,
         "content" => Settings,
         "connectivity" => Settings,
+        "ble_peripheral" => Settings,
         "jobs" | "alarms" => Debug,
         "display_profile" => Settings,
         "screen_lock" => Settings,

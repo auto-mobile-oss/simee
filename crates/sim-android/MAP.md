@@ -11,6 +11,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `adb/tunnel.rs` (a guest socket as a host `TcpStream` over the native transport, what `adb forward` gives a long-lived client: the UI server's connection; tests in `native_tests.rs`)
 - `apps.rs` (app lifecycle over adb on any emulator with a serial: install, uninstall, launch, terminate, list and open a URL, with shell-quoted arguments)
 - `audio.rs` (a running device's audio over adb: media volume, mute, and what `dumpsys audio` says about streams, the ringer and focus; what its microphone is fed)
+- `ble.rs` (a simulated BLE peripheral beside the guest, #2524: emu's console `ble`, `sim_core::ble_console`'s commands and status)
 - `certs.rs` (a guest's trusted CAs over adb (#685): what its stores hold, and its user store's CAs added and removed)
 - `clock.rs` (the time deadlines read; a test makes it jump past one when a condition holds, so a timing test asserts on order, not elapsed time). No FFI.
 - `compat.rs` (the compat framework's shell commands on a chosen adb transport, simee's own client or the `adb` binary, so a call says which ran; #2589)
