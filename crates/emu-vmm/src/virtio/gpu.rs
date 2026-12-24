@@ -244,10 +244,14 @@ const FEATURES: u64 = F_VIRGL | F_RESOURCE_BLOB | F_CONTEXT_INIT | F_RING_INDIRE
 const QUEUES: usize = 2;
 const QUEUE_MAX: u16 = 1024;
 
-/// The GPU as the guest finds it before its renderer is ready: the [`Gpu`] `rx` delivers once
-/// it is (`super::deferred`).
-pub fn deferred(rx: std::sync::mpsc::Receiver<super::deferred::Built>, hooks: super::deferred::Hooks) -> super::deferred::Deferred {
-    super::deferred::Deferred::new(ID_GPU, FEATURES, QUEUES, QUEUE_MAX, rx, hooks)
+/// The GPU as the guest finds it before its renderer is ready, with its host-visible memory at
+/// `shm` (base, size): the [`Gpu`] `rx` delivers once it is (`super::deferred`).
+pub fn deferred(
+    shm: (u64, u64),
+    rx: std::sync::mpsc::Receiver<super::deferred::Built>,
+    hooks: super::deferred::Hooks,
+) -> super::deferred::Deferred {
+    super::deferred::Deferred::new(ID_GPU, FEATURES, QUEUES, QUEUE_MAX, rx, hooks).with_shm(SHM_HOST_VISIBLE, shm)
 }
 
 pub struct Gpu {

@@ -171,13 +171,13 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
       - name: Build emu
         run: cargo build --locked --release -p simee-emu
-      # The renderer's libraries.
+      # What the renderer, provisioned below, links to.
       - name: Packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends libx11-6 libxcb1 libpulse0 libgl1 libxkbfile1 libx11-xcb1
       - name: Provision API 36
-        run: target/release/emu -provision 36 -tag default -abi x86_64
+        run: target/release/emu -provision 36 -tag default -abi x86_64 -no-renderer
       - name: Create the AVDs
         run: |
           for avd in ci drawn; do
@@ -188,6 +188,8 @@ jobs:
         run: |
           scripts/ci/x86-native-boot.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" ci \
             "$ANDROID_HOME/system-images/android-36/default/x86_64" native
+      - name: Install the renderer
+        run: target/release/emu -provision-renderer
       - name: Boot with graphics, swipe, reboot, boot again
         timeout-minutes: 15
         run: scripts/ci/x86-native-graphics.sh target/release/emu "$ANDROID_HOME/platform-tools/adb" drawn drawn
