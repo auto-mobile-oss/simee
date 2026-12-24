@@ -29,7 +29,7 @@ pub(super) struct Doorbells {
 }
 
 impl Doorbells {
-    /// Registers each of `notifies` with `vm` and starts the dispatcher.
+    /// Registers each of `notifies` with `vm`, and starts the dispatcher if any needs it.
     pub(super) fn serve(&self, vm: &Vm, notifies: Vec<QueueNotify>) -> anyhow::Result<()> {
         let mut registered = Vec::with_capacity(notifies.len());
         let mut direct: Vec<Arc<Doorbell>> = Vec::new();
@@ -47,6 +47,9 @@ impl Doorbells {
             registered.push((fd, n.on));
         }
         *self.direct.lock().unwrap_or_else(PoisonError::into_inner) = direct;
+        if registered.is_empty() {
+            return Ok(());
+        }
         let stop = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let stop_for_thread = stop.try_clone()?;
         let delivered = self.delivered.clone();
