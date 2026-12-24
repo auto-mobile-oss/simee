@@ -179,20 +179,10 @@ impl GuestNanos for ManualNanos {
     }
 }
 
-/// Converts `ticks` of a `hz` counter into nanoseconds, rounding up (a deadline is never early).
-pub(crate) fn ticks_to_ns(ticks: u64, hz: u64) -> u64 {
-    let ns = (u128::from(ticks) * 1_000_000_000).div_ceil(u128::from(hz));
-    u64::try_from(ns).unwrap_or(u64::MAX)
-}
-
-/// How many whole ticks of a `hz` counter fit in `ns`.
-pub(crate) fn ns_to_ticks(ns: u64, hz: u64) -> u64 {
-    u64::try_from(u128::from(ns) * u128::from(hz) / 1_000_000_000).unwrap_or(u64::MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emu_ticks::{ns_to_ticks, ticks_to_ns};
     use std::sync::Mutex;
 
     #[derive(Default)]
