@@ -330,8 +330,8 @@ jobs:
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
-      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
-      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # from a canceled job, and every push to main that builds here saves one of its own
+      # (docs/build.md "A fresh entry on every push to main"). The workspace crates are in it,
       # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
       # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
@@ -486,8 +486,8 @@ jobs:
       - uses: ./.github/actions/mold
         if: steps.scope.outputs.run == 'true'
       # The entry is saved by main only, and by a job that finished (`ci-setup-save`, last): no save
-      # from a canceled job, and a newer push cancels main's runs. An entry is never rewritten, so a
-      # half-built one stays half built until the key next changes. The workspace crates are in it,
+      # from a canceled job, and every push to main that builds here saves one of its own
+      # (docs/build.md "A fresh entry on every push to main"). The workspace crates are in it,
       # with the commit they were built from (`simee-cache-stamp`, a path of the entry: every job
       # restoring the `linux` entry names the same paths, since they are part of its version).
       # Workspace crates are cached too (#2629): this dates every tracked file by what changed since
