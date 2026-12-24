@@ -395,8 +395,6 @@ impl Timers {
 #[cfg(hv_kvm_x86)]
 pub(crate) use run::{Host, start_with};
 #[cfg(hv_x86)]
-pub(crate) use run::start_with;
-#[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
