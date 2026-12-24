@@ -2704,6 +2704,35 @@ public final class SimeeUiFrameHarness {
         SimeeUi.Watch.reader = () -> read(false);
         SimeeUi.Watch.join(first);
         System.out.println("quiet join " + scheduled[0] + " " + SimeeUi.Watch.pending);
+
+        // Compose raises no events for this reader (#4844): a watched Compose screen is read again on
+        // a timer, one at a time, until nobody watches; what it finds goes out and marks the old frame stale.
+        System.out.println("hosts " + SimeeUi.hostsCompose("androidx.compose.ui.platform.ComposeView") + " "
+                + SimeeUi.hostsCompose("android.view.View") + " " + SimeeUi.hostsCompose(null));
+        java.util.ArrayList<Long> delays = new java.util.ArrayList<>();
+        SimeeUi.Watch.poster = (r, delay) -> delays.add(delay);
+        String[] focus = {"null"};
+        SimeeUi.Watch.reader = () -> {
+            SimeeUi.Obs o = read(false);
+            o.compose = true;
+            o.focus = focus[0];
+            return o;
+        };
+        SimeeUi.Watch.join(first);
+        SimeeUi.Watch.join(first);
+        System.out.println("compose join " + delays);
+        long shown = SimeeUi.Watch.base.seq;
+        SimeeUi.Watch.animating = false;
+        int before = queued(first).size();
+        SimeeUi.Watch.recheck();
+        System.out.println("same " + delays + " " + (queued(first).size() - before) + " " + yn(SimeeUi.current(epoch, shown)) + " " + SimeeUi.Watch.animating);
+        focus[0] = "{\"window\":1,\"node\":\"a\"}";
+        SimeeUi.Watch.recheck();
+        System.out.println("changed " + delays + " " + (queued(first).size() - before) + " " + yn(SimeeUi.current(epoch, shown))
+                + " " + yn(SimeeUi.current(epoch, SimeeUi.Watch.base.seq)));
+        SimeeUi.watchers.clear();
+        SimeeUi.Watch.recheck();
+        System.out.println("nobody " + delays);
     }
 }
 "#;
@@ -2979,6 +3008,11 @@ fn the_java_server_says_a_frame_is_stale_once_the_content_changed_since() {
             "first 1 true true",
             "resync 2 true",
             "quiet join 2 false",
+            "hosts true false false",
+            "compose join [500]",
+            "same [500, 500] 0 current false",
+            "changed [500, 500, 500] 1 stale current",
+            "nobody [500, 500, 500]",
         ],
         "{text}"
     );

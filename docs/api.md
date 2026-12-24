@@ -503,7 +503,11 @@ simee wait-for booted --for stable
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
-other text (accents, other scripts, emoji).
+other text (accents, other scripts, emoji). On iOS, text that one of the device's keyboards would change
+(`yz` with a German one, `a` with a French one) is pasted too, all but its control keys, and `clear` selects
+with Cmd+Down, Cmd+Shift+Up where the A key isn't A: Cmd+A is Cmd+Q on a French keyboard (#4851). After
+selecting, `clear` waits 250 ms for the app to apply it. A Dvorak
+keyboard isn't covered: its V key is elsewhere, so the Cmd+V of a paste does nothing.
 
 - Android sets the guest clipboard through emu's clipboard pipe, waits until the pipe reports the clip delivered to the
   guest, and presses Paste (KEYCODE_PASTE, injected with `adb shell input keyevent 279`, which returns once the app

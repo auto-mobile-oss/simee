@@ -112,7 +112,6 @@ fn args_are_checked_per_edit() {
 fn the_chords_press_and_release_in_order() {
     let down = |usage| KeyEvent { usage, direction: Direction::Down };
     let up = |usage| KeyEvent { usage, direction: Direction::Up };
-    assert_eq!(select_all_delete(), vec![down(0xe3), down(0x04), up(0x04), up(0xe3), down(0x2a), up(0x2a)]);
     assert_eq!(to_end(), vec![down(0xe3), down(0x51), up(0x51), up(0xe3)]);
     assert!(deletes("").is_empty());
     let d = deletes("h\u{e9}");
