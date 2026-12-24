@@ -53,12 +53,22 @@ pub struct Removed {
     pub uninstalled: bool,
 }
 
-/// `adb install -r <apk>`: an `.apk` file, as `Adb::install` takes.
+/// `adb install -r <apk>`: an `.apk` file, as `Adb::install` takes. Android won't replace a CtrlProxy
+/// signed with another key; the error says to take that one off, which is left to the user (#4732).
 pub fn install(adb: &Adb, apk: &Path) -> Result<(), String> {
     if apk.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("apk") {
         return Err(format!("{} isn't an .apk (build it with scripts/ondevice-build.sh android)", apk.display()));
     }
-    adb.install(apk)
+    adb.install(apk).map_err(|e| {
+        if e.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") {
+            "the CtrlProxy on the device is signed with another key (another build made it), so Android won't replace it: uninstall it \
+             first with `simee ctrlproxy <device> remove` (`ctrlproxy {action: remove}`), then install and enable this one \
+             (INSTALL_FAILED_UPDATE_INCOMPATIBLE)"
+                .to_owned()
+        } else {
+            e
+        }
+    })
 }
 
 /// Runs `argv` in the guest's shell: its output when it exited 0, the error otherwise.
