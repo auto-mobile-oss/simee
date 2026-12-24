@@ -8757,3 +8757,4 @@ AiEAsUXBZ96DostfIXkvcT4odyy/zWRx/PbcgDlzGetbXTs=
         assert!(!out.contains("unsupported"), "{out}");
     }
 }
+// CI timing sample: apps/simee/src/main.rs
