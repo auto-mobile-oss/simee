@@ -9,12 +9,12 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::{Android, Device};
+use sim_core::android_install::{Bundle, Options};
 use sim_core::device::DeviceState;
 
 /// How long `launch` waits, by default, for the app's process to show up after `am start -W`
@@ -30,7 +30,7 @@ const LAUNCHER_INTENT: &str = "-a android.intent.action.MAIN -c android.intent.c
 pub struct Adb {
     pub adb: PathBuf,
     pub serial: String,
-    /// `bundletool`, when the host has one: what installs an `.aab`.
+    /// `bundletool`, when the host has one: what installs an `.aab` or `.apks`.
     pub bundletool: Option<PathBuf>,
     /// How long `launch` looks for the app's process.
     pub pid_wait: Duration,
@@ -304,7 +304,7 @@ impl Adb {
     }
 
     /// Installs an app over the one of the same name, if any: an `.apk` with `adb install -r`, an
-    /// `.aab` through `bundletool` when the host has it.
+    /// `.aab` or `.apks` through `bundletool` when the host has it.
     pub fn install(&self, path: &Path) -> Result<(), String> {
         if !path.is_file() {
             return Err(format!("{} isn't a file", path.display()));
@@ -314,42 +314,10 @@ impl Adb {
                 let (ok, text) = self.run(&["install", "-r", &path.to_string_lossy()], self.deadlines.install)?;
                 install_result(ok, &text)
             }
-            Some("aab") => self.install_bundle(path),
-            _ => Err(format!("{} isn't an .apk or .aab", path.display())),
+            Some("aab") => self.install_apks(&self.build_apks(path, &Bundle::default())?.apks, &[], &Options::default()),
+            Some("apks") => self.install_apks(path, &[], &Options::default()),
+            _ => Err(format!("{} isn't an .apk, .apks or .aab", path.display())),
         }
-    }
-
-    /// An `.aab`: `bundletool build-apks` for this device, then `install-apks`, through a scratch
-    /// directory of this call's own (calls can run at once on one device), removed after.
-    fn install_bundle(&self, bundle: &Path) -> Result<(), String> {
-        static SCRATCH: AtomicU64 = AtomicU64::new(0);
-        let bundletool = self.bundletool.as_ref().ok_or(
-            "installing an .aab needs `bundletool` on the PATH (https://developer.android.com/tools/bundletool); an .apk installs without it",
-        )?;
-        let n = SCRATCH.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("simee-aab-{}-{}-{n}", std::process::id(), self.serial));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let apks = dir.join("app.apks");
-        let tool = |args: Vec<String>| -> Result<(), String> {
-            let what = format!("bundletool {}", args[0]);
-            match output_within(Command::new(bundletool).args(args), self.deadlines.install, &what)? {
-                (true, ..) => Ok(()),
-                (false, stdout, stderr) => Err(failure("bundletool", &format!("{stderr}{stdout}"))),
-            }
-        };
-        let (adb, id) = (format!("--adb={}", self.binary()?.display()), format!("--device-id={}", self.serial));
-        let built = tool(vec![
-            "build-apks".into(),
-            format!("--bundle={}", bundle.display()),
-            format!("--output={}", apks.display()),
-            "--connected-device".into(),
-            "--overwrite".into(),
-            adb.clone(),
-            id.clone(),
-        ]);
-        let result = built.and_then(|()| tool(vec!["install-apks".into(), format!("--apks={}", apks.display()), adb, id]));
-        let _ = std::fs::remove_dir_all(&dir);
-        result
     }
 
     /// `pm uninstall`.
@@ -360,10 +328,17 @@ impl Adb {
     /// `pm uninstall [--user id]`: with a user, the app is removed for that user only. `pm` takes
     /// a user id there, so `current` and `all` are refused.
     pub fn uninstall_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<(), String> {
+        self.uninstall_with(package, user, false)
+    }
+
+    /// [`Adb::uninstall_for`]; `keep_data` leaves the app's data and cache (`pm uninstall -k`), which
+    /// the next install of an app with its name and key finds.
+    pub fn uninstall_with(&self, package: &str, user: Option<&sim_core::intent::User>, keep_data: bool) -> Result<(), String> {
         let package = package_name(package)?;
+        let keep = if keep_data { "-k " } else { "" };
         let flag = match user {
-            None => String::new(),
-            Some(sim_core::intent::User::Id(id)) => format!("--user {id} "),
+            None => keep.to_owned(),
+            Some(sim_core::intent::User::Id(id)) => format!("{keep}--user {id} "),
             Some(other) => return Err(format!("`user` for uninstall must be a user id, not `{}`", other.arg())),
         };
         install_result(true, &self.shell(&format!("pm uninstall {flag}{package}"), self.deadlines.install)?)
@@ -375,8 +350,8 @@ impl Adb {
     /// without one, `pm` failed with `DELETE_FAILED_INTERNAL_ERROR` and no user has the package
     /// (`pm uninstall` removes it for all users, `pm path` alone asks about one). Any other failure
     /// stays an error.
-    pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
-        match self.uninstall_for(package, user) {
+    pub fn uninstall_if_installed(&self, package: &str, user: Option<&sim_core::intent::User>, keep_data: bool) -> Result<bool, String> {
+        match self.uninstall_with(package, user, keep_data) {
             Ok(()) => Ok(true),
             Err(e) if matches!(user, Some(sim_core::intent::User::Id(id)) if sim_core::already::pm_uninstall_not_installed_for_user(&e, *id)) => {
                 Ok(false)
@@ -387,7 +362,7 @@ impl Adb {
     }
 
     /// [`Adb::is_installed`] for `user`, or for any user on the device when there is none.
-    fn is_installed_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
+    pub fn is_installed_for(&self, package: &str, user: Option<&sim_core::intent::User>) -> Result<bool, String> {
         if user.is_some() {
             return self.is_installed(package, user);
         }
@@ -1419,7 +1394,7 @@ mod tests {
         assert!(f.adb.install(&f.root.join("absent.apk")).expect_err("absent").ends_with("isn't a file"));
         let txt = f.root.join("app.txt");
         std::fs::write(&txt, b"x").expect("txt");
-        assert!(f.adb.install(&txt).expect_err("extension").ends_with("isn't an .apk or .aab"));
+        assert!(f.adb.install(&txt).expect_err("extension").ends_with("isn't an .apk, .apks or .aab"));
         std::fs::remove_dir_all(&f.root).ok();
     }
 
@@ -1430,7 +1405,7 @@ mod tests {
         std::fs::write(&aab, b"PK").expect("aab");
         f.adb.bundletool = None;
         let err = f.adb.install(&aab).expect_err("no bundletool");
-        assert!(err.starts_with("installing an .aab needs `bundletool`"), "{err}");
+        assert!(err.starts_with("installing an .aab or .apks needs `bundletool`"), "{err}");
         assert!(f.calls.calls().is_empty(), "nothing ran");
         std::fs::remove_dir_all(&f.root).ok();
     }
@@ -1483,8 +1458,8 @@ mod tests {
     #[test]
     fn uninstall_and_terminate_say_when_there_was_nothing_to_do() {
         let f = fixture("already");
-        assert_eq!(f.adb.uninstall_if_installed("com.example.app", None), Ok(true));
-        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", None), Ok(false), "pm path finds no such package");
+        assert_eq!(f.adb.uninstall_if_installed("com.example.app", None, false), Ok(true));
+        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", None, false), Ok(false), "pm path finds no such package");
         assert_eq!(f.adb.terminate_reporting("com.example.app", None), Ok(true));
         assert_eq!(f.adb.terminate_reporting("com.missing.app", None), Ok(false), "pidof finds no process");
         assert_eq!(
@@ -1513,9 +1488,9 @@ mod tests {
     fn the_already_uninstalled_check_asks_about_the_users_it_was_given() {
         let f = fixture("already-user");
         let work = sim_core::intent::User::Id(10);
-        let err = f.adb.uninstall_if_installed("com.work.app", None).expect_err("installed for user 10: a real failure");
+        let err = f.adb.uninstall_if_installed("com.work.app", None, false).expect_err("installed for user 10: a real failure");
         assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
-        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work)), Ok(false), "not installed for 10");
+        assert_eq!(f.adb.uninstall_if_installed("com.missing.app", Some(&work), false), Ok(false), "not installed for 10");
         assert_eq!(
             f.calls.calls(),
             [
@@ -1536,7 +1511,7 @@ mod tests {
         let f = fixture("already-brace");
         std::fs::write(f.root.join("sdk/platform-tools/users.list"), "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{10:a}b:1030}\n")
             .expect("users");
-        let err = f.adb.uninstall_if_installed("com.brace.app", None).expect_err("installed for user 10: a real failure");
+        let err = f.adb.uninstall_if_installed("com.brace.app", None, false).expect_err("installed for user 10: a real failure");
         assert!(err.contains("DELETE_FAILED_INTERNAL_ERROR"), "{err}");
         assert!(f.calls.calls().contains(&"shell pm path --user 10 com.brace.app".to_owned()), "{:?}", f.calls.calls());
         std::fs::write(
@@ -1544,7 +1519,7 @@ mod tests {
             "Users:\n\tUserInfo{0:Owner:c13} running\n\tUserInfo{ten:Work:1030}\n",
         )
         .expect("users");
-        let err = f.adb.uninstall_if_installed("com.missing.app", None).expect_err("a row simee can't read");
+        let err = f.adb.uninstall_if_installed("com.missing.app", None, false).expect_err("a row simee can't read");
         assert!(err.contains("UserInfo{ten:Work:1030}"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
@@ -1553,7 +1528,8 @@ mod tests {
     #[test]
     fn not_installed_for_another_user_is_not_already_uninstalled() {
         let f = fixture("already-other-user");
-        let err = f.adb.uninstall_if_installed("com.missing.app", Some(&sim_core::intent::User::Id(1))).expect_err("another user's text");
+        let err =
+            f.adb.uninstall_if_installed("com.missing.app", Some(&sim_core::intent::User::Id(1)), false).expect_err("another user's text");
         assert!(err.contains("not installed for 10"), "{err}");
         std::fs::remove_dir_all(&f.root).ok();
     }
