@@ -356,7 +356,7 @@ mod tests {
             ]
         );
         assert_eq!(*handles.lock().expect("lock"), Some(((1080, 2400), true, false)));
-        let missing = MachineConfig { disks: vec![DiskSpec { path: image, ..disk(slots::SYSTEM, "system") }], ..config() };
-        assert!(virtio(&missing, &mut empty()).is_err(), "a disk that can't be opened");
+        let missing = MachineConfig { disks: vec![disk(slots::SYSTEM, "system")], ..config() };
+        assert!(virtio(&missing, &mut empty()).is_err(), "the image is gone");
     }
 }

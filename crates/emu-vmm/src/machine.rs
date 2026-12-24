@@ -1,7 +1,7 @@
 //! The machine: builds the board, its devices and vCPUs, and runs the guest (Apple silicon, and arm64
 //! Linux with KVM).
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -902,6 +902,8 @@ fn hold_then_blank(display: &dyn crate::display::DisplaySink, hold: Option<(&cra
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     fn spec(lib64: PathBuf) -> GpuSpec {
