@@ -216,7 +216,7 @@ pub(crate) fn parse(args: &[OsString], owner_env: Option<OsString>) -> Option<Cl
         ["key", device, key] => {
             Cmd::Key { device: s(device), key: s(key), keycode: false, modifiers: Vec::new(), long_press: false, hold: None, backend: None }
         }
-        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None },
+        ["open-url", device, url] => Cmd::OpenUrl { device: s(device), url: s(url), route: None, bundle_id: None, accept_prompt: false },
         ["launch", device, bundle_id] => Cmd::Launch {
             device: s(device),
             bundle_id: s(bundle_id),
@@ -266,7 +266,9 @@ mod tests {
             Cmd::Key { device, key, keycode, modifiers, long_press, hold, backend } => {
                 format!("key {device} {key} {keycode} {modifiers:?} {long_press} {hold:?} {backend:?}")
             }
-            Cmd::OpenUrl { device, url, route, bundle_id } => format!("open-url {device} {url} {route:?} {bundle_id:?}"),
+            Cmd::OpenUrl { device, url, route, bundle_id, accept_prompt } => {
+                format!("open-url {device} {url} {route:?} {bundle_id:?} {accept_prompt}")
+            }
             Cmd::Launch {
                 device,
                 bundle_id,
