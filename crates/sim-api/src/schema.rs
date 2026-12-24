@@ -440,6 +440,7 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         | "invert"
         | "magnification"
         | "extra_dim"
+        | "talkback"
         | "voiceover" => Bool,
         "headless" => Bool,
         "delete" | "window" | "device" | "platform" | "form_factor" | "name" | "device_type" | "runtime" | "system_image" | "path"

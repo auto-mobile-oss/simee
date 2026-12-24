@@ -958,7 +958,8 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "accessibility",
         "{fields: {*: {supported: boolean|string, needs_relaunch: boolean, rendered_in_captures: boolean|null, note: string|null, \
-         value?: string|boolean|number|null}}, commands: [string]}",
+         value?: string|boolean|number|null}}, commands: [string], \
+         blocking_prompt?: {package: string, activity: string}}",
     ),
     (
         "accessibility_reset",
