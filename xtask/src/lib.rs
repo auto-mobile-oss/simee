@@ -1070,8 +1070,8 @@ mod tests {
         }
     }
 
-    /// windows.yml sets SIMEE_CHECK_CLIPPY_ELSEWHERE on pull requests: `windows-openh264` runs the
-    /// workspace's clippy there, so `windows` skips it and says why; the tests still run.
+    /// ci.yml's `windows` sets SIMEE_CHECK_CLIPPY_ELSEWHERE: `windows-openh264` runs the
+    /// workspace's clippy, so `windows` skips it and says why; the tests still run.
     #[test]
     fn clippy_elsewhere_skips_only_clippy() {
         let elsewhere = Host { clippy_elsewhere: true, ..in_ci("windows") };

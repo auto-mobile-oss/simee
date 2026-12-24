@@ -574,6 +574,25 @@ What the gate saved: one of `checks`, `linux-lint` and `linux` failed in 2 of 40
 it avoided starting Windows about once in 20 runs. The runners are GitHub's hosted ones, which cost nothing for a
 public repository, and both jobs waited a median of 2 s for one. Both still have to pass for `ci-ok`.
 
+## Main's Windows clippy beside the tests (2026-12-23)
+
+`windows` ran the workspace's clippy (130 s) and then its tests on a push to main; pull requests already
+had the clippy in `windows-openh264` (#3981). Now `windows-openh264` always runs it, and `windows` only in the
+run of main that saves the cache entry, whose check builds come from it, and in dispatched runs.
+
+Measured and not adopted the same day (run 51500346667, two runners each, after one another on each
+runner: the workspace's test build, then its tests):
+
+| | build | `cargo test` | nextest, 4 threads | nextest, 8 threads |
+|---|---|---|---|---|
+| as it is | 357 s, 585 s | 131 s, 152 s | 152 s, 169 s | 92 s, 132 s |
+| rust-lld | 423 s, 554 s | 157 s, 165 s | 152 s, 173 s | 119 s, 137 s |
+| Defender exclusions | 414 s, 550 s | 151 s, 182 s | 155 s, 176 s | 122 s, 132 s |
+| both | 414 s, 547 s | 157 s, 193 s | 153 s, 175 s | 119 s, 136 s |
+
+The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
+eight threads saves about 30 s, part of it from running last on a warm disk.
+
 ## Folding the small jobs into `plan` (#2790)
 
 (Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)
