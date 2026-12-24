@@ -4,7 +4,7 @@
 #
 # The archives are the releases of https://github.com/auto-mobile-oss/qemu (built by its CI from
 # scripts/qemu-build.sh's patches; SIMEE_QEMU_BASE_URL points at a mirror). Cross-checked
-# against the release's SHA256SUMS and each asset's size (`gh release download simee-2026.12.19 -R
+# against the release's SHA256SUMS and each asset's size (`gh release download simee-2026.12.24 -R
 # auto-mobile-oss/qemu`). Without an asset for a host a fetch says so; build with
 # scripts/qemu-build.sh (scripts/qemu-deps.sh checks the host first).
 #
@@ -19,8 +19,8 @@
 # asset: `<host> <file> <size> <sha256>`, one per host (linux-x86_64, linux-arm64), from the
 #   release's SHA256SUMS and each asset's size. File: qemu-<qemu>-<release>-<host>.tar.gz, holding
 #   `bin/qemu-system-x86_64`, `lib/` (RUNPATH $ORIGIN/../lib), `share/qemu/`, COPYING, BUILD-INFO.json.
-release=simee-2026.12.19
+release=simee-2026.12.24
 qemu=11.1.3
-commit=da6f57125df6911141088516570121794f45283a
-asset=linux-x86_64 qemu-11.1.3-simee-2026.12.19-linux-x86_64.tar.gz 51944829 79b86f61962f2e25fd4f85dc6386e32d24ed8c3f2ef73fb88f9f1dcf51f8a65e
-asset=linux-arm64 qemu-11.1.3-simee-2026.12.19-linux-arm64.tar.gz 49326779 f33995f1776c31928dba841e5d7d2f014f5fc7b51b879ba43d7d124c74fe17f4
+commit=75b91acdd6325818962528b00c07aebb75e12563
+asset=linux-x86_64 qemu-11.1.3-simee-2026.12.24-linux-x86_64.tar.gz 51943363 d4d454a30e91b37afb81280ee372722672bbe61553ac977ea681b301fd92e84c
+asset=linux-arm64 qemu-11.1.3-simee-2026.12.24-linux-arm64.tar.gz 49324411 da9b513f052507c28d06b1f2ab21c16dc167b6415ce03c9892a2199a54974556

@@ -234,6 +234,8 @@ simee thumbnail <device> thumb.png [--refresh]  # its last kept frame, at most 2
                                               # a device that is off shows what it last looked like
 simee tap <device> 600 1300                  # pixels from the top-left of the screen
 simee swipe <device> 600 2000 600 900 --duration 300 [--settle]
+simee tap <device> --on "Save"               # an element instead: its text, or a selector as JSON (docs/api.md)
+simee swipe <device> --direction up --look-for "About phone"   # swipe until it shows
 simee scroll <device> 540 1200 --dy 300 [--dx N]  # scroll what is at (540, 1200) down 300 px; prints the strokes,
                                               # or on an iPad "scrolled as a trackpad" (the pointer moves there first)
 # tap, swipe, scroll, pinch, multi-touch, drag-path and drag-and-drop take --display outer|inner (an iPhone Duo's screen);

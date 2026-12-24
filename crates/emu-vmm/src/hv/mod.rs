@@ -38,6 +38,8 @@ mod kvm;
 pub use kvm::*;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 mod kvm_raw;
+#[cfg(hv_kvm_x86)]
+pub use kvm_raw::slots_line;
 #[cfg(any(hv_kvm, hv_kvm_x86))]
 pub use kvm_raw::{map_raw, unmap_raw};
 #[cfg(hv_kvm_x86)]
