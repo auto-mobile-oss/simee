@@ -22,6 +22,7 @@ allow = [
   { files = "crates/sim-encode/src/openh264.rs", why = "one OpenH264 `SetOption` call: a runtime bitrate change" },
   { files = "crates/emu-sparse/src/{macos,windows}.rs", why = "macOS: fcntl(F_PUNCHHOLE) and getattrlist for a file's private size; Windows: DeviceIoControl and GetFileInformationByHandleEx (FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA, FILE_STANDARD_INFO's allocation size)" },
   { files = "desktop/src/{surface,app_id}.rs", why = "the zero-copy bridge; one Windows shell call, the AppUserModelID" },
+  { files = "docs/research/x86-translator/*.rs", why = "an experiment nothing links: the machine code a CPU translator would emit, timed on a hosted runner" },
   { files = "crates/sim-camera/src/{avf,mf,v4l2}.rs", why = "AVFoundation capture; Windows Media Foundation capture, device notifications and the camera privacy keys (COM and registry calls); V4L2 ioctls" },
 ]
 

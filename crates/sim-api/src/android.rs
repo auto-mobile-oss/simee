@@ -183,8 +183,12 @@ struct InstallPlan {
     options: sim_core::android_install::Options,
     /// `existing`: the package another user has, to install for `options.user`.
     existing: Option<String>,
-    /// `path` then `paths`: the APKs of one app, or one `.aab`.
+    /// `path` then `paths`: the APKs of one app, or one `.aab` or `.apks`.
     files: Vec<std::path::PathBuf>,
+    /// What bundletool is told about an `.aab` or `.apks` (#4780).
+    bundle: sim_core::android_install::Bundle,
+    /// The `.aab`'s built APK set, or the `.apks` given: [`InstallPlan::prepare`] fills it.
+    set: Option<sim_android::install::ApkSet>,
 }
 
 impl InstallPlan {
@@ -199,7 +203,14 @@ impl InstallPlan {
             return Err("`paths` is a list of .apk paths".into());
         }
         let mut files: Vec<std::path::PathBuf> = str_param(p, "path").map(std::path::PathBuf::from).into_iter().collect();
+        // A directory of splits is every APK in it, the base first (#4780).
+        if let [dir] = files.as_slice()
+            && dir.is_dir()
+        {
+            files = crate::install_guard::splits_in(dir)?;
+        }
         files.extend(strings(p, "paths").into_iter().map(std::path::PathBuf::from));
+        let bundle = sim_core::android_install::Bundle::from_params(p)?;
         if existing.is_some() {
             if !files.is_empty() {
                 return Err("`existing` installs a package the device already has: it takes no `path`".into());
@@ -210,17 +221,49 @@ impl InstallPlan {
         } else if files.is_empty() {
             need_str(p, "path")?;
         }
-        let plan = InstallPlan { options, existing, files };
-        if plan.bundle() && (plan.files.len() > 1 || plan.options.any()) {
-            return Err("an .aab installs alone and takes no options (bundletool picks the splits): use an .apk for `downgrade`, \
-                        `grant_all`, `test`, `user` or several files"
-                .into());
+        let built = bundle.as_ref().is_some_and(|b| b.keystore.is_some() || b.local_testing);
+        let plan = InstallPlan { options, existing, files, bundle: bundle.clone().unwrap_or_default(), set: None };
+        if plan.bundletool() && plan.files.len() > 1 {
+            return Err("an .aab or .apks installs alone: bundletool picks its splits".into());
+        }
+        if plan.bundletool() && plan.options.user.is_some() {
+            return Err("an .aab or .apks installs for every user (bundletool takes none): use .apk files for `user`".into());
+        }
+        if bundle.is_some() && !plan.bundletool() {
+            return Err("`bundle` takes an .aab or .apks: an .apk is already built and signed".into());
+        }
+        if built && !plan.is("aab") {
+            return Err("`bundle`'s keystore and local_testing take an .aab: an .apks is already built and signed".into());
         }
         Ok(plan)
     }
 
-    fn bundle(&self) -> bool {
-        self.files.iter().any(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("aab")))
+    fn is(&self, extension: &str) -> bool {
+        self.files.iter().any(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case(extension)))
+    }
+
+    /// Whether bundletool installs it, which is the stock path.
+    fn bundletool(&self) -> bool {
+        self.is("aab") || self.is("apks")
+    }
+
+    /// Builds an `.aab`'s APK set, which changes nothing on the device. Not for `backend: native`,
+    /// which refuses bundletool's files.
+    fn prepare(&mut self, p: &Value, d: &sim_android::Device, android: &Android) -> Result<(), String> {
+        if self.bundletool() && p.get("backend").and_then(Value::as_str) != Some("native") {
+            let file = &self.files[0];
+            self.set = Some(if self.is("aab") {
+                d.adb(android)?.build_apks(file, &self.bundle)?
+            } else {
+                sim_android::install::ApkSet::given(file)
+            });
+        }
+        Ok(())
+    }
+
+    /// The package its files install, read from the base APK's manifest.
+    fn package(&self) -> Result<String, String> {
+        crate::install_guard::package_of(self.set.as_ref().map_or(self.files.first(), |s| Some(&s.apks)), self.set.is_some())
     }
 
     /// The answer: what was installed, for `backend::run` to stamp with the path that ran.
@@ -235,12 +278,12 @@ impl InstallPlan {
 /// `install`'s paths (#2441, backends #2428): native streams the files into `cmd package` over
 /// simee's own adb client, as `adb install` does (#4387); stock is `adb install`, `install-multiple`
 /// and `pm install-existing`.
-/// An `.aab` is bundletool's, which is stock's.
+/// An `.aab` or `.apks` is bundletool's, which is stock's.
 fn install_native_check(plan: &InstallPlan, d: &sim_android::Device, android: &Android) -> Result<sim_android::apps::Adb, String> {
     let adb = d.adb(android)?;
     adb.native_client()?;
-    if plan.bundle() {
-        return Err("an .aab installs through bundletool, which is the stock path".into());
+    if plan.bundletool() {
+        return Err("an .aab or .apks installs through bundletool, which is the stock path".into());
     }
     Ok(adb)
 }
@@ -274,8 +317,10 @@ fn install_with(p: &Value, plan: &mut InstallPlan, d: &sim_android::Device, andr
             |plan: &mut InstallPlan, adb: sim_android::apps::Adb| {
                 match &plan.existing {
                     Some(package) => adb.install_existing_stock(package, plan.options.user.as_deref()),
-                    None if plan.bundle() => adb.install(&plan.files[0]),
-                    None => adb.install_stock(&plan.files, &plan.options),
+                    None => match &plan.set {
+                        Some(set) => adb.install_apks(&set.apks, &plan.bundle.modules, &plan.options),
+                        None => adb.install_stock(&plan.files, &plan.options),
+                    },
                 }
                 .map(|()| plan.answer())
             },
@@ -291,6 +336,8 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
     match method {
         "install" => {
             let mut plan = InstallPlan::read(p)?;
+            // The signers the installed app must have, and the uninstall that gets past a refusal (#4780).
+            let guard = crate::install_guard::Guard::read(p, plan.existing.is_some(), plan.options.user.is_some())?;
             // `if_changed` and `reset_data` (#3051): skip an identical build, clear the app's data.
             let mut check = crate::install_check::Android::read(p, &plan.files, plan.existing.is_some(), plan.options.user.is_some())?;
             if let Some(c) = check.as_mut()
@@ -298,7 +345,13 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
             {
                 return Ok(skipped);
             }
-            let answer = install_with(p, &mut plan, d, android)?;
+            plan.prepare(p, d, android)?;
+            let answer = if guard.any() {
+                let package = plan.package()?;
+                guard.install(&d.adb(android)?, &package, || install_with(p, &mut plan, d, android))?
+            } else {
+                install_with(p, &mut plan, d, android)?
+            };
             match check {
                 Some(c) => c.after(&d.adb(android)?, &d.info.udid, answer),
                 None => Ok(answer),
@@ -306,8 +359,20 @@ fn app(android: &Android, d: &sim_android::Device, method: &str, p: &Value) -> R
         }
         "uninstall" => {
             let (package, user) = package_user(p)?;
+            let keep_data = opt_bool(p, "keep_data")?.unwrap_or(false);
+            let signers = sim_core::android_install::signers(p)?;
+            let adb = d.adb(android)?;
+            if let Some(expected) = &signers {
+                crate::install_guard::before_uninstall(&adb, package, user.as_ref(), expected)?;
+            }
             // A package that isn't installed is already uninstalled (#4205).
-            Ok(if d.adb(android)?.uninstall_if_installed(package, user.as_ref())? { Value::Null } else { sim_core::already::answer() })
+            if !adb.uninstall_if_installed(package, user.as_ref(), keep_data)? {
+                return Ok(sim_core::already::answer());
+            }
+            if signers.is_some() && adb.is_installed_for(package, user.as_ref())? {
+                return Err(format!("`pm uninstall` said it removed `{package}`, and the device still has it"));
+            }
+            Ok(if keep_data { json!({"data_kept": true}) } else { Value::Null })
         }
         "launch" => {
             let LaunchRequest { package, restart, intent, backtraces } = launch_request(p)?;
@@ -1365,6 +1430,9 @@ fn swipe_stock_command(p: &Value) -> Result<(String, Duration), String> {
         return Err("`settle` needs the native path: `adb shell input swipe` can't hold the finger at the end".into());
     }
     let duration = Duration::from_millis(opt_u64(p, "duration_ms").unwrap_or(300));
+    if crate::params::swipe_return(p, duration)?.is_some() {
+        return Err("`return` needs the native path: `adb shell input swipe` lifts the finger at the end".into());
+    }
     let command =
         sim_core::input::swipe_command((need_f64(p, "x1")?, need_f64(p, "y1")?), (need_f64(p, "x2")?, need_f64(p, "y2")?), duration)?;
     Ok((command, duration))
@@ -1448,7 +1516,11 @@ pub(crate) const EARLY: &[(&str, Early)] = &[
     ("rotary", |p| rotary_ticks(p).map(drop)),
     ("touchpad", |p| touchpad_request(p).map(drop)),
     ("stylus", |p| crate::params::stylus_samples(p).map(drop)),
-    ("uninstall", |p| package_user(p).map(drop)),
+    ("uninstall", |p| {
+        package_user(p)?;
+        opt_bool(p, "keep_data")?;
+        sim_core::android_install::signers(p).map(drop)
+    }),
     ("terminate", |p| package_user(p).map(drop)),
     ("launch", |p| launch_request(p).map(drop)),
     ("open_url", |p| url_param(p).map(drop)),
@@ -3998,14 +4070,64 @@ mod tests {
             (json!({"existing": "com.a.b", "grant_all": true}), "`user` only"),
             (json!({"path": a, "user": "me"}), "user id"),
             (json!({"path": a, "downgrade": "yes"}), "true or false"),
-            (json!({"path": root.join("x.aab"), "paths": [a]}), "an .aab installs alone"),
-            (json!({"path": root.join("x.aab"), "grant_all": true}), "an .aab installs alone"),
+            (json!({"path": root.join("x.aab"), "paths": [a]}), "installs alone"),
+            (json!({"path": root.join("x.apks"), "user": 10}), "every user"),
+            (json!({"path": a, "bundle": {"modules": ["m"]}}), "takes an .aab or .apks"),
+            (json!({"path": root.join("x.apks"), "bundle": {"local_testing": true}}), "take an .aab"),
+            (json!({"path": a, "user": 10, "allow_destructive_recovery": true}), "every user"),
+            (json!({"existing": "com.a.b", "signing_sha256": ["ab"]}), "SHA-256"),
             (json!({"path": a, "paths": "b.apk"}), "list of .apk"),
         ] {
             let e = run(&mut s, "install", p.clone()).expect_err("refused");
             assert!(e.contains(why), "{p}: {e}");
         }
         assert_eq!(adb.calls().len(), before, "nothing reached the device");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The signing guard and the uninstall that gets past a refusal (#4780).
+    #[test]
+    fn install_checks_the_signer_and_recovers_only_when_told() {
+        let (mut s, root, adb, _emulator) = session("install-guard");
+        let tools = root.join("sdk/platform-tools");
+        std::fs::write(
+            tools.join("dumpsys.package"),
+            "Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1\n    User 0: ceDataInode=7 installed=true hidden=false\n",
+        )
+        .expect("dumpsys");
+        std::fs::write(tools.join("base.apk"), sim_core::apk_sign::testing::signed_apk(b"cert")).expect("apk");
+        let info = run(&mut s, "app_info", json!({"bundle_id": "com.example.app", "backend": "stock"})).expect("info");
+        let mine = info["signing"]["certificates"][0]["sha256"].clone();
+        let other = "00".repeat(32);
+        let (apk, down) = (root.join("a.apk"), root.join("downgrade.apk"));
+        for f in [&apk, &down] {
+            std::fs::write(f, crate::install_check::test_apk("com.example.app", b"one")).expect("apk");
+        }
+        let changes = || adb.calls().into_iter().filter(|c| c.starts_with("install") || c.contains("pm uninstall")).collect::<Vec<_>>();
+
+        let e = run(&mut s, "install", json!({"path": apk, "signing_sha256": [other], "backend": "stock"})).expect_err("another key");
+        assert!(e.contains("is signed by") && e.contains(&other), "{e}");
+        let e = run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "signing_sha256": [other]})).expect_err("another key");
+        assert!(e.contains("left as it is"), "{e}");
+        assert_eq!(changes(), Vec::<String>::new(), "nothing changed on the device");
+        let out = run(&mut s, "install", json!({"path": apk, "signing_sha256": [mine], "backend": "stock"})).expect("its own key");
+        assert_eq!(out["installed"], json!([apk]));
+        assert_eq!(out.get("recovered"), None, "{out}");
+
+        // A refused downgrade leaves the app alone unless the call allows the uninstall.
+        let before = changes().len();
+        run(&mut s, "install", json!({"path": down, "backend": "stock"})).expect_err("refused");
+        assert_eq!(changes().len(), before + 1);
+        let e = run(&mut s, "install", json!({"path": down, "allow_destructive_recovery": true, "backend": "stock"}))
+            .expect_err("the fake refuses this file every time");
+        assert!(e.contains("was uninstalled, with its data") && e.contains("INSTALL_FAILED_VERSION_DOWNGRADE"), "{e}");
+        let ran = changes()[before + 1..].to_vec();
+        assert_eq!(ran[1], "shell pm uninstall com.example.app", "{ran:?}");
+        assert_eq!(ran.len(), 3, "install, uninstall, install: {ran:?}");
+
+        let out = run(&mut s, "uninstall", json!({"bundle_id": "com.example.app", "keep_data": true})).expect("kept");
+        assert_eq!(out, json!({"data_kept": true}));
+        assert_eq!(changes().last().map(String::as_str), Some("shell pm uninstall -k com.example.app"));
         std::fs::remove_dir_all(root).ok();
     }
 

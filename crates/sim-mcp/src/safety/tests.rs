@@ -221,6 +221,12 @@ fn a_confirmation_names_the_app_given_as_package() {
     assert_eq!(uninstall, "uninstall `com.example` from `ci-2`, with its data");
     let by_id = what_it_does("uninstall", &json!({"device": "ci-2", "bundle_id": "com.example"}), &target, None, &[]);
     assert_eq!(by_id, uninstall);
+    let kept = what_it_does("uninstall", &json!({"device": "ci-2", "bundle_id": "com.example", "keep_data": true}), &target, None, &[]);
+    assert_eq!(kept, "uninstall `com.example` from `ci-2`, keeping its data");
+    let args = json!({"device": "ci-2", "path": "/a.apk", "allow_destructive_recovery": true});
+    assert_eq!(destructive_args("install", &args), Some(Destructive::Replaces));
+    assert_eq!(destructive_args("install", &json!({"device": "ci-2", "path": "/a.apk"})), None);
+    assert!(what_it_does("install", &args, &target, None, &[]).contains("uninstall it first, with its data"));
     let delete = what_it_does("prefs_delete", &json!({"package": "com.example", "store": "s", "key": "k"}), &target, None, &[]);
     assert_eq!(delete, "delete the preference `k` in `s` of `com.example` on `ci-2`");
     let batch = what_it_does("prefs_batch", &json!({"package": "com.example", "store": "s"}), &target, None, &[]);
