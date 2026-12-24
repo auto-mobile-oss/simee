@@ -6,17 +6,26 @@
 //!   (`Vm::set_irq_line`, `Vm::irqfd`), MMIO notifications that never leave the kernel
 //!   (`Vm::ioeventfd`), and on arm64 the in-kernel vGICv3 (`Vm::create_vgic_v3`);
 //! - `Vcpu`: one vCPU and its exits, already decoded by the kernel (`Exit`);
+//! - on x86_64, a vCPU's state before it runs: CPUID (`Vcpu::set_cpuid`), what firmware sets and
+//!   64-bit mode at the kernel's entry (`Vcpu::set_long_mode`);
 //! - `Kicks`: forcing vCPU threads out of `KVM_RUN` with a signal.
 //!
 //! Linux only; the crate is empty elsewhere.
 #![cfg(target_os = "linux")]
 
 mod access;
+// Pure: tested on every Linux host, used on x86_64.
+#[cfg(any(target_arch = "x86_64", test))]
+mod cpuid;
 mod kick;
 mod vcpu;
 mod vm;
+#[cfg(target_arch = "x86_64")]
+mod x86;
 
 pub use access::{AccessProblem, KVM_PATH, diagnose};
+#[cfg(target_arch = "x86_64")]
+pub use cpuid::CpuidLeaf;
 pub use kick::Kicks;
 #[cfg(target_arch = "aarch64")]
 pub use vcpu::{CoreReg, KVM_PSCI_0_2};
@@ -24,6 +33,8 @@ pub use vcpu::{Exit, SystemEvent, Vcpu};
 #[cfg(target_arch = "aarch64")]
 pub use vm::Vgic;
 pub use vm::{Notifier, Vm};
+#[cfg(target_arch = "x86_64")]
+pub use x86::{LongMode, Segment, Table};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
