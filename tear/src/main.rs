@@ -43,6 +43,7 @@ mod transcode;
 mod vhal;
 mod virtio_pci;
 mod ws;
+mod x86_ioapic;
 mod x86_timers;
 
 fn main() {
@@ -61,6 +62,7 @@ fn main() {
         Box::new(audio_ring::AudioRingTest),
         Box::new(virtio_pci::VirtioPciTest),
         Box::new(x86_timers::X86TimersTest),
+        Box::new(x86_ioapic::X86IoapicTest),
         Box::new(kvm_slots::KvmSlotsTest),
         Box::new(journal::JournalTest),
         Box::new(adb_wire::AdbWireTest),
