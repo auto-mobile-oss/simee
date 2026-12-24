@@ -485,7 +485,7 @@ AutoMobile with its protocol, prototype renderer, saved prototypes, template app
 commit and what changed, #2454); iOS holds CtrlProxy's XCTest runner in its iPhone, tvOS, visionOS and watchOS variants
 with the `sdk-wire` package it builds on (`ondevice/ios/UPSTREAM.md`, #2455), and a placeholder
 (`dev.simee.ondevice.placeholder`, a host app with an empty UI-test bundle) the e2e harness installs. AutoMobile's Android fixture apps (the playground and six others) are in `ondevice/android`
-too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevice/android/FIXTURES.md)). Cargo does not build either.
+too (#2487; origin and what each is in [ondevice/android/FIXTURES.md](../ondevice/android/FIXTURES.md)), and its five iOS ones are in `ondevice/ios`, built only by Bazel (#2488; [ondevice/ios/FIXTURES.md](../ondevice/ios/FIXTURES.md)). Cargo does not build either.
 
 Prerequisites:
 
@@ -504,6 +504,7 @@ scripts/ondevice-build.sh --out /tmp/od ios     # one platform, another director
 scripts/ondevice-build.sh --test android        # the APKs and the Android modules' unit tests, as CI's ondevice-android job (docs/bazel.md "On-device Android")
 scripts/ondevice-build.sh ios:iphone,watchos     # only those runner variants
 scripts/ondevice-build.sh ios:prototype-agent    # the prototype agent dylib (#2528): only by name, never in the default
+scripts/ondevice-build.sh ios:fixtures           # AutoMobile's five iOS fixture apps, with Bazel, into ondevice/out/ios/fixtures
 scripts/ondevice-build.sh --bazel --test ios      # the iOS half with Bazel, as CI builds it (docs/bazel.md "On-device iOS")
 ```
 
@@ -518,9 +519,21 @@ bazel test --config=android //ondevice/android/junit-runner:tests --test_filter=
   --test_env=SIMEE_E2E_PLAYGROUND_APK=$PWD/bazel-bin/ondevice/android/playground/app/app.apk
 ```
 
+The same on an iOS simulator, through `plan_run` (`apps/simee/tests/e2e.rs`): it installs the iOS playground, runs
+`ondevice/ios/Playground/test-plans/playground-discover.yaml` twice, and checks that the control plan beside it fails at
+its second step. Without the app's variable the test is skipped.
+
+```bash
+scripts/ondevice-build.sh ios:fixtures
+SIMEE_E2E_UDID=<udid> SIMEE_E2E_IOS_PLAYGROUND=$PWD/ondevice/out/ios/fixtures/Playground.app \
+  cargo nextest run -p simee --test e2e a_plan_drives_the_playground
+simee plan-run <udid> $PWD/ondevice/ios/Playground/test-plans/playground-discover.yaml \
+  --param query=networking --param 'title=Networking Best Practices' --param duration=12:55     # by hand
+```
+
 The script prints one `<kind> <path>` line per artifact: `android-apk`, `ios-app`, `ios-ui-test-runner` and
 `ios-xctestrun` (the placeholder), and `ctrlproxy-<variant>-app`, `-ui-test-runner` and `-xctestrun` for each runner
-variant (`iphone`, `tvos`, `visionos`, `watchos`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's
+variant (`iphone`, `tvos`, `visionos`, `watchos`), `ios-fixture` for each fixture app (`ios:fixtures`, or `ios` with `--bazel`), and with `ios:prototype-agent` (not part of `ios`'s default, so CI's
 on-device step doesn't build it) `prototype-agent-dylib` for AutoMobile's prototype agent (`ondevice/ios/prototype-agent`,
 an ad-hoc signed simulator dylib for this host's architecture; a few minutes of whole-module Swift, and it needs Xcode's
 Metal Toolchain, `xcodebuild -downloadComponent metalToolchain`, but not xcodegen), which `prototype_launch` inserts.
@@ -551,6 +564,8 @@ macOS job. The fixtures' own unit tests (Robolectric) are not in that run.
 
 `scripts/automobile-harness-android.sh emulator-<port>` installs the fixture APKs from `ondevice/out/android` (or
 `SIMEE_FIXTURES_DIR`) that match `HARNESS_FIXTURES` (default `^playground-app-`) before it drives the device.
+`scripts/automobile-harness.sh <udid>` does the same with simee and the apps in `ondevice/out/ios/fixtures` (or
+`SIMEE_IOS_FIXTURES_DIR`), every one by default.
 
 ## Harness
 
