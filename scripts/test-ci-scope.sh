@@ -73,7 +73,8 @@ cases = [
     ("ondevice/MAP.md", {"ondevice"}),
     ("crates/sim-coresim/src/axwatch.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "streaming_mac"}),  # macOS-only: no linux
     ("crates/sim-coresim/src/lib.rs", {"lint", "mac", "desktop", "desktop_mac", "streaming", "linux"}),  # its own #![cfg]
-    ("crates/emu-kvm/src/lib.rs", {"kvm", "arm64", "linux"}),
+    ("crates/emu-kvm/src/kvm.rs", {"kvm", "arm64", "linux"}),
+    ("crates/emu-kvm/src/lib.rs", {"lint", "mac", "emu", "kvm", "arm64", "linux"}),  # its slot table builds everywhere
     # `mac` is `lint` narrowed to what can differ on the Mac: a file with no cfg that differs, in a
     # crate no kept-whole crate depends on, is linted by the cross-clippy and tested on Linux.
     ("xtask/src/lib.rs", {"lint", "linux"}),
@@ -306,7 +307,7 @@ with tempfile.TemporaryDirectory() as dest:
 # (paths, linux=, tests_linux=); a trailing "+" lists crates that must be there (dependents come and go).
 tests_rows = [
     (["docs/build.md"], False, []),
-    (["crates/emu-kvm/src/lib.rs"], True, ["all"]),
+    (["crates/emu-kvm/src/kvm.rs"], True, ["all"]),
     (["crates/emu-whpx/src/lib.rs"], True, ["all"]),
     (["crates/sim-winpipe/src/lib.rs"], True, ["all"]),
     (["scripts/check.sh"], True, ["all"]),
@@ -315,7 +316,7 @@ tests_rows = [
     (["xtask/src/lib.rs"], True, ["xtask"]),
     (["crates/sim-prototype/src/contract.rs"], True, ["simee-prototype", "+"]),
     # A Linux-only change paired with another crate's: the pair must not select a short list.
-    (["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
+    (["crates/emu-kvm/src/kvm.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
     (["crates/sim-camera/src/v4l2.rs", "crates/sim-prototype/src/contract.rs"], True, ["all"]),
 ]
 for paths, linux, want in tests_rows:
@@ -327,7 +328,7 @@ for paths, linux, want in tests_rows:
     expect("tests_linux= for %s: %r, want %r" % (paths, got[cs.TESTS_LINUX], want), ok)
     expect("linux= for %s is %s" % (paths, linux), bool(got["linux"]) == linux)
 # The pair that `tests=` alone under-tests on Linux: it lists neither emu-kvm's nor sim-camera's crates.
-pair = cs.scopes(["crates/emu-kvm/src/lib.rs", "crates/sim-prototype/src/contract.rs"])
+pair = cs.scopes(["crates/emu-kvm/src/kvm.rs", "crates/sim-prototype/src/contract.rs"])
 expect("tests= is the short list for emu-kvm + sim-prototype (the Mac's): %r" % pair[cs.TESTS], cs.ALL not in pair[cs.TESTS])
 core = cs.scopes(["crates/sim-core/src/lib.rs"])[cs.TESTS_LINUX]
 expect("a sim-core change reaches its dependents (about two dozen), not all: %d" % len(core), cs.ALL not in core and 10 < len(set(core)) < len(cs.workspace()))

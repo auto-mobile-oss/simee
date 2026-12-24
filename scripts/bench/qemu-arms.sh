@@ -149,7 +149,8 @@ for BENCH_ROUND in $(seq 1 "$BENCH_ROUNDS"); do
         --ops "$tools/tcg-ops" --pingpong "$tools/pingpong" --mmstress "$tools/mmstress" --coherence "$tools/tcg-coherence" \
         --settle "$settle" --window "$window" --phases "$phases" ${opt[@]+"${opt[@]}"} 2>>"$BENCH_OUT/logs/$tag.measure.log"
     )
-    "$BENCH_ADB" -s "emulator-$port" logcat -d -b crash >"$BENCH_OUT/logs/$tag.crash.txt" 2>/dev/null
+    # adb waits for a device that is gone, for as long as it takes.
+    timeout 60 "$BENCH_ADB" -s "emulator-$port" logcat -d -b crash >"$BENCH_OUT/logs/$tag.crash.txt" 2>/dev/null
     android_stop "$BOOT_PID" "$port"
   done
   bench_checkpoint "$csv" "$note" >/dev/null
