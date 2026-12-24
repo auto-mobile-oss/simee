@@ -230,11 +230,11 @@ impl Touches {
     /// One line of `getevent -lt`, for every node; what it ended.
     pub fn line(&mut self, line: &str) -> Vec<Done> {
         let Some((stamp, event)) = line.split_once("] ") else { return Vec::new() };
-        let (path, event) = event.trim_start().split_once(": ").unwrap_or((&self.node.path, event));
+        let (path, event) = event.trim_start().split_once(": ").map_or((None, event), |(p, e)| (Some(p), e));
         if event.trim_start().starts_with("EV_KEY") {
             self.key_event(stamp, event);
         }
-        if path == self.node.path {
+        if path.is_none_or(|p| p == self.node.path) {
             let samples = self.reader.feed_line(&format!("{stamp}] {}", event.trim_start()));
             for s in samples {
                 match s.phase {
