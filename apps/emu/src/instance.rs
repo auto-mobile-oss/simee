@@ -502,11 +502,15 @@ impl Instance {
             height: self.avd.lcd().1,
             verbose: opts.verbose,
             display: display.clone(),
-            vulkan_only: guest_on_angle(&self.avd),
-            virtual_queue: virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
+            // The x86 boards draw with Vulkan alone, whatever the image, as software mode's QEMU does.
+            vulkan_only: cfg!(soft) || guest_on_angle(&self.avd),
+            virtual_queue: cfg!(soft) || virtual_queue(&guest_egl(&self.avd), AngleImage::of(&self.avd)),
             // Their GLES encoder's transport (see `pipe_gles`).
-            pipe_gles: pipe_gles(&self.avd),
+            pipe_gles: !cfg!(soft) && pipe_gles(&self.avd),
+            #[cfg(not(soft))]
             image_features: image_renderer_features(&self.avd),
+            #[cfg(soft)]
+            image_features: software_renderer_features(&self.avd, software_vendor_fixed(&self.plan(opts))),
             metal_present: opts.metal_present,
             vsync_hz: self.avd.vsync_hz(),
         })
@@ -679,6 +683,14 @@ fn soft_icd(backend: emu_avd::gpu::Backend) -> emu_gfxstream::Icd {
     }
 }
 
+/// What [`Instance::soft_driver`] picks.
+#[cfg(soft)]
+enum SoftDriver {
+    Ours(emu_gfxstream::Icd),
+    /// A driver manifest, by path.
+    Named(PathBuf),
+}
+
 #[cfg(soft)]
 impl Instance {
     /// An x86_64 host runs only x86_64 images, on either board.
@@ -692,11 +704,43 @@ impl Instance {
         Ok(())
     }
 
-    /// Boots without the renderer and the display it draws, whatever the SDK has: simee's own x86
-    /// board has no graphics yet (#4803).
-    pub fn without_graphics(&mut self) {
-        self.gpu_lib64 = None;
-        self.display = None;
+    /// The Vulkan driver of the x86 boards' renderer: simee's lavapipe where it is installed and
+    /// loads ([`soft_gpu`]), else SwiftShader; or the one `-gpu-driver` names. Says what it passed
+    /// over, and why.
+    fn soft_driver(&self, opts: &Opts) -> Result<SoftDriver> {
+        let missing = crate::software::missing_libraries;
+        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing);
+        // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
+        if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
+            bail!("{}", why.trim_start_matches("emu: "));
+        }
+        if choice.guest_fallback {
+            eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
+        }
+        // A driver named by -gpu-driver replaces the choice, so a lavapipe that can't load is moot.
+        for n in passed_over.filter(|_| opts.gpu_driver.is_none()).into_iter().chain(choice.notice.map(str::to_owned)) {
+            eprintln!("{n}");
+        }
+        Ok(match &opts.gpu_driver {
+            Some(manifest) => SoftDriver::Named(manifest.clone()),
+            None => SoftDriver::Ours(soft_icd(choice.backend)),
+        })
+    }
+
+    /// Begins the renderer's init for simee's own x86 board, in this process and off the boot path
+    /// (`emu_vmm::start_renderer`); nothing without a renderer.
+    pub fn start_native_renderer(&self, opts: &Opts) -> Result<()> {
+        let Some(spec) = self.gpu_spec(opts) else { return Ok(()) };
+        let dir = spec.lib64.parent().with_context(|| format!("{} has no parent", spec.lib64.display()))?;
+        let notices = match self.soft_driver(opts)? {
+            SoftDriver::Named(manifest) => emu_gfxstream::configure_named_driver(dir, &manifest),
+            SoftDriver::Ours(icd) => emu_gfxstream::configure_environment(dir, icd),
+        };
+        for n in notices {
+            eprintln!("{n}");
+        }
+        emu_vmm::start_renderer(spec);
+        Ok(())
     }
 
     /// Software mode's config (#55): the plan on QEMU's TCG with emu's devices
@@ -724,24 +768,14 @@ impl Instance {
         let log = self.console_log.try_clone().context("console.log")?;
         let console: Box<dyn Write + Send> =
             if opts.show_kernel || opts.shell { Box::new(Tee(std::io::stdout(), log)) } else { Box::new(log) };
-        let missing = crate::software::missing_libraries;
-        let (choice, passed_over) = soft_gpu(opts.gpu.as_deref(), self.avd.get("hw.gpu.mode"), self.gpu_lib64.as_deref(), missing);
-        // Lavapipe by name on a host that can't load it: say so now, not from inside the renderer.
-        if let Some(why) = passed_over.as_ref().filter(|_| opts.gpu_driver.is_none() && choice.backend == emu_avd::gpu::Backend::Lavapipe) {
-            bail!("{}", why.trim_start_matches("emu: "));
-        }
-        if choice.guest_fallback {
-            eprintln!("{}", emu_avd::gpu::GUEST_FALLBACK_NOTICE);
-        }
-        // A driver named by -gpu-driver replaces the choice, so a lavapipe that can't load is moot.
-        for n in passed_over.filter(|_| opts.gpu_driver.is_none()).into_iter().chain(choice.notice.map(str::to_owned)) {
-            eprintln!("{n}");
-        }
-        let icd = soft_icd(choice.backend);
+        let driver = self.soft_driver(opts)?;
         let (w, h, _) = self.avd.lcd();
         let gpu = self.gpu_lib64.as_ref().zip(self.display.as_ref()).map(|(lib64, display)| emu_vmm::soft::Gpu {
             lib64: lib64.clone(),
-            icd,
+            icd: match driver {
+                SoftDriver::Ours(icd) => icd,
+                SoftDriver::Named(_) => emu_gfxstream::Icd::SwiftShader,
+            },
             driver: opts.gpu_driver.clone(),
             width: w,
             height: h,

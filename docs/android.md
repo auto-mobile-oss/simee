@@ -950,11 +950,10 @@ EMU_QEMU=/path/to/qemu-system-x86_64 emu -avd phone   # QEMU 11.1 or newer; with
 emu -avd phone -accel off   # TCG even where /dev/kvm is usable (-accel on: KVM or fail)
 ```
 
-`EMU_X86_BOARD=native emu -avd phone -no-renderer` runs the guest on simee's own x86 board on KVM
-instead, with no QEMU (`emu_vmm::x86::android`, #4791). It is being built: it has no graphics yet, so
-Android starts and `adb shell` works but it stops short of `sys.boot_completed`. A host without a
-usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an API 36
-image this way.
+`EMU_X86_BOARD=native emu -avd phone` runs the guest on simee's own x86 board on KVM instead, with
+no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::android`, #4791). A host
+without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
+API 36 image this way.
 
 A QEMU with simee's patches (the PCID soft TLB, and a fix for stale code in a remapped 2 MiB page:
 what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one

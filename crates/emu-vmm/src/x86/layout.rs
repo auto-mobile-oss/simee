@@ -36,6 +36,14 @@ pub const fn pci_slot_bars(slot: u8) -> (u64, u64) {
     (base, base + PCI_SLOT_CFG_OFFSET)
 }
 
+/// The goldfish pipe's registers, between the HPET and the local APIC, and its interrupt, past the
+/// PCI lines: a platform device the guest finds through an ACPI table, not a PCI function. Emu's
+/// choice (QEMU's board carries the pipe in a PCI function's BAR).
+pub const GOLDFISH_PIPE_BASE: u64 = 0xfed8_0000;
+pub const GOLDFISH_PIPE_GSI: u32 = PCI_GSI_BASE + PCI_INTX_LINES;
+/// The PCI slot of the goldfish address space, which virtio leaves free, as in software mode.
+pub const GOLDFISH_AS_SLOT: u8 = 9;
+
 /// The HPET's register window.
 pub const HPET_BASE: u64 = 0xfed0_0000;
 /// Four pages below the BIOS area that KVM keeps for itself on Intel hosts (QEMU's address for
@@ -218,6 +226,12 @@ mod tests {
             assert!((LOW_RAM_END..HIGH_RAM_START).contains(&base), "{base:#x}");
         }
         const { assert!(PCI_MEM_START < PCI_MEM_END && PCI_MEM_END < HPET_BASE) };
+        const { assert!(HPET_BASE + 0x1000 <= GOLDFISH_PIPE_BASE) };
+        const { assert!(GOLDFISH_PIPE_BASE + crate::layout::GOLDFISH_PIPE_SIZE <= LAPIC_BASE) };
+        const { assert!(GOLDFISH_PIPE_GSI < IOAPIC_GSIS) };
+        for pin in 0..4 {
+            assert!((0..32).all(|slot| pci_intx_gsi(slot, pin) != GOLDFISH_PIPE_GSI), "the pipe's interrupt is its own");
+        }
         const { assert!(ACPI_ADDR >= LEGACY_HOLE && ACPI_ADDR.is_multiple_of(16)) };
     }
 }

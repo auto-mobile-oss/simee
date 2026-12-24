@@ -2,59 +2,84 @@
 //! machine's and puts the same devices ([`guest_devices`]) behind virtio-pci functions, at the
 //! slots software mode's QEMU has them at ([`layout::x86`](crate::layout::x86)).
 //!
-//! No graphics yet (#4803), so a guest stops short of `sys.boot_completed`: its hardware composer
-//! needs the renderer. Without graphics nothing uses the goldfish pipe, as on arm64: the pipe
-//! services, adb among them, are on vsock.
+//! With graphics ([`crate::graphics`], in this process) the board also has the goldfish address
+//! space, a PCI function, and the goldfish pipe, a platform device in an ACPI table. The GPU's
+//! memory and the address space's area are in the PCI window above RAM ([`HighWindow`]).
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use emu_hvf::GuestRam;
 
-use super::machine::{X86Config, start_with};
+use super::layout::{AS_AREA_LEN, GOLDFISH_AS_SLOT, GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_GSI, GPU_SHM_LEN, HighWindow, PAGE};
+use super::machine::{Board, Host, X86Config, start_with};
+use crate::acpi::fixed_goldfish_pipe_ssdt;
 use crate::config::MachineConfig;
+use crate::devices::goldfish_as::GoldfishAddressSpace;
+use crate::devices::goldfish_pipe::GoldfishPipe;
+use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
+use crate::layout::GOLDFISH_PIPE_SIZE;
 use crate::layout::x86::virtio_slot;
 use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
 
 /// Boots the machine and blocks until it powers off, resets, faults, or a stop is requested
-/// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`).
-pub fn run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+/// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
+/// ([`start_renderer`](crate::start_renderer)) has finished before this returns.
+pub fn run(cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
+    graphics::settled(boot_and_run(cfg, stop))
+}
+
+fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     let started = Instant::now();
-    if let Some(what) = unsupported(&cfg) {
-        bail!("the x86 board has no {what} yet");
+    if cfg.hda.is_some() {
+        bail!("the x86 board has no Intel HDA card yet");
+    }
+    if cfg.gpu.as_ref().is_some_and(|g| g.pipe_gles) {
+        bail!("the x86 board draws through virtio-gpu alone, and this image's GLES needs the goldfish pipe (API 33 and newer don't)");
     }
     crate::launch::mark("machine setup started");
     let kernel = std::fs::read(&cfg.kernel).with_context(|| format!("reading {}", cfg.kernel.display()))?;
     crate::launch::mark("kernel loaded");
-    let mut slots = guest_devices::empty();
-    guest_devices::virtio(&cfg, &mut slots)?;
-    guest_devices::input(&cfg, &mut slots);
-    let _ = guest_devices::pipes(&cfg, &mut slots, None, None, None);
-    let placed = place(slots)?;
+    let graphics = cfg.gpu.is_some();
     let board = X86Config {
         kernel,
         initrd: cfg.initrd.take(),
         cmdline: std::mem::take(&mut cfg.cmdline),
         ram: cfg.ram_bytes,
         cpus: cfg.cpus,
-        high_window: cfg.gpu.is_some(),
+        high_window: graphics,
+        acpi: if graphics {
+            vec![fixed_goldfish_pipe_ssdt(GOLDFISH_PIPE_BASE as u32, GOLDFISH_PIPE_SIZE as u32, GOLDFISH_PIPE_GSI)]
+        } else {
+            Vec::new()
+        },
         console: std::mem::replace(&mut cfg.console, Box::new(std::io::sink())),
     };
     let verbose = cfg.launched.is_some();
-    let running = start_with(board, |board, mem| {
-        for (hint, err) in mem.advise(cfg.ram_advice) {
+    let mut drawn = Drawn::default();
+    let running = start_with(board, |board, host| {
+        for (hint, err) in host.ram.advise(cfg.ram_advice) {
             eprintln!("emu: madvise({hint}) on guest RAM failed, continuing without it: {err}");
         }
-        crate::guest_ram::register(mem);
-        for (slot, dev) in placed {
-            board.add_virtio_pci(slot, dev, mem.clone());
-        }
+        crate::guest_ram::register(host.ram);
+        drawn = attach(&cfg, board, host)?;
+        Ok(())
     })?;
+    let Drawn { area, renderers } = drawn;
     publish_exits(running.cpus());
     crate::launch::mark("vCPUs started (first guest entry)");
+    let late = match renderers.late.map(|l| l.finish(Arc::downgrade(running.cpus()), verbose)).transpose() {
+        Ok(handle) => handle,
+        Err(e) => {
+            // No thread to hand the guest its GPU: stop now rather than leave the guest's driver waiting.
+            running.cpus().request_stop(StopReason::Fault(format!("renderer-attach thread: {e}")));
+            None
+        }
+    };
     if let Some(launched) = cfg.launched {
         eprintln!(
             "emu: vCPUs started {} ms after launch ({} ms in machine setup)",
@@ -67,6 +92,12 @@ pub fn run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
 
     let (reason, _) = wait_for_stop(running.cpus(), &stop);
+    running.cpus().request_stop(reason.clone());
+    // Done once the renderer is; it holds guest RAM until then.
+    let late_dma = late.and_then(|h| {
+        teardown_step(Some("joining renderer-attach"), verbose);
+        h.join().ok().flatten()
+    });
     // A reset builds a new machine, and with it a new NAT, on the same `redir` table: an `add`
     // meanwhile waits for it, before the old one goes (#3421).
     if matches!(reason, StopReason::Reset) {
@@ -74,23 +105,63 @@ pub fn run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome> {
     }
     let exits = running.exits();
     let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
+    // The devices are gone, so nothing draws: the renderer lets go of guest memory last.
+    for r in renderers.dma.into_iter().chain(late_dma) {
+        let _ = r.set_dma_translator(None);
+    }
+    drop(area);
     teardown_step(Some(RETURNING_STEP), verbose);
+    if let (StopReason::Reset, Some(spec)) = (&reason, &cfg.gpu) {
+        graphics::blank_until_next_post(&*spec.display, spec.verbose);
+    }
     Ok(Outcome { reason, uptime: started.elapsed(), exits, kernel_notifies: 0 })
 }
 
-/// What `cfg` asks for that this board doesn't have.
-fn unsupported(cfg: &MachineConfig) -> Option<&'static str> {
-    if cfg.gpu.is_some() {
-        Some("graphics (#4803)")
-    } else if cfg.hda.is_some() {
-        Some("Intel HDA card")
-    } else {
-        None
+/// What graphics leaves the boot: the address space's area, which outlives the machine it is
+/// mapped into, and the renderer.
+#[derive(Default)]
+struct Drawn {
+    area: Option<Arc<GuestRam>>,
+    renderers: Renderers,
+}
+
+/// Every device of the guest, on the board.
+fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> {
+    let area = host.high.map(|w| address_space(board, host, w)).transpose()?;
+    let mut slots = guest_devices::empty();
+    guest_devices::virtio(cfg, &mut slots)?;
+    let gpu = host.high.map_or(0, |w| w.gpu);
+    let place = GpuPlace { shm: (gpu, GPU_SHM_LEN), page: PAGE as u32 };
+    let renderers = graphics::attach_gpu(cfg.gpu.as_ref(), cfg.launched.is_some(), host.ram, area.as_ref(), place, &mut slots)?;
+    if renderers.gpu.is_some() {
+        crate::launch::mark("renderer attached");
     }
+    guest_devices::input(cfg, &mut slots);
+    let on_last_ref = cfg.gpu.is_some().then(graphics::release_on_last_ref);
+    // Without graphics nothing opens the goldfish pipe: the services, adb among them, are on vsock.
+    if let Some(registry) = guest_devices::pipes(cfg, &mut slots, area.as_ref(), on_last_ref, None)
+        && cfg.gpu.is_some()
+    {
+        let pipe = GoldfishPipe::new(host.ram.clone(), registry, board.ioapic.gsi(GOLDFISH_PIPE_GSI));
+        board.mmio.insert(GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_SIZE, pipe);
+    }
+    for (slot, dev) in place_all(slots)? {
+        board.add_virtio_pci(slot, dev, host.ram.clone());
+    }
+    Ok(Drawn { area, renderers })
+}
+
+/// The goldfish address space (the ranchu gralloc's host memory), its area mapped into the guest.
+fn address_space(board: &mut Board, host: &Host, window: HighWindow) -> Result<Arc<GuestRam>> {
+    let area = Arc::new(GuestRam::sparse(window.area, AS_AREA_LEN)?);
+    host.hv.map_ram(&area).context("mapping the goldfish address space")?;
+    let dev = Arc::new(GoldfishAddressSpace::new(host.ram.clone(), area.clone()));
+    board.add_address_space(GOLDFISH_AS_SLOT, dev, (window.area, AS_AREA_LEN));
+    Ok(area)
 }
 
 /// Each device with its PCI slot, in slot order.
-fn place(slots: Slots) -> Result<Vec<(u8, Box<dyn VirtioDevice>)>> {
+fn place_all(slots: Slots) -> Result<Vec<(u8, Box<dyn VirtioDevice>)>> {
     let mut placed = Vec::new();
     for (n, dev) in slots.into_iter().enumerate() {
         let Some(dev) = dev else { continue };
@@ -132,10 +203,10 @@ mod tests {
         for n in [slots::VSOCK, slots::VENDOR, slots::SYSTEM, slots::NET] {
             s[n as usize] = Some(Box::new(Dev(n)));
         }
-        let placed: Vec<(u8, u32)> = place(s).expect("placed").iter().map(|(slot, d)| (*slot, d.device_id())).collect();
+        let placed: Vec<(u8, u32)> = place_all(s).expect("placed").iter().map(|(slot, d)| (*slot, d.device_id())).collect();
         assert_eq!(placed, [(2, slots::VSOCK), (3, slots::SYSTEM), (7, slots::VENDOR), (11, slots::NET)]);
         let mut s = guest_devices::empty();
         s[0] = Some(Box::new(Dev(0)));
-        assert!(place(s).err().expect("refused").to_string().contains("virtio slot 0"));
+        assert!(place_all(s).err().expect("refused").to_string().contains("virtio slot 0"));
     }
 }

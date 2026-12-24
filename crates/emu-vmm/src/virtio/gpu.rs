@@ -104,7 +104,7 @@ pub trait ShmWindow: Send + Sync {
 }
 
 /// The host-visible region of emu's own machine: blobs mapped into the VM at `base + offset`.
-#[cfg(hv)]
+#[cfg(boots)]
 pub struct HvWindow {
     pub base: u64,
     /// The VM's stage-2 granule in bytes: 4 KiB on macOS 26, 16 KiB before; under KVM the host
@@ -112,12 +112,12 @@ pub struct HvWindow {
     pub page: u32,
 }
 
-#[cfg(hv)]
+#[cfg(boots)]
 impl ShmWindow for HvWindow {
     fn map(&self, _id: u32, host: Option<HostRange>, offset: u64, _len: usize) -> Result<(), String> {
         let host = host.ok_or("no host mapping")?;
         crate::hv::map_raw(host, self.base + offset)
-            .map_err(|e| format!("{}: {e}", if cfg!(hv_kvm) { "KVM memory slot" } else { "hv_vm_map" }))
+            .map_err(|e| format!("{}: {e}", if cfg!(target_os = "linux") { "KVM memory slot" } else { "hv_vm_map" }))
     }
 
     fn unmap(&self, offset: u64, len: usize) {

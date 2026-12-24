@@ -67,6 +67,7 @@ fn main() -> std::process::ExitCode {
         ram: args.mem_mib << 20,
         cpus: args.cpus,
         high_window: args.high_window,
+        acpi: Vec::new(),
         console: Box::new(console),
     };
     let running = match start(cfg) {

@@ -50,6 +50,7 @@ impl Hypervisor {
         vm.reserve_real_mode_pages(KVM_RESERVED_BASE)?;
         vm.split_irqchip()?;
         let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
+        super::kvm_raw::set_current(&vm);
         Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false) })
     }
 
@@ -141,6 +142,12 @@ impl Hypervisor {
             cpus.request_stop(StopReason::Fault(format!("vcpu{idx}: {fault} ({})", vcpu.describe())));
         }
         Ok(())
+    }
+}
+
+impl Drop for Hypervisor {
+    fn drop(&mut self) {
+        super::kvm_raw::clear_current(&self.vm);
     }
 }
 

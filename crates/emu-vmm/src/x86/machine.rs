@@ -20,7 +20,8 @@ use std::time::Duration;
 use emu_hvf::GuestRam;
 
 use crate::bus::Bus;
-use crate::devices::pci::PciBus;
+use crate::devices::goldfish_as::{self, GoldfishAddressSpace};
+use crate::devices::pci::{Bar, BarKind, ConfigSpace, PciBus, PciFunction};
 use crate::irq::IrqLine;
 use crate::virtio::VirtioDevice;
 use crate::virtio::pci::{VirtioPci, VirtioPciBars};
@@ -72,18 +73,11 @@ pub struct Loaded<'a> {
 }
 
 /// Lays out a bzImage `kernel`, an optional `initrd` and `cmdline` for a machine with `ram` bytes
-/// of RAM, `cpus` CPUs and maybe a PCI window above RAM (the 64-bit boot protocol, `docs/design/x86-machine-model.md` "Boot
+/// of RAM and the tables `acpi` describes (the 64-bit boot protocol, `docs/design/x86-machine-model.md` "Boot
 /// path"): the protected-mode kernel at its load address, the initrd as high as it may go, the
 /// command line, the ACPI tables, the zero page, the GDT and the identity page tables. Checks
 /// that every chunk is in RAM and none overlaps another.
-pub fn load<'a>(
-    kernel: &'a [u8],
-    initrd: Option<&'a [u8]>,
-    cmdline: &str,
-    ram: u64,
-    cpus: u32,
-    high: Option<HighWindow>,
-) -> Result<Loaded<'a>, LoadError> {
+pub fn load<'a>(kernel: &'a [u8], initrd: Option<&'a [u8]>, cmdline: &str, ram: u64, acpi: &AcpiConfig) -> Result<Loaded<'a>, LoadError> {
     let h = parse_bzimage(kernel)?;
     let load_at = kernel_load_addr(&h)?;
     let end = kernel_end(&h, load_at, ram)?;
@@ -91,7 +85,7 @@ pub fn load<'a>(
         Some(bytes) => Some((initrd_addr(&h, bytes.len() as u64, end, ram)?, bytes)),
         None => None,
     };
-    let acpi = build_for_board(&AcpiConfig { cpus, high, extra: Vec::new() })?;
+    let acpi = build_for_board(acpi)?;
     let map = e820(ram)?;
     let info =
         BootInfo { cmdline_addr: CMDLINE_ADDR, initrd: initrd.map(|(at, bytes)| (at, bytes.len() as u64)), rsdp: acpi.rsdp, e820: &map };
@@ -260,6 +254,23 @@ impl Board {
         f
     }
 
+    /// Puts the goldfish address space at 00:`slot`.0: `dev`'s registers in the slot's window of the
+    /// PCI hole, its `area` at (base, size) in the window above RAM, where the caller maps it.
+    pub fn add_address_space(&mut self, slot: u8, dev: Arc<GoldfishAddressSpace>, area: (u64, u64)) {
+        let (regs, _) = pci_slot_bars(slot);
+        let config = ConfigSpace::new(PciFunction {
+            vendor: goldfish_as::VENDOR,
+            device: goldfish_as::DEVICE,
+            class: 0x05_00_00,
+            bars: vec![
+                (0, Bar { kind: BarKind::Mem32, addr: regs, size: goldfish_as::REGS_SIZE }),
+                (1, Bar { kind: BarKind::Mem64Prefetch, addr: area.0, size: area.1 }),
+            ],
+        });
+        self.pci.add(slot, 0, Arc::new(Mutex::new(config)));
+        self.mmio.insert(regs, goldfish_as::REGS_SIZE, dev);
+    }
+
     /// The thread state that drives the PIT, the RTC and the HPET over `time` (the same clock the
     /// board was built with), with each device's waker set to it.
     pub fn timers(&self, time: Arc<dyn GuestNanos>) -> Arc<Timers> {
@@ -415,6 +426,8 @@ mod run {
         /// A PCI window above RAM ([`HighWindow`]) for graphics memory; a host whose CPU has no
         /// room for it is refused.
         pub high_window: bool,
+        /// Further ACPI tables ([`AcpiConfig::extra`]).
+        pub acpi: Vec<Vec<u8>>,
         /// Where the guest's serial console (COM1) goes.
         pub console: Box<dyn std::io::Write + Send>,
     }
@@ -492,16 +505,25 @@ mod run {
 
     /// Builds the machine `cfg` describes and starts its vCPUs.
     pub fn start(cfg: X86Config) -> anyhow::Result<Running> {
-        start_with(cfg, |_, _| {})
+        start_with(cfg, |_, _| Ok(()))
+    }
+
+    /// What a device needs of the machine it joins.
+    pub(crate) struct Host<'a> {
+        pub(crate) hv: &'a Hypervisor,
+        pub(crate) ram: &'a Arc<GuestRam>,
+        /// The PCI window above RAM ([`X86Config::high_window`]).
+        pub(crate) high: Option<HighWindow>,
     }
 
     /// [`start`], with `attach` adding devices to the board before the vCPUs run.
-    pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Arc<GuestRam>)) -> anyhow::Result<Running> {
+    pub(crate) fn start_with(cfg: X86Config, attach: impl FnOnce(&mut Board, &Host) -> anyhow::Result<()>) -> anyhow::Result<Running> {
         let hv = Arc::new(Hypervisor::new(cfg.cpus)?);
         let high = cfg.high_window.then(|| HighWindow::above(cfg.ram, hv.guest_phys_bits())).transpose()?;
         let ram = Arc::new(guest_ram(cfg.ram)?);
         hv.map_ram(&ram).context("mapping guest RAM")?;
-        let loaded = load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, cfg.cpus, high)?;
+        let loaded =
+            load(&cfg.kernel, cfg.initrd.as_deref(), &cfg.cmdline, cfg.ram, &AcpiConfig { cpus: cfg.cpus, high, extra: cfg.acpi })?;
         for c in &loaded.chunks {
             ram.write(c.gpa, &c.bytes).map_err(|e| anyhow::anyhow!("writing the {} at {:#x}: {e:?}", c.what, c.gpa))?;
         }
@@ -518,7 +540,7 @@ mod run {
             })
         };
         let mut board = Board::new(hv.injector(), time.clone(), cfg.console, power);
-        attach(&mut board, &ram);
+        attach(&mut board, &Host { hv: &hv, ram: &ram, high })?;
         let timers = board.timers(time);
         let Board { mmio, pio, ioapic, uart, .. } = board;
         let cpus = Arc::new(Cpus::new(mmio, cfg.cpus as usize, hv.clone()).with_pio(pio));
@@ -576,6 +598,11 @@ mod tests {
         b
     }
 
+    /// The tables of a machine with `cpus` CPUs and no graphics.
+    fn acpi(cpus: u32) -> AcpiConfig {
+        AcpiConfig { cpus, high: None, extra: vec![] }
+    }
+
     /// The machine on real KVM with a guest that isn't Linux: it never starts its other CPUs, so
     /// they wait in the kernel for an INIT and SIPI that don't come.
     #[cfg(hv_kvm_x86)]
@@ -615,6 +642,7 @@ mod tests {
                 ram: 64 << 20,
                 cpus,
                 high_window: false,
+                acpi: Vec::new(),
                 console: Box::new(Console(tx)),
             };
             let running = start(cfg).expect("start");
@@ -662,7 +690,7 @@ mod tests {
         let kernel = bzimage(0x1_0000);
         let initrd = initramfs(PROBE_LINE);
         let ram = 512 << 20;
-        let l = load(&kernel, Some(&initrd), "console=ttyS0", ram, 1, None).expect("load");
+        let l = load(&kernel, Some(&initrd), "console=ttyS0", ram, &acpi(1)).expect("load");
         let chunk = |what: &str| l.chunks.iter().find(|c| c.what == what).unwrap_or_else(|| panic!("no {what}"));
         let k = chunk("kernel");
         assert_eq!(k.gpa, 0x100_0000);
@@ -692,12 +720,12 @@ mod tests {
     fn a_layout_that_cannot_fit_is_refused() {
         let kernel = bzimage(0x1000);
         // 16 MiB: the kernel's init_size (32 MiB from 16 MiB) doesn't fit.
-        assert!(matches!(load(&kernel, None, "", 16 << 20, 1, None), Err(LoadError::Boot(BootError::KernelDoesNotFit { .. }))));
-        assert!(matches!(load(&kernel[..100], None, "", 512 << 20, 1, None), Err(LoadError::Boot(BootError::NotBzImage(_)))));
-        assert!(matches!(load(&kernel, None, &"x".repeat(4096), 512 << 20, 1, None), Err(LoadError::Boot(BootError::Cmdline { .. }))));
-        assert!(matches!(load(&kernel, None, "", 512 << 20, 0, None), Err(LoadError::Acpi(_))));
+        assert!(matches!(load(&kernel, None, "", 16 << 20, &acpi(1)), Err(LoadError::Boot(BootError::KernelDoesNotFit { .. }))));
+        assert!(matches!(load(&kernel[..100], None, "", 512 << 20, &acpi(1)), Err(LoadError::Boot(BootError::NotBzImage(_)))));
+        assert!(matches!(load(&kernel, None, &"x".repeat(4096), 512 << 20, &acpi(1)), Err(LoadError::Boot(BootError::Cmdline { .. }))));
+        assert!(matches!(load(&kernel, None, "", 512 << 20, &acpi(0)), Err(LoadError::Acpi(_))));
         // No initrd: nothing points at one.
-        let l = load(&kernel, None, "", 512 << 20, 1, None).expect("load");
+        let l = load(&kernel, None, "", 512 << 20, &acpi(1)).expect("load");
         assert!(l.chunks.iter().all(|c| c.what != "initrd"));
     }
 
