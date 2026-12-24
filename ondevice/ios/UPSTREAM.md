@@ -67,11 +67,13 @@ AutoMobile's iOS fixture apps (#2488), imported from `ios/` at the same commit,
 | --- | --- |
 | `auto-mobile-sdk` | `Sources/AutoMobileSDK`, the in-app SDK |
 | `highlight-core` | `Sources/AutoMobileHighlightCore` |
-| `prototype-agent/Sources/AutoMobilePrototypeSPM` | the empty effects library the renderer has outside the agent |
-| `ondevice/samples/prototype-embedding/ios` | the embedding sample's spec and picture, and its view (upstream's `ios/prototype-agent/Fixtures/EmbedConsumer/Sources/EmbedConsumer/EmbeddingSamplePrototype.swift`) |
 
-The sources, resources and Info.plist files are unchanged. Not imported: the Xcode projects, `project.yml`,
-`Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
+The sources, resources and Info.plist files are unchanged, but for the Playground's Embedded Prototype
+screen: `EmbeddedPrototypeDemo.swift` and its row in `DemosTab.swift` are left out. It links the whole
+prototype renderer, one Swift module that took 65 s of the 74 s the fixtures added to a build with
+nothing cached (2026-12-24), and simee builds the renderer through `prototype-agent`.
+
+Not imported: the Xcode projects, `project.yml`, `Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
 signing identity or team: a simulator build is ad-hoc signed); the SDK's and `highlight-core`'s
 `Package.swift`, tests, API listing and DocC catalog; `Playground/Tests` (unit tests that need a booted
 simulator, and the Files picker's UI test); and `CameraPosterInjection/fixtures`, AutoMobile's recorded

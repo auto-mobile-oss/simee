@@ -22,17 +22,15 @@ swift_library(
     srcs = glob(
         ["Sources/**/*.swift"],
         exclude = ["Sources/ShareSink/**"],
-    ) + ["//ondevice/samples/prototype-embedding/ios:EmbeddingSamplePrototype.swift"],
+    ),
     data = [
         "Sources/Resources/Fonts/ShantellSans.ttf",
         "Sources/Theme/CrayonGrain.metal",
-        "//ondevice/samples/prototype-embedding/ios:assets",
     ] + glob(["Sources/Assets.xcassets/AccentColor.colorset/**"]),
     module_name = "Playground",
     target_compatible_with = ONLY_IOS,
     deps = [
         "//ondevice/ios/auto-mobile-sdk:AutoMobileSDK",
-        "//ondevice/ios/prototype-agent:AutoMobilePrototype",
         "//ondevice/ios/sdk-wire:AutoMobileSdkWire",
     ],
 )

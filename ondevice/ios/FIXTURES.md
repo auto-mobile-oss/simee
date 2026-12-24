@@ -16,8 +16,8 @@ same commit as the rest of this tree, `UPSTREAM.md`) under the Apache License 2.
 | `CameraPosterInjection/` | `dev.jasonpearson.automobile.camerafixture` (`CameraFixture.app`) | Reports what an app sees of the camera. With it, the two simulator libraries that feed an app a still picture: the poster and the gate that loads it |
 
 What the Playground and the CarPlay fixture link is here too: `auto-mobile-sdk` (the in-app SDK),
-`highlight-core` (the highlight's geometry), `sdk-wire`, and for the Playground's Embedded Prototype
-screen the renderer in `prototype-agent` and the sample in `ondevice/samples/prototype-embedding/ios`.
+`highlight-core` (the highlight's geometry) and `sdk-wire`. The Playground's Embedded Prototype screen is
+left out (`UPSTREAM.md`).
 
 `Playground/Sources/Resources/Fonts/ShantellSans.ttf` is the Shantell Sans font, under the SIL Open Font
 License 1.1 (`Playground/licenses/ShantellSans-OFL.txt`).
