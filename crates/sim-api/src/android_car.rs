@@ -323,6 +323,9 @@ pub(crate) fn display(d: &Device, method: &str, p: &Value) -> Result<Value, Stri
         }
         "tap" => null(d.car_command(&Command::Tap { x: pixel(p, "x")?, y: pixel(p, "y")? })),
         "swipe" => {
+            if crate::params::opt_bool(p, "return")? == Some(true) {
+                return Err("the head unit's screen takes a swipe one way: `return` works on the device's own screen".into());
+            }
             null(d.car_command(&Command::Swipe { from: (pixel(p, "x1")?, pixel(p, "y1")?), to: (pixel(p, "x2")?, pixel(p, "y2")?) }))
         }
         other => Err(format!(

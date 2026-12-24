@@ -993,14 +993,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "screenshot",
-        "device, path?, display?(main|outer|inner|carplay|car), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
+        "device, path?, display?(main|outer|inner|carplay|car), crop?, padding?(0), scale?, max_size?, format?(png|jpeg|raw), quality?, simulate?(protanopia|deuteranopia|tritanopia|achromatopsia|blur), severity?, highlights?(false), backend?(auto|native|stock); iOS: set?",
         "PNG to path, else base64 in `png`; display car: Android Auto's head unit, see car_start. For an agent, a scaled JPEG \
          (max_size 1024, format jpeg) is a small fraction of the full PNG: scale (0-1] or max_size (longest side, 0: full) \
          shrinks it, format jpeg (quality 1-100, default 80) puts the bytes in `jpeg` and adds `format`; format raw (#121) skips the encode: tightly packed 8-bit RGBA rows, top first, in `raw` (a file at `path`), with `pixel_format` rgba8 and `stride` (bytes per row), and over a binary reply the bytes follow the line; a resized image adds \
          image_width and image_height, while width and height stay the screenshot's full size, upright (tap and swipe take \
          `screen`'s units, which differ on a folded Android foldable). simulate shows the screen as a viewer with that color vision \
          or low acuity (blur) sees it, computed on the host, the same on both platforms; severity \
-         0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. backend: native \
+         0-1 (default 1) scales it. highlights: true draws the device's live `highlight` shapes over the image (before it is scaled) and adds `highlights`, how many. \
+         crop: only part of the screen: {x, y, width, height} in the units tap takes, or an element's selector ({\"text\": \"Save\"}; main display), found by a read \
+         just before the picture; padding (0-1000) widens it on every side. The image, width and height are then the part's, before \
+         any scaling, and `crop` says requested, shown (the part on the screen), clipped, pixels (its box in the whole screenshot), screen, \
+         scale (screenshot pixels per unit) and the element found. A part outside the screen is an error. backend: native \
          (console, framebuffer) or stock (adb screencap, simctl io; main display only)",
     ),
     (
@@ -1528,8 +1532,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "swipe",
-        "device, x1 | direction, y1?, x2?, y2?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, display?(main|outer|inner|carplay|car), edge?(top|bottom|left|right; iOS), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
-        "Swipe between pixels over duration_ms (default 300); edge (iOS) starts at that screen edge (home, app switcher, Control Center). \
+        "device, x1 | direction | edge(top|bottom|left|right), y1?, x2?, y2?, inset?, at?, container?, look_for?, max_swipes?, max_time_ms?, max_unchanged_swipes?, duration_ms?, settle?, return?, return_pause_ms?, return_speed?, display?(main|outer|inner|carplay|car), system_alerts?(off|report|allow|deny|allow_once); Android: backend?(auto|native|stock), frame?; iOS: set?, panel?, repair?",
+        "Swipe between pixels over duration_ms (default 300). edge instead of pixels swipes inward from that screen edge, across 70% of the \
+         screen, starting inset pixels in (0-50, default 4) and at (0-1, default 0.5) along it: Android's back gesture, iOS's home, app switcher \
+         and Control Center; on iOS edge also goes with pixels. return: true comes back to the start in the same touch, after return_pause_ms \
+         at the turn (0-3000, default 100) and at return_speed times the speed (default 1). \
          direction (up|down|left|right) instead of pixels moves the finger across `container` (a selector, as tap's), else the list that \
          scrolls that way; with look_for (a selector) until that element shows, an error if it doesn't",
     ),
@@ -1608,11 +1615,17 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ("open_url", "device, url; iOS: route?(auto|app), bundle_id?, set?", "Open a URL (Android: `am start` VIEW)"),
     (
         "install",
-        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, backend?(auto|native|stock); iOS: set?",
-        "Install an .app (Android: .apk or .aab; `paths` adds splits). if_changed skips an identical build \
-         ({skipped: true, reason}); reset_data clears its data too",
+        "device, path | existing, if_changed?, reset_data?; Android: paths?, downgrade?, grant_all?, test?, user?, bundle?, signing_sha256?, \
+         allow_destructive_recovery?, backend?(auto|native|stock); iOS: set?",
+        "Install an .app (Android: .apk, a directory of splits, .aab or .apks; `paths` adds splits). if_changed skips an identical build \
+         ({skipped: true, reason}); reset_data clears its data too. signing_sha256: the certificates an installed copy must have. \
+         allow_destructive_recovery: uninstall it, data too, past a refused downgrade or signer",
     ),
-    ("uninstall", "device, bundle_id; Android: user?; iOS: set?", "Uninstall an app (Android: the package name; `pm uninstall`)"),
+    (
+        "uninstall",
+        "device, bundle_id; Android: user?, keep_data?, signing_sha256?; iOS: set?",
+        "Uninstall an app (Android: the package name; `pm uninstall`). keep_data: `-k`; signing_sha256: the certificates it must have",
+    ),
     (
         "launch",
         "device, bundle_id, restart?, malloc_stack_logging?; iOS: args?, env?, shaped?, ui_trace?, nav_reader?, wait_alive_ms?, set?; Android: activity?, extras?, \
@@ -2540,7 +2553,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "observe",
-        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
+        "device, backend?(auto|native|stock), view?(raw|automobile), display?, supplement?, scope?; iOS: set?, automation?(assert|off|report; report: the deprecated name of off)",
         "Every window on every display with its accessibility tree, in one read by the device's resident reader: an observe \
          frame of wire format v1 (docs/observe.md: {wire, frame, platform, device, epoch, seq, captured_ns, device_uptime_ms, \
          source, read_ms, displays, focus, windows} and backend_used). Android's frame also says primary_window ({window, app}: \
@@ -2565,7 +2578,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          backend stock) reads a uiautomator dump, only when the frame is short a window's tree, and merges the nodes of the app in front \
          (dumpsys activity, the same before and after) that the reader didn't read under that window, coordinate-only (native.coordinate_only, no actions, keys uia:...): supplement in the \
          answer says merged, with window, nodes and reason, or why not; it hands the reader's connection over for the dump, 1 to 2 s \
-         more. Android: simee's UiAutomation server (app_process, no APK), started by the \
+         more. scope: part of the frame, cut in this order: {focus: true (the app in front: no status bar, keyboard or system window) or an element's \
+         selector (it and what is below it), region: true (the main display without its system bars), {x, y, width, height} in pixels or {x1, y1, x2, y2} from 0 to 1 \
+         (what touches it, and what holds that), overview: true (containers, named nodes and controls only, with fewer fields and omitted_descendants)}; \
+         the answer's scope says applied, nodes_before, nodes_after, app and region. Android: simee's UiAutomation server (app_process, no APK), started by the \
          first observe or watch and left running until observe_stop or a reboot ends it; while it runs it holds the device's \
          one UiAutomation connection. iOS: simee's accessibility helper in the simulator, kept per device by a long-lived \
          process; every iOS frame says automation (whether the device-wide automation mode was on), its display in the interface's orientation \
@@ -6070,6 +6086,12 @@ fn dispatch_method(s: &mut Session, method: &str, p: &Value) -> Result<Value, St
     } else {
         p
     };
+    // Part of the screenshot (#4778): the whole one, highlights and all, is taken here again and cut.
+    if method == "screenshot"
+        && let Some(crop) = crate::part_of_screen::Crop::of(p)?
+    {
+        return crate::part_of_screen::screenshot(s, p, &crop, dispatch_method);
+    }
     // Opt-in: the device's highlight shapes drawn over the screenshot (#2525).
     if method == "screenshot" && crate::highlight::wanted(p)? {
         return crate::highlight::screenshot(s, p, |s, p| dispatch_method(s, method, p));
@@ -6548,6 +6570,12 @@ fn routed_around(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
             reads_only: false,
         };
         return crate::by_selector::run(&mut live, platform, method, p);
+    }
+    // From a screen edge (#4781): the screen's size, then the same call in pixels.
+    if let Some(edge) = crate::swipe_edge::Edge::of(method, p)? {
+        let (platform, _) = resolve(s, p)?;
+        let screen = routed_around(s, "screen", &crate::swipe_edge::Edge::screen_of(p))?;
+        return routed_around(s, method, &edge.on(platform, p, crate::swipe_edge::size(&screen)?));
     }
     crate::by_selector::check_points(method, p)?;
     if !crate::act_around::wanted(method, p) {

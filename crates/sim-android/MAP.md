@@ -28,7 +28,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `guest_clock.rs` (the guest's `CLOCK_MONOTONIC` over a persistent `adb shell` behind `ShellRunner`: 8 bracketed reads into `sim_core::clock`'s pair, reads a `clock` control event outdates dropped; #1043)
 - `host.rs` (what the host says about one process (alive, qemu for an AVD, its ports) read from `/proc` or the kernel without spawning anything (#256))
 - `inspect.rs` (what a guest's CA stores and proxy take from simee over adb as root: HTTPS inspection's CA (#182) and any CA `cert_install` adds (#685))
-- `install.rs` (`install` with options, #2441: the stock path (`adb install`/`install-multiple`/`pm install-existing` through the binary) and the native one (files pushed over simee's own adb client, one `pm install-create`/`write`/`commit` session); the commands are `sim_core::android_install`'s; tests against a fake adb and a fake device)
+- `install.rs` (`install` with options, #2441: the stock path (`adb install`/`install-multiple`/`pm install-existing` through the binary) and the native one (files pushed over simee's own adb client, one `pm install-create`/`write`/`commit` session), and bundletool for an `.aab` or `.apks` (#4780); the commands are `sim_core::android_install`'s; tests against a fake adb and a fake device)
 - `listing.rs` (remembered stock-emulator lookups, so resolving a device costs a few file reads and one process probe per running emulator (#256, #927))
 - `logcat.rs` (a device's logcat as a live stream: `adb logcat` for one serial, handed to the caller to read and stop (`logs {stream}`))
 - `malloc_debug.rs` (`launch {malloc_stack_logging: true}` on Android: malloc_debug's `backtrace` option set per app so `mem_leaks` names allocation sites)

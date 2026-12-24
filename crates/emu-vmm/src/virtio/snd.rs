@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use emu_hvf::GuestRam;
 
 use super::queue::{Chain, Queue};
-use super::{Activation, INT_USED_RING, Interrupt, VirtioDevice};
+use super::{Activation, Interrupt, VirtioDevice, queue_bit};
 use crate::audio::host::{Command, Direction, Host};
 use crate::audio::inject::Inject;
 use crate::audio::tap::{PcmFormat, Tap};
@@ -779,10 +779,17 @@ impl Worker {
             }
         }
         let notify = |q: Option<&mut Queue>, used: bool, mem: &GuestRam| used && q.is_some_and(|q| q.should_notify(mem));
-        let control = control_used && self.control.should_notify(&self.mem);
-        if control | notify(self.txq.as_mut(), tx_used, &self.mem) | notify(self.rxq.as_mut(), rx_used, &self.mem) {
-            self.irq.raise(INT_USED_RING);
+        let mut due = 0;
+        for (index, wanted) in [
+            (QUEUE_CONTROL, notify(Some(&mut self.control), control_used, &self.mem)),
+            (QUEUE_TX, notify(self.txq.as_mut(), tx_used, &self.mem)),
+            (QUEUE_RX, notify(self.rxq.as_mut(), rx_used, &self.mem)),
+        ] {
+            if wanted {
+                due |= queue_bit(index);
+            }
         }
+        self.irq.raise_queues(due);
         next
     }
 }

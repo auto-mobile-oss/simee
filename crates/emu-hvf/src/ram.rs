@@ -107,12 +107,10 @@ impl GuestRam {
     /// either; the hole has no memory, and an access that touches it is refused like one past the
     /// end. [`GuestRam::len`] and [`GuestRam::end`] span it, [`GuestRam::regions`] doesn't.
     pub fn split(base: u64, low: u64, high_base: u64, high: u64) -> Result<GuestRam> {
-        const INVALID: Error = Error::Invalid("split guest RAM needs two non-empty pieces in order, all multiples of 16 KiB");
-        if low == 0 || high == 0 || ![base, low, high_base, high].iter().all(|v| v.is_multiple_of(DISCARD_GRANULE)) {
-            return Err(INVALID);
-        }
-        let hole = low..high_base.checked_sub(base).filter(|&at| at > low).ok_or(INVALID)?;
-        let len = hole.end.checked_add(high).filter(|&len| base.checked_add(len).is_some()).ok_or(INVALID)?;
+        const { assert!(emu_rammap::GRANULE == DISCARD_GRANULE) };
+        let emu_rammap::Ram { len, hole_start, hole_end, .. } = emu_rammap::split(base, low, high_base, high)
+            .ok_or(Error::Invalid("split guest RAM needs two non-empty pieces in order, all multiples of 16 KiB"))?;
+        let hole = hole_start..hole_end;
         let ptr = sys::reserve(len as usize).ok_or(Error::Mmap(len as usize))?;
         // Owns the reservation from here, so an error below frees it.
         let ram = GuestRam { ptr, len, base, hv_flags: AtomicU64::new(0), shared: false, hole };
@@ -333,14 +331,15 @@ impl GuestRam {
         Some(HostRange { ptr: unsafe { self.ptr.add(off) }, len })
     }
 
+    /// Where guest `[addr, addr + len)` is in the mapping. Every access goes through here;
+    /// `verify/` proves what [`emu_rammap::ram_offset`] accepts is all RAM.
+    #[inline]
     fn offset(&self, addr: u64, len: usize) -> std::result::Result<usize, MemError> {
-        let err = MemError { addr, len: len as u64 };
-        let off = addr.checked_sub(self.base).ok_or(err.clone_err())?;
-        let end = off.checked_add(len as u64).ok_or(err.clone_err())?;
-        if end > self.len || (off < self.hole.end && end > self.hole.start) {
-            return Err(err);
+        let ram = emu_rammap::Ram { base: self.base, len: self.len, hole_start: self.hole.start, hole_end: self.hole.end };
+        match emu_rammap::ram_offset(ram, addr, len as u64) {
+            Some(off) => Ok(off as usize),
+            None => Err(MemError { addr, len: len as u64 }),
         }
-        Ok(off as usize)
     }
 
     /// Copies guest memory at `addr` into `buf`.
@@ -722,12 +721,6 @@ impl RamAdvice {
             v.push(("MADV_MERGEABLE", libc::MADV_MERGEABLE));
         }
         v
-    }
-}
-
-impl MemError {
-    fn clone_err(&self) -> MemError {
-        MemError { addr: self.addr, len: self.len }
     }
 }
 
