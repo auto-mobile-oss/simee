@@ -56,7 +56,6 @@ theorem ns_to_ticks_spec (ns hz : U64) :
   have hx := max_val
   unfold ns_to_ticks lift
   step*
-  all_goals simp only [cast128, hn, hx, UScalar.lt_equiv, gt_iff_lt] at *
 
 /-- Ticks never go backwards as time goes on, at any rate and after any uptime. -/
 theorem ticks_monotone (a b hz x y : U64) (h : a.val ≤ b.val)
@@ -486,7 +485,6 @@ theorem pit_periods_spec (mode : Pit) (reload ticks : U64) :
   rw [← hr]
   cases mode <;> simp only
   all_goals step*
-  all_goals (try scalar_tac)
 
 /-- When the period after `fired` ends: its tick, from `since`, clamped to now, and to
 `MIN_PERIOD_NS` from now for a period shorter than that. -/
