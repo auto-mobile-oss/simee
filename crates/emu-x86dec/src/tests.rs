@@ -1,0 +1,222 @@
+use super::*;
+use iced_x86::Register as R;
+
+fn insn(mode: Mode, bytes: &[u8]) -> Insn {
+    decode(&Model::ANDROID, mode, bytes, 0x1000).unwrap_or_else(|e| panic!("{bytes:02x?}: {e:?}"))
+}
+
+fn long(bytes: &[u8]) -> Insn {
+    insn(Mode::Bits64, bytes)
+}
+
+fn fault(bytes: &[u8]) -> Fault {
+    decode(&Model::ANDROID, Mode::Bits64, bytes, 0x1000).expect_err("a fault")
+}
+
+#[test]
+fn operands_come_destination_first() {
+    // mov rax, [rbx + rcx*8 + 0x10]
+    let i = long(&[0x48, 0x8b, 0x44, 0xcb, 0x10]);
+    assert_eq!((i.form(), i.op(), i.len(), i.pc(), i.next_pc()), (Form::Mov_r64_rm64, Op::Mov, 5, 0x1000, 0x1005));
+    let m = i.mem().expect("memory");
+    let all: Vec<_> = i.operands().collect();
+    assert_eq!(all, [Operand::Reg(R::RAX), Operand::Mem(m)]);
+    assert_eq!((m.seg, m.base, m.index, m.scale, m.disp, m.addr_size, m.size), (R::DS, Some(R::RBX), Some(R::RCX), 8, 0x10, 8, 8));
+    assert_eq!(m.offset(|r| if r == R::RBX { 0x100 } else { 2 }), 0x120);
+    assert_eq!(i.operand(2), None);
+}
+
+#[test]
+fn addresses_wrap_at_the_address_size() {
+    // mov al, [ecx - 1], with 67
+    let m = long(&[0x67, 0x8a, 0x41, 0xff]).mem().expect("memory");
+    assert_eq!((m.addr_size, m.offset(|_| 0)), (4, 0xffff_ffff));
+    // The same bytes without a base: disp32 is sign-extended to 64 bits.
+    let m = long(&[0x8a, 0x04, 0x25, 0, 0, 0, 0x80]).mem().expect("memory");
+    assert_eq!((m.base, m.addr_size, m.offset(|_| 1)), (None, 8, 0xffff_ffff_8000_0000));
+    let m = insn(Mode::Bits16, &[0x8a, 0x40, 0xff]).mem().expect("memory");
+    assert_eq!((m.base, m.index, m.addr_size, m.offset(|_| 0)), (Some(R::BX), Some(R::SI), 2, 0xffff));
+    let m = insn(Mode::Bits32, &[0xa1, 4, 0, 0, 0x80]).mem().expect("memory");
+    assert_eq!((m.addr_size, m.offset(|_| 0)), (4, 0x8000_0004));
+    // An index alone still has its own width.
+    let m = long(&[0x67, 0x8b, 0x04, 0x8d, 0, 0, 0, 0]).mem().expect("memory");
+    assert_eq!((m.base, m.index, m.addr_size, m.offset(|_| 0xffff_ffff_4000_0001)), (None, Some(R::ECX), 4, 4));
+}
+
+#[test]
+fn a_rip_relative_address_is_resolved() {
+    // lea rax, [rip + 0x10], 7 bytes at 0x1000
+    let m = long(&[0x48, 0x8d, 0x05, 0x10, 0, 0, 0]).mem().expect("memory");
+    assert_eq!((m.rip_relative, m.base, m.disp, m.size), (true, None, 0x1017, 0));
+    assert_eq!(m.offset(|_| panic!("no register to read")), 0x1017);
+}
+
+#[test]
+fn string_instructions_name_both_sides() {
+    // rep movsq, with an FS override: only the source takes it
+    let i = long(&[0x64, 0xf3, 0x48, 0xa5]);
+    assert!(i.rep() && !i.repne() && !i.lock());
+    let Some((Operand::Mem(to), Operand::Mem(from))) = i.operand(0).zip(i.operand(1)) else { panic!("{i:?}") };
+    assert_eq!((to.seg, to.base, to.size), (R::ES, Some(R::RDI), 8));
+    assert_eq!((from.seg, from.base, from.size), (R::FS, Some(R::RSI), 8));
+    // rep ret: the prefix means nothing
+    assert!(!long(&[0xf3, 0xc3]).rep());
+}
+
+#[test]
+fn branches_say_where_they_go() {
+    let i = long(&[0x74, 0xfe]);
+    assert_eq!((i.operand(0), i.flow()), (Some(Operand::Near(0x1000)), Flow::ConditionalBranch));
+    assert!(i.ends_block() && !long(&[0x90]).ends_block());
+    let i = insn(Mode::Bits32, &[0xea, 4, 3, 2, 1, 8, 0]);
+    assert_eq!(i.operand(0), Some(Operand::Far { selector: 8, offset: 0x0102_0304 }));
+}
+
+#[test]
+fn immediates_are_extended_as_the_instruction_extends_them() {
+    assert_eq!(long(&[0x48, 0x83, 0xc0, 0xff]).operand(1), Some(Operand::Imm(u64::MAX)));
+    assert_eq!(long(&[0x83, 0xc0, 0xff]).operand(1), Some(Operand::Imm(0xffff_ffff)));
+    assert_eq!(long(&[0x24, 0xff]).operand(1), Some(Operand::Imm(0xff)));
+}
+
+#[test]
+fn flags_are_rflags_bits() {
+    // adc eax, ebx: reads CF, writes OF SF ZF AF CF PF
+    let f = long(&[0x11, 0xd8]).flags();
+    assert_eq!((f.read, f.written, f.undefined), (1, 0x8d5, 0));
+    // and: CF and OF cleared, AF undefined
+    let f = long(&[0x21, 0xd8]).flags();
+    assert_eq!((f.written, f.cleared, f.undefined), (0xc4, 0x801, 0x10));
+    assert_eq!(long(&[0xf9]).flags(), Flags { set: 1, ..Flags::default() });
+    assert_eq!(long(&[0x48, 0x89, 0xd8]).flags(), Flags::default());
+}
+
+/// Widths another decoder reads differently (tests/second/), as Intel's manual gives them.
+#[test]
+fn registers_have_the_width_the_manual_gives() {
+    let first = |b: &[u8]| match long(b).operand(0) {
+        Some(Operand::Reg(r)) => r,
+        other => panic!("{b:02x?}: {other:?}"),
+    };
+    assert_eq!(first(&[0x63, 0xc1]), R::EAX, "movsxd without REX.W");
+    assert_eq!(first(&[0x48, 0x63, 0xc1]), R::RAX, "movsxd");
+    assert_eq!(first(&[0x0f, 0xba, 0xe0, 1]), R::EAX, "bt r32");
+    assert_eq!(first(&[0x66, 0x48, 0x0f, 0xba, 0xe0, 1]), R::RAX, "REX.W wins over 66");
+    assert_eq!(first(&[0xff, 0xf0]), R::RAX, "push is 64 bits wide");
+    assert_eq!(first(&[0x66, 0x48, 0x50]), R::RAX, "push with 66 and REX.W");
+    assert_eq!(first(&[0x66, 0xf2, 0x0f, 0x2d, 0xc1]), R::EAX, "cvtsd2si has no 16-bit form");
+    assert_eq!(first(&[0x66, 0x0f, 0x3a, 0x16, 0xc0, 1]), R::EAX, "pextrd");
+    assert_eq!(first(&[0xf3, 0x0f, 0x11, 0xc1]), R::XMM1, "movss between registers");
+}
+
+#[test]
+fn privileged_instructions_are_marked() {
+    assert!(long(&[0x0f, 0x22, 0xd8]).privileged(), "mov cr3, rax");
+    assert!(long(&[0x0f, 0x30]).privileged(), "wrmsr");
+    assert!(!long(&[0x0f, 0xa2]).privileged(), "cpuid");
+    assert!(!long(&[0x0f, 0x05]).privileged(), "syscall");
+}
+
+#[test]
+fn an_instruction_cut_short_asks_for_more() {
+    let whole = [0x48, 0xb8, 1, 2, 3, 4, 5, 6, 7, 8];
+    for n in 0..whole.len() {
+        assert_eq!(fault(&whole[..n]), Fault::NeedMore, "{n} bytes");
+    }
+    assert_eq!(long(&whole).len(), 10);
+}
+
+#[test]
+fn bytes_that_are_no_instruction_are_told_apart() {
+    assert_eq!(fault(&[0x06]), Fault::Undefined, "push es, gone in 64-bit mode");
+    assert_eq!(fault(&[0xf0, 0x89, 0xc8]), Fault::Undefined, "lock on a register");
+    assert_eq!(long(&[0x0f, 0x0b]).flow(), Flow::Exception, "ud2 is an instruction, and raises #UD when it runs");
+    // 15 bytes is the limit, whatever comes after
+    let mut b = [0x66; 20];
+    b[14] = 0x90;
+    assert_eq!(long(&b).len(), 15);
+    b[14] = 0x66;
+    b[15] = 0x90;
+    assert_eq!(fault(&b), Fault::TooLong);
+}
+
+#[test]
+fn what_the_model_lacks_is_undefined_or_the_older_instruction() {
+    assert!(matches!(fault(&[0xc5, 0xfd, 0x6f, 0x07]), Fault::NotOffered(_, Feature::AVX)), "vmovdqa ymm0, [rdi]");
+    assert!(matches!(fault(&[0x0f, 0xae, 0x27]), Fault::NotOffered(_, Feature::XSAVE)), "xsave [rdi]");
+    assert!(matches!(fault(&[0x66, 0x0f, 0xae, 0x3f]), Fault::NotOffered(_, Feature::CLFLUSHOPT)));
+    // tzcnt and lzcnt are bsf and bsr to a CPU without BMI1 and LZCNT
+    assert_eq!(long(&[0xf3, 0x0f, 0xbc, 0xc1]).op(), Op::Bsf);
+    assert_eq!(long(&[0xf3, 0x0f, 0xbd, 0xc1]).op(), Op::Bsr);
+    let newer = Model::ANDROID.with(&[Feature::BMI1, Feature::LZCNT, Feature::CET_IBT]);
+    let at = |b: &[u8]| decode(&newer, Mode::Bits64, b, 0).expect("offered").op();
+    assert_eq!((at(&[0xf3, 0x0f, 0xbc, 0xc1]), at(&[0xf3, 0x0f, 0xbd, 0xc1])), (Op::Tzcnt, Op::Lzcnt));
+    // endbr64 and prefetchw sit in the NOP space
+    assert_eq!(at(&[0xf3, 0x0f, 0x1e, 0xfa]), Op::Endbr64);
+    for nop in [&[0xf3, 0x0f, 0x1e, 0xfa][..], &[0x0f, 0x0d, 0x0f], &[0x0f, 0x1c, 0x07]] {
+        let i = long(nop);
+        assert_eq!((i.op(), i.len()), (Op::Reservednop, nop.len()));
+    }
+    assert_eq!(long(&[0x0f, 0x1f, 0x44, 0, 0]).op(), Op::Nop);
+}
+
+#[test]
+fn the_android_model_is_the_abi_and_no_avx() {
+    let m = Model::ANDROID;
+    for f in [Feature::SSE4_2, Feature::POPCNT, Feature::SSSE3, Feature::CMPXCHG16B] {
+        assert!(m.has(f), "{f:?}");
+    }
+    for f in [Feature::AVX, Feature::AVX2, Feature::FMA, Feature::BMI1, Feature::XSAVE] {
+        assert!(!m.has(f), "{f:?}");
+    }
+    assert!(Model::EVERY.has(Feature::AVX) && !Model::none().has(Feature::INTEL8086));
+}
+
+/// Random bytes, and random bytes behind an instruction's real beginning, never panic, never read
+/// past 15 bytes, and give a length within what was offered.
+#[test]
+fn random_bytes_never_panic() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let starts: [&[u8]; 8] = [&[], &[0x0f], &[0x66, 0x0f, 0x38], &[0x66, 0x0f, 0x3a], &[0x48, 0x0f], &[0xc5], &[0xc4], &[0x62]];
+    for n in 0..400_000u32 {
+        let mut bytes = [0u8; 24];
+        for part in bytes.chunks_mut(8) {
+            part.copy_from_slice(&random().to_le_bytes());
+        }
+        let start = starts[n as usize % starts.len()];
+        bytes[..start.len()].copy_from_slice(start);
+        let given = &bytes[..random() as usize % (bytes.len() + 1)];
+        for mode in [Mode::Bits16, Mode::Bits32, Mode::Bits64] {
+            for model in [Model::ANDROID, Model::EVERY, Model::none()] {
+                let one = decode(&model, mode, given, random());
+                let Ok(i) = one else {
+                    if given.len() >= MAX_LEN {
+                        assert_ne!(one, Err(Fault::NeedMore), "{given:02x?}");
+                    }
+                    continue;
+                };
+                assert!((1..=MAX_LEN.min(given.len())).contains(&i.len()), "{given:02x?}");
+                let mut regs = 0u32;
+                for o in i.operands() {
+                    if let Operand::Mem(m) = o {
+                        assert!(matches!(m.addr_size, 2 | 4 | 8), "{given:02x?} {m:?}");
+                        m.offset(|_| {
+                            regs += 1;
+                            u64::MAX
+                        });
+                    }
+                }
+                assert!(regs <= 4);
+                let _ = (i.flags(), i.flow(), i.ends_block(), i.privileged(), i.op(), i.rep(), i.lock(), i.next_pc());
+                // What follows an instruction doesn't change it.
+                assert_eq!(decode(&model, mode, &given[..i.len()], i.pc()), Ok(i));
+            }
+        }
+    }
+}
