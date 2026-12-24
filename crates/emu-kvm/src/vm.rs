@@ -58,13 +58,17 @@ impl Vm {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Maps `ram` into the guest at its base address, readable, writable and executable, with
+    /// Maps `ram` into the guest at its base address (a slot for each of its regions: nothing is
+    /// mapped at a hole, so an access there exits as MMIO), readable, writable and executable, with
     /// dirty logging off. The caller keeps `ram` alive as long as the VM (the machine holds an
     /// `Arc`). Pages `ram` gives back to the host ([`GuestRam::discard`]) stay correct: KVM
     /// follows the host mapping through its MMU notifier.
     pub fn map_ram(&self, ram: &GuestRam) -> Result<()> {
-        let host = ram.host_range(ram.base(), ram.len() as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
-        self.map_raw(host, ram.base())
+        for (gpa, len) in ram.regions() {
+            let host = ram.host_range(gpa, len as usize).ok_or(Error::Invalid("guest RAM has no host mapping"))?;
+            self.map_raw(host, gpa)?;
+        }
+        Ok(())
     }
 
     /// The guest's stage-2 translation granule in KiB. KVM builds stage 2 with the host kernel's

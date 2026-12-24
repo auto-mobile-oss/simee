@@ -80,6 +80,13 @@ jobs:
               --expect simee-x86-boot-ok --expect "Brought up 1 node, $n CPUs" 2>&1 | tee "x86-boot-$n.log"
             echo "::endgroup::"
           done
+      # RAM on both sides of the device hole. The kernel's own memory comes from the top.
+      - name: Boot with 4 GiB of RAM
+        timeout-minutes: 2
+        run: |
+          set -o pipefail
+          target/release/examples/x86_boot "$RUNNER_TEMP/kernel-ranchu" --timeout 40 --mem 4096 \
+            --expect simee-x86-boot-ok --expect '[mem 0x0000000100000000-0x000000017fffffff] usable' 2>&1 | tee x86-boot-4g.log
       - name: 50 boots in a row with 4 CPUs
         timeout-minutes: 6
         run: |
@@ -105,7 +112,7 @@ jobs:
             if [ -f x86-boot.log ]; then
               echo '```'
               bash scripts/x86-boot-stage.sh x86-boot.log
-              for log in x86-boot.log x86-boot-[248].log; do
+              for log in x86-boot.log x86-boot-[248].log x86-boot-4g.log; do
                 [ ! -f "$log" ] || grep '^x86_boot:' "$log" || echo "(no x86_boot lines in $log)"
               done
               [ ! -s soak-ms.txt ] || awk '{ t[NR] = $1 } END { print NR " boots with 4 CPUs: " t[1] " to " t[NR] " ms, median " t[int((NR + 1) / 2)] " ms" }' soak-ms.txt
