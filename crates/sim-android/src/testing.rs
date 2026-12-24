@@ -966,6 +966,24 @@ impl FakeAdb {
         }
     }
 
+    /// Whether SystemUI's dump says it is in demo mode, entered by something else than simee.
+    pub fn demo_mode(&self, on: bool) {
+        std::fs::write(self.log.with_file_name("demo.mode"), on.to_string()).expect("demo mode");
+    }
+
+    /// What the guest's own `logcat -d` prints, whatever it is asked for; its arguments are in
+    /// [`FakeAdb::guest_logcat_args`].
+    pub fn guest_logcat(&self, lines: &[&str]) {
+        let shims = self.log.with_file_name("shims");
+        std::fs::write(shims.join("logcat.lines"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).expect("logcat lines");
+        write_script(&shims.join("logcat"), "#!/bin/sh\necho \"$*\" >\"${0%/*}/logcat.args\"\ncat \"${0%/*}/logcat.lines\"\n");
+    }
+
+    /// The arguments of the guest's last `logcat`.
+    pub fn guest_logcat_args(&self) -> Option<String> {
+        std::fs::read_to_string(self.log.with_file_name("shims").join("logcat.args")).ok()
+    }
+
     /// The pid of the last `adb logcat -v threadtime` started for `serial`, `None` before one.
     pub fn logcat_pid(&self, serial: &str) -> Option<u32> {
         std::fs::read_to_string(self.log.with_file_name(format!("logcat.pid.{serial}"))).ok()?.trim().parse().ok()
@@ -1937,6 +1955,8 @@ case "$2" in
       echo "$2" >> "$d/wm.log"
       if [ ! -e "$d/wmshell.prefixed" ] && [ -e "$d/activities.split" ]; then cp "$d/activities.split" "$d/activities.dump"; fi; true;;
     "dumpsys activity service SystemUIService WMShell "*) echo "$2" >> "$d/wm.log"; true;;
+    "dumpsys activity service com.android.systemui/.SystemUIService DemoModeController")
+      printf 'DemoModeController state -\n  isInDemoMode=%s\n' "$(cat "$d/demo.mode" 2>/dev/null || echo false)";;
     "dumpsys power") printf 'POWER MANAGER (dumpsys power)\n\nPower Manager State:\n  mWakefulness=%s\n  mWakefulnessChanging=false\n' "$(cat "$d/wear.wake" 2>/dev/null || echo Awake)";;
     # The file `foreground.switch` beside the script (`<n> <package>`) puts that package in front
     # from the nth question on, and nothing else changes with time.

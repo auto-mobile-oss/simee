@@ -8,6 +8,7 @@ the Android backend's client: AVDs as labeled devices, system images as runtimes
 - `adb.rs` (how simee runs an adb operation on a device, #2237: `AdbOps` (`shell`, `push`, `pull`, `install`) over simee's own client or the `adb` binary, picked by `SIMEE_ADB` (`auto`: native for simee's emu, the binary as fallback when nothing ran; `native`; `binary`))
 - `adb/key.rs` (the host's adb key: `emu_avd::adbkey`'s `AdbKey`, re-exported where the native adb client signs adbd's tokens)
 - `adb/native.rs` (the native adb transport: TCP to emu's adb port beside any adb server, the handshake, `shell,v2`, `exec:`, `sync:` push and pull, install as push and `pm install`, kept connections and deadlines; tests against a fake adbd in `native_tests.rs`)
+- `adb/tunnel.rs` (a guest socket as a host `TcpStream` over the native transport, what `adb forward` gives a long-lived client: the UI server's connection; tests in `native_tests.rs`)
 - `apps.rs` (app lifecycle over adb on any emulator with a serial: install, uninstall, launch, terminate, list and open a URL, with shell-quoted arguments)
 - `audio.rs` (a running device's audio over adb: media volume, mute, and what `dumpsys audio` says about streams, the ringer and focus; what its microphone is fed)
 - `certs.rs` (a guest's trusted CAs over adb (#685): what its stores hold, and its user store's CAs added and removed)

@@ -1696,8 +1696,10 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "status_bar",
-        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?; iOS: set?",
-        "Override status bar. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); \
+        "device, time?, data_network?, wifi_mode?, wifi_bars?, cellular_mode?, cellular_bars?, operator?, battery_state?, battery_level?, read?; iOS: set?",
+        "Override status bar. read: true sets nothing and answers {overridden, overrides}: on iOS the overrides in place, by the \
+         parameters that set them; on Android whether demo mode is on, with overrides null, since SystemUI doesn't say what its \
+         demo mode shows. Android: SystemUI's demo mode, which replaces the whole status bar: time as a time of day (HH:MM); \
          data_network lte-a shows LTE+, 5g-uwb and 5g-uc 5G+, hide no type, wifi the Wi-Fi icon; Wi-Fi's 0-3 bars scale to \
          Android's 0-4; searching and failed show no bars; charging and charged show the battery plugged in; no operator (the \
          demo status bar has no carrier name)",
@@ -2045,7 +2047,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     (
         "accessibility",
         "device, text_size?, bold_text?, increase_contrast?, reduce_motion?, reduce_transparency?, color_filter?, invert?, \
-         magnification?, extra_dim?; iOS: set?",
+         magnification?, extra_dim?; iOS: voiceover?, set?",
         "The display and text accommodations by one set of names on both platforms: sets the fields given and reads every one \
          back, returning {fields: {<name>: {supported: true|\"partial\"|false, needs_relaunch, rendered_in_captures: \
          boolean|null, note, value?}}, commands}; a field the platform can't change has no value, and setting it is an \
@@ -2055,13 +2057,14 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          daltonizer), invert, magnification and extra_dim (`reduce_bright_colors_activated`, API 31+); no reduce transparency. \
          invert, color_filter and extra_dim are applied by the system but not drawn in the emulator's captured frames \
          (rendered_in_captures: false). iOS: invert (`InvertColorsEnabled`, shown at once) and \
-         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
+         reduce_motion (`ReduceMotionEnabled` and its notification: transitions cross-fade) and voiceover (its service must run, or have ended, within 10 s; the first \
+         time iOS shows a \"VoiceOver Gestures\" sheet until OK is pressed); every other field answers unavailable with its reason (docs/api.md \"Accessibility\")",
     ),
     (
         "accessibility_reset",
         "device; iOS: set?",
-        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: invert and reduce_motion \
-         off) and check each reads as one; answers as accessibility does",
+        "Put every accessibility field back to the system's default (Android: the settings deleted; iOS: voiceover, invert and \
+         reduce_motion off) and check each reads as one; answers as accessibility does",
     ),
     ("dynamic_island", "device, suppressed, set?", "Hide the Dynamic Island"),
     ("backlight", "device, on, set?", "Display backlight"),
@@ -3323,10 +3326,11 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "sensor",
-        "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?",
+        "device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?, reset?",
         "The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation \
          take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them \
-         back. With no name, lists the sensors the device has ({sensors})",
+         back. reset: true puts the sensor back to what it reads when a device boots (light 400, acceleration 0, 9.80665, 0). \
+         With no name, lists the sensors the device has ({sensors})",
     ),
     (
         "shake",
@@ -10091,7 +10095,8 @@ pub(crate) mod tests {
         android.create("sweep-watch", "system-images;android-34;android-wear;arm64-v8a", None).expect("watch");
         android.create("sweep-car", "system-images;android-34-ext9;android-automotive;arm64-v8a", None).expect("car");
         // The app methods run adb: the fake one, so the probe never reaches a host's.
-        sim_android::testing::fake_adb(&android);
+        // `logs` reads the guest's logcat: no fake emulator here writes a file of it (#4754).
+        sim_android::testing::fake_adb(&android).guest_logcat(&[]);
         // The tooling methods read the SDK's repository manifests: fresh ones in the download cache
         // keep them off the network (curl would run for each method otherwise).
         let sdk_handle = emu_sdk::Sdk::new(root.join("sdk")).expect("sdk");

@@ -41,6 +41,14 @@ pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Re
             d.phone_call(action).map(|calls| Value::Array(calls.iter().map(call_json).collect()))
         }
         "sms" => d.sms(android, need_str(p, "from")?, need_str(p, "text")?).map(|s| sms_json(&s)),
+        "sensor" if opt_bool(p, "reset")? == Some(true) => {
+            if values(p)?.is_some() {
+                return Err("`sensor` takes `values` or `reset`, not both".into());
+            }
+            let name = str_param(p, "name").ok_or("give the `name` of the sensor to reset")?;
+            // An unknown name has no value: `Device::sensor` refuses it with the names there are.
+            d.sensor(name, sim_android::controls::sensor_default(name)).map(|values| json!({"name": name, "values": values}))
+        }
         "sensor" => match (str_param(p, "name"), values(p)?) {
             (None, None) => d.sensors().map(|names| json!({"sensors": names})),
             (None, Some(_)) => Err("give the sensor's `name` to set its `values`".into()),
@@ -756,6 +764,9 @@ mod tests {
         assert_eq!(console(&f), ["sensor status", "sensor get light", "sensor set acceleration 1:2.5:3", "sensor get acceleration"]);
         for (p, says) in [
             (json!({"values": [1]}), "give the sensor's `name`"),
+            (json!({"reset": true}), "`name` of the sensor to reset"),
+            (json!({"name": "smell", "reset": true}), "unknown sensor `smell`"),
+            (json!({"name": "light", "values": [1], "reset": true}), "not both"),
             (json!({"name": "smell"}), "unknown sensor `smell`"),
             (json!({"name": "light", "values": [1, 2]}), "takes 1 value, not 2"),
             (json!({"name": "light", "values": ["a"]}), "isn't a number"),
@@ -765,6 +776,10 @@ mod tests {
             assert!(err.contains(says), "{p}: {err}");
         }
         assert!(console(&f).is_empty());
+        // #4750: back to what it read at boot, whatever it was set to.
+        let reset = run(&mut f, "sensor", json!({"name": "acceleration", "reset": true})).expect("reset");
+        assert_eq!(reset, json!({"name": "acceleration", "values": [0.0, 9.80665, 0.0]}));
+        assert_eq!(console(&f), ["sensor set acceleration 0:9.80665:0", "sensor get acceleration"]);
     }
 
     #[test]

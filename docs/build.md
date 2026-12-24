@@ -724,8 +724,10 @@ kept because a measurement supports it:
   run 50584953674): 8 threads 92.3 s, 16 threads 58.1 s and 58.0 s, 32 threads 51.6 s and 52.1 s,
   48 threads 52.1 s. Most tests wait rather than compute (the `compute` test group keeps one per
   CPU). 16 is two per CPU, the ratio the file's comment already described for four CPUs; going to 32
-  saves 6 s more and raises the chance a timing-sensitive test flakes. Sixteen applies only on a Fly
-  runner: the hosted and Namespace runs keep eight, which was not measured at more.
+  saves 6 s more and raises the chance a timing-sensitive test flakes. Namespace's
+  8-vCPU runners got sixteen on 2026-12-23: 42.8 s and 60.6 s for 13,592 tests (run 51500272956,
+  both attempts) against 81.7 s and 78.4 s at eight (runs 51476867535 and 51478265294), with no
+  retry. Hosted runs keep eight, which was not measured at more there.
 - **Incremental compilation on the Fly runners.** Nearly every run recompiled 27 to 29 of the 55
   workspace crates (`Compiling simee-*` in the log): each job checks out another pull request's
   merge commit onto the volume, so cargo rebuilds the crates either side touched and everything
@@ -878,6 +880,12 @@ What the numbers show, for each way of cutting the overflow that was considered:
   within 25 s of the routing, or ended up to 25 s ago and it is still finishing. A job that has run
   far past its usual time, a queued one and one with no usual time (`linux`, `windows-cross-lint`)
   stay busy.
+- **`linux` waits for a place when it is next (2026-12-23).** With the Fly runners off, `linux` needs a
+  Namespace place too, and it loses the most hosted: a median of 377 s (4 runs) against 202 s (15 runs)
+  between 2026-12-23 18:58 and 2026-12-24 02:45 UTC. It went hosted in the 3 pull requests that started
+  while another held all four places (runs 51446828904, 51476883860 and 51476905647), and in each a
+  place came free 30, 80 and 70 s later. So when every place is taken and no job waits for one, the script now
+  sends `linux` to Namespace, where it gets the next place. If a job already waits, `linux` goes hosted as before.
 - **Lint jobs on a Fly runner (measured 2026-12-20, no).** `linux-lint` and `linux-tls-off` ran on the
   Fly runners from a scratch pull request (a `runs-on` change and the Fly steps of `linux`, not merged),
   each with its own `CARGO_TARGET_DIR` on the volume (`/work/_work/simee/<job>/target`) so it cannot

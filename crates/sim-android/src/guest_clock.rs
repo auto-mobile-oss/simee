@@ -7,8 +7,9 @@
 //! The command that prints the guest's clock is the caller's: [`TIMER_LIST_COMMAND`] works on a
 //! rooted guest, a pushed one-shot that calls `clock_gettime` works for any adb user.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -70,11 +71,18 @@ pub fn calibrate_default(
     calibrate(shell, command, DEFAULT_GUEST_READS, events, mono)
 }
 
+/// What runs a [`PersistentShell`], ended when it drops: `adb shell`, or the connection simee's own
+/// client holds to the guest's.
+enum Runs {
+    Child(Child),
+    Stream(TcpStream),
+}
+
 /// An `adb shell` kept open: commands go to its input, each followed by an `echo` of a sentinel
 /// the output is read up to.
 pub struct PersistentShell {
-    child: Child,
-    stdin: ChildStdin,
+    runs: Runs,
+    stdin: Box<dyn Write + Send>,
     lines: Receiver<String>,
     limit: Duration,
     seq: u64,
@@ -82,6 +90,12 @@ pub struct PersistentShell {
 
 impl PersistentShell {
     pub fn start(adb: &Adb) -> Result<PersistentShell, String> {
+        // `exec:`: no pty, so nothing is echoed back.
+        if let Some(stream) = adb.native_stream("exec:sh")? {
+            let end = || stream.try_clone().map_err(|e| format!("the guest's shell: {e}"));
+            let (stdin, stdout) = (end()?, end()?);
+            return Ok(PersistentShell::over(Runs::Stream(stream), Box::new(stdin), stdout, adb.deadlines.query));
+        }
         let mut child = Command::new(adb.binary()?)
             .args(["-s", &adb.serial, "shell"])
             .stdin(Stdio::piped())
@@ -91,6 +105,10 @@ impl PersistentShell {
             .map_err(|e| format!("couldn't start adb shell: {e}"))?;
         let stdin = child.stdin.take().ok_or("adb shell has no input")?;
         let stdout = child.stdout.take().ok_or("adb shell has no output")?;
+        Ok(PersistentShell::over(Runs::Child(child), Box::new(stdin), stdout, adb.deadlines.query))
+    }
+
+    fn over(runs: Runs, stdin: Box<dyn Write + Send>, stdout: impl Read + Send + 'static, limit: Duration) -> PersistentShell {
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -99,7 +117,7 @@ impl PersistentShell {
                 }
             }
         });
-        Ok(PersistentShell { child, stdin, lines, limit: adb.deadlines.query, seq: 0 })
+        PersistentShell { runs, stdin, lines, limit, seq: 0 }
     }
 }
 
@@ -127,8 +145,15 @@ impl ShellRunner for PersistentShell {
 
 impl Drop for PersistentShell {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        match &mut self.runs {
+            Runs::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Runs::Stream(stream) => {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
     }
 }
 

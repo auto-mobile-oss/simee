@@ -4940,6 +4940,34 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// #4754: an emu started without `-logcat-output` writes no logcat file, and `logs` answered its
+    /// absence, or what another boot left in it, as the running device's log.
+    #[test]
+    fn logs_ask_a_running_device_whose_emu_writes_no_logcat_file() {
+        let (mut s, root, adb, _emulator) = session("logsnofile");
+        let (dir, _) = phone_logs(&mut s);
+        adb.guest_logcat(&["11-29 10:00:00.000 1 1 I live: now"]);
+        let live = json!(["11-29 10:00:00.000 1 1 I live: now"]);
+        let missing = run(&mut s, "logs", json!({})).expect("no file");
+        assert_eq!((&missing["lines"], &missing["backend_used"]), (&live, &json!("stock")), "{missing}");
+        let asked = adb.guest_logcat_args().expect("one logcat -d");
+        assert!(asked.contains("0.001"), "from the start of the buffer: {asked}");
+        // Another boot's file is there, and this emulator's command line names none.
+        std::fs::write(dir.join("logcat.txt"), "11-28 09:00:00.000 1 1 I old: boot\n").expect("logcat");
+        let ad = |flags: &str| {
+            let running = root.join("running");
+            let ini = std::fs::read_dir(&running).expect("running").next().expect("an advertisement").expect("entry").path();
+            let text = std::fs::read_to_string(&ini).expect("ad");
+            let kept: String = text.lines().filter(|l| !l.starts_with("cmdline=")).map(|l| format!("{l}\n")).collect();
+            std::fs::write(&ini, format!("{kept}cmdline=\"/x/emu\" \"-avd\" \"phone\"{flags}\n")).expect("ad");
+        };
+        ad("");
+        assert_eq!(lines_of(run(&mut s, "logs", json!({}))), Ok(live));
+        ad(&format!(" \"-logcat-output\" \"{}\"", dir.join("logcat.txt").display()));
+        assert_eq!(lines_of(run(&mut s, "logs", json!({}))), Ok(json!(["11-28 09:00:00.000 1 1 I old: boot"])), "its own file");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn logs_with_a_stream_follow_the_devices_logcat_over_adb() {
         let _one = streaming();

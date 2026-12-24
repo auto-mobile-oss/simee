@@ -2997,7 +2997,16 @@ pub(crate) fn link_device(s: &mut Session, query: &str) -> Result<Option<crate::
 
 /// Every simulator in the call's set, as a link sees it: for `links` without a device.
 pub(crate) fn link_devices(s: &mut Session) -> Result<Vec<crate::links::Sim>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     Ok(s.ctx()?.devices().map_err(err)?.iter().map(link_sim).collect())
+}
+
+/// Whether the call's device set is a directory `create` has yet to make (a namespace's, before its
+/// first simulator): nothing in it to link, and nothing wrong (#4755).
+fn unmade_set(s: &Session) -> Result<bool, String> {
+    Ok(s.set()?.is_some_and(|set| !std::path::Path::new(&set).exists()))
 }
 
 fn link_sim(d: &Device) -> crate::links::Sim {
@@ -3014,6 +3023,9 @@ pub(crate) fn link_state_dir(s: &mut Session, udid: &str) -> Result<std::path::P
 
 /// Every watch-phone pair in the call's set.
 pub(crate) fn link_pairs(s: &mut Session) -> Result<Vec<sim_core::link::Pair>, String> {
+    if unmade_set(s)? {
+        return Ok(Vec::new());
+    }
     s.ctx()?.device_pairs().map_err(err)
 }
 
@@ -3427,8 +3439,9 @@ fn locale(set: Option<&str>, d: &Device, p: &Value) -> Result<Value, String> {
 }
 
 /// `accessibility` (`Some` request) and `accessibility_reset` (`None`) on an iOS device (#674):
-/// `InvertColorsEnabled` and `ReduceMotionEnabled` in the device's `com.apple.Accessibility` domain,
-/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473);
+/// `InvertColorsEnabled`, `ReduceMotionEnabled` and `VoiceOverTouchEnabled` in the device's `com.apple.Accessibility` domain,
+/// through its own `defaults` (Reduce Motion's change notification through its `notifyutil`, #473;
+/// VoiceOver's too, and its service through `launchctl`, #4753);
 /// every other field answers unavailable with its reason.
 fn accessibility(set: Option<&str>, d: &Device, req: Option<sim_core::accessibility::Request>) -> Result<Value, String> {
     use sim_core::accessibility as a;
@@ -6292,6 +6305,16 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
             ok(d.push(bundle, &payload.to_string()))
                 .map_err(|e| sim_core::ios_error_text::push_failed(bundle, &e, || is_installed(&d, bundle)))
         }
+        "status_bar" if crate::refuse_early::status_bar_read(p)? => {
+            let held = s.device(p)?.status_bar().map_err(err)?;
+            let values = crate::refuse_early::StatusBarValues {
+                data_network: held.data_network,
+                wifi: held.wifi,
+                cellular: held.cellular,
+                battery: held.battery,
+            };
+            Ok(crate::refuse_early::status_bar_answer(held.time.as_deref(), held.operator.as_deref(), &values))
+        }
         "status_bar" => {
             let values = status_bar_values(p)?;
             let overrides = StatusBar {
@@ -6303,20 +6326,7 @@ pub fn call(s: &mut Session, method: &str, p: &Value) -> Result<Value, String> {
                 battery: values.battery,
             };
             s.device(p)?.override_status_bar(&overrides).map_err(err)?;
-            Ok(applied_answer(
-                p,
-                &[
-                    "time",
-                    "data_network",
-                    "wifi_mode",
-                    "wifi_bars",
-                    "cellular_mode",
-                    "cellular_bars",
-                    "operator",
-                    "battery_state",
-                    "battery_level",
-                ],
-            ))
+            Ok(applied_answer(p, &crate::refuse_early::STATUS_BAR_KEYS))
         }
         "clear_status_bar" => ok(s.device(p)?.clear_status_bar()),
         "content_size" => {
@@ -7800,6 +7810,22 @@ mod tests {
         assert!(dir.is_dir(), "create made the set");
         let real = dir.canonicalize().expect("real").display().to_string();
         assert_eq!(*seen.lock().expect("seen"), [Some(real)]);
+    }
+
+    /// #4755: `devices` in a namespace with no simulator yet said "devices' links skipped" on stderr.
+    #[test]
+    fn a_device_set_not_made_yet_has_no_links_and_no_error() {
+        let scratch = sim_core::scratch::Scratch::short("simee-4755");
+        let set = scratch.join("set");
+        let (open, seen) = fake_service();
+        let mut s = Session::with_opener(open);
+        s.use_set(Ok(Some(set.display().to_string())));
+        assert_eq!(link_devices(&mut s).map(|d| d.len()), Ok(0));
+        assert_eq!(link_pairs(&mut s).map(|p| p.len()), Ok(0));
+        assert!(seen.lock().expect("seen").is_empty(), "the service isn't asked");
+        // A set that is there and can't be opened is still an error.
+        std::fs::create_dir_all(&set).expect("set");
+        assert!(link_devices(&mut s).is_err() && link_pairs(&mut s).is_err());
     }
 
     #[test]

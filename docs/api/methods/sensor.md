@@ -5,6 +5,6 @@
 - **Platforms:** Android
 - **Physical devices:** no: it drives the emulator console, which a physical device doesn't have
 - **MCP toolsets:** `input`
-- **Parameters:** `device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?`
+- **Parameters:** `device, name?(acceleration, gyroscope, magnetic, orientation, temperature, proximity, light, pressure, humidity, ...), values?, reset?`
 
-The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. With no name, lists the sensors the device has ({sensors})
+The emulator's sensors (the console's `sensor`): set one to values (acceleration, gyroscope, magnetic and orientation take 3, rgbc-light 4, the rest 1) or, with no values, read it; returns name and values as the emulator reads them back. reset: true puts the sensor back to what it reads when a device boots (light 400, acceleration 0, 9.80665, 0). With no name, lists the sensors the device has ({sensors})
