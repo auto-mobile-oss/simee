@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/ondevice-build.sh's Android half with a fake bazel: what it builds and tests, the
-# APKs' names, and which ones a configured release key signs, never naming a password (#4732). Runs on
+# Tests for scripts/ondevice-build.sh with a fake bazel: what the Android half and the iOS fixture apps
+# (#2488) build and test, the APKs' and apps' names, and which ones a configured release key signs, never naming a password (#4732). Runs on
 # any host, no SDK or JDK.
 #
 #   scripts/test-ondevice-build.sh
@@ -25,6 +25,14 @@ cat >"$work/bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >>"$FAKE_BAZEL_LOG"
 case " $* " in
+  *" cquery "*//ondevice/ios:fixtures*)
+    for a in Playground/Playground CameraPosterInjection/CameraFixture; do
+      mkdir -p "bazel-out/ios/bin/ondevice/ios/$a.app"
+      : >"bazel-out/ios/bin/ondevice/ios/$a.app/Info.plist"
+      chmod -R a-w "bazel-out/ios/bin/ondevice/ios/$a.app"
+      echo "bazel-out/ios/bin/ondevice/ios/$a.app"
+    done
+    ;;
   *" cquery "*)
     for m in control-proxy playground/app prototype-app-shell wear-fixture; do
       mkdir -p "bazel-out/x/bin/ondevice/android/$m"
@@ -36,7 +44,10 @@ case " $* " in
   *" sign "*) [[ $SIMEE_KS_PASS == 'store secret' && $SIMEE_KEY_PASS == key=secret ]] && echo "passwords in the environment" >>"$FAKE_BAZEL_LOG" ;;
 esac
 STUB
-chmod +x "$work/bin/bazel"
+# The iOS half asks which host and which Xcode it is on; no xcodegen is on this PATH's front.
+printf '#!/bin/sh\necho Darwin\n' >"$work/bin/uname"
+printf '#!/bin/sh\necho "Xcode 27.2"\n' >"$work/bin/xcodebuild"
+chmod +x "$work/bin/bazel" "$work/bin/uname" "$work/bin/xcodebuild"
 
 # run [NAME=VALUE...] -- ARGS: runs the script with those in its environment.
 run() {
@@ -78,4 +89,19 @@ printf '%s\n' "# comment" "${key[@]/=/ = }" >"$work/home/.gradle/gradle.properti
 run -- android
 check "a release key in ~/.gradle/gradle.properties signs them too" "$([ "$(grep -c '^passwords in the environment$' "$work/log")" = 2 ] && echo ok)"
 
+mkdir -p "$work/out/ios/fixtures/Playground.app"
+: >"$work/out/ios/fixtures/Playground.app/stale"
+run DEVELOPER_DIR=/none BAZEL_FLAGS=--config=ci -- ios:fixtures
+check "ios:fixtures builds the fixture apps with Bazel, and nothing else" \
+  "$([ "$(grep -v cquery "$work/log")" = 'build --config=ci --xcode_version=27.2 //ondevice/ios:fixtures' ] && echo ok)"
+check "prints each fixture app under its own name" "$([ "$(sed "s,$work/out/ios/fixtures/,," "$work/stdout" | tr '\n' ' ')" = \
+  'ios-fixture CameraFixture.app ios-fixture Playground.app ' ] && echo ok)"
+check "a fixture app replaces the last build's, writable" \
+  "$([ ! -e "$work/out/ios/fixtures/Playground.app/stale" ] && [ -w "$work/out/ios/fixtures/Playground.app/Info.plist" ] && echo ok)"
+
+run DEVELOPER_DIR=/none -- --bazel --test ios
+check "the whole iOS build with Bazel copies the fixture apps too" \
+  "$(grep -q '^test .*//ondevice/ios/\.\.\.' "$work/log" && grep -q '^ios-fixture .*/Playground.app$' "$work/stdout" && echo ok)"
+
+chmod -R u+w "$work"
 exit $((fails > 0))

@@ -306,6 +306,8 @@ fn resources_are_listed_and_read() {
             "logs",
             "network",
             "apps",
+            "app",
+            "tree",
             "processes",
             "device-links",
             "prefs",
