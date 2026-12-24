@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Whether a screenshot shows anything: `png-drawn.py <png> <least bytes>` exits 0 when the file is
-a whole 8-bit PNG over that size and not one solid color."""
+"""Whether a screenshot shows anything: `png-drawn.py <png> <least bytes> [<like png>]` exits 0 when
+the file is a whole 8-bit PNG over that size and not one solid color, and, with a third argument,
+shows what that one does: at most 1 pixel in 100 differs (a clock, a status icon)."""
 import struct
 import sys
 import zlib
@@ -34,6 +35,18 @@ def rows(d: bytes):
         prev = line
 
 
+def differing(a: bytes, b: bytes) -> float:
+    """The share of pixels that differ by more than 8 in some channel."""
+    if a[16:26] != b[16:26]:
+        return 1.0
+    other = total = 0
+    for (x, bpp), (y, _) in zip(rows(a), rows(b)):
+        total += len(x) // bpp
+        if x != y:
+            other += sum(any(abs(x[i + k] - y[i + k]) > 8 for k in range(bpp)) for i in range(0, len(x), bpp))
+    return other / total
+
+
 def main() -> int:
     path, least = sys.argv[1], int(sys.argv[2])
     with open(path, "rb") as f:
@@ -44,8 +57,17 @@ def main() -> int:
             first = first or bytes(line[:bpp])
             if line != first * (len(line) // bpp):
                 print(f"{path}: {len(d)} bytes, drawn")
-                return 0 if len(d) > least else 1
-        print(f"{path}: {len(d)} bytes, one solid color")
+                break
+        else:
+            print(f"{path}: {len(d)} bytes, one solid color")
+            return 1
+        if len(sys.argv) > 3:
+            with open(sys.argv[3], "rb") as f:
+                share = differing(d, f.read())
+            print(f"{path}: {share:.2%} of its pixels differ from {sys.argv[3]}")
+            if share > 0.01:
+                return 1
+        return 0 if len(d) > least else 1
     except (ValueError, KeyError, IndexError, struct.error, zlib.error) as e:
         print(f"{path}: {len(d)} bytes, unreadable: {e}")
     return 1

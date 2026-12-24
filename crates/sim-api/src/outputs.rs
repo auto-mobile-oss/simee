@@ -1144,6 +1144,12 @@ pub const OUTPUTS: &[(&str, &str)] = &[
             pressed?: {window: number, key: string, label: string|null, kind: string, id?: string, bounds: object|null}, via?: string,
             backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),
+    (
+        "wait_for",
+        r#"{for: "appear"|"disappear"|"clickable"|"focused"|"text_equals"|"count_stable"|"stable", matched: boolean, waited_ms: number,
+            polls: number, target?: object, count?: number, reason?: string, on_screen?: [string],
+            backend_used?: "native"|"stock", fallback_reason?: string}"#,
+    ),
     ("hit_test", "{hit: boolean, window: number|null, key: string|null, node: object|null, seq: number}"),
     (
         "foreground",

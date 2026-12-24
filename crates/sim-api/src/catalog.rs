@@ -60,7 +60,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         "observe_stop" => Set,
         // Node and global actions (#2115): input, as `tap` is; the node under a pixel is a read.
         "act" | "global_action" => Act,
-        "hit_test" => Read,
+        "hit_test" | "wait_for" => Read,
         // What is in front (#2447): reads; on iOS the first call starts observe's helper, as observe does.
         "foreground" => Read,
         // The software keyboard (#2436): reads, or with `hide` hides it (`call_effect`: a read
@@ -695,7 +695,7 @@ pub fn group(method: &str) -> Option<Group> {
         "link" | "unlink" | "links" | "link_status" => Lifecycle,
         "screen" | "safe_area" | "screenshot" | "thumbnail" | "wait_idle" | "frames" | "frame_stats" | "signposts" | "contrast_check"
         | "logs" | "logs_watch" | "ui_updates" | "a11y_tree" | "a11y_element" | "a11y_audit" | "method_trace" | "observe" | "watch"
-        | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "foreground" | "highlight" | "screenshot_compare"
+        | "observe_stop" | "profile_vm" | "sdk_events" | "hit_test" | "wait_for" | "foreground" | "highlight" | "screenshot_compare"
         | "screen_compare" | "gym_check" => Observe,
         "plan_run"
         | "plan_suite"

@@ -1345,6 +1345,32 @@ enum Cmd {
         #[arg(long)]
         backend: Option<String>,
     },
+    /// Wait for the screen: an element to appear (the default), disappear, be clickable or focused, or show a text, or
+    /// everything to stop changing; prints the answer as JSON and exits non-zero if it never came.
+    WaitFor {
+        device: String,
+        /// The element: a text on it, or a selector as JSON.
+        #[arg(value_parser = element)]
+        on: Option<Value>,
+        /// appear, disappear, clickable, focused, text_equals, count_stable or stable.
+        #[arg(long = "for")]
+        what: Option<String>,
+        /// The exact text `text_equals` waits for.
+        #[arg(long)]
+        text: Option<String>,
+        /// How long to wait, in milliseconds (default 5000, at most 60000).
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+        /// Time between reads, in milliseconds (default 150).
+        #[arg(long)]
+        poll_ms: Option<u64>,
+        /// How long the condition has to hold with nothing on screen changing, in milliseconds.
+        #[arg(long)]
+        quiet_ms: Option<u64>,
+        /// auto (default), native or stock.
+        #[arg(long)]
+        backend: Option<String>,
+    },
     /// Send a running app to the background (Home when it is in front); `--kill` then kills it.
     BackgroundApp {
         device: String,
@@ -4414,6 +4440,18 @@ fn run(command: Cmd, transport: &mut Transport, out: &mut dyn Write, err: &mut d
                 anyhow::bail!("{bundle_id} wasn't {state} within the timeout (it is {})", text(&r["state"]));
             }
         }
+        Cmd::WaitFor { device, on, what, text: exact, timeout_ms, poll_ms, quiet_ms, backend } => {
+            let mut p = json!({"device": device, "for": what, "text": exact, "timeout_ms": timeout_ms, "poll_ms": poll_ms,
+                "quiet_ms": quiet_ms, "backend": backend});
+            if let Some(on) = on {
+                p["selector"] = on;
+            }
+            let r = call("wait_for", p)?;
+            writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?;
+            if r["matched"] != json!(true) {
+                anyhow::bail!("{} didn't come within the timeout: {}", text(&r["for"]), text(&r["reason"]));
+            }
+        }
         Cmd::BackgroundApp { device, bundle_id, kill, backend } => {
             let r = call("background_app", json!({"device": device, "bundle_id": bundle_id, "kill": kill, "backend": backend}))?;
             writeln!(out, "{}", serde_json::to_string_pretty(&r)?)?
@@ -7427,6 +7465,7 @@ mod tests {
             "app_info",
             "app_state",
             "wait_for_app_state",
+            "wait_for",
             "background_app",
             "crash_app",
             "appearance",
