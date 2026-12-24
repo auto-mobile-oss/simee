@@ -163,6 +163,11 @@ pub(crate) fn global_action(_: &mut Session, _: &str, _: &Value) -> Result<Value
     Err(crate::observe::coded(crate::observe::code::UNSUPPORTED, REASON))
 }
 
+/// `rotate`'s prior is read in the simulator (#2462).
+pub(crate) fn turn_now(_: &mut Session, _: &Value) -> Result<&'static str, String> {
+    Err(REASON.into())
+}
+
 /// `appearance`'s prior is read in the simulator (#2463).
 pub(crate) fn appearance_now(_: &mut Session, p: &Value) -> Result<&'static str, String> {
     Err(format!("no device matches `{}` ({REASON})", str_param(p, "device").unwrap_or("booted")))

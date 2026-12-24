@@ -489,6 +489,17 @@ impl PrivacyState {
     }
 }
 
+/// `privacy`'s top-level `granted`: a grant that read back as it should is, and a read is when every
+/// state it answers with is granted. The other actions leave nothing granted.
+pub fn privacy_granted<'a>(action: PrivacyAction, states: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut states = states.into_iter().peekable();
+    match action {
+        PrivacyAction::Grant => true,
+        PrivacyAction::Read => states.peek().is_some() && states.all(|s| s == PrivacyState::Granted.as_str()),
+        _ => false,
+    }
+}
+
 /// A TCC `access` row's `auth_value` as a state (0 denied, 1 unknown, 2 allowed, 3 limited); no
 /// row is not determined.
 pub fn tcc_state(auth_value: Option<i64>) -> PrivacyState {
