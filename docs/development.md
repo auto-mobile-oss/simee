@@ -1152,8 +1152,7 @@ breaks the Windows build or its lints fails a Linux job in `ci-ok`'s needs. `win
 `windows-openh264`, the tests on a hosted Windows runner, start on a pull request only for a
 Windows-only file (`host_windows.rs`, `sim-winpipe`, `emu-whpx`, any path with `windows` in it) or
 the `ci:windows` label (`scripts/ci/windows-scope.sh`; a label added after the last push takes effect
-on the next push or "Re-run all jobs"), and then only after `checks` and `linux` pass (a failed core
-never starts a Windows runner). Every push to main (coalesced like the rest of `ci.yml`), the nightly
+on the next push or "Re-run all jobs"), beside the Linux jobs ([build.md](build.md#windows-beside-the-linux-jobs-2026-12-23)). Every push to main (coalesced like the rest of `ci.yml`), the nightly
 run and a manual run start them whatever changed. `ci-ok` waits for both when they start.
 The jobs listed in "What runs after a merge" below run only on main.
 
@@ -1177,7 +1176,8 @@ so about 18 min 30 s for a change that reaches Windows, until measured. The afte
 (the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
 pull requests that never started a Windows runner because the core failed) are recorded here once
 about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
-shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'.
+shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'. Since 2026-12-23
+the two no longer wait for `linux`: the gate saved runner minutes only when the core failed.
 
 **macOS coverage.** A pull request runs a selected macOS set: `lint-test` runs the tests of the
 crates the change can reach, and the desktop, WHEP and on-device steps only when their scope is
