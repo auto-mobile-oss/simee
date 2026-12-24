@@ -224,7 +224,7 @@ pub fn effect(method: &str) -> Option<Effect> {
         // Runs any method its plan's steps name; the record methods read or flip a flag (#3339).
         "plan_run" | "plan_suite" => Danger,
         "plan_list" => Read,
-        "plan_status" => Read,
+        "plan_status" | "plan_runs" => Read,
         "plan_cancel" => Set,
         // `pools` reads files and the farm; `pool_run` boots, parks and shuts down the pool's members (#3435).
         "pools" => Read,
@@ -701,6 +701,7 @@ pub fn group(method: &str) -> Option<Group> {
         | "plan_suite"
         | "plan_list"
         | "plan_status"
+        | "plan_runs"
         | "plan_cancel"
         | "pools"
         | "demo_list"

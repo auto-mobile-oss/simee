@@ -698,6 +698,12 @@ class Methods:
         params.update(extra)
         return self.call("plan_status", {k: v for k, v in params.items() if v is not None})
 
+    def plan_runs(self, *, days: Optional[int] = None, device: Optional[str] = None, latest: Optional[bool] = None, limit: Optional[int] = None, order: Optional[Literal["desc", "asc"]] = None, plan: Optional[str] = None, platform: Optional[Literal["ios", "android"]] = None, status: Optional[Literal["running", "passed", "failed", "canceled", "interrupted", "skipped"]] = None, **extra: Any) -> Any:
+        """The plan runs this host kept (#4777), as AutoMobile's test-runs, test-timings and failures resources list its tests: of the last `days` days, of the plan named `plan`, on the device id `device`. `runs` are the newest `limit` (500 at most) with what each ended as, how long it took and the step that failed it; `latest` keeps each plan's newest run, `status` the runs that ended so, `order: asc` lists the oldest first, and `total` counts them before `limit`. `plans` has, for each plan and each of its steps, over every run that `days`, `plan` and `device` leave: passed, failed, pass_rate (of those two), average_ms and deviation_ms (of the runs that passed) and the last run's time and status. `failures` groups the failed runs by plan, step and error, whatever numbers are in it, most frequent first. Needs no device Platforms: Android, iOS."""
+        params: Dict[str, Any] = {"days": days, "device": device, "latest": latest, "limit": limit, "order": order, "plan": plan, "platform": platform, "status": status}
+        params.update(extra)
+        return self.call("plan_runs", {k: v for k, v in params.items() if v is not None})
+
     def plan_cancel(self, *, run: str, **extra: Any) -> Any:
         """Cancels a running plan (#3339): the step in progress finishes and is recorded, then the run ends `canceled`; a `waitFor`, a lookup or a call's own reads give way at once, and a call it cuts is an `interrupted` step whose error says whether it was sent. Refused for a run that is not running. Needs no device Platforms: Android, iOS."""
         params: Dict[str, Any] = {"run": run}
@@ -2117,6 +2123,7 @@ METHOD_NAMES = (
     "plan_suite",
     "plan_list",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     "sdk_capabilities",
     "sdk_request",

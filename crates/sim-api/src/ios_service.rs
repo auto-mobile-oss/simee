@@ -80,6 +80,7 @@ pub(crate) const NO_SERVICE: &[&str] = &[
     "plan_suite",
     "plan_list",
     "plan_status",
+    "plan_runs",
     "plan_cancel",
     // The SDK channel's host end: this process's connections (#3338).
     "sdk_capabilities",
