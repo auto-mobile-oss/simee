@@ -988,6 +988,15 @@ jobs:
     # `cargo xtask check` about 41 min in all; at 45 the job was canceled in its post steps after
     # every check passed (PRs #2076, #2081). A cold desktop build (#2024) adds more.
     timeout-minutes: 60
+    # Two halves beside each other, about even in build and test time: `big` tests the three packages whose
+    # test builds take the longest, `rest` does everything else (docs/build.md "Windows in two halves"). Both read
+    # BIG, so a package is in exactly one, and `ci-ok` needs both.
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [rest, big]
+    env:
+      BIG: simee-core simee-prototype simee-body
     steps:
       # Two commits deep: `cargo xtask check` lists the changed files against the first parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1005,7 +1014,7 @@ jobs:
         with:
           shared-key: windows
           # Main's pushes save; a dispatched run never does.
-          save-if: ${{ github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
+          save-if: ${{ matrix.half == 'rest' && github.ref == 'refs/heads/main' && !contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) }}
           # Same value in both jobs (cache paths are part of the cache version).
           cache-bin: false
       # clippy -D warnings and the workspace's tests, with the tests that need a Unix socket,
@@ -1018,7 +1027,9 @@ jobs:
       # No debug info for the workspace's crates, like ci.yml's `ci` profile (dev's line tables
       # otherwise). Set on the step, not the job: rust-cache keys its entry on the job's `CARGO_*`.
       - run: cargo xtask check
+        if: matrix.half == 'rest'
         env:
+          SIMEE_CHECK_TESTS_ELSEWHERE: ${{ env.BIG }}
           CARGO_PROFILE_DEV_DEBUG: false
           SIMEE_CHECK_NEUTRAL_ELSEWHERE: "1"
           # `windows-openh264` runs this clippy beside the tests (63-130 s off this job's serial
@@ -1026,6 +1037,15 @@ jobs:
           # after a restore that was not an exact hit), since the entry needs the check builds, and on a
           # dispatched run, which may leave `windows-openh264` out.
           SIMEE_CHECK_CLIPPY_ELSEWHERE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && steps.cache.outputs.cache-hit == 'true')) && '1' || '0' }}
+      # `cargo xtask check`'s test command for the packages it leaves out above.
+      - name: Test the big packages
+        if: matrix.half == 'big'
+        shell: bash
+        run: |
+          read -ra names <<<"$BIG"
+          cargo test "${names[@]/#/-p}" --no-fail-fast --quiet
+        env:
+          CARGO_PROFILE_DEV_DEBUG: false
 
   # The H.264 encoder and decoder (#2024): OpenH264's C++ built by the MSVC toolchain, off in the
   # workspace checks (`--no-default-features`), linted and tested here. Beside `windows`, not in

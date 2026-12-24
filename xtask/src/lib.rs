@@ -160,6 +160,8 @@ pub struct Host {
     /// [`CLIPPY_ELSEWHERE_VAR`] is `1`: the workspace's clippy runs in another job of the same
     /// workflow (windows.yml's `windows-openh264` on pull requests).
     pub clippy_elsewhere: bool,
+    /// The packages [`TESTS_ELSEWHERE_VAR`] names: another job of the same workflow runs their tests.
+    pub tests_elsewhere: Vec<String>,
 }
 
 /// Set to `1` by a CI job whose workflow runs fmt and both lockfile checks in another job.
@@ -167,6 +169,10 @@ pub const NEUTRAL_ELSEWHERE_VAR: &str = "SIMEE_CHECK_NEUTRAL_ELSEWHERE";
 
 /// Set to `1` by a CI job whose workflow runs the workspace's clippy in another job.
 pub const CLIPPY_ELSEWHERE_VAR: &str = "SIMEE_CHECK_CLIPPY_ELSEWHERE";
+
+/// The packages, separated by spaces, whose tests another job of the workflow runs (ci.yml's `windows`,
+/// split in two: both halves read the same list, so none falls between them).
+pub const TESTS_ELSEWHERE_VAR: &str = "SIMEE_CHECK_TESTS_ELSEWHERE";
 
 /// What the skipped clippy step says.
 const CLIPPY_SKIP: &str = "another job of this workflow runs it (SIMEE_CHECK_CLIPPY_ELSEWHERE)";
@@ -181,6 +187,7 @@ impl Host {
             is_ci: std::env::var_os("GITHUB_ACTIONS").is_some(),
             neutral_elsewhere: neutral_elsewhere(std::env::var_os(NEUTRAL_ELSEWHERE_VAR)),
             clippy_elsewhere: neutral_elsewhere(std::env::var_os(CLIPPY_ELSEWHERE_VAR)),
+            tests_elsewhere: std::env::var(TESTS_ELSEWHERE_VAR).unwrap_or_default().split_whitespace().map(str::to_owned).collect(),
         }
     }
 }
@@ -611,10 +618,10 @@ pub fn plan(mode: Mode, host: &Host, have: &Tools, changed: &[String]) -> Vec<Pl
     } else {
         vec!["cargo", "test", "--workspace", "--no-fail-fast", "--quiet"]
     };
-    if host.os == "windows" {
-        let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
-        cargo_tests.splice(at..at, ["--exclude", "xtask"]);
-    }
+    let own = (host.os == "windows").then_some("xtask");
+    let excluded = own.into_iter().chain(host.tests_elsewhere.iter().map(String::as_str)).flat_map(|p| ["--exclude", p]);
+    let at = cargo_tests.iter().position(|a| *a == "--workspace").map_or(cargo_tests.len(), |i| i + 1);
+    cargo_tests.splice(at..at, excluded);
     let mut tests = if have.bash && host.os != "windows" {
         let mut args = vec!["scripts/check-tmp-leaks.sh", "--"];
         args.extend(&cargo_tests);
@@ -993,19 +1000,19 @@ mod tests {
     use super::*;
 
     fn linux() -> Host {
-        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
+        Host { os: "linux".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn windows() -> Host {
-        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
+        Host { os: "windows".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn mac_host() -> Host {
-        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false }
+        Host { os: "macos".into(), is_ci: false, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     fn in_ci(os: &str) -> Host {
-        Host { os: os.into(), is_ci: true, neutral_elsewhere: false, clippy_elsewhere: false }
+        Host { os: os.into(), is_ci: true, neutral_elsewhere: false, clippy_elsewhere: false, tests_elsewhere: vec![] }
     }
 
     /// #2921: the Windows job's second, cold, unoptimized run of the desktop suite took 44 minutes.
@@ -1085,6 +1092,24 @@ mod tests {
         assert!(ran.contains(&"tests") && ran.contains(&"fmt"), "the rest still runs");
         let default_steps = plan(Mode::All, &in_ci("windows"), &all_tools(), &[]);
         assert!(default_steps.iter().any(|s| matches!(s, Planned::Run(s) if s.label == "clippy")), "default runs clippy");
+    }
+
+    #[test]
+    fn tests_elsewhere_leaves_out_only_the_named_packages() {
+        let half = Host { tests_elsewhere: vec!["simee-core".into(), "simee-body".into()], ..in_ci("windows") };
+        for nextest in [false, true] {
+            let args = |host: &Host| {
+                let steps = plan(Mode::All, host, &Tools { nextest, ..all_tools() }, &[]);
+                steps
+                    .iter()
+                    .find_map(|s| if let Planned::Run(s) = s { (s.label == "tests").then(|| s.args.clone()) } else { None })
+                    .expect("tests")
+            };
+            let left_out = ["--exclude", "simee-core", "--exclude", "simee-body"].map(String::from);
+            let (whole, half) = (args(&in_ci("windows")), args(&half));
+            let at = half.windows(4).position(|w| w == left_out).expect("left out");
+            assert_eq!([&half[..at], &half[at + 4..]].concat(), whole, "nothing else changes");
+        }
     }
 
     fn all_tools() -> Tools {

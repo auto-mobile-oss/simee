@@ -593,6 +593,15 @@ runner: the workspace's test build with no dependency cache, then its tests):
 The runner decides the build time (357 to 585 s for the same work), not the linker or Defender. Nextest at
 eight threads saves about 30 s, part of it from running last on a warm disk.
 
+## Windows in two halves (2026-12-23)
+
+With clippy gone from it, `windows` is still the longest job of a push to main, nearly all of it the
+workspace's test build and tests. Three packages' test builds dominate (cargo's timings, run 51503450167: `simee-core` 145 s, `simee-prototype`
+82 and 56 s, `simee-body` 82 s, then `simee-api` 104 s and nothing else over 32 s), so the job is now a matrix of two: `big`
+runs those three packages' tests, `rest` everything else `cargo xtask check` does. Both read the job's `BIG`: `big` as
+`-p`, `rest` through `SIMEE_CHECK_TESTS_ELSEWHERE` as `--exclude`, so a package is in exactly one, and a name that is
+no package fails `big`. `rest` alone saves the cache entry.
+
 ## Folding the small jobs into `plan` (#2790)
 
 (Since #4218 `plan` is `runner-scope` and only `lint-test` waits for it; see above.)
