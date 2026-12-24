@@ -70,6 +70,11 @@ extend-exclude = [
   # AutoMobile's iOS prototype agent, imported the same way (#2528).
   "ondevice/ios/prototype-agent/Sources/",
   "ondevice/ios/prototype-agent/Shaders/",
+  # AutoMobile's iOS fixture apps and the in-app SDK they link, imported the same way (#2488).
+  "ondevice/ios/auto-mobile-sdk/Sources/",
+  "ondevice/ios/highlight-core/Sources/",
+  "ondevice/ios/Playground/Sources/",
+  "ondevice/ios/CameraPosterInjection/Injection/",
   "ondevice/test/",
   # The starter specs: byte copies of the reference concepts under ondevice/test/ (#4062), a test keeps them equal.
   "crates/sim-mcp/src/prototype_starters/",

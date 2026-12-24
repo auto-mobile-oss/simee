@@ -44,7 +44,8 @@ pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), 
     }
     // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
     let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
-    let p = aimed.as_ref().unwrap_or(p);
+    let edge = crate::swipe_edge::Edge::of(method, p)?.map(|e| e.on(platform, p, (100.0, 100.0)));
+    let p = aimed.as_ref().or(edge.as_ref()).unwrap_or(p);
     crate::by_selector::check_points(method, p)?;
     match platform {
         Platform::Android => crate::android::refuse_early(method, p),

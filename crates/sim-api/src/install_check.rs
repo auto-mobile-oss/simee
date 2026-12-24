@@ -58,8 +58,8 @@ pub(crate) fn android_build(files: &[PathBuf]) -> Result<(String, String), Strin
     let mut package = None;
     let mut hashes = Vec::with_capacity(files.len());
     for (i, file) in files.iter().enumerate() {
-        if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("aab")) {
-            return Err("`if_changed` and `reset_data` take .apk files (an .aab's splits are bundletool's choice)".into());
+        if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("aab") || e.eq_ignore_ascii_case("apks")) {
+            return Err("`if_changed` and `reset_data` take .apk files (an .aab or .apks installs the splits bundletool picks)".into());
         }
         let bytes = read(file)?;
         if i == 0 {

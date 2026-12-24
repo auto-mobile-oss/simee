@@ -76,7 +76,7 @@ pub(crate) fn wanted(method: &str, p: &Value) -> bool {
 pub(crate) fn check_points(method: &str, p: &Value) -> Result<(), String> {
     let (points, element): (&[&str], _) = match method {
         "tap" => (&["x", "y"], "`selector`, the element to tap"),
-        "swipe" => (&["x1", "y1", "x2", "y2"], "`direction`"),
+        "swipe" => (&["x1", "y1", "x2", "y2"], "`direction` or `edge`"),
         "scroll" => (&["x", "y"], "`direction`"),
         _ => return Ok(()),
     };
@@ -95,7 +95,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
-    fn read(key: &str, v: &Value) -> Result<Target, String> {
+    pub(crate) fn read(key: &str, v: &Value) -> Result<Target, String> {
         let map = v.as_object().ok_or_else(|| format!("`{key}` is a selector, an object such as {{\"text\": \"Settings\"}}"))?;
         let query = Query::from_json(map).map_err(|e| format!("`{key}`: {e}"))?;
         Ok(Target { query, name: v.to_string() })
@@ -183,6 +183,9 @@ fn ask(method: &str, p: &Value) -> Result<Ask, String> {
             }
             if look_for.is_some() && given(p, "duration_ms").is_some() {
                 return Err("`duration_ms` is a single swipe's: a search (`look_for`) times its own".into());
+            }
+            if look_for.is_some() && given(p, "return").is_some() {
+                return Err("`return` is a single swipe's: a search (`look_for`) only goes on".into());
             }
             let count = |k: &str| -> Result<Option<u32>, String> {
                 match given(p, k) {
@@ -357,7 +360,7 @@ pub(crate) fn parsed(frame: &Value) -> Result<ObserveFrame, String> {
     ObserveFrame::from_value(frame)
 }
 
-fn lookup_error(name: &str, e: &lookup::Error) -> String {
+pub(crate) fn lookup_error(name: &str, e: &lookup::Error) -> String {
     match e {
         lookup::Error::NotFound => format!("no element matches {name}"),
         other => format!("selector {name}: {other}"),
