@@ -177,6 +177,76 @@ Pixel Fold AVD without the audio tools, and 41 of 44 on a Linux host in software
 foldable, watch, TV, car, XR and glasses images have not been rerun
 ([#3275](https://github.com/auto-mobile-oss/simee/issues/3275)).
 
+## Every simee method, by hand
+
+Run on 2026-12-23 and 24, at main 8d1a3044d, 6affd34c0 and 29817bbb1: every method in simee's table, called
+through `simee mcp` with a normal case and a bad input, on the `native` and the `stock` path where there are
+two, and its effect looked for on the device. This isn't the AutoMobile harness score, which stays
+[above](#harness-score).
+
+| Where | What ran |
+| --- | --- |
+| Android phone, API 36 `google_apis`, simee's emulator | every Android method |
+| Android phones, API 30, 35 and 36 Play Store, simee's emulator | a sweep of about 90 calls each |
+| Android phone, API 35, stock emulator 37.2.13 | the same sweep |
+| Pixel Fold, API 36 | postures, and the prototype and gesture methods |
+| Wear OS watch, API 37 | `rotary`, `wear` ambient mode and the core methods |
+| iPhone 17, iOS 27.2 | every iOS method |
+| iPad, Apple TV (tvOS 26.5), Apple Watch, Vision Pro | the methods that depend on the device |
+
+A method that isn't in the two tables below passed on each platform it names.
+
+**A problem was found** (the issue has the calls and the evidence):
+
+| Method | Platform | Problem | Issue |
+| --- | --- | --- | --- |
+| `observe`, `a11y_tree` | Android | a Compose field keeps its old text after typing | [#4844](https://github.com/auto-mobile-oss/simee/issues/4844) |
+| `foreground`, `observe`, `app_state` | iOS | the first call after `launch` takes 4 s and names the previous app | [#4849](https://github.com/auto-mobile-oss/simee/issues/4849) |
+| `type`, `act set_text` | iOS | wrong text on German and French keyboards | [#4851](https://github.com/auto-mobile-oss/simee/issues/4851) |
+| `type` with `clear` | Android below API 34 | old text stays while simee's reader runs | [#4865](https://github.com/auto-mobile-oss/simee/issues/4865) |
+| `prototype` | Android, through MCP | `patch` can't find what `show` showed | [#4874](https://github.com/auto-mobile-oss/simee/issues/4874) |
+| `status_bar` | iOS | network type and battery state are wrong; bars and operator are dropped | [#4850](https://github.com/auto-mobile-oss/simee/issues/4850) |
+| `a11y_element`, `hit_test` | iOS | a container instead of the control | [#4852](https://github.com/auto-mobile-oss/simee/issues/4852) |
+| `wake_and_unlock` | iOS | says unlocked, then the device locks | [#4853](https://github.com/auto-mobile-oss/simee/issues/4853) |
+| `tap` with `system_alerts` | iOS | stops halfway through the contacts prompt | [#4854](https://github.com/auto-mobile-oss/simee/issues/4854) |
+| `plan_run` | iOS | `tapOn` a Settings switch's label does nothing | [#4855](https://github.com/auto-mobile-oss/simee/issues/4855) |
+| `observe` | iOS | Control Center over the app isn't reported | [#4856](https://github.com/auto-mobile-oss/simee/issues/4856) |
+| `tap`, `swipe` | tvOS, visionOS | answer ok with no touch screen | [#4857](https://github.com/auto-mobile-oss/simee/issues/4857) |
+| `observe_stop` | Android, API 30 | every second call takes 15 s | [#4864](https://github.com/auto-mobile-oss/simee/issues/4864) |
+| `locale` | Android | answers before apps can be opened again | [#4866](https://github.com/auto-mobile-oss/simee/issues/4866) |
+| `connectivity` | Android | says Wi-Fi is on where there is none | [#4867](https://github.com/auto-mobile-oss/simee/issues/4867) |
+| `global_action` `recents` | iOS | opens the App Switcher, but answers `accepted` from the lock screen too | [#4752](https://github.com/auto-mobile-oss/simee/issues/4752) |
+| `create` | Android | ignores `runtime` and picks another image | [#4846](https://github.com/auto-mobile-oss/simee/issues/4846) |
+| any | both | `error_detail` has the wrong class for some errors | [#4845](https://github.com/auto-mobile-oss/simee/issues/4845) |
+| `crash_app`, `tap`, `connectivity`, `open_url`, `system_alert`, `a11y_audit` | Android | smaller gaps | [#4868](https://github.com/auto-mobile-oss/simee/issues/4868) |
+| `logs`, `network_flows`, `network_har`, `camera_links`, `install`, `button`, `key`, `pointer`, `stylus`, `audio_route`, `appearance`, `open_url`, `perf_record_query`, `scene_record`, `keyboard_language` | iOS | smaller gaps | [#4858](https://github.com/auto-mobile-oss/simee/issues/4858) |
+
+**Not run, or only refused:**
+
+| Method | Why |
+| --- | --- |
+| `tooling_stage`, `tooling_apply`, `tooling_setup`, `tooling_rollback` | they change the host's SDK or Xcode setup |
+| `audio_synthesize`, `audio_transcribe` | no speech engine in this build ([#2950](https://github.com/auto-mobile-oss/simee/issues/2950)) |
+| `stream_start`, `stream_status`, `stream_stop` | no WHIP server; only the refusals |
+| `sdk_capabilities`, `sdk_request` on Android | no app with the SDK armed; only the refusals |
+| `prototype_launch` | the iOS agent wasn't built |
+| `fold` on iOS | CoreSimulator 27.2 refused the iPhone Duo |
+| `vehicle`, `car_prepare`, `car_start`, `car_stop`, `xr`, `touchpad` | no Automotive, Android Auto or XR image here; only the refusals |
+| `host_test` | its native path needs Linux x86_64 |
+| `push` on Android | no app with a Firebase receiver; only the refusal |
+| `demo_render`, `devtools` | need a clip without a device on another host, and a desktop devtools build |
+
+**Beside AutoMobile** (its commit 963ff67910, the same API 36 phone), 22 more steps that its harness doesn't run, bad
+input included, were run with both tools and read back with adb: startup time, permissions, jobs, signing, time
+zone, app language, font scale, crash, background, port reverse and others. simee did every valid step. One bad input
+was handled worse: a `tap` off the screen, which AutoMobile refuses
+([#4868](https://github.com/auto-mobile-oss/simee/issues/4868)). simee's `observe {view: automobile}` had the same
+number of nodes as CtrlProxy's tree on three screens
+([#4462](https://github.com/auto-mobile-oss/simee/issues/4462)).
+
+Not covered at all: iOS 26.5 (its runtime isn't installed), physical devices, and images below API 29, which
+simee's emulator refuses.
+
 ## The full tool sweep, iOS 26.5
 
 Date: 2026-11-22. Device: `simee-harness` (D678D16A-EEDB-4AC6-BD22-FEE35C863FC8), iPhone 17, iOS 26.5,
