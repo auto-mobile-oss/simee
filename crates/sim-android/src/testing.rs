@@ -1396,6 +1396,13 @@ case "$2" in
     "am start"*"android.intent.action.VIEW"*"nowhere://"*)
       printf 'Starting: Intent { act=android.intent.action.VIEW dat=nowhere://x }\nError: Activity not started, unable to resolve Intent { act=android.intent.action.VIEW dat=nowhere://x flg=0x10000000 }\n';;
     "am start"*"android.intent.action.VIEW"*) printf 'Starting: Intent { act=android.intent.action.VIEW dat=https://example.com/ }\n';;
+    # `startup_time`'s setup (#166): `noroot` has no `su`; `fully.drawn` is the log its start wrote.
+    "id") echo "uid=2000(shell) gid=2000(shell)";;
+    "su 0 id") if [ -e "$d/noroot" ]; then echo "/system/bin/sh: su: inaccessible or not found" >&2; exit 127; fi; echo "uid=0(root) gid=0(root)";;
+    "su 0 sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'") ;;
+    "date +%s.%N") echo 1798142250.250000000;;
+    "logcat -d -v epoch -t 500 "*) cat "$d/fully.drawn" 2>/dev/null; true;;
+    "cmd package compile -m speed -f com.example.app") echo Success; touch "$d/compiled";;
     # The nth `am start` takes its `LaunchState` and `TotalTime` from line n of `start.states` and
     # `start.times` (beside the script), COLD and 812 where there are none; `none` prints no `TotalTime`.
     "am start"*)
@@ -1908,6 +1915,7 @@ case "$2" in
       printf 'Display #0 (activities from top to bottom):\n    topResumedActivity=ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n    * Hist  #0: ActivityRecord{6d5b2c1 u0 com.android.settings/.Settings t12}\n      app=ProcessRecord{a1 1234:com.android.settings/1000}\n@@simee-foreground:policy\n    KeyguardServiceDelegate\n      showing=false\n      occluded=false\n      secure=false\n@@simee-foreground:power\n  mWakefulness=Awake\n@@simee-foreground:displays\n@@simee-foreground:end\n';;
     # `app_info` (#2443): `dumpsys.package` beside the script, and the base APK when `base.apk` is there.
     "dumpsys package com.example.app")
+      if [ -e "$d/compiled" ]; then printf 'Dexopt state:\n  [com.example.app]\n    path: /data/app/base.apk\n      arm64: [status=verify] [reason=cmdline] [primary-abi]\n'; exit 0; fi
       if [ -e "$d/dumpsys.package" ]; then cat "$d/dumpsys.package"
       else printf 'Packages:\n  Package [com.example.app] (a1b2c3d):\n    versionCode=1 minSdk=24 targetSdk=36\n    versionName=1.0\n'; fi;;
     # Scheduled work (#2513): the dumps are `dumpsys.jobscheduler` and `dumpsys.alarm` beside the

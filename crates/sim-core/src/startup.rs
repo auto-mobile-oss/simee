@@ -200,6 +200,21 @@ pub fn leaving(dump: &str, package: &str) -> bool {
     false
 }
 
+/// ART's compiler filters `startup_time {compilation}` takes, as AutoMobile's `measureStartup` does.
+pub const COMPILATIONS: [&str; 3] = ["speed-profile", "speed", "verify"];
+
+/// The filter `package`'s code is compiled with: the first `[status=...]` under its name in `dumpsys
+/// package`'s `Dexopt state:`.
+pub fn compiled(dump: &str, package: &str) -> Option<String> {
+    let name = format!("[{package}]");
+    dump.lines()
+        .skip_while(|l| !l.starts_with("Dexopt state:"))
+        .skip_while(|l| l.trim() != name)
+        .skip(1)
+        .take_while(|l| !l.trim().starts_with('[') && l.starts_with(char::is_whitespace))
+        .find_map(|l| Some(l.split_once("[status=")?.1.split(']').next()?.to_owned()))
+}
+
 /// The median and p90 of a set of runs, in milliseconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
@@ -284,6 +299,14 @@ mod tests {
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn the_filter_an_app_is_compiled_with_is_read_under_its_own_name() {
+        let dump = "Packages:\n  [status=other]\nDexopt state:\n  [com.example.app.beta]\n    path: /b\n      arm64: [status=verify]\n  [com.example.app]\n    path: /a\n      arm64: [status=speed-profile] [reason=cmdline]\n\nCompiler stats:\n";
+        assert_eq!(compiled(dump, "com.example.app").as_deref(), Some("speed-profile"));
+        assert_eq!(compiled(dump, "com.example.app.beta").as_deref(), Some("verify"));
+        assert_eq!(compiled(dump, "com.example"), None);
     }
 
     #[test]
