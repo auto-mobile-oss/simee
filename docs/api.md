@@ -279,6 +279,7 @@ refuses `backend`: Android's `screenshot` with `display: car` is the head unit's
 | `notification_post` | the guest agent running the notification service's `post` shell command through its binder (API 30+), read back from the dump by tag | `adb shell cmd notification post [-t title] <tag> <text>`, read back from `dumpsys notification` (`cmd` exits 0 on failure) | n/a | n/a |
 | `foreground` | one shell of `dumpsys activity activities`, `window policy`, `power` and `window displays`, over simee's own adb client | the same over `adb` | observe's helper and SpringBoard's notification states | `simctl spawn` `notifyutil -g` and `launchctl list`, and the host's `ps -o pri` for the focal app (a heuristic) |
 | `wait_for` | `observe`'s UI reader | `uiautomator dump`, as `observe` | `observe`'s helper | missing (simctl reads no elements) |
+| `set_ui_state` | `observe`, `act` and `tap` | the same, by `uiautomator dump` and `input`: about 40 s a field | `observe`'s helper and simee's HID | missing (simctl reads no elements) |
 | `app_state`, `wait_for_app_state` | one `adb shell` of `pidof`, the process's `cgroup.freeze` and `dumpsys activity activities`, over simee's own adb client | the same over `adb` | the process by its launchd label (libproc), its threads' run state, `foreground`'s native read | `simctl spawn` `launchctl list`, the host's `ps -o stat=`, `foreground`'s stock read |
 | `background_app` | `input keyevent 3` and `am kill` over simee's own adb client, reads as `app_state` | the same over `adb` | the HID's Home, SIGKILL with kill(2) | missing (simctl has no Home) |
 | `crash_app` | `kill` in the same `adb shell` as a `pidof` check that the pid is still the app's (`su 0` where the shell user may not), DropBox's report by pid, over simee's own adb client | the same over `adb` | kill(2) right after a check of the pid's launchd label, the host's `.ips` by bundle and pid | `simctl spawn` `launchctl kill`, the same `.ips` |
@@ -357,6 +358,7 @@ has none). The dispatcher sets it in one place, from what the method reports:
 | `wait_idle` | the input it waited to see drawn never produced a frame (`first_frame_ms` is null) |
 | `wait_for_app_state` | `matched` is false |
 | `wait_for` | `matched` is false |
+| `set_ui_state` | `set` is false |
 | `audio_wait` | `matched` is false |
 | `prototype` (`await_event`) | `timed_out` is true |
 | `plan_run` | `status` is anything but `passed` or `skipped` (a plan whose `requires:` the device doesn't meet isn't a failure) |
@@ -469,6 +471,33 @@ simee type booted "Ada" --on "Name"
 simee swipe booted --direction up --look-for "About phone"
 simee drag-and-drop booted --from "Milk" --to "Done"
 ```
+
+## Filling in a form (`set_ui_state`)
+
+One call sets a form's fields, switches and pickers (#4776): AutoMobile's `setUIState`. What already has its value is left alone, and
+what is changed is read back.
+
+```bash
+simee set-ui-state booted "Name=Ada Lovelace" Newsletter=on Color=Blue
+simee set-ui-state booted --json '[{"selector": {"elementId": "notes"}, "value": "Ring twice"}]'
+```
+
+`fields` is a list of `{selector, value}` or `{selector, selected: true|false}`; `selector` takes the keys listed under "Gestures on
+an element", and may name a field by the caption before it.
+
+| `kind` | What it is | How it is set |
+| --- | --- | --- |
+| `text` | A text field | Its text is replaced; an empty `value` clears it. |
+| `switch` | A switch, checkbox or radio button, with `selected` | Tapped when it is in the other state. |
+| `wheel` | An iOS picker wheel | Turned a row at a time until it names `value`. |
+| `menu` | A spinner, a menu, or anything else that opens on a tap | Opened, and the choice with exactly that text tapped; a long list is scrolled. |
+
+- The fields on screen go first, top to bottom. The rest are scrolled to, `direction` first (`down`), then back.
+- The first field that can't be set ends the call; those after it are `not_attempted`. `set` is then false and the CLI exits non-zero.
+- Each field answers `{selector, kind, ok, changed, verified}`, with `error` when it isn't `ok`. `normalized: true` means the app changed
+  the text's case, spacing or punctuation, and `observed` is what it holds.
+- A secure field shows only bullets, so it is typed on every call and its `verified` is null.
+- No field is started after `timeout_ms` (45000, at most 120000).
 
 ## Waiting for the screen (`wait_for`)
 
