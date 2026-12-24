@@ -3052,6 +3052,18 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          each step recorded like its own kind, and off undoes what can be undone. reset turns every condition off and puts back each app simee changed (kept in the AVD's simee/fault.json). \
          Returns the commands run and the state after (as fault_state); output that says a command failed is an error",
     ),
+    // Signs of root and of an emulator (#2514).
+    (
+        "integrity",
+        "device, preset?(maximally-detectable|minimally-detectable), signals?, reset?",
+        "What the device shows an app's root and emulator checks, for testing them: {signals: [{id, family (root or emulator), description, active, changeable}], seen_by}. \
+         The ids: su-binary, superuser-apk, selinux-permissive, missing-otacerts (changeable), and debuggable-build, insecure-build, test-keys, qemu-props, \
+         emulator-hardware, qemu-pipe and emulator-build-fields (the image's own). signals {id: on|off} changes some; preset turns su-binary, superuser-apk and \
+         selinux-permissive on (maximally-detectable) or off, with signals over it; reset puts back what simee changed. Files are planted and hidden only in what apps see \
+         (an overlay in zygote's mount namespace), so nothing is written to the system image, adb keeps its `su`, and a reboot ends it. A planted `su` does nothing. An app that \
+         was running keeps what it saw until it is started again. A change adds `changed` and `unchanged` (asked for and still not so, such as an image's own signal), and needs root: \
+         a google_apis or userdebug image. seen_by is apps, or adb without root, where the files are read as adb sees them",
+    ),
     (
         "app_ops",
         "device, bundle_id, op?, mode?(allow|ignore|deny|default|foreground), backend?(auto|native|stock)",
@@ -4048,6 +4060,7 @@ const ANDROID_ONLY: &[&str] = &[
     "port_reverse",
     "fault",
     "fault_state",
+    "integrity",
     "app_compat",
     "display_density",
     // The settings provider's tables (#2444).

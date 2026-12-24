@@ -1255,6 +1255,11 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string], results?: [object]}"#),
     ("fault_state", "{...@fault_state_fields}"),
     (
+        "integrity",
+        r#"{signals: [{id: string, family: "root"|"emulator", description: string, active: boolean, changeable: boolean}],
+            seen_by: "apps"|"adb", changed?: [string], unchanged?: [string], note?: string}"#,
+    ),
+    (
         "app_ops",
         r#"{bundle_id: string, ops?: [{op: string, mode: string, scope: "uid"|"package"|null, detail: string|null}], op?: string, mode?: string, scope?: "uid"|"package"|null, previous_mode?: string, changed?: boolean, backend_used: "native"|"stock", fallback_reason?: string}"#,
     ),

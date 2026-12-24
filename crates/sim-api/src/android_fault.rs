@@ -46,9 +46,14 @@ impl Shell for Adb {
     }
 }
 
+/// Where a device's record of what simee changed is.
+pub(crate) fn record_path(d: &Device) -> Option<PathBuf> {
+    d.state_dir().map(|dir| dir.join(RECORD_FILE))
+}
+
 /// Dispatches `fault` and `fault_state`.
 pub(crate) fn call(android: &Android, d: &Device, method: &str, p: &Value) -> Result<Value, String> {
-    let record = d.state_dir().map(|dir| dir.join(RECORD_FILE));
+    let record = record_path(d);
     // Parameters are checked before adb is looked for: a bad call says so on a stopped device too.
     let plan = match method {
         "fault" => Some(parse(p)?),

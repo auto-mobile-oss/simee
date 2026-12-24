@@ -3190,3 +3190,8 @@ isn't in `backend::DECLARED` until it is).
   - `boot_receivers` predicts whether the app would hear a boot, from its receivers, permission and stopped state. Adb
     isn't allowed to send `BOOT_COMPLETED`.
   - `screen-off-stop` waits a minute with the screen off before it stops the app.
+- `integrity` is what the device shows an app's root and emulator checks: AutoMobile's 11 signals. `signals` or a
+  `preset` plants or hides an `su`, `Superuser.apk` and `otacerts.zip` as apps see them and sets SELinux's mode;
+  `reset` puts it back. The files are overlays in zygote's mount namespace, which each app started later copies, so the
+  AVD needs no `-writable-system`, nothing is written to the image, and adb keeps its own `su`. The overlays show in an
+  app's `/proc/self/mounts`. `ro.*` properties and `Build` fields are the image's own and stay as they are.
