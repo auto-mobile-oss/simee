@@ -79,7 +79,8 @@ cases = [
     ("xtask/src/lib.rs", {"lint", "linux"}),
     ("crates/emu-fdt/src/lib.rs", {"lint", "emu", "arm64", "linux"}),
     ("crates/emu-vmm/src/acpi.rs", {"lint", "emu", "arm64", "linux"}),
-    ("crates/emu-vmm/src/display.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
+    ("crates/emu-vmm/src/display.rs", {"lint", "emu", "arm64", "linux"}),
+    ("crates/emu-vmm/src/graphics.rs", {"lint", "mac", "emu", "arm64", "linux"}),  # a cfg that differs
     ("crates/emu-vmm/Cargo.toml", {"lint", "mac", "emu", "arm64", "linux"}),
     # `sim-api` links it (`prototype`, #3330): the crates that depend on `sim-api` build and test it.
     ("crates/sim-prototype/src/lib.rs", {"lint", "mac", "desktop", "streaming", "arm64", "linux"}),

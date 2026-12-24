@@ -20,6 +20,7 @@ on:
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
+      - crates/emu-ioapic/**
       - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh
@@ -40,6 +41,7 @@ on:
       - crates/emu-peermem/**
       - crates/emu-pipeframe/**
       - crates/emu-virtq/**
+      - crates/emu-ioapic/**
       - crates/emu-vsockcredit/**
       - verify/**
       - scripts/verify.sh

@@ -59,6 +59,9 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         // pinch, multi_touch and drag_path (#1176): drag_path's points are {x, y, duration_ms?}.
         "points" if method == "drag_path" => Objects,
         // A gesture aimed at an element (#4767): selectors, and how long to look and swipe for one.
+        "selector" if method == "wait_for" => Obj,
+        "for" if method == "wait_for" => Str,
+        "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
         "search_ms" | "max_swipes" | "max_time_ms" | "max_unchanged_swipes" if crate::by_selector::METHODS.contains(&method) => Int,
         "ensure_checked" if method == "tap" => Bool,
@@ -1411,6 +1414,12 @@ mod tests {
             (_, "highlight") => text(crate::highlight::options(p)),
             (_, "screenshot") => text(crate::highlight::wanted(p)),
             (_, "wake_and_unlock") => text(crate::android_wake_unlock::plan(platform, p).map(|plan| plan.timeout)),
+            (_, "wait_for") => {
+                let mut p = p.clone();
+                p.as_object_mut().and_then(|o| o.remove("text"));
+                p["for"] = json!("stable");
+                text(crate::wait_for::Request::parse(&p))
+            }
             (_, "app_state" | "wait_for_app_state" | "background_app" | "crash_app") => {
                 let mut p = p.clone();
                 p["bundle_id"] = json!("com.example.app");

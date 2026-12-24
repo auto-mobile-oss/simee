@@ -30,6 +30,7 @@ type Rule = fn(&Value, &Value) -> Option<String>;
 const RULES: &[(&str, Rule)] = &[
     ("wait_idle", wait_idle),
     ("wait_for_app_state", wait_for_app_state),
+    ("wait_for", wait_for),
     ("audio_wait", audio_wait),
     ("prototype", prototype_event),
     ("plan_run", plan_run),
@@ -60,11 +61,18 @@ fn wait_idle(_: &Value, r: &Value) -> Option<String> {
         .then(|| "the screen went still, but the input's first frame never came within the cap".to_owned())
 }
 
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or("?")
+}
+
 fn wait_for_app_state(p: &Value, r: &Value) -> Option<String> {
     (r["matched"] == json!(false)).then(|| {
-        let text = |v: &Value| v.as_str().unwrap_or("?").to_owned();
         format!("{} wasn't {} within {} ms (it is {})", text(&p["bundle_id"]), text(&p["state"]), r["waited_ms"], text(&r["state"]))
     })
+}
+
+fn wait_for(_: &Value, r: &Value) -> Option<String> {
+    (r["matched"] == json!(false)).then(|| format!("{} didn't come within {} ms: {}", text(&r["for"]), r["waited_ms"], text(&r["reason"])))
 }
 
 fn audio_wait(_: &Value, r: &Value) -> Option<String> {
@@ -161,6 +169,10 @@ mod tests {
         let missed = failure("wait_for_app_state", p.clone(), json!({"state": "background", "matched": false, "waited_ms": 350}));
         assert_eq!(missed.as_deref(), Some("com.example wasn't foreground within 350 ms (it is background)"));
         assert_eq!(failure("wait_for_app_state", p, json!({"state": "foreground", "matched": true, "waited_ms": 90})), None);
+        let missed =
+            failure("wait_for", json!({}), json!({"for": "appear", "matched": false, "waited_ms": 400, "reason": "no element matches"}));
+        assert_eq!(missed.as_deref(), Some("appear didn't come within 400 ms: no element matches"));
+        assert_eq!(failure("wait_for", json!({}), json!({"for": "appear", "matched": true, "waited_ms": 4})), None);
         assert!(failure("audio_wait", json!({}), json!({"matched": false, "until": "tone", "waited_ms": 500})).is_some());
         assert_eq!(failure("audio_wait", json!({}), json!({"matched": true, "until": "tone", "waited_ms": 5})), None);
         assert!(failure("prototype", json!({}), json!({"id": "a", "event": null, "timed_out": true, "waited_ms": 9})).is_some());
