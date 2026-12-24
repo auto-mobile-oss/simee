@@ -605,12 +605,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, reveal?",
         "What a lease's changes replaced (#2462): under a `device_lease`, a journaled setter reads the value it is about to replace and \
          records it first; the first prior wins, so a second change keeps what the device had before the first. Lists the device's \
-         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`, `ime:<current|enabled>`, or `turn`: how the device is held), key, method, backend_used (the path the setter ran on), \
+         entries oldest first: seq, owner, kind (`setting:<namespace>:<key>`, `ime:<current|enabled>`, `turn`: how the device is held, `locale:<setting>`, `status_bar`, `network`, `privacy:<service>`, `system:dnd`, `display_profile:<name>` or `app_links`), key, method, backend_used (the path the setter ran on), \
          state (applied, reverted, diverged, revert_failed) and prior and applied, redacted unless `reveal` (they can hold user data). \
-         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`rotate` on both platforms, though an iPhone Duo's turn can't be read back; `settings` and `ime` on \
-         Android) and `not_journaled` the setters that don't yet: their changes stay. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
+         `dirty` is true when an entry couldn't be put back. `journaled` names the methods that record (`rotate`, though an iPhone Duo's turn can't be read back, `locale`, `status_bar`, `network_shape`, \
+         `privacy` and `app_links` with the calls that clear them on both platforms; `settings`, `ime`, `system` and `display_profile` on Android) and `not_journaled` the setters \
+         that can't, with the reason in `why_not`: their changes stay. A status bar an Android device already showed in demo mode can't be read, so it isn't put back. A lease's end (release, force, ttl, connection) puts the priors back. The journal \
          lives in the server process: a restart or a crash loses it. A revert that keeps failing is retried a few times with a growing delay, then \
-         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, entries. Pure in-process state, so \
+         the entry is `abandoned` and reported here; finished entries are pruned beyond 256, and a deleted device's are dropped. Returns device, holder, count, dirty, journaled, not_journaled, why_not, entries. Pure in-process state, so \
          `backend` does not apply",
     ),
     (
@@ -790,11 +791,13 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "device, action?(capture|apply|status|forget; default status), keep?, keep_driver?(true); iOS: set?",
         "Return a booted device to its baseline between sessions, in place: no clone, boot or erase. `capture` records what the \
          device holds in `<state dir>/baselines/<platform>/<id>.json` (Android: its third-party packages and the settings \
-         provider's system, secure and global rows; iOS: its installed apps) and returns apps, settings_rows and capture_ms. \
+         provider's system, secure and global rows; iOS: its installed apps, and its appearance, text size, Increase \
+         Contrast, status bar overrides, Smart Invert, Reduce Motion, language, region, time zone and right-to-left setting) and returns apps, settings_rows and capture_ms. \
          `apply` (it must be named: with no action, `reset` reads `status` and changes nothing) reads the device again and uninstalls each app installed since, clears each baseline app's \
          data (Android: `pm clear`; iOS: the app stopped and its data container emptied, its layout kept), puts back each \
-         settings row that changed and deletes each added since (Android, through simee's settings agent where it runs, else \
-         adb's `settings`). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
+         settings row that changed and deletes each added since (Android: through simee's settings agent where it runs, else \
+         adb's `settings`, and dark mode, Do Not Disturb, airplane mode, Wi-Fi, Bluetooth and mobile data also through the service \
+         that acts on them; iOS: through the setter each has). The AutoMobile driver (`sim_core::device_baseline::AUTOMOBILE_DRIVER`: the Android CtrlProxy APK, the \
          iOS host app and its XCTest runners) is left alone unless keep_driver is false, and keep lists more apps left alone: \
          never uninstalled or cleared, and on Android the settings rows they changed since the capture stay as they are (their \
          entries added to enabled_accessibility_services, enabled_input_methods and the other component lists, a \
@@ -806,7 +809,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          `sim_core::device_baseline::ANDROID_SYSTEM_MANAGED`), kept (installed apps left alone), kept_rows (changed rows left \
          as a kept app's), failed and read_ms, apps_ms, settings_ms, reset_ms. `status` returns the plan (at_baseline, plan) without changing anything; \
          `forget` drops the record, and so do `delete` and `erase`. Every changed row is restored, not only those a session changed: a restore \
-         scoped to the session's own changes comes with the mutation journal (#2462). iOS settings, app group containers, the keychain and files outside the apps aren't \
+         scoped to the session's own changes is the mutation journal's (`journal_revert`). App group containers, the keychain and files outside the apps aren't \
          reset: `reset_keychain`, `privacy` and `erase` cover those",
     ),
     // Device links (docs/design/device-links.md); iOS watch pairs are CoreSimulator's (#423), headset-phone and Android watch-phone links simee's own
@@ -2683,7 +2686,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          screen). Native reads the UI reader's frame and presses with `act click` on the button's node; stock reads `uiautomator \
          dump` (about 2 s) and taps the node's bounds with `input tap`, stopping simee's reader for each and starting it again after, as observe's stock path does (#2114). Both report backend_used. iOS reads the \
          accessibility helper's frame and presses as `act click` does (via ax or hid); it has no stock path. There a permission prompt is an alert \
-         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button",
+         with a refusal button, told by its label in the system's languages; `OK` or `Continue` beside one is its accept button. The iOS 27.2 simulator refuses its own paste prompt, so an app's read of the pasteboard gets nothing and shows no alert; `type` pastes without one",
     ),
     (
         "system_alert_policy",
@@ -4379,7 +4382,7 @@ fn call_untraced(s: &mut Session, method: &str, p: &Value) -> Result<Value, Stri
     let journaled = crate::journal::before(s, method, p);
     let result =
         routed_around(s, method, p).map_err(|e| explain_no_match(&e, p, searched.as_deref(), Some(s.android.backend().avd_home())));
-    crate::journal::after(journaled, &result);
+    crate::journal::after(s, journaled, &result);
     let result = match (result, created_by) {
         (Ok(made), Some(tag)) => tag_made(s, method, made, tag),
         (result, _) => result,
