@@ -19,6 +19,7 @@ on:
     paths: &paths
       - "crates/emu-ioapic/**"
       - "crates/emu-pciaddr/**"
+      - "crates/emu-rammap/**"
       - "crates/emu-vmm/src/x86/**"
       - "crates/emu-vmm/src/hv/**"
       - "crates/emu-vmm/src/vcpu.rs"
