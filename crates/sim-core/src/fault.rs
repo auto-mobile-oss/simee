@@ -1203,6 +1203,8 @@ Idle=true
                 disabled: None,
                 hidden: None,
                 hibernated: None,
+                ops_before: Vec::new(),
+                revoked: Vec::new(),
             }]
         );
         assert_eq!(replug(&st, &Record::default()), None);
