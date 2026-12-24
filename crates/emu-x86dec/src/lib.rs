@@ -86,8 +86,23 @@ fn raw(mode: Mode, bytes: &[u8], pc: u64, options: u32) -> Result<Instruction, F
     let insn = decoder.decode();
     match decoder.last_error() {
         DecoderError::None => Ok(insn),
-        DecoderError::NoMoreBytes if bytes.len() < MAX_LEN => Err(Fault::NeedMore),
-        DecoderError::NoMoreBytes => Err(Fault::TooLong),
+        DecoderError::NoMoreBytes if bytes.len() == MAX_LEN => Err(Fault::TooLong),
+        DecoderError::NoMoreBytes if goes_on(mode, bytes, options) => Err(Fault::NeedMore),
         _ => Err(Fault::Undefined),
     }
+}
+
+/// Whether some next byte could go on from `bytes`. The decoder reads a ModRM byte even for opcodes
+/// that have none because they aren't instructions (`06` in 64-bit mode); a CPU doesn't, so at the end
+/// of a page those raise #UD and not the next page's fault.
+#[cold]
+fn goes_on(mode: Mode, bytes: &[u8], options: u32) -> bool {
+    let mut longer = [0; MAX_LEN];
+    longer[..bytes.len()].copy_from_slice(bytes);
+    (0..=u8::MAX).any(|next| {
+        longer[bytes.len()] = next;
+        let mut decoder = Decoder::new(mode.bits(), &longer[..=bytes.len()], options);
+        decoder.decode();
+        decoder.last_error() != DecoderError::InvalidInstruction
+    })
 }

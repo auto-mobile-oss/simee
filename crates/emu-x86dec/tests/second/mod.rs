@@ -8,8 +8,14 @@ use simee_emu_x86dec::{Fault, Insn, Mode, Model, Operand, Reg, decode};
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Shape {
     Reg(String),
-    Mem { base: String, index: String, scale: u8, disp: i64 },
-    Imm(i64),
+    Mem {
+        base: String,
+        index: String,
+        scale: u8,
+        disp: i64,
+    },
+    /// The value, and the bits of it that mean something.
+    Imm(i64, u32),
 }
 
 /// How a pair of answers for the same bytes compares.
@@ -52,10 +58,28 @@ pub fn compare(model: &Model, mode: Mode, bytes: &[u8], pc: u64) -> Verdict {
     }
 }
 
-/// Differences looked at one by one against the manuals. None is about what a guest was seen to run.
-fn known(_mode: Mode, _bytes: &[u8], _ours: Option<&Insn>, _theirs: Option<&Second>) -> Option<&'static str> {
-    None
+/// Differences looked at one by one against Intel's manual, by what the second decoder does.
+fn known(mode: Mode, _bytes: &[u8], ours: Option<&Insn>, theirs: Option<&Second>) -> Option<&'static str> {
+    let form = ours.map(|i| format!("{:?}", i.form())).unwrap_or_default();
+    let name = theirs.map(|s| s.name.as_str()).unwrap_or_default();
+    match (ours, theirs) {
+        (Some(_), Some(_)) if mode == Mode::Bits32 && form.contains("_rel16") => {
+            Some("reads a 32-bit displacement after 66 in 32-bit code")
+        }
+        (Some(_), None) if form.ends_with("_82") => Some("lacks opcode 82, which is 80 outside 64-bit mode"),
+        (Some(_), None) if form.starts_with("Jmp_ptr16") => Some("lacks the direct far jump"),
+        (Some(_), None) if form.starts_with("Mov_") && form.contains("Sreg") => {
+            Some("refuses REX.R on a segment register, which the CPU ignores")
+        }
+        (None, Some(_)) if name.starts_with('v') || EXTENSIONS.contains(&name) => {
+            Some("has an instruction of an extension that is left out here, with a prefix it doesn't take or registers it can't")
+        }
+        _ => None,
+    }
 }
+
+/// Extensions no Android guest is offered, whose stricter prefix rules the two decoders read differently.
+const EXTENSIONS: &[&str] = &["xbegin", "xabort", "hreset", "monitorx", "mwaitx", "rdpru", "rdrand", "psmash", "rmpadjust", "rmpupdate"];
 
 /// What the second decoder says.
 struct Second {
@@ -73,12 +97,12 @@ macro_rules! second {
         let mut shapes = Vec::new();
         for n in 0..i.operand_count() {
             shapes.push(match i.operand(n) {
-                O::ImmediateI8 { imm } => Shape::Imm(imm.into()),
-                O::ImmediateU8 { imm } => Shape::Imm(imm.into()),
-                O::ImmediateI16 { imm } => Shape::Imm(imm.into()),
-                O::ImmediateU16 { imm } => Shape::Imm(imm.into()),
-                O::ImmediateI32 { imm } => Shape::Imm(imm.into()),
-                O::ImmediateU32 { imm } => Shape::Imm(imm.into()),
+                O::ImmediateI8 { imm } => Shape::Imm(imm.into(), 8),
+                O::ImmediateU8 { imm } => Shape::Imm(imm.into(), 8),
+                O::ImmediateI16 { imm } => Shape::Imm(imm.into(), 16),
+                O::ImmediateU16 { imm } => Shape::Imm(imm.into(), 16),
+                O::ImmediateI32 { imm } => Shape::Imm(imm.into(), 32),
+                O::ImmediateU32 { imm } => Shape::Imm(imm.into(), 32),
                 O::Register { reg } => Shape::Reg(reg.name().into()),
                 O::AbsoluteU32 { addr } => Shape::Mem { base: $none(), index: $none(), scale: 1, disp: i64::from(addr as i32) },
                 O::MemDeref { base } => Shape::Mem { base: base.name().into(), index: $none(), scale: 1, disp: 0 },
@@ -105,40 +129,93 @@ fn second(mode: Mode, bytes: &[u8]) -> Result<Second, String> {
     let bytes = &bytes[..bytes.len().min(15)];
     match mode {
         Mode::Bits64 => second!(long_mode, Disp, none, bytes,
-            O::ImmediateI64 { imm } => Shape::Imm(imm),
-            O::ImmediateU64 { imm } => Shape::Imm(imm as i64),
+            O::ImmediateI64 { imm } => Shape::Imm(imm, 64),
+            O::ImmediateU64 { imm } => Shape::Imm(imm as i64, 64),
             O::AbsoluteU64 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: addr as i64 },
         ),
         Mode::Bits32 => second!(protected_mode, Disp, none, bytes,
             O::AbsoluteU16 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: i64::from(addr as i16) },
-            O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address)),
+            O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address), 48),
         ),
         Mode::Bits16 => second!(real_mode, MemDisp, none, bytes,
             O::AbsoluteU16 { addr } => Shape::Mem { base: none(), index: none(), scale: 1, disp: i64::from(addr as i16) },
-            O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address)),
+            O::AbsoluteFarAddress { segment, address } => Shape::Imm(i64::from(segment) << 32 | i64::from(address), 48),
         ),
     }
 }
 
-/// Our operation under the second decoder's name for it.
+/// Our operation under the second decoder's name for it, which has one name for a string operation's
+/// sizes and for the 32- and 64-bit forms of some system ones.
 fn name(i: &Insn) -> String {
-    format!("{:?}", i.op()).to_lowercase()
+    let form = format!("{:?}", i.form());
+    let name = format!("{:?}", i.op()).to_lowercase();
+    let string =
+        ["movs", "cmps", "scas", "stos", "lods", "ins", "outs"].into_iter().find(|s| name.len() == s.len() + 1 && name.starts_with(s));
+    let name = match (string, name.as_str()) {
+        (Some(s), _) if form.contains("_m") && !form.contains("xmm") => s,
+        (_, "call" | "jmp") if form.contains("16") && !form.contains("rm16") && !form.contains("rel16") => {
+            return format!("{name}f");
+        }
+        (_, "cmovae") => "cmovnb",
+        (_, "cmovbe") => "cmovna",
+        (_, "cmove") => "cmovz",
+        (_, "cmovne") => "cmovnz",
+        (_, "jae") => "jnb",
+        (_, "jbe") => "jna",
+        (_, "je") => "jz",
+        (_, "jne") => "jnz",
+        (_, "sete") => "setz",
+        (_, "setne") => "setnz",
+        (_, "loope") => "loopz",
+        (_, "loopne") => "loopnz",
+        (_, "int1" | "int3") => "int",
+        (_, "fxsave64") => "fxsave",
+        (_, "fxrstor64") => "fxrstor",
+        (_, "pcmpestri64") => "pcmpestri",
+        (_, "pcmpestrm64") => "pcmpestrm",
+        (_, "popfd" | "popfq") => "popf",
+        (_, "pushfd" | "pushfq") => "pushf",
+        (_, "sysexitq") => "sysexit",
+        (_, "sysretq") => "sysret",
+        (_, "xlatb") => "xlat",
+        (_, "fndisi") => "fdisi8087_nop",
+        (_, "fneni") => "feni8087_nop",
+        (_, "fnsetpm") => "fsetpm287_nop",
+        (_, "movq") if form == "Movq_mm_rm64" || form == "Movq_rm64_mm" => "movd",
+        // NOP under its other names, and a REX.B xchg that F3 doesn't make a pause to one of them.
+        (_, "reservednop" | "pause") => "nop",
+        (_, other) => other,
+    };
+    name.into()
 }
 
-/// The second decoder's name under ours.
+/// The second decoder's name, with what the model makes of an instruction it lacks.
 fn alias(name: &str) -> &str {
-    name
+    match name {
+        "tzcnt" => "bsf",
+        "lzcnt" => "bsr",
+        "endbr32" | "endbr64" | "prefetchw" => "nop",
+        _ => name,
+    }
 }
 
 fn shapes(i: &Insn) -> Vec<Shape> {
-    let reg = |r: Reg| format!("{r:?}").to_lowercase();
+    let reg = |r: Reg| {
+        let name = format!("{r:?}").to_lowercase();
+        match (name.strip_prefix("st"), name.strip_suffix('l')) {
+            (Some(n), _) if r.is_st() => format!("st({n})"),
+            // iced's r8l is Intel's r8b.
+            (_, Some(r8)) if r8.starts_with('r') => format!("{r8}b"),
+            _ => name,
+        }
+    };
     i.operands()
         .map(|o| match o {
             Operand::Reg(r) => Shape::Reg(reg(r)),
-            Operand::Imm(v) => Shape::Imm(v as i64),
+            Operand::Imm(v) => Shape::Imm(v as i64, 64),
             // The second decoder leaves a relative branch relative.
-            Operand::Near(to) => Shape::Imm(to.wrapping_sub(i.next_pc()) as i64),
-            Operand::Far { selector, offset } => Shape::Imm(i64::from(selector) << 32 | i64::from(offset)),
+            Operand::Near(to) => Shape::Imm(to.wrapping_sub(i.next_pc()) as i64, 64),
+            Operand::Far { selector, offset } => Shape::Imm(i64::from(selector) << 32 | i64::from(offset), 48),
             Operand::Mem(m) => {
                 let disp = match m.addr_size {
                     2 => i64::from(m.disp as i16),
@@ -147,7 +224,7 @@ fn shapes(i: &Insn) -> Vec<Shape> {
                 };
                 let (base, disp) = match (m.rip_relative, m.addr_size) {
                     (true, 4) => ("eip".into(), i64::from((m.disp.wrapping_sub(i.next_pc())) as i32)),
-                    (true, _) => ("rip".into(), m.disp.wrapping_sub(i.next_pc()) as i64),
+                    (true, _) => ("rip".into(), m.disp.wrapping_sub(i.next_pc()) as i64, 64),
                     _ => (m.base.map(reg).unwrap_or_default(), disp),
                 };
                 Shape::Mem { base, index: m.index.map(reg).unwrap_or_default(), scale: m.scale, disp }
@@ -156,12 +233,12 @@ fn shapes(i: &Insn) -> Vec<Shape> {
         .collect()
 }
 
-/// Whether the operands are the same. Immediates compare as far as the narrower side goes: one
-/// decoder sign-extends where the other keeps the encoding's width.
+/// Whether the operands are the same. An immediate counts as wide as its encoding: how far it is
+/// extended is ours to say (src/tests.rs).
 fn same(ours: &[Shape], theirs: &[Shape]) -> bool {
     ours.len() == theirs.len()
         && ours.iter().zip(theirs).all(|(a, b)| match (a, b) {
-            (Shape::Imm(a), Shape::Imm(b)) => a == b || *a as u32 == *b as u32 && (i32::try_from(*b).is_ok() || u32::try_from(*b).is_ok()),
+            (Shape::Imm(a, _), Shape::Imm(b, bits)) => (a ^ b) << (64 - bits) == 0,
             _ => a == b,
         })
 }

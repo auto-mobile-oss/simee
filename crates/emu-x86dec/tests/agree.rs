@@ -9,7 +9,7 @@ use simee_emu_x86dec::{Mode, Model, decode};
 
 #[test]
 fn agrees_with_a_second_decoder() {
-    let mut differ: BTreeMap<String, (usize, Vec<u8>)> = BTreeMap::new();
+    let mut differ: BTreeMap<String, (usize, Vec<u8>, String)> = BTreeMap::new();
     let mut n = 0u64;
     let mut seen = HashSet::new();
     for mode in [Mode::Bits64, Mode::Bits32] {
@@ -20,13 +20,13 @@ fn agrees_with_a_second_decoder() {
             }
             if let Verdict::Differ(why) = compare(&Model::ANDROID, mode, bytes, 0x1000) {
                 let key = why.split(" [").next().unwrap_or(&why).to_string();
-                let e = differ.entry(format!("{mode:?} {key}")).or_insert((0, bytes.to_vec()));
+                let e = differ.entry(format!("{mode:?} {key}")).or_insert((0, bytes.to_vec(), why.clone()));
                 e.0 += 1;
             }
         });
     }
     eprintln!("{n} encodings, {} forms", seen.len());
-    for (k, (n, b)) in &differ {
+    for (n, b, k) in differ.values() {
         eprintln!("{n:6} {k}  {b:02x?}");
     }
     assert!(differ.is_empty());
@@ -52,6 +52,12 @@ fn encodings(mode: Mode, mut check: impl FnMut(&[u8])) {
     let mut bytes = Vec::with_capacity(32);
     for (l, r, m) in legacy.iter().flat_map(|l| rex.iter().flat_map(move |r| maps.iter().map(move |m| (l, r, m)))) {
         for op in 0..=255u8 {
+            // A prefix, not an opcode: with REX before it, that REX means nothing.
+            let prefix = matches!(op, 0x26 | 0x2e | 0x36 | 0x3e | 0x64..=0x67 | 0xf0 | 0xf2 | 0xf3)
+                || mode == Mode::Bits64 && matches!(op, 0x40..=0x4f);
+            if m.is_empty() && prefix {
+                continue;
+            }
             for tail in &modrm {
                 bytes.clear();
                 for part in [*l, *r, *m, &[op], tail, &[0x92, 0x33, 0x44, 0xd5, 0x66, 0x77, 0x08, 0x19, 0x2a]] {
