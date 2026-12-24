@@ -7,6 +7,8 @@
 //!   target. The end of a level-triggered interrupt comes back as an exit for the IOAPIC, for the
 //!   vectors [`Inject::route`] announced.
 //! - **Port I/O and MMIO** arrive decoded, a string instruction as several accesses at once.
+//! - **Doorbells:** every virtio-pci queue's is an ioeventfd ([`Hypervisor::serve_notifies`]), so
+//!   telling a device about new buffers never leaves the kernel.
 //! - **CPUID** is set per vCPU up front and MSRs stay in the kernel, so neither exits.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +20,8 @@ use emu_hvf::GuestRam;
 pub use emu_kvm::Error;
 use emu_kvm::{Exit, Kicks, Kvm, LongMode, Msi, Table, Vcpu, Vm};
 
-use super::{ApicInfo, Eoi};
+use super::kvm_notify::Doorbells;
+use super::{ApicInfo, Eoi, QueueNotify};
 use crate::vcpu::{Cpus, ForceExit, StopReason};
 use crate::x86::boot::{LongModeState, Segment};
 use crate::x86::inject::{Inject, Interrupt};
@@ -36,6 +39,7 @@ pub struct Hypervisor {
     vm: Arc<Vm>,
     kicks: Arc<Kicks>,
     kicking: AtomicBool,
+    doorbells: Doorbells,
 }
 
 impl Hypervisor {
@@ -51,7 +55,7 @@ impl Hypervisor {
         vm.split_irqchip()?;
         let kicks = Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?);
         super::kvm_raw::set_current(&vm);
-        Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false) })
+        Ok(Hypervisor { kvm, vm, kicks, kicking: AtomicBool::new(false), doorbells: Doorbells::default() })
     }
 
     /// Maps `ram` at its base. The caller keeps it alive as long as the machine.
@@ -71,6 +75,17 @@ impl Hypervisor {
     /// What the IOAPIC and MSIs deliver through: the kernel's local APICs.
     pub fn injector(&self) -> Arc<dyn Inject> {
         Arc::new(KvmInject { vm: self.vm.clone(), failed: AtomicU64::new(0) })
+    }
+
+    /// Completes each store in the kernel (ioeventfd), then runs its `on` on a dispatcher thread
+    /// instead of the vCPU's.
+    pub fn serve_notifies(&self, notifies: Vec<QueueNotify>) -> anyhow::Result<()> {
+        self.doorbells.serve(&self.vm, notifies)
+    }
+
+    /// Doorbell stores completed in the kernel so far.
+    pub fn kernel_notifies(&self) -> u64 {
+        self.doorbells.delivered()
     }
 
     /// Creates every vCPU and runs each on its own thread: the boot CPU in the 64-bit entry

@@ -456,6 +456,12 @@ mod run {
             self.cpus.stats.iter().map(|s| s.snapshot().to_vec()).collect()
         }
 
+        /// Doorbell stores completed in the kernel.
+        #[cfg(hv_kvm_x86)]
+        pub(crate) fn kernel_notifies(&self) -> u64 {
+            self.hv.kernel_notifies()
+        }
+
         #[cfg_attr(hv_whpx, allow(dead_code))]
         pub(crate) fn cpus(&self) -> &Arc<Cpus> {
             &self.cpus

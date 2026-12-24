@@ -20,11 +20,13 @@ use crate::devices::goldfish_as::GoldfishAddressSpace;
 use crate::devices::goldfish_pipe::GoldfishPipe;
 use crate::graphics::{self, GpuPlace, Renderers};
 use crate::guest_devices::{self, Slots};
+use crate::hv::QueueNotify;
 use crate::layout::GOLDFISH_PIPE_SIZE;
 use crate::layout::x86::virtio_slot;
 use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teardown_step, wait_for_stop};
 use crate::pipe::adb::AdbService;
 use crate::virtio::VirtioDevice;
+use crate::virtio::pci::VirtioPci;
 
 /// Boots the machine and blocks until it powers off, resets, faults, or a stop is requested
 /// ([`request_stop`](crate::lifecycle::request_stop)`(&stop)`). On an error, an early renderer init
@@ -104,6 +106,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
         cfg.redirects.detach();
     }
     let exits = running.exits();
+    let kernel_notifies = running.kernel_notifies();
     let reason = running.shut_down(reason, &|step| teardown_step(Some(step), verbose));
     // The devices are gone, so nothing draws: the renderer lets go of guest memory last.
     for r in renderers.dma.into_iter().chain(late_dma) {
@@ -114,7 +117,7 @@ fn boot_and_run(mut cfg: MachineConfig, stop: Arc<AtomicBool>) -> Result<Outcome
     if let (StopReason::Reset, Some(spec)) = (&reason, &cfg.gpu) {
         graphics::blank_until_next_post(&*spec.display, spec.verbose);
     }
-    Ok(Outcome { reason, uptime: started.elapsed(), exits, kernel_notifies: 0 })
+    Ok(Outcome { reason, uptime: started.elapsed(), exits, kernel_notifies })
 }
 
 /// What graphics leaves the boot: the address space's area, which outlives the machine it is
@@ -145,10 +148,31 @@ fn attach(cfg: &MachineConfig, board: &mut Board, host: &Host) -> Result<Drawn> 
         let pipe = GoldfishPipe::new(host.ram.clone(), registry, board.ioapic.gsi(GOLDFISH_PIPE_GSI));
         board.mmio.insert(GOLDFISH_PIPE_BASE, GOLDFISH_PIPE_SIZE, pipe);
     }
+    let mut doorbells = Vec::new();
     for (slot, dev) in place_all(slots)? {
-        board.add_virtio_pci(slot, dev, host.ram.clone());
+        doorbells.extend(queue_doorbells(&board.add_virtio_pci(slot, dev, host.ram.clone())));
     }
+    host.hv.serve_notifies(doorbells)?;
     Ok(Drawn { area, renderers })
+}
+
+/// The doorbell of each of `f`'s queues, for the kernel to complete. It holds the function weakly:
+/// devices still go first at teardown.
+fn queue_doorbells(f: &Arc<VirtioPci>) -> Vec<QueueNotify> {
+    (0..f.queue_count() as u16)
+        .map(|q| {
+            let weak = Arc::downgrade(f);
+            QueueNotify {
+                addr: f.notify_address(q),
+                value: None,
+                on: Arc::new(move || {
+                    if let Some(f) = weak.upgrade() {
+                        f.queue_notify(u32::from(q));
+                    }
+                }),
+            }
+        })
+        .collect()
 }
 
 /// The goldfish address space (the ranchu gralloc's host memory), its area mapped into the guest.

@@ -296,7 +296,7 @@ fn queue_notifies(transport: &Arc<MmioTransport>, base: u64) -> Vec<crate::hv::Q
             let t = Arc::downgrade(transport);
             crate::hv::QueueNotify {
                 addr: base + crate::virtio::mmio::QUEUE_NOTIFY,
-                value: q,
+                value: Some(q),
                 on: Arc::new(move || {
                     if let Some(t) = t.upgrade() {
                         t.queue_notify(q);

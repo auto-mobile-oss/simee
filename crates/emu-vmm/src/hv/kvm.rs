@@ -8,8 +8,7 @@
 //! - **Notifications:** every virtio QueueNotify is an ioeventfd ([`Hypervisor::serve_notifies`]):
 //!   the store completes in the kernel and the vCPU goes straight back into the guest.
 //! - **MMIO** arrives decoded (address, size, data), so there's no syndrome to parse.
-use std::os::fd::AsFd;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -18,8 +17,9 @@ use anyhow::Context;
 use emu_hvf::GuestRam;
 pub use emu_hvf::HostRange;
 pub use emu_kvm::Error;
-use emu_kvm::{CoreReg, Exit, Kicks, Notifier, SystemEvent, Vcpu, Vgic, Vm};
+use emu_kvm::{CoreReg, Exit, Kicks, SystemEvent, Vcpu, Vgic, Vm};
 
+use super::kvm_notify::Doorbells;
 use super::{GicInfo, QueueNotify};
 use crate::irq::IrqLine;
 use crate::vcpu::{Cpus, ForceExit, StopReason};
@@ -50,10 +50,7 @@ pub struct Hypervisor {
     vgic: Mutex<Option<Vgic>>,
     kicks: Arc<Kicks>,
     kicking: AtomicBool,
-    /// QueueNotify stores the dispatcher delivered.
-    notified: Arc<AtomicU64>,
-    /// The ioeventfd dispatcher: its stop signal and thread.
-    notifies: Mutex<Option<(rustix::fd::OwnedFd, JoinHandle<()>)>>,
+    doorbells: Doorbells,
 }
 
 impl Hypervisor {
@@ -73,8 +70,7 @@ impl Hypervisor {
             vgic: Mutex::new(None),
             kicks: Arc::new(Kicks::new(cpus as usize).context("installing the vCPU kick signal")?),
             kicking: AtomicBool::new(false),
-            notified: Arc::new(AtomicU64::new(0)),
-            notifies: Mutex::new(None),
+            doorbells: Doorbells::default(),
         })
     }
 
@@ -115,25 +111,10 @@ impl Hypervisor {
         Arc::new(KvmSpi { lines: self.lines.clone(), irq: Vm::spi(intid), intid })
     }
 
-    /// Completes each store of `value` to `addr` in the kernel (ioeventfd), then runs `on` on a
-    /// dispatcher thread instead of the vCPU's. Stores that don't match still exit as MMIO.
+    /// Completes each store in the kernel (ioeventfd), then runs its `on` on a dispatcher thread
+    /// instead of the vCPU's. Stores that don't match still exit as MMIO.
     pub fn serve_notifies(&self, notifies: Vec<QueueNotify>) -> anyhow::Result<()> {
-        let mut registered = Vec::with_capacity(notifies.len());
-        for n in notifies {
-            let fd = self.vm.ioeventfd(n.addr, Some(n.value)).with_context(|| format!("ioeventfd at {:#x}", n.addr))?;
-            registered.push((fd, n.on));
-        }
-        let stop = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK)?;
-        let stop_for_thread = stop.try_clone()?;
-        let notified = self.notified.clone();
-        let thread = std::thread::Builder::new().name("virtio-notify".into()).spawn(move || {
-            crate::device_thread();
-            if let Err(e) = dispatch(&registered, &stop_for_thread, &notified) {
-                eprintln!("emu: virtio notifications stopped: {e}");
-            }
-        })?;
-        *self.notifies.lock().unwrap_or_else(PoisonError::into_inner) = Some((stop, thread));
-        Ok(())
+        self.doorbells.serve(&self.vm, notifies)
     }
 
     /// Ignores the API level: KVM runs the guest with the host's ID registers, and only
@@ -160,7 +141,7 @@ impl Hypervisor {
     /// QueueNotify stores completed in the kernel so far (an eventfd counts several stores that
     /// arrive before the dispatcher reads it as one).
     pub fn kernel_notifies(&self) -> u64 {
-        self.notified.load(Ordering::Relaxed)
+        self.doorbells.delivered()
     }
 
     /// Creates every vCPU (KVM wants them all before the vGIC initializes), then runs each on its
@@ -250,45 +231,7 @@ impl ForceExit for Hypervisor {
 
 impl Drop for Hypervisor {
     fn drop(&mut self) {
-        if let Some((stop, thread)) = self.notifies.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let _ = rustix::io::write(&stop, &1u64.to_ne_bytes());
-            let _ = thread.join();
-        }
         super::kvm_raw::clear_current(&self.vm);
-    }
-}
-
-type Callback = Arc<dyn Fn() + Send + Sync>;
-
-/// Waits on every notifier and `stop` at once; runs a notifier's callback each time it fires.
-fn dispatch(notifies: &[(Notifier, Callback)], stop: &rustix::fd::OwnedFd, notified: &AtomicU64) -> std::io::Result<()> {
-    use rustix::event::epoll;
-    let ep = epoll::create(epoll::CreateFlags::CLOEXEC)?;
-    let stop_key = notifies.len() as u64;
-    epoll::add(&ep, stop, epoll::EventData::new_u64(stop_key), epoll::EventFlags::IN)?;
-    for (i, (fd, _)) in notifies.iter().enumerate() {
-        epoll::add(&ep, fd.as_fd(), epoll::EventData::new_u64(i as u64), epoll::EventFlags::IN)?;
-    }
-    let mut events = Vec::with_capacity(notifies.len() + 1);
-    loop {
-        events.clear();
-        match epoll::wait(&ep, rustix::buffer::spare_capacity(&mut events), None) {
-            Ok(_) => {}
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => return Err(e.into()),
-        }
-        for ev in &events {
-            let key = ev.data.u64();
-            if key == stop_key {
-                return Ok(());
-            }
-            if let Some((fd, on)) = notifies.get(key as usize)
-                && fd.drain()
-            {
-                notified.fetch_add(1, Ordering::Relaxed);
-                on();
-            }
-        }
     }
 }
 
