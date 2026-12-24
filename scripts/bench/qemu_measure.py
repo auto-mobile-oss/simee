@@ -18,7 +18,7 @@ import time
 TICK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 OPS = ["loop", "clock", "syscall", "call-near", "call-far", "call-huge", "load-near", "load-far", "copy", "fp", "simd", "atomic", "fault"]
 
-COHERENCE = ["remap", "smc", "alias", "protect", "cow", "huge", "switch"]
+COHERENCE = ["remap", "smc", "alias", "protect", "cow", "huge", "switch", "tsc"]
 
 
 def emit(name, value):

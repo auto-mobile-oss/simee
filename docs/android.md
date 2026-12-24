@@ -955,8 +955,8 @@ no QEMU: the devices and the renderer are in emu's process (`emu_vmm::x86::andro
 without a usable `/dev/kvm` is refused; it never falls back to QEMU. `linux-x86-boot.yml` boots an
 API 36 image this way.
 
-A QEMU with simee's patches (the PCID soft TLB, and a fix for stale code in a remapped 2 MiB page:
-what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
+A QEMU with simee's patches (a soft TLB per PCID, a faster way from one translated block to the next, cheaper page walks, and a
+fix for stale code in a remapped 2 MiB page: what they do for Android is in [research/tcg-performance.md](research/tcg-performance.md)) comes from one
 script: it downloads the pinned release (SHA-256 checked), applies `scripts/qemu/patches/*.patch`
 and builds `qemu-system-x86_64` for software mode, under `~/.cache/simee/qemu`:
 
