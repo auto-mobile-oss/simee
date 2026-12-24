@@ -1073,6 +1073,12 @@ says what an agent needs to choose and call it. The rest is here.
     screenshot. `tap` and `swipe` take the units of `screen`: the same as `width` and `height` except on a folded Android
     foldable, where the screenshot is the scanout (949x1840) and `screen` the guest's layout (1080x2092), so convert
     through the two sizes.
+  - `crop` (#4778) gives part of the screen: `{x, y, width, height}` in the units `tap` takes and `observe`'s bounds are
+    in, or an element's selector (`{"text": "Save"}`, the main display's), with `padding` (0-1000) on every side. The part
+    is clipped to the screen and rounded outwards to whole pixels; one wholly outside it is an error. `width` and `height`
+    are then the part's, and `crop` in the answer says `requested`, `shown`, `clipped`, `pixels` (its box in the whole
+    screenshot), `screen`, `scale` and the `element` found. The element is looked up just before the picture is taken, so
+    on a moving screen wait for it to settle first.
   - Without these parameters nothing changes: the full-size PNG, from the iOS screenshot cache or the emulator's own file.
     With them, iOS captures the frame and shapes it per call (the cache holds full-size PNGs), and Android decodes the
     emulator's PNG, shrinks and re-encodes it. Sizes and timings on devices: `docs/benchmarks.md` once measured.
