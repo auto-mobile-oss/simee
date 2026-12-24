@@ -1198,10 +1198,9 @@ workflows: #4318 moves them). The cost of the gate is that Windows starts after 
 | Longest of the two workflows, what a merge waited for | about 12 min 48 s (`windows.yml`) |
 
 After the move a run's wall time is `linux` plus the Windows jobs, about 5 min 42 s + 12 min 48 s,
-so about 18 min 30 s for a change that reaches Windows, until measured. The after numbers
-(the same `pr-wall-time.py` run over `ci.yml`, whose `windows` job it lists, and the share of
-pull requests that never started a Windows runner because the core failed) are recorded here once
-about 30 runs of the new workflow exist; tracked in #4318. Since #4219 a pull request that touches only
+so about 18 min 30 s for a change that reaches Windows, until measured. Measured on 2026-12-24, 13:45Z to 23:10Z, after the gate was gone again (below): 61 successful runs, median
+3 min 57 s, p90 9 min 24 s; the 7 that reached Windows, median 11 min 13 s, with `windows (rest)` waiting 2 s for a
+runner. Of the latest 30, the 27 with no Windows job took a median of 19.7 runner minutes and the 3 with one 43 to 53. Since #4219 a pull request that touches only
 shared code starts no Windows runner at all, so its wall time to `ci-ok` is the Linux jobs'. Since 2026-12-23
 the two no longer wait for `linux`: the gate saved runner minutes only when the core failed.
 

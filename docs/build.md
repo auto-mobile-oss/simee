@@ -214,14 +214,17 @@ the nine runs that were not the Windows-gated one): median 29.8 [27.6-33.1].
 | 50104873834 | 6m22s | linux-coverage |
 
 After, this pull request's run 50129178342 (one run, and a change to `ci.yml` reaches every job, so
-it is not a typical pull request; the ten-run after table is the open follow-up, which needs ten
-runs of main's workflow): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
+it is not a typical pull request; ten typical ones are below): `linux` 3.1 min, `linux-lint` 4.0 min, `linux-coverage` 5.8 min, so
 `linux` is no longer the last Linux job and coverage is. Wall time to `ci-ok` was 15m54s, set by
 `windows` (11.3 min, starting after `linux-lint` and `linux`); the one comparable earlier run that
 reached Windows, 50115828184, took 20m31s. Runner-minutes without the two Windows jobs: 35.1
 against a median of 29.8 before, about 5 more, the lint job's checkout, toolchain restore and
 cold dependency build (its cache entry is first saved by main). The floor is now `linux-coverage`, whose time is the
 instrumented build, and sharding it did not help (follow-up: a faster coverage build).
+
+Ten typical runs since (#4342; the latest ten successful ones on 2026-12-24 up to 23:10Z, 51670684851 to 51676617391, two of which reached
+Windows or the Mac's tests): median wall time 5m04s against 7m20s, and 22.3 runner-minutes against 29.8. That is every change since, not
+this split alone.
 
 ## Install, a third Linux job and hosted macOS threads (2026-12-08)
 
@@ -323,25 +326,21 @@ directory comes back on every restore, which costs minutes (next section, #3309)
 ## Wall time before and after (2026-12-24)
 
 GitHub and Namespace runners, not quiet-host. Wall time runs from a run's first job to `ci-ok`; successful runs only.
-Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 from 12:53Z for main and from 04:14Z to 13:45Z for
-pull requests; #4789, #4848, #4869 and #4872 landed during the second.
+Before is 2026-12-20 05:25Z to 2026-12-24 02:45Z. After is 2026-12-24 only, up to about 23:10Z: from 12:53Z for main and from
+13:45Z for pull requests, when the last of the changes had landed. One day is a small sample for the rows with 5 to 7 runs.
 
-| Pushes to main | runs | median | p90 |
-|---|---|---|---|
-| before | 47 | 17m03s | 20m44s |
-| after (51589186945, 51589717654, 51592103032, 51595122118) | 4 | 8m56s | 9m41s |
+| | before: runs | median | p90 | after: runs | median | p90 |
+|---|---|---|---|---|---|---|
+| Pushes to main | 47 | 17m03s | 20m44s | 41 | 9m41s | 10m58s |
+| Pull requests reaching Windows | 3 | 14m25s | 16m48s | 7 | 11m13s | 12m42s |
+| Pull requests reaching the Mac | 50 | 5m08s | 9m20s | 7 | 3m53s | 9m24s |
+| Pull requests with Rust, Linux jobs only | 43 | 4m09s | 7m11s | 42 | 4m00s | 5m09s |
+| Pull requests with scripts and docs only | 6 | 2m00s | 2m48s | 5 | 1m55s | 1m58s |
+| All pull requests | 102 | 4m39s | 9m37s | 61 | 3m57s | 9m24s |
 
-| Pull requests, by the most expensive job the change reaches | before: runs | median | p90 | after: runs | median |
-|---|---|---|---|---|---|
-| Windows | 3 | 14m25s | 16m48s | 1 | 10m04s |
-| macOS | 50 | 5m08s | 9m20s | 1 | 4m19s |
-| Rust, Linux jobs only | 43 | 4m09s | 7m11s | 10 | 3m34s |
-| scripts and docs | 6 | 2m00s | 2m48s | 4 | 2m17s |
-| all | 102 | 4m39s | 9m37s | | |
-
-Main's gain is far outside the runs' spread. The pull requests' is not shown yet: ten Rust runs range from 2m18s to
-7m48s, by how much each changes and whether Namespace had a place, so 3m34s against 4m09s may be chance. Run the commands
-below again after a week. The Rust and macOS rows after hold ordinary pull requests only (macOS: 51596610972); the other two are these changes' own.
+Main's gain is far outside the runs' spread. An ordinary Rust pull request's median did not move (4m09s, 4m00s); its slow runs got
+faster (p90 7m11s, 5m09s). On main `windows (rest)` was the last job in 29 of the 41 runs (median 8m50s), before `linux-coverage`
+(7m28s) and `windows-openh264` (7m23s). On a pull request `linux` (2m43s) and `linux-lint` (2m43s) are last most often.
 What one change costs is clearer, with one comment line added to one crate (#4863):
 
 | crate changed | run | wall | `linux` | runners |
@@ -358,12 +357,12 @@ where it was 216 s. It runs beside the longer Windows jobs.
 
 ```sh
 python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z   # main, before
-python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z                                # main, after
+python3 -I scripts/ci/pr-wall-time.py --event push --since 2026-12-24T12:53:00Z --until 2026-12-24T23:10:00Z   # main, after
 python3 -I scripts/ci/pr-wall-time.py --since 2026-12-20T05:25:00Z --until 2026-12-24T02:45:00Z                # pull requests, before
-python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T04:14:00Z                                             # pull requests, after
+python3 -I scripts/ci/pr-wall-time.py --since 2026-12-24T13:45:00Z --until 2026-12-24T23:10:00Z                # pull requests, after
 ```
 
-A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted (51585733885: the Windows row's 10m04s is its first attempt, whose only failure was a rate-limited download, #4860).
+A re-run (`gh run rerun --failed`) reads too short: only its last attempt's jobs are counted.
 
 ## A fresh entry on every push to main (2026-12-23)
 
