@@ -56,6 +56,27 @@ AutoMobile's repository root, `test/fixtures/prototype-spec` and `schemas/`, whi
 `Goldens/`, the viewers (`ProtoViewer/`, `Viewer/`), `Sources/AutoMobilePrototypeSPM`, `Fixtures/`,
 `api/` and `ICON-SYMBOLS.md`.
 
+## The fixture apps
+
+`Playground`, `CarPlayFixture`, `FilesFixture`, `UserDefaultsProbe` and `CameraPosterInjection` are
+AutoMobile's iOS fixture apps (#2488), imported from `ios/` at the same commit,
+`c3d9a7e29f26e7e1395431c38a91af09bd82b7b8` (unchanged at upstream's `main` of 2026-12-24).
+[FIXTURES.md](FIXTURES.md) says what each is. With them came what they compile:
+
+| Directory | What is here |
+| --- | --- |
+| `auto-mobile-sdk` | `Sources/AutoMobileSDK`, the in-app SDK |
+| `highlight-core` | `Sources/AutoMobileHighlightCore` |
+| `prototype-agent/Sources/AutoMobilePrototypeSPM` | the empty effects library the renderer has outside the agent |
+| `ondevice/samples/prototype-embedding/ios` | the embedding sample's spec and picture, and its view (upstream's `ios/prototype-agent/Fixtures/EmbedConsumer/Sources/EmbedConsumer/EmbeddingSamplePrototype.swift`) |
+
+The sources, resources and Info.plist files are unchanged. Not imported: the Xcode projects, `project.yml`,
+`Configurations/` and `CameraPosterInjection/build.sh`, whose settings are in the `BUILD.bazel` files (no
+signing identity or team: a simulator build is ad-hoc signed); the SDK's and `highlight-core`'s
+`Package.swift`, tests, API listing and DocC catalog; `Playground/Tests` (unit tests that need a booted
+simulator, and the Files picker's UI test); and `CameraPosterInjection/fixtures`, AutoMobile's recorded
+reports. The CarPlay fixture's README has simee's build commands.
+
 ## Licensing
 
 As for `ondevice/android` (its `UPSTREAM.md`): AutoMobile is Apache-2.0 and has outside
@@ -74,7 +95,7 @@ contributors, so the imported tree stays Apache-2.0 under `ondevice/android/LICE
   verified, not the exact direction asked for; the watch runner puts system alerts after the
   app's views and marks the app nodes an alert covers occluded. A watch swipe with a partial `distance`
   stays upstream's slow drag (0.3 s, then held), which scrolls without a fling.
-- AutoMobile's other iOS projects (`XCTestRunner`, the in-app SDK, the playground and the fixture
-  apps) are not part of this import; the runner does not depend on them.
+- AutoMobile's other iOS projects (`XCTestRunner`, the network shaper, the CarPlay and HID helpers)
+  are not part of this import; the runner does not depend on them.
 - The build is `scripts/ondevice-build.sh`, unsigned (`CODE_SIGNING_ALLOWED=NO`) like upstream's
   simulator builds, with the Xcode versions it is checked with pinned there (`XCODE_SUPPORTED`).

@@ -1529,11 +1529,12 @@ jobs:
         run: scripts/ci/flaky-report.sh desktop/target/nextest/ci/junit.xml
       # The on-device iOS projects (ondevice/ios, #2453, #2455), built by Bazel (docs/bazel.md
       # "On-device iOS"): the placeholder and CtrlProxy's runner in its iPhone, tvOS, visionOS and
-      # watchOS variants for the simulator, and the runner's and sdk-wire's SwiftPM unit tests on
-      # the Mac (--test). Swift compiles incrementally in persistent workers, and the self-hosted
+      # watchOS variants and AutoMobile's fixture apps (#2488) for the simulator, and the runner's
+      # and sdk-wire's SwiftPM unit tests on the Mac (--test). Swift compiles incrementally in persistent workers, and the self-hosted
       # Mac keeps Bazel's output base between runs, so a run rebuilds only what changed; its Bazel
       # server exits after 10 idle minutes. A GitHub-hosted Mac starts cold, where Bazel is slower
-      # than xcodebuild (docs/bazel.md "On-device iOS"), so it builds with xcodegen and xcodebuild.
+      # than xcodebuild (docs/bazel.md "On-device iOS"), so it builds with xcodegen and xcodebuild,
+      # without the fixture apps, which only Bazel builds.
       # scripts/xcode-env.sh picks the Xcode the other macOS steps use (an explicit DEVELOPER_DIR
       # wins). A step of this job's `apps` half; the Android half is the Linux `ondevice-android` job. post-merge-mac.yml keeps
       # building with xcodebuild, which makes the .xctestrun simee reads.

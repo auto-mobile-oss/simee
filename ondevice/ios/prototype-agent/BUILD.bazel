@@ -1,0 +1,22 @@
+# AutoMobilePrototype, the prototype renderer as a library, for the Playground's Embedded Prototype
+# screen: the agent's sources without its loader, server and entry point, and with the empty effects
+# library. The injected agent itself is built by `scripts/ondevice-build.sh ios:prototype-agent`.
+
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+load("//ondevice/ios/bazel:swift.bzl", "SWIFT_FEATURES")
+
+package(features = SWIFT_FEATURES)
+
+swift_library(
+    name = "AutoMobilePrototype",
+    srcs = glob(
+        ["Sources/**/*.swift"],
+        exclude = [
+            "Sources/AutoMobilePrototypeAgent/PrototypeAgent.swift",
+            "Sources/AutoMobilePrototypeAgent/PrototypeServer.swift",
+        ],
+    ),
+    module_name = "AutoMobilePrototype",
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//ondevice/ios/Playground:__pkg__"],
+)

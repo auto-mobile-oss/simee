@@ -1,0 +1,15 @@
+# The sample's view and assets, which the iOS playground compiles in and bundles
+# (ondevice/ios/Playground). The view reads Prototypes/embeddingSample beside the executable.
+
+load("@rules_apple//apple:resources.bzl", "apple_resource_group")
+
+exports_files(
+    ["EmbeddingSamplePrototype.swift"],
+    visibility = ["//ondevice/ios/Playground:__pkg__"],
+)
+
+apple_resource_group(
+    name = "assets",
+    structured_resources = glob(["Prototypes/**"]),
+    visibility = ["//ondevice/ios/Playground:__pkg__"],
+)
