@@ -315,7 +315,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (32,900 bytes, about 8,225 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (34,600 bytes, about 8,650 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -328,7 +328,8 @@ fails on either rule:
   "upright", and "device pixels" is said on a point's first coordinate (`x`, `x1`), not on each of `y`, `x2` and `y2`
   as well; #4614: #4605 and #4591 each fit alone and not together (32,918), so a tool's `title` is said once
   (on the tool for 2025-06-18 on, in its annotations for 2025-03-26, which has none on the tool), not in both: the list
-  stands at 32,534, 366 under it);
+  stands at 32,534, 366 under it; and by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
+  `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
   grows the list rewrites (`SIMEE_EVALS_UPDATE_BASELINE=1`) so the diff shows the cost.
 

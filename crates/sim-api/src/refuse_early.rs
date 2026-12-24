@@ -33,6 +33,10 @@ type Early = fn(&Value) -> Result<(), String>;
 /// Refuses `method` on a `platform` device when its parameters alone say so: the error its handler
 /// would give, with nothing done. `Ok` for a method no table lists (it decides after the unpark).
 pub(crate) fn refuse(platform: Platform, method: &str, p: &Value) -> Result<(), String> {
+    // A gesture aimed at an element (#4767): its own parameters, then the rest with a point in its place.
+    let aimed = if crate::by_selector::wanted(method, p) { Some(crate::by_selector::stand_in(method, p)?) } else { None };
+    let p = aimed.as_ref().unwrap_or(p);
+    crate::by_selector::check_points(method, p)?;
     match platform {
         Platform::Android => crate::android::refuse_early(method, p),
         Platform::Ios => IOS.iter().find(|(m, _)| *m == method).map_or(Ok(()), |(_, check)| check(p)),
@@ -522,7 +526,7 @@ mod tests {
     #[test]
     fn ios_refuses_by_parameters_what_its_handlers_refuse() {
         let ios = |method: &str, p: Value| refuse(Platform::Ios, method, &p).expect_err(method);
-        assert!(ios("tap", json!({"x": 1})).contains("missing number parameter `y`"));
+        assert!(ios("tap", json!({"x": 1})).contains("`tap` needs `x`, `y` in pixels, or `selector`"));
         assert!(ios("tap", json!({"x": 1, "y": 2, "backend": "stock"})).contains("takes no `backend`"));
         assert!(ios("type", json!({"text": "a", "mode": "keys"})).contains("`mode` (other than auto) is Android's"));
         assert!(ios("type", json!({"text": "a", "backend": "stock"})).contains("no stock path on iOS"));

@@ -80,7 +80,7 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `observe` | pass (2 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys SurfaceFlinger`, `content call` and 6 more | pass | `observe` |
 | `listDevices` | pass | not run | `devicectl list devices`, `dumpsys display`, `dumpsys SurfaceFlinger`, `cmd device_state` | pass | `devices` |
 | `pressButton --button home` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `getprop`, `screencap` and 7 more | pass | `button` |
-| `swipeOn --direction up` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 5 more | pass | `swipe` |
+| `swipeOn --direction up` | pass (3 calls) | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo`, `screencap` and 5 more | pass | `swipe` (`direction`) |
 | `tapAt --x 540 --y 1200` | pass | not run | `dumpsys activity`, `dumpsys window`, `dumpsys gfxinfo` | pass | `tap` |
 | `launchApp --appId com.android.settings` | pass | not run | `dumpsys activity`, `dumpsys gfxinfo`, `date`, `dumpsys window` and 8 more | pass | `launch` |
 | `rotate --orientation landscape --lockOrientation true` | pass | not run | `dumpsys window`, `dumpsys activity`, `settings put`, `cmd device_state` and 5 more | pass | `rotate` |
@@ -128,9 +128,9 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `pressButton --button home` | pass (2 calls) | not run | `simctl spawn notifyutil`, `simctl listapps` | pass | `button` |
 | `launchApp --appId com.apple.Preferences` | pass | not run | `simctl listapps`, `simctl spawn notifyutil`, `simctl launch`, `simctl get_app_container` | pass | `launch` |
 | `hitTest --x 200 --y 300` | pass | not run | none | pass | `hit_test` |
-| `tapOn --selector {"text":"General"}` | pass | not run | none | pass | `observe`, `act` |
+| `tapOn --selector {"text":"General"}` | pass | not run | none | pass | `tap` (`selector`) |
 | `launchApp --appId com.apple.Preferences --coldBoot true` | pass (2 calls) | not run | `simctl listapps`, `simctl terminate`, `simctl launch`, `simctl get_app_container` and 1 more | pass | `launch` (`restart`) |
-| `swipeOn --direction up` | pass (2 calls) | not run | `simctl spawn notifyutil` | pass | `swipe` |
+| `swipeOn --direction up` | pass (2 calls) | not run | `simctl spawn notifyutil` | pass | `swipe` (`direction`) |
 | `swipeAt --from {"x":200,"y":300} --to {"x":200,"y":600}` | pass | not run | none | pass | `swipe` |
 | `tapAt --x 50 --y 50 --coordinateSpace percent` | pass | not run | `simctl spawn notifyutil` | pass | `tap` |
 | `pinchOn --direction out` | pass | not run | none | pass | `pinch` |

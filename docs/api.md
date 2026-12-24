@@ -428,6 +428,45 @@ mid-call, a dead control connection (`control_connection_lost`) and an app's ins
 failure come from phrases, not from typed errors carried through `Result`; `help` doesn't list the
 table, and no test walks `METHODS` yet.
 
+## Gestures on an element (`selector`, `direction`, `look_for`)
+
+`tap`, `type`, `swipe`, `scroll` and `drag_and_drop` take an element instead of pixels (#4767). simee reads the main display
+(`observe`; on Android with the call's `backend`), finds the element, and sends the same call in pixels, so every other
+parameter (`hold_ms`, `wait_settled`, `backend`, ...) works as it does with pixels. An element that isn't there sends nothing, and the error
+names the first texts on the screen. `display: outer`, `inner`, `car` and `carplay` take pixels only.
+
+A selector is an object, with the keys and the rules a plan step has (AutoMobile's):
+
+| Key | What it matches |
+| --- | --- |
+| `text`, `textAny` | An element's text, content description, label or value; `textAny` a list, any of which will do. |
+| `contentDescription` | The content description or label alone. |
+| `elementId`, `testTag` | A resource id (whole, or its last part), an accessibility identifier, a Compose test tag. |
+| `className` | The Android or UIKit class, whole. |
+| `match`, `exactText`, `caseSensitive` | `exact`, `contains` or `regex`. Without `match` an exact text wins over one that contains it; case is ignored. |
+| `index`, `selectionStrategy` | Which of several: the `index`th, the best (`first`), or an error when there are two (`unique`). |
+| `container`, `sibling` | A selector for what holds the element, or stands beside it. |
+
+- `search_ms` (at most 12000) looks again every 100 ms until the element shows: AutoMobile's `searchUntil`.
+- `tap` presses the element's clickable owner at a point no keyboard or window covers. It answers `target {x, y, window, key, bounds, label?, identifier?}`.
+- `tap {ensure_checked}` needs a switch, a checkbox or a radio button, or a row that holds one. In the wanted state already it answers
+  `skipped: "already-checked"` and taps nothing; else it taps and reads the toggle for up to 750 ms, and is an error when it didn't flip.
+- `type {selector}` takes the first text field among the matches (a row or a caption can have its name too), taps it unless it has the input focus, and types once it does; nothing is typed when it doesn't within 3 s.
+- `drag_and_drop`'s `from` and `to` are each a point or a selector. Both must be on one screen.
+- `swipe {direction}` moves the finger that way across 80% of `container`, else of the innermost list that scrolls that way, else of the
+  screen. `scroll {direction}` names the way the content goes: `down` shows what is below.
+- `look_for` goes on until the element shows, turning back once at the end of the list, and answers `{found, swipes, moved_swipes,
+  reached_end, elapsed_ms, element}`. It is an error after `max_time_ms` (15000), after `max_swipes` (no cap by default), or once
+  `max_unchanged_swipes` (2) in a row moved nothing in both directions.
+
+```bash
+simee tap booted --on "Save"
+simee tap booted --on '{"elementId": "wifi_switch"}' --ensure-checked true
+simee type booted "Ada" --on "Name"
+simee swipe booted --direction up --look-for "About phone"
+simee drag-and-drop booted --from "Milk" --to "Done"
+```
+
 ## Typing text (`type`)
 
 Both platforms type US ASCII and the control keys (Return, Tab, Escape, Backspace) as key events and paste
