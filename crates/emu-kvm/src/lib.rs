@@ -26,6 +26,8 @@ mod irqchip;
 mod kick;
 #[cfg(target_os = "linux")]
 mod kvm;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod state;
 #[cfg(target_os = "linux")]
 mod vcpu;
 #[cfg(target_os = "linux")]
@@ -45,6 +47,8 @@ pub use kick::Kicks;
 pub(crate) use kvm::kvm_err;
 #[cfg(target_os = "linux")]
 pub use kvm::{Error, Kvm, Result, open};
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use state::{CounterFile, Counters, MSRS, Registers};
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub use vcpu::{CoreReg, KVM_PSCI_0_2};
 #[cfg(target_os = "linux")]
