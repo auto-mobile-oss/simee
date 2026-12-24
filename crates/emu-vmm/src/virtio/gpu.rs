@@ -737,18 +737,13 @@ impl Worker {
         for &ctx in &left.contexts {
             r.context_destroy(ctx);
         }
-        let contexts = t.elapsed() - unref;
-        // Each boot's contexts had threads of their own, whose heaps keep what they freed.
-        let heap = if left.contexts.is_empty() { 0 } else { emu_hvf::host::trim_heap() };
         if self.cfg.verbose || trace() {
             eprintln!(
-                "emu: gpu: released {} resources in {} ms and {} contexts in {} ms of the last boot; {} MiB of heap given back in {} ms",
+                "emu: gpu: released {} resources in {} ms and {} contexts in {} ms of the last boot",
                 left.resources.len(),
                 unref.as_millis(),
                 left.contexts.len(),
-                contexts.as_millis(),
-                heap >> 20,
-                (t.elapsed() - unref - contexts).as_millis()
+                (t.elapsed() - unref).as_millis()
             );
         }
     }
