@@ -1482,8 +1482,7 @@ dependencies (#1768). The rules:
   restores) must pin one `QEMU_VERSION` and one `-v<N>` suffix, or each run on main would delete
   the other's entry (`scripts/test-qemu-build.sh` checks `QEMU_VERSION`). Created, not last used: a pull request on the old lockfile restores the old
   entry, and keeping that one would delete the entry main has just saved. It has to run after
-  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves (`ondevice-android` saves the
-  Gradle cache among them), and
+  the saves: `ci.yml`'s `cache-usage` job waits for every CI job that saves, and
   `cache-prune.yml` runs after each finished run on main of `windows-x86-boot.yml` (saves the system image), `software-mode.yml` and
   the post-merge desktop workflows (`post-merge-desktop-linux.yml`, `post-merge-desktop-windows.yml`)
   and after CI's nightly and manual runs (no `cache-usage` there); a push's CI run and a canceled
