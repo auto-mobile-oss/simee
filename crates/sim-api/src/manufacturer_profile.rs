@@ -267,7 +267,8 @@ mod tests {
         phone.broken = "keyboard_profiles";
         let e = phone.run(&dir, &json!({"action": "apply", "oem": "pixel-baseline"})).unwrap_err();
         assert!(e.contains("nothing of `pixel-baseline` applied"), "{e}");
-        assert_eq!((phone.killed.as_deref(), phone.run(&dir, &json!({"action": "list"})).unwrap()["applied"].clone()), (None, Value::Null));
+        assert_eq!(phone.run(&dir, &json!({"action": "list"})).unwrap()["applied"], Value::Null);
+        assert_eq!(phone.killed, None);
     }
 
     #[test]
