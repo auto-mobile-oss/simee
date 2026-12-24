@@ -315,7 +315,7 @@ The `core` `tools/list` is in every agent's context on every turn, so its size i
 bytes, in `crates/sim-mcp/tests/evals/baseline.json`, and `cargo test -p simee-mcp --test evals`
 fails on either rule:
 
-- a hard ceiling, `core_budget_bytes` (36,500 bytes, about 9,125 tokens: the list was 29,762 bytes
+- a hard ceiling, `core_budget_bytes` (37,200 bytes, about 9,300 tokens: the list was 29,762 bytes
   when it was set at 32,000, so a few tools fit and a dozen don't; raised by 200 for `boot`'s
   `balloon` and `balloon_mib`, #2719, when the list stood 10 bytes under it, by 200 for
   `install`'s `if_changed` and `reset_data`, #3051, when it stood 57 bytes under it, and by 300 for
@@ -331,6 +331,9 @@ fails on either rule:
   stands at 32,534, 366 under it; by 1,700 for the element parameters of `tap`, `type` and `swipe` (`selector`, `direction`,
   `look_for`, ...), #4767, when the list stood at 34,543: an agent that names an element saves the observe before the tap;
   and by 700 for `apps`' `type`, `search` and `backend`, #4770, which bring it to 35,215: an agent finds an app by its name in one call;
+  and by 200 for `screenshot`'s `crop` and `observe`'s `scope`, #4778, which bring it to 35,361: a part of the screen costs fewer tokens than all of it;
+  and by 700 for `swipe`'s `edge`, `inset`, `at` and `return` options, #4781, which bring it to 35,904: Android's back gesture, and a
+  drawer peeked at and let go, are one call with no `screen` read before it;
   and by 200 for `screenshot`'s `crop` and `observe`'s `scope`, #4778, which bring it to 35,361: a part of the screen costs fewer tokens than all of it;
   and by 1,000 for `install`'s and `uninstall`'s signer checks, recovery and app bundles, #4780, which bring it to 36,183);
 - drift, `core_tools_list_bytes`: no more than 10% over the committed baseline, which a change that
