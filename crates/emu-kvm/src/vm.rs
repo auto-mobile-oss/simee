@@ -1,5 +1,5 @@
 //! The VM: guest memory slots, interrupt lines, ioeventfds and the in-kernel GIC.
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -179,13 +179,26 @@ impl Vm {
     /// [`Notifier`]; the vCPU never exits to userspace. A store that doesn't match exits as MMIO.
     pub fn ioeventfd(&self, addr: u64, value: Option<u32>) -> Result<Notifier> {
         let evt = EventFd::new(EFD_NONBLOCK).map_err(|e| Error::Kvm { call: "eventfd", err: e })?;
+        self.register_ioevent(&evt, addr, value)?;
+        Ok(Notifier(evt))
+    }
+
+    /// [`Vm::ioeventfd`] on `bell`, an eventfd of the caller's: the store wakes whatever waits on
+    /// it. It stays registered as long as the VM lives, whatever happens to `bell`.
+    pub fn ioeventfd_to(&self, bell: BorrowedFd<'_>, addr: u64, value: Option<u32>) -> Result<()> {
+        let own = bell.try_clone_to_owned().map_err(|err| Error::Kvm { call: "duplicating an eventfd", err })?;
+        // SAFETY: `own` is a descriptor nothing else owns; the EventFd takes it over and closes it.
+        let evt = unsafe { EventFd::from_raw_fd(own.into_raw_fd()) };
+        self.register_ioevent(&evt, addr, value)
+    }
+
+    fn register_ioevent(&self, evt: &EventFd, addr: u64, value: Option<u32>) -> Result<()> {
         let at = IoEventAddress::Mmio(addr);
         match value {
-            Some(v) => self.fd.register_ioevent(&evt, &at, v),
-            None => self.fd.register_ioevent(&evt, &at, NoDatamatch),
+            Some(v) => self.fd.register_ioevent(evt, &at, v),
+            None => self.fd.register_ioevent(evt, &at, NoDatamatch),
         }
-        .map_err(kvm_err("KVM_IOEVENTFD"))?;
-        Ok(Notifier(evt))
+        .map_err(kvm_err("KVM_IOEVENTFD"))
     }
 
     /// A [`Notifier`] whose signal injects an edge on `gsi` inside the kernel (`KVM_IRQFD`),

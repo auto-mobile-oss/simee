@@ -1,6 +1,7 @@
 //! Virtio doorbells KVM completes in the kernel (ioeventfd), for both KVM backends: the vCPU goes
-//! straight back into the guest and one dispatcher thread tells the devices. One thread is enough:
-//! a device only wakes its own worker when it is told.
+//! straight back into the guest. A device whose worker sleeps on a [`Doorbell`] is woken by the
+//! kernel itself (disks and networks, which take most of them); one dispatcher thread tells the
+//! others.
 use std::os::fd::AsFd;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,26 +13,40 @@ use rustix::event::{EventfdFlags, epoll, eventfd};
 use rustix::fd::OwnedFd;
 
 use super::QueueNotify;
+use crate::virtio::Doorbell;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
-/// The dispatcher and its count. Dropping it stops the thread.
+/// The dispatcher, its count and the doorbells it has no part in. Dropping it stops the thread.
 #[derive(Default)]
 pub(super) struct Doorbells {
     /// Stores the dispatcher delivered.
     delivered: Arc<AtomicU64>,
     /// The dispatcher's stop signal and thread.
     dispatcher: Mutex<Option<(OwnedFd, JoinHandle<()>)>>,
+    /// The doorbells the kernel rings, one entry a device.
+    direct: Mutex<Vec<Arc<Doorbell>>>,
 }
 
 impl Doorbells {
     /// Registers each of `notifies` with `vm` and starts the dispatcher.
     pub(super) fn serve(&self, vm: &Vm, notifies: Vec<QueueNotify>) -> anyhow::Result<()> {
         let mut registered = Vec::with_capacity(notifies.len());
+        let mut direct: Vec<Arc<Doorbell>> = Vec::new();
         for n in notifies {
+            if let Some(bell) = n.bell
+                && let Some(fd) = bell.kernel_fd()
+            {
+                vm.ioeventfd_to(fd, n.addr, n.value).with_context(|| format!("ioeventfd at {:#x}", n.addr))?;
+                if !direct.iter().any(|d| Arc::ptr_eq(d, &bell)) {
+                    direct.push(bell.clone());
+                }
+                continue;
+            }
             let fd = vm.ioeventfd(n.addr, n.value).with_context(|| format!("ioeventfd at {:#x}", n.addr))?;
             registered.push((fd, n.on));
         }
+        *self.direct.lock().unwrap_or_else(PoisonError::into_inner) = direct;
         let stop = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
         let stop_for_thread = stop.try_clone()?;
         let delivered = self.delivered.clone();
@@ -47,7 +62,8 @@ impl Doorbells {
 
     /// Doorbell stores delivered so far; several before the dispatcher ran count as one.
     pub(super) fn delivered(&self) -> u64 {
-        self.delivered.load(Ordering::Relaxed)
+        let direct: u64 = self.direct.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|d| d.kernel_rings()).sum();
+        self.delivered.load(Ordering::Relaxed) + direct
     }
 }
 
