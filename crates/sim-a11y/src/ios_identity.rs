@@ -77,6 +77,8 @@
 //!   so a focused node with neither an identifier nor text is named by its class.
 //! - **Keyboard keys are not read** (the keyboard is a window of its own here), so a key can't be the
 //!   focused element or the selected tab.
+//!   Nothing else is lost with it: a message bar (an `inputAccessoryView` with a focused field) is in the
+//!   app's `UITextEffectsWindow`, an `app` window, on iOS 27.2, and names the focus (#4617).
 //! - The reference's `UIPopoverPresentationController` class is not matched: the runner never emits it, and
 //!   a popover is told by its dismiss region.
 //!

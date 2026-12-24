@@ -2660,7 +2660,7 @@ pub const METHODS: &[(&str, &str, &str)] = &[
          hardware-keyboard mode, so the software keyboard stays down on later fields until hardware_keyboard {on: false}). \
          With the software keyboard down (after `type`'s hardware keys or a hide), iOS reads again for 0.6 s (a keyboard just tapped up is still coming); \
          if it stays down and a text field has focus, the hardware keyboard is taken to be connected (simee can't read it): \
-         it is disconnected to bring the keyboard up (waiting up to 2 s), acted on as above, and connected again, \
+         it is disconnected to bring the keyboard up (waiting up to 2 s), whose return key is checked as above, HID Return is pressed, and it is connected again, \
          answering software_keyboard: \"brought up\" and hardware_keyboard saying it was connected again; with no focused field \
          nothing is touched and the call is refused. Every iOS answer says in `hardware_keyboard` whether the call changed the \
          connection (left as found, or connected). It has \

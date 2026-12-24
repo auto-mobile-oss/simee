@@ -74,19 +74,37 @@ const POLL: Duration = Duration::from_millis(2000);
 /// `failures_watch` for the running device `d` (#2469): the crashes, ANRs and native crashes
 /// DropBox filed after `cursor`, waiting up to `wait_ms` for one.
 pub(crate) fn failures_watch(android: &Android, d: &sim_android::Device, p: &Value) -> Result<Value, String> {
-    let app = str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()?;
+    let app = watched_app(p)?;
     let adb = d.adb(android)?;
     watch(&adb, app, p, POLL)
 }
 
-fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::failure_feed::{Cursor, page};
-    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+/// The app `failures_watch` is for, if one is named.
+fn watched_app(p: &Value) -> Result<Option<&str>, String> {
+    str_param(p, "bundle_id").map(sim_android::apps::package_name).transpose()
+}
+
+/// `failures_watch`'s cursor and how long it may wait, as [`watch`] reads them.
+fn feed_request(p: &Value) -> Result<(Option<sim_core::failure_feed::Cursor>, Duration), String> {
+    let cursor = str_param(p, "cursor").map(sim_core::failure_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
     }
     .min(MAX_WAIT);
+    Ok((cursor, wait))
+}
+
+/// What `failures_watch` refuses by its parameters alone, in the order the handler reads them
+/// ([`crate::android::EARLY`]).
+pub(crate) fn failures_watch_request(p: &Value) -> Result<(), String> {
+    watched_app(p)?;
+    feed_request(p).map(drop)
+}
+
+fn watch(adb: &sim_android::apps::Adb, app: Option<&str>, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::failure_feed::page;
+    let (cursor, wait) = feed_request(p)?;
     let deadline = Instant::now() + wait;
     let mut from = cursor;
     loop {

@@ -256,19 +256,12 @@ fn port_param(p: &Value, key: &str) -> Result<Option<u16>, String> {
 /// on a stopped device records the mapping for its next boot; `host_port` defaults to
 /// `device_port`. Every action answers the mappings as `list` does.
 fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, String> {
-    let action = crate::params::str_param(p, "action").unwrap_or("list");
-    let (device_port, host_port) = (port_param(p, "device_port")?, port_param(p, "host_port")?);
+    let call = reverse_request(p)?;
     let adb = || d.adb(android);
     let mut recorded = read_reverses(d)?;
-    match action {
-        "list" => {
-            if device_port.is_some() || host_port.is_some() {
-                return Err("`port_reverse` list takes no ports; remove takes `device_port`, add both".into());
-            }
-        }
-        "add" => {
-            let device_port = device_port.ok_or("`port_reverse` add needs `device_port` (and `host_port`, which defaults to it)")?;
-            let want = Reverse { device_port, host_port: host_port.unwrap_or(device_port) };
+    match call {
+        ReverseCall::List => {}
+        ReverseCall::Add(want) => {
             // adb before the record: a refusal (its port taken, adbd closed) leaves the record as it was.
             if d.running.is_some() {
                 adb()?.reverse(want.device_port, want.host_port)?;
@@ -278,11 +271,7 @@ fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, Strin
             recorded.sort();
             write_reverses(d, &recorded)?;
         }
-        "remove" => {
-            let device_port = device_port.ok_or("`port_reverse` remove needs `device_port`")?;
-            if host_port.is_some() {
-                return Err("`port_reverse` remove takes `device_port` only: a device port has one mapping".into());
-            }
+        ReverseCall::Remove(device_port) => {
             let was_recorded = recorded.iter().any(|r| r.device_port == device_port);
             if d.running.is_some() {
                 let adb = adb()?;
@@ -298,9 +287,40 @@ fn port_reverse(android: &Android, d: &Device, p: &Value) -> Result<Value, Strin
             recorded.retain(|r| r.device_port != device_port);
             write_reverses(d, &recorded)?;
         }
-        other => return Err(format!("`action` takes add, list or remove, not `{other}`")),
     }
     reverses_json(android, d, &recorded)
+}
+
+/// What a `port_reverse` call asks for.
+pub(crate) enum ReverseCall {
+    List,
+    Add(Reverse),
+    Remove(u16),
+}
+
+/// `port_reverse`'s action and ports, checked before anything is read from the device or its
+/// record ([`crate::android::EARLY`] reads it too).
+pub(crate) fn reverse_request(p: &Value) -> Result<ReverseCall, String> {
+    let action = crate::params::str_param(p, "action").unwrap_or("list");
+    let (device_port, host_port) = (port_param(p, "device_port")?, port_param(p, "host_port")?);
+    match action {
+        "list" if device_port.is_some() || host_port.is_some() => {
+            Err("`port_reverse` list takes no ports; remove takes `device_port`, add both".into())
+        }
+        "list" => Ok(ReverseCall::List),
+        "add" => {
+            let device_port = device_port.ok_or("`port_reverse` add needs `device_port` (and `host_port`, which defaults to it)")?;
+            Ok(ReverseCall::Add(Reverse { device_port, host_port: host_port.unwrap_or(device_port) }))
+        }
+        "remove" => {
+            let device_port = device_port.ok_or("`port_reverse` remove needs `device_port`")?;
+            if host_port.is_some() {
+                return Err("`port_reverse` remove takes `device_port` only: a device port has one mapping".into());
+            }
+            Ok(ReverseCall::Remove(device_port))
+        }
+        other => Err(format!("`action` takes add, list or remove, not `{other}`")),
+    }
 }
 
 /// The mappings: each recorded one with whether the device holds it now (`active`, null while it

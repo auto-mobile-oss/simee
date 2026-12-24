@@ -104,6 +104,18 @@ const IOS: &[(&str, Early)] = &[
     ("terminate", |p| bundle_id(p).map(drop)),
     ("launch", |p| launch_flags(p).map(drop)),
     ("open_url", |p| need_str(p, "url").and_then(|_| open_url_route(p)).map(drop)),
+    ("clone", |p| clone_name(p).map(drop)),
+    ("logs_watch", |p| crate::ios_logs::WatchOptions::parse(p).map(drop)),
+    ("cert_install", |p| crate::certs::ios_install(p).map(drop)),
+    ("cert_remove", |p| crate::certs::removal(p).map(drop)),
+    ("db_list", |p| crate::db::ios_early("db_list", p)),
+    ("db_tables", |p| crate::db::ios_early("db_tables", p)),
+    ("db_query", |p| crate::db::ios_early("db_query", p)),
+    ("db_exec", |p| crate::db::ios_early("db_exec", p)),
+    ("read", |p| need_str(p, "path").map(drop)),
+    ("write", |p| write_request(p).map(drop)),
+    ("rm", |p| need_str(p, "path").map(drop)),
+    ("clear_container", |p| need_str(p, "path").map(drop)),
 ];
 
 /// The `panel` parameter of `screen`, `swipe` and `touch`: points in the framebuffer's pixels as
@@ -232,6 +244,27 @@ pub(crate) fn no_stock_keys(method: &str) -> String {
 /// `backend: stock` on a key method with no stock path answers `unsupported` before anything runs.
 pub(crate) fn refuse_stock_keys(method: &str, p: &Value) -> Result<(), String> {
     if str_param(p, "backend") == Some("stock") { Err(no_stock_keys(method)) } else { Ok(()) }
+}
+
+/// The name `clone` gives the copy.
+pub(crate) fn clone_name(p: &Value) -> Result<&str, String> {
+    need_str(p, "name")
+}
+
+/// What `write` writes: `text`, else the bytes of `base64`.
+pub(crate) fn file_bytes(p: &Value) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    match (str_param(p, "text"), str_param(p, "base64")) {
+        (Some(t), _) => Ok(t.as_bytes().to_vec()),
+        (None, Some(b)) => base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| e.to_string()),
+        (None, None) => Err("give `text` or `base64`".into()),
+    }
+}
+
+/// iOS `write`'s bytes and the path they go to.
+pub(crate) fn write_request(p: &Value) -> Result<(Vec<u8>, &str), String> {
+    let bytes = file_bytes(p)?;
+    Ok((bytes, need_str(p, "path")?))
 }
 
 /// `location`'s latitude and longitude, in range (iOS and Android).
@@ -456,6 +489,227 @@ mod tests {
         assert_eq!(refuse(Platform::Ios, "launch", &json!({"bundle_id": "a"})), Ok(()));
         assert_eq!(refuse(Platform::Ios, "exec", &json!({"program": "/bin/ls"})), Ok(()));
         assert_eq!(refuse(Platform::Ios, "apps", &json!({"all": "yes"})), Ok(()));
+    }
+
+    /// What `method` is refused for before an unpark on an Android device.
+    fn android(method: &str, p: Value) -> Result<(), String> {
+        refuse(Platform::Android, method, &p)
+    }
+
+    #[test]
+    fn android_refuses_the_calls_its_handlers_refuse_by_parameters_and_nothing_valid() {
+        let refused = |method: &str, p: Value| android(method, p).expect_err(method);
+        // `failures_watch`: the app's name, the cursor, the wait.
+        assert!(refused("failures_watch", json!({"bundle_id": "not a package"})).contains("package"));
+        assert!(refused("failures_watch", json!({"cursor": "nope"})).contains("`cursor`"));
+        assert!(refused("failures_watch", json!({"wait_ms": "soon"})).contains("`wait_ms` must be a whole number"));
+        for ok in [
+            json!({}),
+            json!({"bundle_id": "com.example.app"}),
+            json!({"package": "com.example.app", "wait_ms": 500}),
+            json!({"wait_ms": null}),
+        ] {
+            assert_eq!(android("failures_watch", ok.clone()), Ok(()), "{ok}");
+        }
+        // `logs_watch`: the same, and the filters of `logs`.
+        assert!(refused("logs_watch", json!({"cursor": "nope"})).contains("`cursor`"));
+        assert!(refused("logs_watch", json!({"wait_ms": -1})).contains("`wait_ms` must be a whole number"));
+        assert!(refused("logs_watch", json!({"predicate": "x"})).contains("iOS log predicate"));
+        for ok in [json!({}), json!({"wait_ms": 100}), json!({"bundle_id": "com.example.app", "tag": "T"})] {
+            assert_eq!(android("logs_watch", ok.clone()), Ok(()), "{ok}");
+        }
+        // `port_reverse`: the action and its ports.
+        assert!(refused("port_reverse", json!({"device_port": 0})).contains("TCP port from 1 to 65535"));
+        assert!(refused("port_reverse", json!({"action": "list", "device_port": 80})).contains("list takes no ports"));
+        assert!(refused("port_reverse", json!({"action": "add"})).contains("add needs `device_port`"));
+        assert!(refused("port_reverse", json!({"action": "remove"})).contains("remove needs `device_port`"));
+        assert!(
+            refused("port_reverse", json!({"action": "remove", "device_port": 1, "host_port": 2}))
+                .contains("remove takes `device_port` only")
+        );
+        assert!(refused("port_reverse", json!({"action": "swap"})).contains("takes add, list or remove"));
+        for ok in [
+            json!({}),
+            json!({"action": "list"}),
+            json!({"action": "add", "device_port": 8080}),
+            json!({"action": "add", "device_port": 8080, "host_port": 9090}),
+            json!({"action": "remove", "device_port": 8080, "host_port": null}),
+        ] {
+            assert_eq!(android("port_reverse", ok.clone()), Ok(()), "{ok}");
+        }
+        // `vehicle`: the value; the area is read only off a head unit, so a bad one isn't refused here.
+        assert!(refused("vehicle", json!({"property": "gear", "value": {"a": 1}})).contains("`value` must be"));
+        for ok in [
+            json!({}),
+            json!({"property": "speed", "value": 12.5}),
+            json!({"property": "gear", "value": "drive", "area_id": true}),
+            json!({"property": "p", "value": [1, 2.5]}),
+        ] {
+            assert_eq!(android("vehicle", ok.clone()), Ok(()), "{ok}");
+        }
+        // `wear` and `window_mode` read their request in the stock path: `backend: native` never does.
+        assert!(refused("wear", json!({"ambient": "dim"})).contains("`ambient` is `on` or `off`"));
+        assert!(refused("wear", json!({"ambient": "dim", "backend": "stock"})).contains("`ambient`"));
+        assert!(refused("window_mode", json!({"task": 1})).contains("missing string parameter `mode`"));
+        assert!(refused("window_mode", json!({"task": 1, "mode": "tiled", "backend": "auto"})).contains("tiled"));
+        for (method, bad) in [("wear", json!({"ambient": "dim"})), ("window_mode", json!({"mode": "tiled"}))] {
+            let mut native = bad.clone();
+            native["backend"] = json!("native");
+            assert_eq!(android(method, native), Ok(()), "{method} native");
+        }
+        for ok in [json!({"ambient": "on"}), json!({"ambient": "off", "backend": "stock"}), json!({"surface": "tile", "id": "com.a/.T"})] {
+            assert_eq!(android("wear", ok.clone()), Ok(()), "{ok}");
+        }
+        for ok in [json!({"task": 12, "mode": "fullscreen"}), json!({"bundle_id": "com.a", "mode": "pip", "backend": "stock"})] {
+            assert_eq!(android("window_mode", ok.clone()), Ok(()), "{ok}");
+        }
+        // `button`: stock's command may refuse what native presses, so only `backend: stock` reads it.
+        assert!(refused("button", json!({})).contains("`button`"));
+        assert!(refused("button", json!({"button": "teleport"})).contains("unknown button"));
+        assert!(refused("button", json!({"button": "teleport", "backend": "stock"})).contains("unknown button"));
+        for backend in [json!(null), json!("auto"), json!("native"), json!("stock")] {
+            for button in ["home", "back", "power"] {
+                let ok = json!({"button": button, "hold_ms": 300, "backend": backend});
+                assert_eq!(android("button", ok.clone()), Ok(()), "{ok}");
+            }
+        }
+        // `fold`: a request with one of its three forms, its angle in the hinge's range.
+        assert!(refused("fold", json!({})).contains("give `folded`"));
+        assert!(refused("fold", json!({"angle": 400})).contains("outside 0-360"));
+        assert!(refused("fold", json!({"posture": "sideways"})).contains("unknown posture `sideways`"));
+        assert!(refused("fold", json!({"folded": "yes"})).contains("`folded`"));
+        for ok in [
+            json!({"folded": true}),
+            json!({"folded": false, "angle": 999}),
+            json!({"angle": 0}),
+            json!({"angle": 360}),
+            json!({"posture": "tent"}),
+            json!({"angle": null, "posture": "closed"}),
+        ] {
+            assert_eq!(android("fold", ok.clone()), Ok(()), "{ok}");
+        }
+        // `clone`.
+        assert!(refused("clone", json!({})).contains("missing string parameter `name`"));
+        assert_eq!(android("clone", json!({"name": "copy"})), Ok(()));
+    }
+
+    #[test]
+    fn android_certificates_db_and_files_are_refused_by_parameters_alone() {
+        let refused = |method: &str, p: Value| android(method, p).expect_err(method);
+        assert!(refused("cert_install", json!({})).contains("`pem`"));
+        assert!(refused("cert_install", json!({"pem": "x"})).contains("not a certificate"));
+        assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
+        assert!(refused("cert_remove", json!({"fingerprint": "zz"})).contains("isn't a SHA-256 fingerprint"));
+        assert_eq!(android("cert_remove", json!({"fingerprint": "ab:cd:ef:01:23:45:67:89"})), Ok(()));
+        assert_eq!(android("cert_remove", json!({"fingerprint": "ABCDEF0123456789"})), Ok(()));
+
+        let app = json!({"bundle_id": "com.example.app"});
+        let with = |extra: Value| {
+            let mut p = app.clone();
+            for (k, v) in extra.as_object().expect("object") {
+                p[k] = v.clone();
+            }
+            p
+        };
+        assert!(refused("db_list", json!({})).contains("`bundle_id`"));
+        assert!(refused("db_tables", with(json!({}))).contains("`path`"));
+        assert!(refused("db_tables", with(json!({"path": "a.db", "snapshot": "yes"}))).contains("`snapshot`"));
+        assert!(refused("db_query", with(json!({"path": "a.db", "sql": ""}))).contains("`sql` is empty"));
+        assert!(refused("db_query", with(json!({"path": "a.db", "sql": ".tables"}))).contains("dot-commands"));
+        assert!(refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "limit": 0}))).contains("`limit`"));
+        assert!(
+            refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "params": [1]}))).contains("`params` must be an object")
+        );
+        assert!(refused("db_query", with(json!({"path": "a.db", "sql": "select 1", "if_changed": 3}))).contains("`if_changed`"));
+        assert!(refused("db_query", with(json!({"sql": "select 1"}))).contains("`path`"));
+        assert!(
+            refused("db_exec", with(json!({"path": "a.db", "sql": "delete from t", "snapshot": true}))).contains("`snapshot` is for reads")
+        );
+        assert!(refused("db_exec", with(json!({"path": "a.db", "sql": "x", "root": true}))).contains("`root` reads a copy"));
+        assert!(refused("db_query", json!({"package": "a.b", "bundle_id": "a.b", "path": "a.db", "sql": "x"})).contains("not both"));
+        for ok in [
+            ("db_list", with(json!({}))),
+            ("db_list", json!({"package": "com.example.app"})),
+            ("db_tables", with(json!({"path": "databases/a.db", "snapshot": true}))),
+            (
+                "db_query",
+                with(json!({"path": "a.db", "sql": "select ?1", "params": {"1": 2}, "limit": 5, "if_changed": "tok", "snapshot": false})),
+            ),
+            // `root` makes the read a snapshot, whatever `snapshot` said.
+            ("db_query", with(json!({"path": "a.db", "sql": "select 1", "root": true, "snapshot": "yes"}))),
+            ("db_tables", with(json!({"path": "a.db", "root": true, "snapshot": "yes"}))),
+            ("db_exec", with(json!({"path": "a.db", "sql": "delete from t", "stop_app": true, "root": false}))),
+        ] {
+            assert_eq!(android(ok.0, ok.1.clone()), Ok(()), "{} {}", ok.0, ok.1);
+        }
+
+        assert!(refused("ls", json!({"path": "etc"})).contains("outside every app container"));
+        assert!(refused("ls", json!({"root": "yes"})).contains("`root`"));
+        assert!(refused("read", json!({})).contains("`path`"));
+        assert!(refused("read", json!({"path": "data/data/com.a.b/../x"})).contains("escapes the container"));
+        assert!(refused("write", json!({"path": "data/data/com.a.b/f"})).contains("give `text` or `base64`"));
+        assert!(refused("write", json!({"path": "data/data/com.a.b/f", "base64": "!!"})).contains("Invalid"));
+        assert!(refused("write", json!({"path": "data/data/com.a.b", "text": "x"})).contains("is the container itself"));
+        assert!(refused("write", json!({"path": "data/app/com.a.b-1/base.apk", "text": "x"})).contains("read only"));
+        assert!(refused("rm", json!({"path": "data/data/com.a.b/"})).contains("refusing to remove the whole container"));
+        assert!(refused("du", json!({"path": "sdcard"})).contains("outside every app container"));
+        assert!(
+            refused("clear_container", json!({"path": "data/data/com.a.b/cache", "pm_clear": true}))
+                .contains("`pm_clear` clears an app's whole data dir")
+        );
+        assert!(refused("clear_container", json!({"path": "data/data/com.a.b", "pm_clear": "yes"})).contains("`pm_clear`"));
+        for ok in [
+            ("ls", json!({})),
+            ("ls", json!({"path": ""})),
+            ("ls", json!({"path": "data/data/com.a.b/files", "root": true})),
+            ("du", json!({"path": "sdcard/Android/data/com.a.b"})),
+            ("du", json!({})),
+            ("read", json!({"path": "data/app/com.a.b-1/base.apk"})),
+            ("write", json!({"path": "data/data/com.a.b/f", "text": "x"})),
+            ("write", json!({"path": "data/data/com.a.b/f", "base64": "eA=="})),
+            ("write", json!({"path": "data/user/10/com.a.b/f", "text": "", "base64": "!!"})),
+            ("rm", json!({"path": "data/data/com.a.b/f"})),
+            ("clear_container", json!({"path": "data/data/com.a.b/cache"})),
+            ("clear_container", json!({"path": "data/user/0/com.a.b", "pm_clear": true})),
+        ] {
+            assert_eq!(android(ok.0, ok.1.clone()), Ok(()), "{} {}", ok.0, ok.1);
+        }
+    }
+
+    #[test]
+    fn ios_refuses_certificates_db_files_and_clone_by_parameters_alone() {
+        let ios = |method: &str, p: Value| refuse(Platform::Ios, method, &p);
+        let refused = |method: &str, p: Value| ios(method, p).expect_err(method);
+        assert!(refused("clone", json!({})).contains("missing string parameter `name`"));
+        assert!(refused("cert_install", json!({})).contains("`pem`"));
+        assert!(refused("cert_remove", json!({})).contains("`fingerprint`"));
+        assert!(refused("logs_watch", json!({"cursor": 3})).contains("cursor"));
+        assert!(refused("read", json!({})).contains("`path`"));
+        assert!(refused("rm", json!({})).contains("`path`"));
+        assert!(refused("clear_container", json!({})).contains("`path`"));
+        assert!(refused("write", json!({"path": "a"})).contains("give `text` or `base64`"));
+        assert!(refused("db_list", json!({"bundle_id": "a.b", "root": true})).contains("`root` is Android's"));
+        assert!(
+            refused("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "x", "stop_app": true}))
+                .contains("`stop_app` is Android's")
+        );
+        assert!(refused("db_query", json!({"bundle_id": "a.b", "path": "a.db", "sql": "x", "limit": 0})).contains("`limit`"));
+        for ok in [
+            ("clone", json!({"name": "copy"})),
+            ("logs_watch", json!({})),
+            ("logs_watch", json!({"wait_ms": 100})),
+            ("read", json!({"path": "Documents/a"})),
+            ("write", json!({"path": "Documents/a", "text": "x"})),
+            ("write", json!({"path": "Documents/a", "base64": "eA=="})),
+            ("rm", json!({"path": "Documents/a"})),
+            ("clear_container", json!({"path": "Containers/Data/x"})),
+            ("db_list", json!({"bundle_id": "a.b", "root": false})),
+            ("db_tables", json!({"bundle_id": "a.b", "path": "a.db", "snapshot": true})),
+            ("db_query", json!({"bundle_id": "a.b", "path": "a.db", "sql": "select 1", "params": {"x": 1}, "limit": 2})),
+            ("db_exec", json!({"bundle_id": "a.b", "path": "a.db", "sql": "delete from t", "stop_app": false})),
+        ] {
+            assert_eq!(ios(ok.0, ok.1.clone()), Ok(()), "{} {}", ok.0, ok.1);
+        }
     }
 
     /// The unparking methods that take parameters their handler may refuse, with the platforms they

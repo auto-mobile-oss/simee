@@ -974,15 +974,22 @@ pub(crate) fn logs_watch(android: &Android, d: &sim_android::Device, p: &Value) 
     watch(&adb, p, WATCH_POLL)
 }
 
-fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
-    use sim_core::log_feed::{Cursor, page};
-    let cursor = str_param(p, "cursor").map(Cursor::parse).transpose()?;
+/// What `logs_watch` reads from its parameters: where to start, how long to wait and the filters.
+/// Read before the device's clock is, so a bad call is refused alike before and after an unpark
+/// ([`crate::android::EARLY`]).
+pub(crate) fn watch_request(p: &Value) -> Result<(Option<sim_core::log_feed::Cursor>, Duration, Filters), String> {
+    let cursor = str_param(p, "cursor").map(sim_core::log_feed::Cursor::parse).transpose()?;
     let wait = match p.get("wait_ms") {
         None | Some(Value::Null) => Duration::ZERO,
         Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| format!("`wait_ms` must be a whole number of milliseconds, not {v}"))?),
     }
     .min(WATCH_MAX_WAIT);
-    let filters = options(p)?.filters;
+    Ok((cursor, wait, options(p)?.filters))
+}
+
+fn watch(sh: &impl Shell, p: &Value, poll: Duration) -> Result<Value, String> {
+    use sim_core::log_feed::{Cursor, page};
+    let (cursor, wait, filters) = watch_request(p)?;
     let deadline = Instant::now() + wait;
     let (year, now) = guest_now(sh)?;
     let today = (year, month_day(&now).0, month_day(&now).1);

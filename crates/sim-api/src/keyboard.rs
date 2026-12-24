@@ -533,8 +533,8 @@ const COMING_UP_WITHIN: std::time::Duration = std::time::Duration::from_millis(6
 /// whether the hardware keyboard is connected, so it reads again first (a keyboard just tapped up
 /// is still coming), and toggles the hardware keyboard only on evidence it is connected: a text
 /// field has focus but no software keyboard shows. Then it disconnects it, waits for the keyboard,
-/// checks and acts on it as [`ios_look`] says, and connects it again whatever happened, which puts
-/// the software keyboard back down. With no focused field nothing is touched. The answer's
+/// checks it as [`ios_look`] says, presses HID Return, and connects it again whatever happened,
+/// which puts the software keyboard back down. With no focused field nothing is touched. The answer's
 /// `hardware_keyboard` says what the call left.
 fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, action: ImeAction) -> Result<Value, String> {
     let ((_, frame), shown) = wait_for(|| read(reader, device, Platform::Ios), |(k, _)| k.shown, COMING_UP_WITHIN.min(hide_within()))?;
@@ -564,8 +564,11 @@ fn ios_brought_up(reader: &mut dyn Reader, keys: &mut dyn Keys, device: &str, ac
         if let Some(why) = look.refusal {
             return Err(why);
         }
-        let via = ios_return(keys, device, look.return_key_at)?;
-        Ok(action_json(action, &look.before, via))
+        // HID Return, not a tap on the return key: connecting the hardware keyboard takes the software
+        // one away, and a tap sent just before was lost with it (every time on iOS 27.2), while the
+        // call reported success (#4198).
+        keys.press(device, soft::HID_RETURN)?;
+        Ok(json!({"action": action.as_str(), "return_key": look.before.return_key, "via": "HID return key"}))
     })();
     let restored = keys.hardware_keyboard(device, true);
     let mut out = acted.map_err(|e| format!("{e} (the hardware keyboard was disconnected, then connected again)"))?;

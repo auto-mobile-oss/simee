@@ -36,18 +36,13 @@ backlight
 battery
 biometric
 boot
-button
 camera_link
 camera_unlink
 car_prepare
 car_start
 carplay
 cellular
-cert_install
-cert_remove
-clear_container
 clipboard_set
-clone
 connections
 connectivity
 containers
@@ -56,10 +51,6 @@ contrast_check
 crash_app
 crash_reports
 ctrlproxy
-db_exec
-db_list
-db_query
-db_tables
 defaults_read
 defaults_write
 demo_render
@@ -67,16 +58,15 @@ device_finish
 device_lease
 display_density
 display_profile
-du
+du  # iOS half: the path is confined against the device's data dir
 dynamic_island
 environment
 export
-failures_watch
 fault
-fold
+fold  # iOS half: duo.rs reads its parameters (macOS only)
 frame_stats
 frames
-global_action
+global_action  # parse and reader read in observe.rs, left to its owner
 gym_check
 hang_watch
 haptics
@@ -96,8 +86,7 @@ kill
 locale
 location_route
 logs
-logs_watch
-ls
+ls  # iOS half: the path is confined against the device's data dir
 mem_alloc_sites
 mem_heap
 mem_history
@@ -127,7 +116,6 @@ phone_call
 plan_run
 plan_suite
 pool_run
-port_reverse
 prefs_batch
 prefs_delete
 prefs_read
@@ -142,7 +130,6 @@ prototype_launch
 pull_file
 push
 push_file
-read
 record_mark
 record_ring
 record_save
@@ -158,7 +145,6 @@ recording_frame
 recordings
 rename
 reset
-rm
 rotate
 scene_describe
 scene_locate
@@ -189,14 +175,10 @@ system_alert
 system_alert_policy
 touch_latency
 ui_updates
-vehicle
 wait_for_app_state
 wait_idle
 wake_and_unlock
 watch
 watch_gesture
-wear
 widgets
-window_mode
-write
 xr

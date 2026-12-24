@@ -4,7 +4,8 @@
 //! `tap`'s own retry sends one tap, so neither call carries the key; this module is
 //! `sim_core::act_retry` over the run's reads, clock and cancel:
 //!
-//! - Before the pair: one read, the fingerprint the pair is judged against.
+//! - Before the pair: the fingerprint of the frame the first tap's element was found in (#4649), or one
+//!   read when the lookup left none: what the pair is judged against.
 //! - Between the two taps: the second element read as always, and a pause so that the second tap
 //!   comes [`act_retry::DOUBLE_TAP_GAP_MS`] after the first one ended (#4655: Android's
 //!   `GestureDetector` takes a second down under 40 ms after the first up for another single tap),
@@ -24,8 +25,8 @@ use super::*;
 pub(super) struct Pair {
     /// The first tap's call, as it was sent.
     first: Map<String, Value>,
-    /// The fingerprint of the screen before the pair, `None` when it could not be read.
-    before: Option<u64>,
+    /// The screen before the pair, `None` when it could not be read.
+    before: Option<Found>,
     /// The wait after the last tap sent, when the run asks one of its taps.
     settle: Option<Options>,
 }
@@ -49,7 +50,12 @@ impl Port<'_> {
         if asked != Some(Value::Bool(true)) {
             return Ok(());
         }
-        let before = self.send_bounded("observe", json!({}), None).ok().as_ref().and_then(act_retry::fingerprint_of);
+        // The pair is judged against the screen its first element was found in (#4649), as AutoMobile does; when
+        // the lookup left none (no element, or a frame that isn't comparable), one read before.
+        let before = match self.target.take() {
+            Some(found) => Some(found),
+            None => self.send_bounded("observe", json!({}), None).ok().as_ref().and_then(Found::of),
+        };
         // A cancel that came during the read sends no tap.
         if self.watch.poll() {
             self.stopped_wait = true;
@@ -110,8 +116,9 @@ impl Port<'_> {
                 return Err(e);
             }
         };
-        let mut io = PairIo { port: self, first: pair.first, second, answer: None };
-        let mut done = act_retry::after_tap(pair.before, pair.settle, &mut io);
+        let before_stock = pair.before.map(|f| f.stock);
+        let mut io = PairIo { port: self, first: pair.first, second, answer: None, before_stock };
+        let mut done = act_retry::after_tap(pair.before.map(|f| f.print), pair.settle, &mut io);
         if let Some(again) = io.answer.take() {
             result = again;
         }
@@ -134,6 +141,8 @@ struct PairIo<'p, 'a> {
     second: Map<String, Value>,
     /// The second tap's answer of the pair sent again.
     answer: Option<Value>,
+    /// Until the judging read: the path (`true`: `uiautomator`) of the screen it is compared with.
+    before_stock: Option<bool>,
 }
 
 impl act_retry::Clock for PairIo<'_, '_> {
@@ -149,9 +158,13 @@ impl act_retry::Clock for PairIo<'_, '_> {
 impl TapIo for PairIo<'_, '_> {
     fn read(&mut self, limit_ms: Option<u64>) -> Result<Value, String> {
         let port = &mut *self.port;
-        match limit_ms {
+        let read = match limit_ms {
             Some(ms) => sim_android::ui::with_answer_limit(Duration::from_millis(ms), || port.send_bounded("observe", json!({}), None)),
             None => port.send_bounded("observe", json!({}), None),
+        };
+        match self.before_stock.take() {
+            Some(stock) => read.and_then(|frame| crate::act_around::same_path(frame, stock)),
+            None => read,
         }
     }
 
