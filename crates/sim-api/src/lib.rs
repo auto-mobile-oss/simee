@@ -124,6 +124,7 @@ mod ios;
 #[cfg(not(target_os = "macos"))]
 #[path = "ios_unavailable.rs"]
 mod ios;
+mod kill_profile;
 mod lease;
 mod plan_run;
 mod plan_runs;

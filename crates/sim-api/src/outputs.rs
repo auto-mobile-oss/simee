@@ -61,7 +61,10 @@ const DEFS: &[(&str, &str)] = &[
             storage: {total_bytes: number, free_bytes: number}|null, ballast_bytes: number|null,
             selinux: string|null, data_readonly: boolean|null, memory_pressure_mb: number|null,
             packages: [{package: string, bucket: string|null, bucket_before: string|null, bucket_set: boolean, inactive: boolean|null,
-            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null}]"#,
+            disabled: boolean|null, hidden: boolean|null, hibernated: boolean|null,
+            ops_before: [{op: string, uid: boolean, mode: string}], revoked: [string]}],
+            profiles?: [{id: string, description: string, steps: [string], gaps: string, evidence: string, source: string|null}],
+            not_reproduced?: [string]"#,
     ),
     ("device", "{...@device_fields}"),
     (
@@ -1249,7 +1252,7 @@ pub const OUTPUTS: &[(&str, &str)] = &[
         "port_reverse",
         r#"{running: boolean, reverses: [{device_port: number, host_port: number, recorded: boolean, active: boolean|null}], note?: string}"#,
     ),
-    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string]}"#),
+    ("fault", r#"{kind: string, commands: [string], state: {...@fault_state_fields}, bucket?: string, inactive?: boolean|null, note?: string, ballast_bytes?: number, memory_mb?: number, already?: boolean, profile?: string, on?: boolean, steps?: [string], results?: [object]}"#),
     ("fault_state", "{...@fault_state_fields}"),
     (
         "app_ops",

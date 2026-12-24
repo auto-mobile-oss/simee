@@ -62,6 +62,8 @@ fn param_type(method: &str, name: &str) -> Option<Ty> {
         "selector" if method == "wait_for" => Obj,
         "for" if method == "wait_for" => Str,
         // A form (#4776): each field is {selector, value} or {selector, selected}.
+        // fault_state (#2514): the kill profiles listed.
+        "profiles" if method == "fault_state" => Bool,
         "fields" if method == "set_ui_state" => Objects,
         "poll_ms" if method == "wait_for" => Int,
         "selector" | "container" | "look_for" if crate::by_selector::METHODS.contains(&method) => Obj,
