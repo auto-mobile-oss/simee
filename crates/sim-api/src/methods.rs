@@ -966,9 +966,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
     ),
     (
         "wait_idle",
-        "device, quiet_ms?(300), timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
+        "device, quiet_ms?, timeout_ms?(10000), after_input?(true), screenshot?(false), path?; iOS: display?(main|outer|inner|carplay), \
          set?; Android: bundle_id?, backend?(auto|native|stock), criterion?(frames|jank)",
-        "Wait until the screen is still: no frame has changed it for quiet_ms, at most timeout_ms (fails if it kept changing). \
+        "Wait until the screen is still: no frame has changed it for quiet_ms (200 on Android, 300 through its stock backend and on iOS), at most timeout_ms (fails if it kept changing). \
          iOS follows the display's frame callback and surface seed, reading no pixels while nothing is presented; where the seed \
          ticks on a still screen (iOS 26.5, 10 times a second) a content hash decides. Android reads a frame count every few ms: \
          native, emu's count of the frames the guest posts (every window, over its console; simee's emu only); stock, the \
@@ -2653,8 +2653,9 @@ pub const METHODS: &[(&str, &str, &str)] = &[
         "Performs the focused text field's editor action, as its return key does: {action, return_key, via}. Refused \
          (nothing is sent) when no keyboard is shown, or when the keyboard's return key is another action (a field \
          whose key is search can't be asked for done; return, a multi-line field's Enter, matches none), so observe or \
-         keyboard says which to ask for. Android native performs ACTION_IME_ENTER on the focused node through the UI \
-         reader (act ime_enter, API 30+), which the field's OnEditorActionListener receives with the action's id; stock \
+         keyboard says which to ask for. Android native clicks the keyboard's own action key through the UI \
+         reader (API 30+; via: act return key), so the field's OnEditorActionListener receives the action's id; when the keyboard shows no \
+         such key (Gboard hides its keys once a hardware key was typed) it presses the emulator's Enter (via: key enter), as stock does; stock \
          sends `input keyevent KEYCODE_ENTER`, which the listener receives as IME_NULL with the key event. Android native \
          also can't act (and auto runs stock) when the frame has no focused node or neither the focused editor nor the keyboard \
          names the return key; stock then reads imeOptions and refuses, sending nothing, when the field \

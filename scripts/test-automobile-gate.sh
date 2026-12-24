@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/automobile-gate.sh (#3346): a fake AutoMobile that calls adb and xcrun simctl
 # gets 127 and both calls are logged; xcrun --find passes through; report groups and exits 1; a
-# clean log exits 0.
+# clean log exits 0; the SDK's own adb is covered; record mode runs the real tools and is never
+# clean; and a harness tool passes only when it ran and nothing escaped (#2489).
 #
 #   scripts/test-automobile-gate.sh
 set -uo pipefail
@@ -114,6 +115,97 @@ for h in automobile-harness-android.sh automobile-harness.sh; do
   fi
   check "$h --gate reports the escape" "$(is grep -q 'escaped call' <<<"$out")"
 done
+unset SIMEE_GATE_LOG
+export SIMEE_GATE_LOG=$log
+
+# AutoMobile runs $ANDROID_HOME/platform-tools/adb before it looks at PATH: that adb is the shim
+# too, and the rest of the SDK is the real one.
+mkdir -p "$work/sdk/platform-tools" "$work/sdk/emulator"
+printf '#!/bin/sh\necho "real adb $*"\n' >"$work/sdk/platform-tools/adb"
+printf '#!/bin/sh\necho "real fastboot"\n' >"$work/sdk/platform-tools/fastboot"
+chmod +x "$work/sdk/platform-tools/adb" "$work/sdk/platform-tools/fastboot"
+: >"$log"
+# shellcheck disable=SC2016 # expanded inside the gate
+out=$(ANDROID_HOME=$work/sdk bash "$gate" run -- bash -c '
+  "$ANDROID_HOME/platform-tools/adb" devices; echo "rc=$?"
+  "$ANDROID_SDK_ROOT/platform-tools/adb" version; echo "rc=$?"
+  "$ANDROID_HOME/platform-tools/fastboot"; [ -d "$ANDROID_HOME/emulator" ] && echo emulator' 2>/dev/null)
+check "the SDK's own adb is refused too" "$(is [ "$(grep -c 'rc=127' <<<"$out")" -eq 2 ])"
+check "both SDK adb calls are logged" "$(is [ "$(wc -l <"$log")" -eq 2 ])"
+check "the rest of the SDK is the real one" "$(is [ "$(grep -cE 'real fastboot|^emulator$' <<<"$out")" -eq 2 ])"
+
+# --record runs the real tool, logs the call, names the step, and is still not clean.
+: >"$log"
+# shellcheck disable=SC2016 # expanded inside the gate
+out=$(ANDROID_HOME=$work/sdk ADB='' bash "$gate" run --record -- bash -c '
+  printf %s "observe" >"$SIMEE_GATE_STEP_FILE"
+  adb shell dumpsys window; xcrun simctl list
+  printf %s "(idle)" >"$SIMEE_GATE_STEP_FILE"
+  xcrun simctl list' 2>/dev/null)
+printf '%s\n' '{"tool":"adb","argv":["-s","e","emu","avd","name"],"step":"(idle)"}' \
+  '{"tool":"adb","argv":["-s","e","emu","sensor","set","light","1"],"step":"setSensor"}' >"$work/emu.log"
+rep=$(bash "$gate" by-tool "$work/emu.log")
+check "a console command isn't taken for polling" "$(is grep -qx $'setSensor\tadb emu sensor\t1\tno' <<<"$rep")"
+check "record mode runs the real adb and xcrun" "$(is [ "$(grep -cE '^real (adb shell dumpsys window|xcrun simctl list)$' <<<"$out")" -eq 3 ])"
+check "record mode logs every call" "$(is [ "$(wc -l <"$log")" -eq 3 ])"
+rep=$(bash "$gate" by-tool "$log")
+check "by-tool names the tool and the call" "$(is grep -qx $'observe\tadb shell dumpsys window\t1\tno' <<<"$rep")"
+check "by-tool marks what also runs idle" "$(is grep -qx $'observe\txcrun simctl list\t1\tyes' <<<"$rep")"
+bash "$gate" report "$log" >/dev/null 2>&1
+rc=$?
+check "a recorded run is not clean" "$(is [ "$rc" -eq 1 ])"
+
+# AutoMobile starts its iOS runner with an xcodebuild test action; other xcodebuild calls pass.
+printf '#!/bin/sh\necho "real xcodebuild $*"\n' >"$work/real/xcodebuild"
+chmod +x "$work/real/xcodebuild"
+: >"$log"
+out=$(bash "$gate" run -- bash -c 'xcodebuild -version; xcodebuild test-without-building -xctestrun x; echo "rc=$?"
+  xcrun xcodebuild test -scheme y; echo "rc=$?"' 2>/dev/null)
+check "xcodebuild -version passes through" "$(is grep -qx 'real xcodebuild -version' <<<"$out")"
+check "xcodebuild test actions are refused" "$(is [ "$(grep -c 'rc=127' <<<"$out")" -eq 2 ])"
+check "xcodebuild test actions are logged" "$(is [ "$(grep -c '"tool":"xcodebuild"' "$log")" -eq 2 ])"
+
+# simee's own stock path may use the real tools: a caller whose program is named simee is let
+# through, unrecorded. A copy of bash stands in for it.
+cp "$(command -v bash)" "$work/simee"
+: >"$log"
+out=$(ANDROID_HOME=$work/sdk ADB='' bash "$gate" run -- "$work/simee" -c 'adb shell id; xcrun simctl list; :' 2>/dev/null)
+if [ -n "$out" ]; then
+  check "simee's own adb and simctl calls run" "$(is [ "$(grep -c '^real ' <<<"$out")" -eq 2 ])"
+  check "simee's own calls are not recorded" "$(is [ ! -s "$log" ])"
+else
+  echo "skip simee's own calls: the copied bash does not run here"
+fi
+
+# A tool's result (scripts/automobile-tool-run.sh).
+# shellcheck source=automobile-tool-run.sh
+. "$here/automobile-tool-run.sh"
+check "a clean call passes" "$(is [ "$(am_tool_verdict 0 0 deny)" = pass ])"
+check "a call that escaped never passes" "$(is [ "$(am_tool_verdict 0 1 deny)" = escaped ])"
+check "a failed call fails, escaped or not" "$(is [ "$(am_tool_verdict 1 1)$(am_tool_verdict 1 0)" = failfail ])"
+check "record mode has no passes" "$(is [ "$(am_tool_verdict 0 0 record)" = "session only" ])"
+# The runner itself, with an AutoMobile that reaches for adb in one tool and leaves a call running
+# in another.
+log=$work/run
+mkdir "$log"
+am() {
+  case $3 in
+    clean) ;;
+    late) (sleep 0.3 && echo '{}' >>"$SIMEE_GATE_LOG") & ;;
+    broken) return 1 ;;
+    *) echo '{}' >>"$SIMEE_GATE_LOG" ;;
+  esac
+}
+export SIMEE_GATE_LOG=$work/run-gate.log
+: >"$SIMEE_GATE_LOG"
+am_coverage_start
+am_run_tools s clean uses late "broken --x 1" >/dev/null
+check "each tool's result is in the coverage" "$(is [ "$(cut -f1,2 "$log/coverage.tsv" | tr '\t\n' '= ')" = "tool=result clean=pass uses=escaped late=escaped broken --x 1=fail " ])"
+check "a run with an escape does not succeed" "$(if am_coverage_end >/dev/null; then echo no; else echo ok; fi)"
+am_coverage_start
+am_run_tools "" clean uses >/dev/null
+check "no session: every tool is not run" "$(is [ "$(grep -c $'\tnot run\t' "$log/coverage.tsv")" -eq 2 ])"
+check "a run where nothing ran does not succeed" "$(if am_coverage_end >/dev/null; then echo no; else echo ok; fi)"
 unset SIMEE_GATE_LOG
 
 [ "$fails" -eq 0 ] || {

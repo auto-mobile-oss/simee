@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use crate::a11y::act::Quiet;
 use crate::a11y::wire::{Node, ObserveFrame, Window};
 
 /// AutoMobile's `DEFAULT_SETTLE_TIMEOUT_MS`.
@@ -35,6 +36,7 @@ pub const DEFAULT_STABLE_READS: u32 = 2;
 /// The pause before the first read, for the action's first change to reach the tree: AutoMobile's
 /// CtrlProxy waits up to 200 ms for the first accessibility event the same way
 /// (`NodeActionController.kt`). Without it a tree that hasn't started to change yet reads as settled.
+/// After a node action the device's reader does that wait itself ([`Options::quiet`]) and nothing is paused for here.
 pub const DEFAULT_LEAD_MS: u64 = 200;
 /// The most a caller may ask a wait to run.
 pub const MAX_TIMEOUT_MS: u64 = 60_000;
@@ -166,6 +168,19 @@ impl Options {
             }
             Some(_) => Err(bad()),
         }
+    }
+}
+
+impl Options {
+    /// The reader's own wait after a node action, in place of the fixed lead (#4559): `lead_ms` is then
+    /// the longest wait for the action's first change. `None` with no lead: nothing to replace.
+    pub fn quiet(&self) -> Option<Quiet> {
+        (self.lead_ms > 0).then(|| Quiet::within(self.lead_ms, self.timeout_ms))
+    }
+
+    /// These options for the wait that follows an answer the reader held for `ms`: no lead, and what is left of the time.
+    pub fn after_held(&self, ms: u64) -> Options {
+        Options { lead_ms: 0, timeout_ms: self.timeout_ms.saturating_sub(ms), ..*self }
     }
 }
 
