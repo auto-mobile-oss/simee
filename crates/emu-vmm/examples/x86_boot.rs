@@ -1,8 +1,8 @@
 //! Boots an x86_64 kernel (a bzImage, such as an Android system image's `kernel-ranchu`) on the
-//! x86 machine under the Windows Hypervisor Platform, with the probe initramfs (`x86::probe`:
+//! x86 machine under the Windows Hypervisor Platform or Linux's KVM, with the probe initramfs (`x86::probe`:
 //! an `/init` that prints one line) unless another initrd is given, and waits for a line on the
-//! serial console: the first-boot check of #2249, which the `Windows x86 boot` workflow runs. The
-//! workflow also expects the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
+//! serial console: the first-boot check of #2249, which the `Windows x86 boot` and `Linux x86 boot` workflows run. They
+//! also expect the kernel's `ttyS0 at I/O 0x3f8` line (the DSDT's COM1, #2277).
 //!
 //!     cargo run --release -p simee-emu-vmm --example x86_boot -- <bzImage> [--initrd PATH]
 //!         [--expect TEXT]... [--timeout SECS] [--mem MIB] [-- cmdline...]
@@ -11,7 +11,7 @@
 //! `--expect`; by default the probe's line) has appeared, printing the time
 //! from launch to the last; 1 when the machine stops
 //! first or the timeout passes, with how it stopped and its exit counters.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
     use std::time::{Duration, Instant};
@@ -106,7 +106,7 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 struct Args {
     kernel: String,
     initrd: Option<String>,
@@ -116,7 +116,7 @@ struct Args {
     cmdline: Option<String>,
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut a = Args { kernel: String::new(), initrd: None, expect: Vec::new(), timeout_secs: 120, mem_mib: 1024, cmdline: None };
     while let Some(arg) = it.next() {
@@ -142,7 +142,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 /// The guest console: copied to stdout as it comes, each line checked for the expected texts;
 /// `found` fires when the last of `pending` has appeared.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 struct Watch {
     line: Vec<u8>,
     pending: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
@@ -151,7 +151,7 @@ struct Watch {
     found: Option<std::sync::mpsc::Sender<std::time::Duration>>,
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 impl std::io::Write for Watch {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.first.is_none() {
@@ -184,8 +184,8 @@ impl std::io::Write for Watch {
     }
 }
 
-#[cfg(not(hv_whpx))]
+#[cfg(not(hv_x86))]
 fn main() -> std::process::ExitCode {
-    eprintln!("x86_boot runs the x86 machine on the Windows Hypervisor Platform: x86_64 Windows only");
+    eprintln!("x86_boot runs the x86 machine on the Windows Hypervisor Platform or KVM: x86_64 Windows and Linux only");
     std::process::ExitCode::from(2)
 }

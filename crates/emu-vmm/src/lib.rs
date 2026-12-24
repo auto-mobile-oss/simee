@@ -17,7 +17,7 @@ pub mod disk;
 pub mod display;
 pub mod gdb;
 pub mod guest_ram;
-#[cfg(any(hv, hv_whpx))]
+#[cfg(any(hv, hv_x86))]
 pub mod hv;
 pub mod irq;
 pub mod launch;

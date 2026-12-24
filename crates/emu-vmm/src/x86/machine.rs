@@ -1,6 +1,6 @@
 //! The x86_64 machine: the board's devices wired to their buses and interrupt lines, the kernel
 //! and initrd laid out in guest memory with the boot structures, the thread that drives the
-//! legacy timers, and (behind a hypervisor backend, `hv_whpx` so far) a run that puts it all on
+//! legacy timers, and (behind a hypervisor backend, WHPX or KVM) a run that puts it all on
 //! vCPU threads.
 //!
 //! Everything but `start` is backend-neutral and builds and tests on every host: [`load`] says
@@ -374,11 +374,11 @@ impl Timers {
     }
 }
 
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
 /// The machine on a hypervisor backend.
-#[cfg(hv_whpx)]
+#[cfg(hv_x86)]
 mod run {
     use std::sync::{Arc, OnceLock, Weak};
     use std::thread::JoinHandle;

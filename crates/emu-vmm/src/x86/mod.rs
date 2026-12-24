@@ -12,12 +12,12 @@
 //! - The legacy devices on it: [`pit`] (8254 and port `0x61`), [`pic`] (the 8259 pair and ELCR),
 //!   [`rtc`] (CMOS RTC), [`pm`] (PM1 event and control, the PM timer, reset on `0xcf9`) and
 //!   [`uart`] (the 16550 on COM1).
-//! - [`inject`]: the injection seam: [`inject::Interrupt`] messages a WHPX or VMM local APIC delivers.
+//! - [`inject`]: the injection seam: [`inject::Interrupt`] messages a WHPX, KVM or VMM local APIC delivers.
 //! - [`ioapic`]: the IOAPIC's registers and redirection table, and `gsi(n)` lines into it.
 //! - [`hpet`]: the HPET's counter and comparators on the guest clock, raising IOAPIC inputs.
 //! - [`machine`]: the board assembled (devices on the port and MMIO buses, ISA lines to the 8259
 //!   and the IOAPIC), the kernel and boot structures laid out in RAM, the timer thread, and the
-//!   run on a hypervisor backend (`hv_whpx`).
+//!   run on a hypervisor backend (`hv_x86`: WHPX or KVM).
 //! - [`probe`]: the first-boot check's initramfs, whose `/init` prints one line.
 pub mod acpi;
 pub mod boot;

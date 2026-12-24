@@ -101,7 +101,9 @@ BUILD_CFGS = {
     "hv": (True, False),
     "hv_hvf": (True, False),
     "hv_kvm": (False, False),
+    "hv_x86": (False, True),
     "hv_whpx": (False, False),
+    "hv_kvm_x86": (False, True),
     "soft": (False, True),
     "boots": (True, True),
 }

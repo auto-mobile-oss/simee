@@ -386,7 +386,10 @@ impl Interrupts {
             &[0xf4, 0xeb, 0xfd],                // l: hlt; jmp l
         ]
         .concat();
-        let (vm, vcpus, ram) = long_mode_vm(2, &code, |vm| vm.split_irqchip().expect("split irqchip"));
+        let (vm, vcpus, ram) = long_mode_vm(2, &code, |vm| {
+            vm.reserve_real_mode_pages(0xfffb_c000).expect("reserved pages");
+            vm.split_irqchip().expect("split irqchip");
+        });
         ram.write(0x600, &[&0xfffu16.to_le_bytes()[..], &IDT.to_le_bytes()].concat()).expect("idtr");
         for v in VECTORS {
             let handler = 0x5000 + 0x40 * u64::from(v - VECTORS.start);
