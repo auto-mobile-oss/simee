@@ -17,7 +17,7 @@ use crate::lifecycle::{Outcome, RETURNING_STEP, StopReason, publish_exits, teard
 use crate::vcpu::Cpus;
 use crate::virtio::Interrupt;
 use crate::virtio::mmio::MmioTransport;
-use crate::{board, boot, devices, guest_devices, pipe, virtio};
+use crate::{board, boot, devices, guest_devices, pipe};
 
 fn random_bytes<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];

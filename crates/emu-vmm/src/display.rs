@@ -1067,7 +1067,7 @@ impl PostTicker {
     }
 
     /// Whether notices are held ([`PostTicker::hold_until`]), for the machine's tests.
-    #[cfg(all(test, hv))]
+    #[cfg(all(test, boots))]
     pub(crate) fn holding(&self) -> bool {
         self.lock().hold.is_some()
     }

@@ -34,8 +34,8 @@ use crate::x86::hpet::{HPET_SIZE, Hpet};
 use crate::x86::inject::Inject;
 use crate::x86::ioapic::{IOAPIC_SIZE, Ioapic};
 use crate::x86::layout::{
-    BOOT_PARAMS_ADDR, CMDLINE_ADDR, GDT_ADDR, HPET_BASE, HighWindow, IOAPIC_BASE, IOAPIC_GSIS, PAGE_TABLES_ADDR, PM_TMR, PM1A_CNT,
-    PM1A_EVT, RESET_PORT, SCI_IRQ, pci_intx_gsi, pci_slot_bars,
+    BOOT_PARAMS_ADDR, CMDLINE_ADDR, GDT_ADDR, HPET_BASE, IOAPIC_BASE, IOAPIC_GSIS, PAGE_TABLES_ADDR, PM_TMR, PM1A_CNT, PM1A_EVT,
+    RESET_PORT, SCI_IRQ, pci_intx_gsi, pci_slot_bars,
 };
 use crate::x86::msi::MsiInject;
 use crate::x86::pic::{ELCR, MASTER_CMD, Pic, SLAVE_CMD};
@@ -392,8 +392,8 @@ impl Timers {
     }
 }
 
-#[cfg(hv_x86)]
-pub(crate) use run::start_with;
+#[cfg(hv_kvm_x86)]
+pub(crate) use run::{Host, start_with};
 #[cfg(hv_x86)]
 pub use run::{Running, X86Config, start};
 
@@ -410,6 +410,7 @@ mod run {
     use super::{Board, Timers, load};
     use crate::hv::Hypervisor;
     use crate::vcpu::{Cpus, StopReason};
+    use crate::x86::acpi::AcpiConfig;
     use crate::x86::boot::ram_regions;
     use crate::x86::layout::HighWindow;
     use crate::x86::pio::{ClockNanos, GuestNanos, PioBus};
@@ -508,7 +509,8 @@ mod run {
         start_with(cfg, |_, _| Ok(()))
     }
 
-    /// What a device needs of the machine it joins.
+    /// What a device needs of the machine it joins. On Windows nothing joins one yet.
+    #[cfg_attr(hv_whpx, allow(dead_code))]
     pub(crate) struct Host<'a> {
         pub(crate) hv: &'a Hypervisor,
         pub(crate) ram: &'a Arc<GuestRam>,

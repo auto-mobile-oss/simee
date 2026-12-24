@@ -2,7 +2,7 @@
 //! across guest reboots, its init off the boot path), the virtio-gpu device on it, its DMA into
 //! guest memory, and the notices of frames it posts.
 use std::path::PathBuf;
-#[cfg(target_os = "macos")]
+#[cfg(any(test, target_os = "macos"))]
 use std::sync::PoisonError;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};

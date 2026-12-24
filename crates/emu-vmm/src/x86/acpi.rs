@@ -349,7 +349,7 @@ pub fn build(config: &AcpiConfig, base: u64) -> Result<AcpiImage, AcpiError> {
     let rsdp_at = 0usize;
     let xsdt_at = align_up(rsdp_at + 36, 16);
     let facs_at = align_up(xsdt_at + xsdt_len, 64);
-    let dsdt_t = dsdt(cfg.high);
+    let dsdt_t = dsdt(config.high);
     let dsdt_at = align_up(facs_at + 64, 16);
     let fadt_at = align_up(dsdt_at + dsdt_t.len(), 16);
     let fadt_t = fadt(base + facs_at as u64, base + dsdt_at as u64);
@@ -412,7 +412,7 @@ mod tests {
     }
 
     fn image(cpus: u32, extra: Vec<Vec<u8>>) -> AcpiImage {
-        build_for_board(&AcpiConfig { cpus, extra }).expect("build")
+        build_for_board(&AcpiConfig { cpus, high: None, extra }).expect("build")
     }
 
     /// Every table listed by the XSDT, by signature.
