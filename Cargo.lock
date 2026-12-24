@@ -3778,12 +3778,66 @@ dependencies = [
 ]
 
 [[package]]
+name = "simee-emu-x86cache"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86gen",
+]
+
+[[package]]
+name = "simee-emu-x86cpu"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86walk",
+]
+
+[[package]]
 name = "simee-emu-x86dec"
 version = "0.5.1"
 dependencies = [
  "iced-x86",
  "yaxpeax-arch",
  "yaxpeax-x86",
+]
+
+[[package]]
+name = "simee-emu-x86diff"
+version = "0.5.1"
+
+[[package]]
+name = "simee-emu-x86gen"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+]
+
+[[package]]
+name = "simee-emu-x86interp"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cpu",
+ "simee-emu-x86dec",
+ "simee-emu-x86walk",
+]
+
+[[package]]
+name = "simee-emu-x86run"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-x86cache",
+ "simee-emu-x86cpu",
+ "simee-emu-x86walk",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "simee-emu-x86soft"
+version = "0.5.1"
+dependencies = [
+ "simee-emu-hvf",
+ "simee-emu-x86cpu",
+ "simee-emu-x86run",
 ]
 
 [[package]]
