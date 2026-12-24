@@ -415,12 +415,13 @@ fn outside(region: Bounds, sheet: Bounds) -> Option<(i64, i64)> {
 
 fn ios_row(n: &Node, window: &Window) -> Option<ShareTarget> {
     let cell = id(n).filter(|i| matches!(*i, "shareCell" | "actionGroupCell"))?;
-    if native_str(n, "class") != Some("UITableViewCell") || !clickable(n) {
+    // A table's cell, or in iOS 27.2 a collection's (`UIShareGroupActivityCell`).
+    if !native_str(n, "class").is_some_and(|c| c.ends_with("Cell")) || !clickable(n) {
         return None;
     }
     // UIKit puts the target's title first and the publisher second, both with one id; iOS 27's
     // app cells are leaves whose own text is the title.
-    let title_label = n.children.iter().find(|c| native_str(c, "class") == Some("UILabel") && id(c) == Some("cellTitleLabel"));
+    let title_label = n.walk().into_iter().find(|c| native_str(c, "class") == Some("UILabel") && id(c) == Some("cellTitleLabel"));
     let title = trimmed(title_label.unwrap_or(n).label.as_deref())?;
     let bounds = n.bounds.filter(|b| b.area() > 0)?;
     Some(ShareTarget {

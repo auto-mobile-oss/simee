@@ -262,6 +262,27 @@ fn ios_27_lists_app_cells_whose_title_is_their_own_text() {
     assert_eq!(summary(&sheet), [("Reminders", App), ("Playground", App), ("More", Action), ("Copy", Action), ("Save to Files", Action)]);
 }
 
+/// iOS 27.2's cells are a collection's, and their titles sit a view deeper.
+#[test]
+fn ios_27_2_lists_a_collection_s_cells() {
+    let frame: ObserveFrame = serde_json::from_str(include_str!("ios27.2-observe.json")).unwrap();
+    let sheet = detect_sheet(&frame).unwrap();
+    assert_eq!(
+        summary(&sheet),
+        [
+            ("News", App),
+            ("Reminders", App),
+            ("Safari", App),
+            ("More", Action),
+            ("Copy", Action),
+            ("Add to Bookmarks", Action),
+            ("Add to Reading List", Action),
+            ("View More", Action),
+        ]
+    );
+    assert!(sheet.targets.iter().all(|t| !t.off_screen) && sheet.outside.is_some());
+}
+
 #[test]
 fn the_shared_text_preview_is_not_a_target() {
     for file in ["ios26-activityviewcontroller-observe.json", "ios27-activityviewcontroller-observe.json"] {
