@@ -1209,6 +1209,29 @@ impl Device {
         device_call!(self, "terminate", terminateApplicationWithID: &*rt::nsstring(bundle_id))
     }
 
+    /// Adds photos and videos to a booted device's Photos library (what `simctl addmedia` calls).
+    pub fn add_media(&self, paths: &[String]) -> Result<()> {
+        let urls: Vec<Obj> = paths.iter().map(|p| rt::file_url(p)).collect();
+        let urls = rt::object_array(&urls);
+        device_call!(self, "add media", addMedia: &*urls)
+    }
+
+    /// Adds the certificate file at `path` to a booted device's trusted roots (what `simctl
+    /// keychain add-root-cert` calls).
+    pub fn add_root_certificate(&self, path: &str) -> Result<()> {
+        device_call!(self, "add a root certificate", addCertificateAtURL: &*rt::file_url(path), trustAsRoot: true)
+    }
+
+    /// Whether this CoreSimulator has what [`Device::add_media`] calls.
+    pub fn can_add_media(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(addMedia:error:))
+    }
+
+    /// Whether this CoreSimulator has what [`Device::add_root_certificate`] calls.
+    pub fn can_add_root_certificate(&self) -> Result<()> {
+        rt::require(&self.obj, sel!(addCertificateAtURL:trustAsRoot:error:))
+    }
+
     /// Bundle identifiers of installed apps.
     pub fn installed_apps(&self) -> Result<Vec<String>> {
         rt::require(&self.obj, sel!(installedAppsWithError:))?;

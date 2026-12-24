@@ -52,6 +52,9 @@ pub struct AcquisitionPhases {
     pub settle_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_ms: Option<u64>,
+    /// Installing the requirement's `apps` (#2465).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apps_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_ms: Option<u64>,
 }
@@ -66,6 +69,7 @@ impl AcquisitionPhases {
             ("boot_ms", self.boot_ms),
             ("settle_ms", self.settle_ms),
             ("ready_ms", self.ready_ms),
+            ("apps_ms", self.apps_ms),
             ("total_ms", self.total_ms),
         ]
         .into_iter()

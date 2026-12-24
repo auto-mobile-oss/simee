@@ -1373,12 +1373,13 @@ pub const OUTPUTS: &[(&str, &str)] = &[
     (
         "session_open",
         r#"{session: string, state: "open", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create",
-            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}}"#,
+            requirement: object, lease: {owner: string, expires_at_ms: number}, receipt: {session: string, profile: string, acquisition?: object, release?: object}, created?: boolean, installed?: [string]}"#,
     ),
     (
         "session_close",
         r#"{session: string, state: "closed", device: string, platform: "android"|"ios", owner: string, admission: "reuse"|"create", requirement: object,
-            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, close_reason: string, reset_error?: string}"#,
+            lease: {owner: string, expires_at_ms: number}, receipt: object, released: boolean, reset: boolean, clean: boolean, close_reason: string, reset_error?: string,
+            reset_left?: object, created?: boolean, installed?: [string]}"#,
     ),
     (
         "sessions",

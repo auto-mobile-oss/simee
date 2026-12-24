@@ -1,4 +1,6 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use sim_core::platform::Platform as DevicePlatform;
 
@@ -12,6 +14,14 @@ struct Fake {
     leases: BTreeMap<String, String>,
     verdict: &'static str,
     reset_fails: BTreeSet<String>,
+    /// Device id to the third-party apps on it.
+    apps: BTreeMap<String, Vec<String>>,
+    /// What each `reset {apply}` answers.
+    reset_answer: Value,
+    /// Milliseconds since the epoch, moved by the calls that take time (`boot_ms`, `install_ms`).
+    clock: Rc<Cell<u64>>,
+    boot_ms: u64,
+    install_ms: u64,
     calls: Vec<(String, Value)>,
 }
 
@@ -22,8 +32,23 @@ impl Fake {
             leases: BTreeMap::new(),
             verdict: "admit",
             reset_fails: BTreeSet::new(),
+            apps: BTreeMap::new(),
+            reset_answer: json!({"clean": true}),
+            clock: Rc::new(Cell::new(1_000)),
+            boot_ms: 0,
+            install_ms: 0,
             calls: Vec::new(),
         }
+    }
+
+    /// `session_open` on this table's own clock.
+    fn open(&mut self, dir: &Path, p: &Value) -> Result<Value, String> {
+        let clock = self.clock.clone();
+        open_clocked(self, dir, &mut FakeProviders(None), p, &|| clock.get())
+    }
+
+    fn methods(&self) -> Vec<&str> {
+        self.calls.iter().map(|(m, _)| m.as_str()).collect()
     }
 
     fn called(&self, method: &str) -> Vec<&Value> {
@@ -41,19 +66,63 @@ impl Methods for Fake {
                     .iter()
                     .map(|(id, st)| {
                         json!({"udid": id, "name": id, "state": st, "platform": "android", "form_factor": "phone",
-                        "sub_platform": "android", "device_type_id": "pixel_8", "available": true})
+                        "sub_platform": "android", "device_type_id": "pixel_8", "available": true,
+                        "runtime_id": "system-images;android-35;google_apis;arm64-v8a"})
                     })
                     .collect(),
             )),
             "farm_status" => {
                 Ok(json!({"headroom": [{"platform": "android", "verdict": self.verdict}, {"platform": "ios", "verdict": self.verdict}]}))
             }
+            "runtimes" => Ok(json!([35, 36].map(|api| json!({
+                "identifier": format!("system-images;android-{api};google_apis;arm64-v8a"), "name": format!("Android {api}"),
+                "version": api.to_string(), "build": "1", "available": true, "platform": "android"})))),
+            "device_types" => Ok(json!([{"identifier": "pixel_tablet", "name": "Pixel Tablet", "model": "pixel_tablet",
+                "product_family": "Android", "screen_width": 1.0, "screen_height": 1.0, "screen_scale": 1.0,
+                "platform": "android", "form_factor": "tablet"},
+                {"identifier": "phone", "name": "Phone", "model": "", "product_family": "Android", "screen_width": 1.0,
+                "screen_height": 1.0, "screen_scale": 1.0, "platform": "android", "form_factor": "phone"}])),
+            "create" => {
+                let name = params["name"].as_str().expect("name").to_owned();
+                self.devices.insert(name.clone(), "Shutdown");
+                Ok(json!({"udid": name, "name": name, "state": "Shutdown", "platform": "android", "form_factor": params["form_factor"],
+                    "sub_platform": "android", "device_type_id": params["device"].as_str().unwrap_or("custom"), "available": true,
+                    "runtime_id": params["system_image"]}))
+            }
+            "apps" => Ok(json!(self.apps.get(&device).cloned().unwrap_or_default())),
+            // The app a file holds is its name: `/tmp/x/com.example.apk` is `com.example`.
+            "install" => {
+                self.clock.set(self.clock.get() + self.install_ms);
+                let path = Path::new(params["path"].as_str().expect("path"));
+                let id = path.file_stem().and_then(|s| s.to_str()).expect("stem").to_owned();
+                if id == "broken" {
+                    return Err("INSTALL_PARSE_FAILED".into());
+                }
+                let apps = self.apps.entry(device).or_default();
+                if !apps.contains(&id) {
+                    apps.push(id);
+                }
+                Ok(Value::Null)
+            }
+            "uninstall" => {
+                self.apps.entry(device).or_default().retain(|a| params["bundle_id"] != a.as_str());
+                Ok(Value::Null)
+            }
+            "shutdown" => {
+                self.devices.insert(device, "Shutdown");
+                Ok(Value::Null)
+            }
+            "delete" => {
+                self.devices.remove(&device);
+                Ok(Value::Null)
+            }
             "boot" => {
+                self.clock.set(self.clock.get() + self.boot_ms);
                 self.devices.insert(device, "Booted");
                 Ok(json!({"boot_s": 1.0}))
             }
             "reset" if self.reset_fails.contains(&device) => Err("no baseline".into()),
-            "reset" => Ok(json!({"reset": true})),
+            "reset" => Ok(self.reset_answer.clone()),
             "device_lease" => {
                 let owner = params["owner"].as_str().unwrap_or_default();
                 match params["action"].as_str() {
@@ -61,6 +130,8 @@ impl Methods for Fake {
                         Some(o) => json!({"held": true, "holder": {"owner": o}}),
                         None => json!({"held": false}),
                     }),
+                    Some("renew") if self.leases.get(&device).map(String::as_str) != Some(owner) => Err("device_not_leased".into()),
+                    Some("renew") => Ok(json!({"held": true})),
                     Some("acquire") => match self.leases.get(&device) {
                         Some(o) if o != owner => Err(format!("device_owned_by_other: {o}")),
                         _ => {
@@ -152,16 +223,23 @@ fn session_open_a_second_time_gets_the_next_device_or_the_verdict() {
 fn session_open_refuses_what_no_device_matches() {
     let dir = state_dir("nomatch");
     let mut t = Fake::new(&[("a", "Booted")]);
-    let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android", "form_factor": "tablet"}}), 1).expect_err("no tablet");
-    assert!(err.starts_with("unsupported_hardware:"), "{err}");
-    assert!(
-        err.contains("no Android tablet device matches") && err.contains("`create` makes one") && !err.contains("isn't done yet"),
-        "{err}"
-    );
+    let hardware = json!({"requirements": {"platform": "android", "hardware": {"exact": "no-such"}}});
+    let err = open(&mut t, &dir, &hardware, 1).expect_err("no such hardware");
+    assert!(err.starts_with("unsupported_hardware:") && err.contains("no-such"), "{err}");
+    let watch = json!({"requirements": {"platform": "android", "form_factor": "watch"}});
+    let err = open(&mut t, &dir, &watch, 1).expect_err("no watch image");
+    assert!(err.starts_with("missing_runtime:") && err.contains("installed: Android 35, Android 36"), "{err}");
+    let release = json!({"requirements": {"platform": "android", "os": {"major": 14}}});
+    assert!(open(&mut t, &dir, &release, 1).expect_err("no Android 14").starts_with("missing_runtime:"));
+    assert!(t.called("create").is_empty() && t.leases.is_empty());
     let err = open(&mut t, &dir, &json!({"requirements": {}}), 1).expect_err("no platform");
     assert!(err.starts_with("invalid_requirement: requirements needs a `platform`") && !err.contains("missing field"), "{err}");
     let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android", "bogus": 1}}), 1).expect_err("bad requirement");
     assert!(err.starts_with("invalid_requirement:"), "{err}");
+    for timeout in [json!(0), json!(3601), json!("9")] {
+        let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "timeout_s": timeout}), 1).expect_err("bad timeout");
+        assert!(err.starts_with("invalid_requirement:") && err.contains("timeout_s must be 1-3600"), "{timeout}: {err}");
+    }
     for ttl in [json!(0), json!(7200), json!(1.5), json!("9")] {
         let err = open(&mut t, &dir, &json!({"requirements": {"platform": "android"}, "ttl_s": ttl}), 1).expect_err("bad ttl");
         assert!(err.starts_with("invalid_requirement:") && err.contains("ttl_s must be 1-3600"), "{ttl}: {err}");
@@ -184,6 +262,150 @@ fn session_close_resets_and_releases_the_lease() {
     assert!(close(&mut t, &dir, &json!({"session": id}), 3_000).is_err(), "closing twice is an error");
     // The device is free for the next session.
     assert_eq!(open(&mut t, &dir, &want(), 4_000).expect("reopens")["device"], "a");
+}
+
+/// `reset` answering `clean: false` is not a clean close: it says so, and what was left.
+#[test]
+fn session_close_says_the_device_is_not_clean_when_reset_did() {
+    let dir = state_dir("unclean");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let id = open(&mut t, &dir, &want(), 1_000).expect("opens")["session"].clone();
+    t.reset_answer = json!({"clean": false, "missing": ["com.gone"], "failed": []});
+    let out = close(&mut t, &dir, &json!({"session": id}), 2_000).expect("closes");
+    assert_eq!((&out["clean"], &out["reset"], &out["released"]), (&json!(false), &json!(true), &json!(true)));
+    assert_eq!(out["reset_left"], json!({"missing": ["com.gone"], "failed": []}));
+    let release = &out["receipt"]["release"];
+    assert_eq!(release["outcome"], "pending");
+    assert!(release["fallback_reason"].as_str().is_some_and(|w| w.contains("com.gone")), "{release}");
+    t.reset_answer = json!({"clean": true});
+    let id = open(&mut t, &dir, &want(), 3_000).expect("opens")["session"].clone();
+    assert_eq!(close(&mut t, &dir, &json!({"session": id}), 4_000).expect("closes")["clean"], true);
+}
+
+#[test]
+fn session_open_creates_a_device_when_none_matches_and_reuses_it_after() {
+    let dir = state_dir("create");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    t.boot_ms = 5_000;
+    let tablet = json!({"requirements": {"platform": "android", "form_factor": "tablet", "hardware": {"exact": "Pixel Tablet"}, "os": {"major": 16}}});
+    let out = t.open(&dir, &tablet).expect("opens");
+    let made = t.called("create")[0].clone();
+    assert_eq!((&made["device"], &made["created_by"], &made["form_factor"]), (&json!("pixel_tablet"), &json!("broker"), &json!("tablet")));
+    assert_eq!(made["system_image"], "system-images;android-36;google_apis;arm64-v8a");
+    assert_eq!((&out["device"], &out["created"], &out["admission"]), (&made["name"], &json!(true), &json!("create")));
+    assert_eq!(out["receipt"]["acquisition"]["boot_ms"], 5_000);
+    assert!(out["receipt"]["acquisition"]["create_ms"].is_u64());
+    // The new device's baseline is recorded, so its close has something to go back to.
+    assert_eq!(t.called("reset")[0]["action"], "capture");
+    let closed = close(&mut t, &dir, &json!({"session": out["session"]}), 10_000).expect("closes");
+    assert_eq!(closed["clean"], true);
+    assert!(t.called("delete").is_empty(), "it stays for the next session");
+
+    // Android's plain `phone` leaves no name in the AVD it makes: the next open finds it anyway.
+    let dir = state_dir("create-phone");
+    let mut t = Fake::new(&[]);
+    let phone = json!({"requirements": {"platform": "android", "hardware": {"exact": "phone"}}});
+    let first = t.open(&dir, &phone).expect("opens");
+    assert_eq!(t.called("create")[0]["form_factor"], "phone");
+    close(&mut t, &dir, &json!({"session": first["session"]}), 10_000).expect("closes");
+    assert_eq!(t.open(&dir, &phone).expect("opens")["device"], first["device"]);
+    assert_eq!(t.called("create").len(), 1);
+
+    // Under a host that isn't admitting boots, nothing is made.
+    let dir = state_dir("create-hold");
+    let mut t = Fake::new(&[]);
+    t.verdict = "hold";
+    assert!(t.open(&dir, &want()).expect_err("hold").starts_with("host_hold:"));
+    assert!(t.called("create").is_empty());
+}
+
+/// Create, boot and installs share one deadline, and an open that passes it leaves nothing behind.
+#[test]
+fn session_open_has_one_deadline_and_gives_the_device_back_when_it_passes() {
+    let dir = state_dir("deadline");
+    let app = dir.join("com.example.apk");
+    std::fs::write(&app, b"apk").expect("app");
+    let mut p = want();
+    p["requirements"]["apps"] = json!([app]);
+    p["timeout_s"] = json!(30);
+    // A boot that takes 25 s of 30 leaves 5 for an install that takes 10.
+    let mut t = Fake::new(&[("Pixel", "Shutdown")]);
+    (t.boot_ms, t.install_ms) = (25_000, 10_000);
+    let err = t.open(&dir, &p).expect_err("late");
+    assert!(err.starts_with("not_ready:") && err.contains("timeout_s 30") && err.contains("installing"), "{err}");
+    assert_eq!(t.called("boot")[0]["timeout_s"], 30);
+    assert_eq!((t.devices["Pixel"], t.apps["Pixel"].len(), t.leases.len()), ("Shutdown", 0, 0), "as it was");
+    assert!(t.open(&dir, &json!({"requirements": {"platform": "android"}, "timeout_s": 60})).is_ok(), "free for the next open");
+
+    // A device made for the open goes with it.
+    let dir = state_dir("deadline-create");
+    let mut t = Fake::new(&[]);
+    t.boot_ms = 31_000;
+    let err = t.open(&dir, &json!({"requirements": {"platform": "android"}, "timeout_s": 30})).expect_err("late");
+    assert!(err.starts_with("not_ready:") && err.contains("(boot)"), "{err}");
+    assert!(t.devices.is_empty() && t.leases.is_empty(), "{:?}", t.devices);
+    assert!(list(&mut t, &dir, &json!({"all": true}), 40_000).expect("lists")["sessions"].as_array().expect("s").is_empty());
+}
+
+/// The lease runs its whole `ttl_s` from the ready device, however long the boot took.
+#[test]
+fn the_ttl_starts_when_the_device_is_ready() {
+    let dir = state_dir("ttl-ready");
+    let mut t = Fake::new(&[("Pixel", "Shutdown")]);
+    t.boot_ms = 40_000;
+    let out = t.open(&dir, &json!({"requirements": {"platform": "android"}, "ttl_s": 20})).expect("opens");
+    assert_eq!(out["lease"]["expires_at_ms"], 1_000 + 40_000 + 20_000);
+    let leases: Vec<_> = t.called("device_lease").iter().filter(|p| p["action"] != "status").map(|p| (&p["action"], &p["ttl_s"])).collect();
+    assert_eq!(format!("{leases:?}"), r#"[(String("acquire"), Number(660)), (String("renew"), Number(20))]"#);
+}
+
+#[test]
+fn session_open_installs_the_apps_and_close_removes_them() {
+    let dir = state_dir("apps");
+    let app = dir.join("com.example.apk");
+    std::fs::write(&app, b"apk").expect("app");
+    let mut t = Fake::new(&[("a", "Booted"), ("b", "Booted")]);
+    t.apps.insert("b".into(), vec!["com.there".into()]);
+    // `b` is the one that has com.there.
+    let p = json!({"requirements": {"platform": "android", "apps": ["com.there", app]}});
+    let out = t.open(&dir, &p).expect("opens");
+    assert_eq!((&out["device"], &out["installed"]), (&json!("b"), &json!(["com.example"])));
+    assert!(out["receipt"]["acquisition"]["apps_ms"].is_u64());
+    assert_eq!(t.called("install").len(), 1, "nothing was installed on `a`");
+    assert!(!t.leases.contains_key("a"));
+    // The fake's reset leaves the app, as one without a baseline does: the close removes it, and
+    // only it.
+    t.reset_fails.insert("b".into());
+    close(&mut t, &dir, &json!({"session": out["session"]}), 2_000).expect("closes");
+    assert_eq!(t.apps["b"], ["com.there"]);
+}
+
+#[test]
+fn session_open_refuses_apps_it_cannot_put_on_a_device() {
+    let dir = state_dir("apps-bad");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let with = |apps: Value| json!({"requirements": {"platform": "android", "apps": apps}});
+    for bad in [json!([""]), json!(["build/app.apk"]), json!([dir.join("not-there.apk")])] {
+        let err = t.open(&dir, &with(bad.clone())).expect_err("refused");
+        assert!(err.starts_with("invalid_requirement: apps:"), "{bad}: {err}");
+    }
+    assert!(!t.methods().contains(&"device_lease"), "refused before a device was taken");
+    let err = t.open(&dir, &with(json!(["com.absent"]))).expect_err("absent");
+    assert!(err.starts_with("app_unavailable: com.absent isn't installed") && !err.contains("retryable"), "{err}");
+    let broken = dir.join("broken.apk");
+    std::fs::write(&broken, b"x").expect("file");
+    let err = t.open(&dir, &with(json!([broken]))).expect_err("broken");
+    assert!(err.starts_with("app_unavailable: install") && err.contains("INSTALL_PARSE_FAILED"), "{err}");
+    assert!(t.leases.is_empty());
+    assert_eq!(t.devices["a"], "Booted", "a device that ran keeps running");
+}
+
+#[test]
+fn session_open_matches_the_release_of_the_devices_runtime() {
+    let dir = state_dir("os");
+    let mut t = Fake::new(&[("a", "Booted")]);
+    let out = t.open(&dir, &json!({"requirements": {"platform": "android", "os": {"minimum": "15"}}})).expect("opens");
+    assert_eq!((&out["device"], &out["admission"]), (&json!("a"), &json!("reuse")), "an API 35 device is Android 15");
 }
 
 #[test]
@@ -297,9 +519,6 @@ fn session_sessions_lists_open_sessions_only_by_default() {
 
 // Device providers (#4122): a fake provider over a shared world, so a "restart" is a new set of
 // providers and a new table over the same hosted devices.
-
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use sim_core::broker::provider::{Health, Provider, Providers, Reservation};
 

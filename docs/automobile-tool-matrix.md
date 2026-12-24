@@ -14,7 +14,7 @@ AutoMobile 0.0.97 from source (commit 963ff67910) on an Apple silicon Mac:
 | **Gate on** (`--gate`) | **0 of 45: none ran** | **0 of 52: none ran** |
 | Behind the gate, `--gate-record`: calls that succeeded but used adb or an Apple tool | 40 | 38 |
 | ... that made none themselves, on a session acquired through them | 4 | 13 |
-| **simee, called directly**, no AutoMobile: distinct calls whose effect was read back ([below](#simee-called-directly)) | **40 of 40** | **43 of 46** |
+| **simee, called directly**, no AutoMobile: distinct calls whose effect was read back ([below](#simee-called-directly)) | **40 of 40** | **45 of 46** |
 
 A row in the harness's list is one call; a tool can have several. The last row counts each distinct call once.
 
@@ -64,8 +64,8 @@ on the same AVD type and simulator type as above:
 
 | | Android | iOS |
 | --- | --- | --- |
-| Pass | 40 of 40 | 43 of 46 (the keyboard row failed in the full run, on a simulator made that day: no keyboard drawn within 5 s. It passed in both reruns) |
-| Fail | 0 | 2: `clipboard_set` and `clipboard_get` have no native path; both run `simctl pbcopy` and `pbpaste` |
+| Pass | 40 of 40 | 45 of 46 (the two clipboard rows from a later run of those rows alone, the same day; the keyboard row failed in the full run, on a simulator made that day: no keyboard drawn within 5 s. It passed in both reruns) |
+| Fail | 0 | 0 |
 | Not read back | 0 | 1: a Face ID match, which nothing on a fresh simulator asks for |
 | Time | under 1 minute | about 2 and a half minutes, most of it Settings and Safari starting |
 
@@ -145,8 +145,8 @@ job of the call as the harness makes it, not that every option of AutoMobile's t
 | `getDeepLinks --appId com.apple.mobilesafari` | pass | not run | `simctl get_app_container` | pass | `app_info` |
 | `getAppPermissions --appId com.apple.mobilesafari` | pass | not run | none | pass | `privacy` (`read`) |
 | `shake` | pass | not run | `simctl spawn notifyutil` | pass | `shake` |
-| `clipboard --action copy --text simee` | pass | not run | none | fail (runs `simctl pbcopy`) | `clipboard_set` |
-| `clipboard --action get` | pass | not run | none | fail (runs `simctl pbpaste`) | `clipboard_get` |
+| `clipboard --action copy --text simee` | pass | not run | none | pass | `clipboard_set` |
+| `clipboard --action get` | pass | not run | none | pass | `clipboard_get` |
 | `biometricAuth --action enroll --modality face` | pass | not run | `simctl spawn notifyutil` | pass | `biometric` (`enroll`) |
 | `biometricAuth --action match --modality face` | pass | not run | `simctl spawn notifyutil` | not read back (nothing on a fresh simulator asks for a face) | `biometric` (`match`) |
 | `statusBar --action override --time 9:41 --batteryLevel 100` | pass | not run | `simctl status_bar` | pass | `status_bar` |
@@ -536,8 +536,8 @@ fails when a method in a "simee method" column is not in `METHODS`; the status a
 | `simctl status_bar <udid> list` (`features/utility/SimctlStatusBarController.ts:69`) | read current overrides | `status_bar` (`read`) | covered | #2536 |
 | `simctl location <udid> set <lat>,<lon>` (`features/utility/device-state/LocationOperations.ts:318`) | set location | `location`, `location_route` | covered | #2451 |
 | `simctl location <udid> clear` (`features/utility/MockLocationClear.ts:199`) | clear simulated location | `location` requires `latitude`, `longitude`; iOS arm is `set_location` only (`crates/sim-api/src/ios.rs:4520`) | gap | #2536 calls it covered; unfiled |
-| `simctl addmedia <udid> <paths>` (`server/iosSimulatorMediaClient.ts:17`) | import photos/videos | `add_media` | covered | #2535 (no xcrun) |
-| `simctl pbcopy <udid>` (`daemon/sessionBroker/iosResetNativePorts.ts:60`); pbpaste only in comments | clipboard set/clear | `clipboard_set`, `clipboard_get` | covered | #2535 |
+| `simctl addmedia <udid> <paths>` (`server/iosSimulatorMediaClient.ts:17`) | import photos/videos | `add_media` | covered (native and stock) | - |
+| `simctl pbcopy <udid>` (`daemon/sessionBroker/iosResetNativePorts.ts:60`); pbpaste only in comments | clipboard set/clear | `clipboard_set`, `clipboard_get` | covered (native and stock) | - |
 | `simctl keychain <udid> reset` (`utils/ios-cmdline-tools/IosSimulatorControlBackend.ts:31`) | clear keychain | `reset_keychain` | covered | #2518 (items) |
 | `simctl spawn <udid> log show ...` (`server/IosSimulatorSessionLogProvider.ts:166`) | unified log window, app logs | `logs` (`last?`, `since?`, `predicate?`, `regex?`, `stream?`, `backend?`) | covered: `since` is `log show --start` through CoreSimulator (native) or `simctl spawn` (stock) | #2477, #2536, #139 |
 | `simctl spawn <udid> launchctl list` (`utils/ios-cmdline-tools/IosCrashBackend.ts:45`) | find app pid, running state | `app_state`, `wait_for_app_state`, `processes` | covered |  |
